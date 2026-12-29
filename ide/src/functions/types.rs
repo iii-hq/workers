@@ -170,6 +170,14 @@ pub struct ExecBgRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,
+    /// Internal id of the agent's call, stamped with `session_id`; omitted
+    /// from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub function_call_id: Option<String>,
+    /// What it is, for the person: "Dev server".
+    #[serde(default)]
+    pub description: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
@@ -268,6 +276,9 @@ pub struct StatusRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StatusResponse {
     pub job: JobRecord,
+    /// Present when the person stopped the job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// `shell::list` returns one `JobSummary` per record. argv, stdout, and

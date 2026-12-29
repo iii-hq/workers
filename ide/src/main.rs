@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod background;
 mod calls;
 mod code;
 mod config;
@@ -512,6 +513,9 @@ async fn main() -> Result<()> {
     // args and are notified once, without polling shell::status.
     job_events::register_job_finished(&iii);
 
+    // The jobs a harness session owns, for the person's Chat (H26).
+    background::register(&iii);
+
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
     let _turn_log = turns::register(&iii, &cfg.turns, watch_resolver, state.runtime.clone());
@@ -541,6 +545,7 @@ async fn main() -> Result<()> {
     let killed = jobs::kill_running_host_jobs().await;
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
+        background::flush().await;
     }
     match pty_manager.close_all().await {
         Ok(closed) if closed > 0 => {

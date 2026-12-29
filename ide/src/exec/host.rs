@@ -173,6 +173,35 @@ pub(crate) fn kill_process_group(pid: Option<u32>) {
 #[cfg(not(unix))]
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
 
+/// Ask a process group to end (SIGTERM). As with [`kill_process_group`], the
+/// caller MUST still own the un-reaped `Child` for `pid`.
+#[cfg(unix)]
+pub(crate) fn terminate_process_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        // SAFETY: as in `kill_process_group`.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
+}
+
+/// Whether `pid` has exited, without reaping it: its number, and the process
+/// group's, stay ours. The caller MUST still own the un-reaped `Child`.
+#[cfg(unix)]
+pub(crate) fn has_exited(pid: u32) -> bool {
+    // SAFETY: as in `stop_signal`.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0
+            && info.si_pid() != 0
+    }
+}
+
 /// The signal holding `pid` stopped, if it is stopped. `wait()` does not report
 /// a stop, so a stopped child otherwise looks like a running one. As with
 /// [`kill_process_group`], the caller MUST still own the un-reaped `Child`.

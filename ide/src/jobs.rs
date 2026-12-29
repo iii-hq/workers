@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+use crate::background::Background;
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum JobStatus {
@@ -16,6 +18,23 @@ pub enum JobStatus {
     Killed,
     Failed,
 }
+
+/// Who ended a job that did not end by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StoppedBy {
+    /// The person, from the Chat.
+    User,
+    /// `shell::kill`.
+    Agent,
+    /// The host's hard cap, or a sandbox call's timeout.
+    Timeout,
+}
+
+/// What a model reads beside a job the person stopped (chat-activity D8): a
+/// killed job otherwise looks like a failure to repair.
+pub const STOPPED_BY_USER_NOTE: &str =
+    "The person stopped this job. It did not fail: do not start it again unless they ask.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct JobRecord {
@@ -29,6 +48,18 @@ pub struct JobRecord {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Who stopped it, once someone did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
+}
+
+impl JobRecord {
+    /// What to tell the model about how the job ended, when the status alone
+    /// misleads it.
+    pub fn note(&self) -> Option<&'static str> {
+        (self.status == JobStatus::Killed && self.stopped_by == Some(StoppedBy::User))
+            .then_some(STOPPED_BY_USER_NOTE)
+    }
 }
 
 pub struct JobHandle {
@@ -47,12 +78,26 @@ pub struct JobHandle {
     /// directly (that risked SIGKILLing a reused pid after `wait()` reaped the
     /// child); see [`kill_signal_for`] and the drain task.
     pub host_pid: Option<u32>,
-    /// Harness session that started the job, stamped by the harness on
-    /// `shell::exec_bg`. `harness::stop` reaps a stopped tree's jobs by it
+    /// Set for a job a harness session owns, which the harness stamps on
+    /// `shell::exec_bg`: the session, and what the person's Chat shows of the
+    /// job. `harness::stop` reaps a stopped tree's jobs by that session
     /// (`shell::kill-session-jobs`); `None` (console, other workers) never
     /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
     /// caller-neutral.
-    pub owner_session_id: Option<String>,
+    pub background: Option<Arc<Background>>,
+}
+
+impl JobHandle {
+    /// Publishes the end of a job that is being killed, before its process is
+    /// gone. Whoever asked first keeps the blame.
+    pub fn killed(&mut self, by: Option<StoppedBy>) {
+        self.record.status = JobStatus::Killed;
+        self.record.finished_at_ms = Some(now_ms());
+        self.record.stopped_by = self.record.stopped_by.or(by);
+        if let Some(background) = &self.background {
+            background.stopping();
+        }
+    }
 }
 
 pub struct Jobs {
@@ -268,6 +313,11 @@ async fn snapshot() -> Vec<(String, Arc<Mutex<JobHandle>>)> {
     guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+/// Every retained job.
+pub async fn handles() -> Vec<Arc<Mutex<JobHandle>>> {
+    snapshot().await.into_iter().map(|(_, h)| h).collect()
+}
+
 pub async fn remove_old(retention_secs: u64) {
     let now = now_ms();
     let threshold_ms = retention_secs.saturating_mul(1000);
@@ -316,9 +366,9 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
-            && h.owner_session_id
+            && h.background
                 .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
+                .is_some_and(|b| session_ids.iter().any(|id| id == b.session_id()))
         {
             out.push(id);
         }
@@ -476,10 +526,11 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
         }
     }
 
@@ -522,7 +573,7 @@ mod tests {
             },
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

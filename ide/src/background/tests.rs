@@ -1,0 +1,726 @@
+use super::*;
+use crate::config::ShellConfig;
+use crate::exec::policy::ExecOverrides;
+use crate::functions::exec_bg::{spawn_host_job, spawn_sandbox_job};
+use crate::functions::types::{KillRequest, StatusRequest};
+use crate::jobs::{GAUGE_TEST_GUARD, HOST_SWEEP_TEST_GUARD, STOPPED_BY_USER_NOTE};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+// ---------------------------------------------------------------------------
+// What notices went out, by job
+
+type Sent = HashMap<String, Vec<(Instant, Value)>>;
+
+static SENT: OnceLock<StdMutex<Sent>> = OnceLock::new();
+
+pub(super) fn record(notice: &Notice) {
+    SENT.get_or_init(StdMutex::default)
+        .lock()
+        .unwrap()
+        .entry(notice.job.id.clone())
+        .or_default()
+        .push((Instant::now(), serde_json::to_value(notice).unwrap()));
+}
+
+fn sent(id: &str) -> Vec<(Instant, Value)> {
+    SENT.get_or_init(StdMutex::default)
+        .lock()
+        .unwrap()
+        .get(id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// The output
+
+fn output(text: &str) -> Output {
+    let mut o = Output::default();
+    o.push(text.as_bytes());
+    o
+}
+
+#[test]
+fn a_read_goes_on_from_the_offset_the_last_one_gave() {
+    let mut o = output("one\ntwo\n");
+    let first = o.read(Some(0), Some(4));
+    assert_eq!(
+        (first.from, first.next, first.text.as_str(), first.more),
+        (0, 4, "one\n", true)
+    );
+    let second = o.read(Some(first.next), None);
+    assert_eq!(
+        (second.next, second.text.as_str(), second.more),
+        (8, "two\n", false)
+    );
+    // Nothing new: the same offset, no text.
+    let none = o.read(Some(8), None);
+    assert_eq!(
+        (none.from, none.next, none.text.as_str(), none.more),
+        (8, 8, "", false)
+    );
+    o.push(b"three\n");
+    assert_eq!(o.read(Some(8), None).text, "three\n");
+    // Past the end is the end.
+    assert_eq!(o.read(Some(99), None).from, 14);
+}
+
+#[test]
+fn without_an_offset_a_read_gives_the_newest_bytes() {
+    let o = output("one\ntwo\n");
+    let all = o.read(None, None);
+    assert_eq!(
+        (all.from, all.text.as_str(), all.truncated),
+        (0, "one\ntwo\n", false)
+    );
+    let tail = o.read(None, Some(4));
+    assert_eq!(
+        (tail.from, tail.text.as_str(), tail.truncated),
+        (4, "two\n", true)
+    );
+}
+
+#[test]
+fn only_the_newest_output_is_kept_and_offsets_go_on() {
+    let mut o = Output::default();
+    let line = "0123456789abcde\n";
+    for _ in 0..(KEEP_BYTES / line.len()) + 10 {
+        o.push(line.as_bytes());
+    }
+    assert_eq!(o.kept.len(), KEEP_BYTES);
+    assert_eq!(o.start(), 160);
+    let read = o.read(Some(0), None);
+    assert_eq!((read.from, read.truncated), (160, true));
+    // Read from where the kept output starts: nothing is missing.
+    assert!(!o.read(Some(160), None).truncated);
+}
+
+#[test]
+fn a_trim_and_a_read_never_cut_a_character() {
+    let mut o = Output::default();
+    // 3 bytes each, so the cap falls inside one.
+    o.push("€".repeat(KEEP_BYTES / 3 + 5).as_bytes());
+    assert_eq!(o.start() % 3, 0);
+    let read = o.read(None, Some(10));
+    assert_eq!(read.text, "€€€");
+    let part = o.read(Some(o.start()), Some(10));
+    assert_eq!((part.text.as_str(), part.next - part.from), ("€€€", 9));
+    // An offset inside a character starts on the next one.
+    let inside = o.read(Some(o.end - 5), None);
+    assert_eq!((inside.text.as_str(), inside.from), ("€", o.end - 3));
+}
+
+#[test]
+fn a_limit_shorter_than_a_character_still_moves_on() {
+    let o = output("€a");
+    let read = o.read(Some(0), Some(1));
+    assert!(read.next > 0 && read.more, "{read:?}");
+}
+
+#[test]
+fn limits_are_bounded() {
+    let o = output(&"x".repeat(200_000));
+    assert_eq!(o.read(Some(0), None).next, READ_DEFAULT);
+    let mut big = Output::default();
+    big.push("x".repeat(KEEP_BYTES).as_bytes());
+    assert_eq!(big.read(Some(0), Some(u64::MAX)).next, READ_MAX);
+    assert_eq!(big.read(Some(0), Some(0)).next, 1);
+}
+
+fn background(argv: &[&str]) -> Arc<Background> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let owner = Owner {
+        session_id: "s1".into(),
+        ..Owner::default()
+    };
+    Background::new(owner, "job-1", false, 1_000, &argv)
+}
+
+fn text_of(b: &Background) -> String {
+    b.live().output.read(Some(0), None).text
+}
+
+#[test]
+fn the_other_stream_never_lands_inside_a_character() {
+    let b = background(&["x"]);
+    let mut out = StreamWriter::new(Some(b.clone()));
+    let mut err = StreamWriter::new(Some(b.clone()));
+    let euro = "€".as_bytes();
+    out.write(&euro[..2]);
+    err.write(b"err ");
+    out.write(&euro[2..]);
+    assert_eq!(text_of(&b), "err €");
+    // A stream that ends inside a character still says it wrote.
+    err.write(&euro[..1]);
+    err.close();
+    assert_eq!(text_of(&b), "err €\u{fffd}");
+    out.close();
+    assert_eq!(b.live().output.end, 8);
+}
+
+#[test]
+fn the_last_line_is_what_a_terminal_would_show() {
+    for (text, last) in [
+        ("", None),
+        ("\n\n  \n", None),
+        ("one\ntwo\n", Some("two")),
+        ("one\ntwo\n\n", Some("two")),
+        ("one\npartial", Some("partial")),
+        ("10%\r50%\r100%", Some("100%")),
+        ("done\r\n", Some("done")),
+        (
+            "\x1b[32m✓\x1b[0m built in \x1b[1m3s\x1b[0m\n",
+            Some("✓ built in 3s"),
+        ),
+        ("\x1b]0;title\x07ready\n\x1b[2K", Some("ready")),
+        ("a\tb\n", Some("a b")),
+    ] {
+        assert_eq!(output(text).last_line().as_deref(), last, "{text:?}");
+    }
+    let long = output(&"é".repeat(5_000)).last_line().unwrap();
+    assert_eq!(long.chars().count(), LAST_LINE_CHARS);
+}
+
+// ---------------------------------------------------------------------------
+// The labels
+
+fn line_of(argv: &[&str]) -> String {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    command_line(&argv)
+}
+
+#[test]
+fn the_command_reads_as_it_was_typed() {
+    assert_eq!(line_of(&["npm", "run", "dev"]), "npm run dev");
+    assert_eq!(line_of(&["echo", "two words"]), "echo 'two words'");
+    assert_eq!(
+        line_of(&["bash", "-lc", "npm run dev | tee log"]),
+        "npm run dev | tee log"
+    );
+    assert_eq!(line_of(&["/bin/sh", "-c", "ls", "x"]), "ls");
+    assert_eq!(line_of(&["bash", "-l", "-c", "ls"]), "ls");
+    // Not a `-c` script: the whole line.
+    assert_eq!(line_of(&["bash", "build.sh", "-c"]), "bash build.sh -c");
+    assert_eq!(
+        line_of(&["bash", "--rcfile", "x", "-c", "y"]),
+        "bash --rcfile x -c y"
+    );
+    assert_eq!(line_of(&["sh", "-c"]), "sh -c");
+    assert_eq!(line_of(&["env", "-c", "x"]), "env -c x");
+}
+
+#[test]
+fn labels_are_cut_and_an_empty_one_is_left_out() {
+    let owner = |description: &str| Owner {
+        session_id: "s1".into(),
+        function_call_id: Some(String::new()),
+        description: Some(description.into()),
+    };
+    let make = |d: &str, argv: String| Background::new(owner(d), "job-1", true, 7, &[argv]);
+    let b = make(" Dev\nserver ", "€".repeat(1_000));
+    assert_eq!(b.owner.description.as_deref(), Some("Dev server"));
+    assert_eq!(b.owner.function_call_id, None);
+    assert!(b.command.len() <= LABEL_BYTES && b.command.ends_with('…'));
+    assert_eq!(make(" \n", "x".into()).owner.description, None);
+    let long = make(&"é".repeat(3_000), "x".into());
+    assert!(long.owner.description.as_ref().unwrap().len() <= LABEL_BYTES);
+    // A chosen job id comes back after its record is pruned; this one doesn't.
+    assert_eq!(b.id, "job-1@7");
+}
+
+// ---------------------------------------------------------------------------
+// Live jobs
+
+fn cfg(bg_cap_ms: u64) -> Arc<ShellConfig> {
+    let mut c = ShellConfig {
+        env: crate::config::EnvConfig::inherit_all(),
+        max_output_bytes: 4096,
+        max_timeout_ms: 60_000,
+        max_bg_timeout_ms: bg_cap_ms,
+        max_concurrent_jobs: 64,
+        ..Default::default()
+    };
+    c.compile_denylist().unwrap();
+    Arc::new(c)
+}
+
+struct Started {
+    session: String,
+    id: String,
+    job_id: String,
+}
+
+impl Started {
+    async fn item(&self) -> Value {
+        let answer = list(ListRequest {
+            session_ids: vec![self.session.clone()],
+        })
+        .await;
+        let jobs = serde_json::to_value(answer).unwrap()["jobs"].clone();
+        let mut jobs = jobs.as_array().unwrap().clone();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        jobs.remove(0)
+    }
+
+    async fn until(&self, what: &str, test: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let item = self.item().await;
+            if test(&item) {
+                return item;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {item}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn ended(&self) -> Value {
+        self.until("ended", |i| i["ended_at_ms"].is_u64()).await
+    }
+
+    async fn read(&self, after: Option<u64>) -> ReadAnswer {
+        read(ReadRequest {
+            session_ids: vec![self.session.clone()],
+            id: self.id.clone(),
+            after,
+            limit: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn stop(&self) -> Result<StopAnswer, ExecError> {
+        stop(StopRequest {
+            session_ids: vec!["other".into(), self.session.clone()],
+            id: self.id.clone(),
+        })
+        .await
+    }
+
+    async fn status(&self) -> Value {
+        let status = crate::functions::status::handle(StatusRequest {
+            job_id: self.job_id.clone(),
+        })
+        .await
+        .unwrap();
+        serde_json::to_value(status).unwrap()
+    }
+
+    /// The notices once the last one went out.
+    async fn notices(&self) -> Vec<(Instant, Value)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let notices = sent(&self.id);
+            if notices
+                .last()
+                .is_some_and(|(_, n)| n["ended_at_ms"].is_u64())
+            {
+                return notices;
+            }
+            assert!(Instant::now() < deadline, "{notices:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+fn owner() -> Owner {
+    Owner {
+        session_id: format!("s-{}", uuid::Uuid::new_v4()),
+        function_call_id: Some("call-1".into()),
+        description: Some("Dev server".into()),
+    }
+}
+
+async fn start(cfg: Arc<ShellConfig>, script: &str) -> Started {
+    let owner = owner();
+    let session = owner.session_id.clone();
+    let argv = ["sh", "-c", script].map(str::to_string).to_vec();
+    let job_id = spawn_host_job(Some(owner), None, cfg, argv, ExecOverrides::default())
+        .await
+        .unwrap()
+        .job_id;
+    Started {
+        session,
+        id: job_id.clone(),
+        job_id,
+    }
+}
+
+/// The tests here start real processes: neither the global sweep nor a gauge
+/// assertion of another module may run beside them.
+async fn alone() -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    tokio::sync::MutexGuard<'static, ()>,
+) {
+    (
+        GAUGE_TEST_GUARD.lock().await,
+        HOST_SWEEP_TEST_GUARD.lock().await,
+    )
+}
+
+#[tokio::test]
+async fn a_job_is_listed_read_while_it_writes_and_ends_with_its_code() {
+    let _alone = alone().await;
+    let job = start(
+        cfg(0),
+        "echo one; echo two >&2; read x < /dev/null; sleep 0.6; echo three; exit 3",
+    )
+    .await;
+    let item = job.until("wrote", |i| i["bytes"] == 8).await;
+    assert_eq!(item["id"], json!(job.job_id));
+    assert_eq!(item["session_id"], json!(job.session));
+    assert_eq!(item["tool_call_id"], "call-1");
+    assert_eq!(item["description"], "Dev server");
+    assert_eq!(item["state"], "running");
+    for absent in [
+        "exit_code",
+        "stopped_by",
+        "ended_at_ms",
+        "stop_requested_at_ms",
+    ] {
+        assert!(item.get(absent).is_none(), "{absent}: {item}");
+    }
+
+    let first = job.read(None).await;
+    assert!(first.text.contains("one\n") && first.text.contains("two\n"));
+    assert_eq!((first.next, first.state), (8, State::Running));
+
+    let item = job.ended().await;
+    assert_eq!(
+        (&item["state"], &item["exit_code"]),
+        (&json!("exited"), &json!(3))
+    );
+    assert_eq!(item["last_line"], "three");
+    let rest = job.read(Some(first.next)).await;
+    assert_eq!((rest.text.as_str(), rest.exit_code), ("three\n", Some(3)));
+    assert!(!rest.more && !rest.truncated);
+
+    let notices = job.notices().await;
+    assert_eq!(notices[0].1["change"], "added");
+    assert_eq!(notices.last().unwrap().1["change"], "state");
+    let revs: Vec<u64> = notices
+        .iter()
+        .map(|(_, n)| n["rev"].as_u64().unwrap())
+        .collect();
+    assert!(revs.is_sorted_by(|a, b| a < b), "{revs:?}");
+    // An agent's own failure says nothing of the person.
+    let status = job.status().await;
+    assert!(status.get("note").is_none() && status["job"].get("stopped_by").is_none());
+}
+
+#[tokio::test]
+async fn a_job_that_writes_all_the_time_sends_four_notices_a_second() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "for i in $(seq 1 60); do echo $i; sleep 0.02; done").await;
+    let item = job.ended().await;
+    let notices = job.notices().await;
+    let outputs: Vec<Instant> = notices
+        .iter()
+        .filter(|(_, n)| n["change"] == "output")
+        .map(|(at, _)| *at)
+        .collect();
+    assert!(outputs.len() >= 2, "{}", outputs.len());
+    for pair in outputs.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(249), "{pair:?}");
+    }
+    // The last notice says all of it.
+    assert_eq!(notices.last().unwrap().1["bytes"], item["bytes"]);
+}
+
+#[tokio::test]
+async fn the_person_s_stop_lets_the_job_end_by_itself() {
+    let _alone = alone().await;
+    let job = start(
+        cfg(0),
+        "trap 'echo closing; exit 0' TERM; echo up; while :; do sleep 0.02; done",
+    )
+    .await;
+    job.until("up", |i| i["bytes"] == 3).await;
+    let answer = serde_json::to_value(job.stop().await.unwrap()).unwrap();
+    assert_eq!(
+        answer,
+        json!({ "id": job.id, "state": "stopping", "via": "signal" })
+    );
+    let item = job.ended().await;
+    assert_eq!(item["state"], "stopped");
+    assert_eq!(item["stopped_by"], "user");
+    assert_eq!(item["last_line"], "closing");
+    assert!(item.get("exit_code").is_none(), "{item}");
+    assert!(item["stop_requested_at_ms"].is_u64());
+
+    // The model reads that nothing failed, where it looks and where it is told.
+    let status = job.status().await;
+    assert_eq!(status["job"]["status"], "killed");
+    assert_eq!(status["job"]["stopped_by"], "user");
+    assert_eq!(status["note"], STOPPED_BY_USER_NOTE);
+
+    // An ended job has nothing to stop.
+    let error = job.stop().await.unwrap_err();
+    assert_eq!(error.code, "S210");
+    assert!(
+        error.message.ends_with("already ended (stopped)"),
+        "{}",
+        error.message
+    );
+
+    let states: Vec<Value> = job
+        .notices()
+        .await
+        .into_iter()
+        .filter(|(_, n)| n["change"] == "state")
+        .map(|(_, n)| n["state"].clone())
+        .collect();
+    assert_eq!(states.last().unwrap(), "stopped");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_job_that_ignores_the_stop_is_killed_with_what_it_started() {
+    let _alone = alone().await;
+    let job = start(
+        cfg(0),
+        "trap '' TERM; sh -c 'trap \"\" TERM; while :; do sleep 0.05; done' & echo $!; wait; while :; do sleep 0.05; done",
+    )
+    .await;
+    job.until("up", |i| i["last_line"].is_string()).await;
+    let child: i32 = job.read(None).await.text.trim().parse().unwrap();
+    let asked = Instant::now();
+    assert_eq!(job.stop().await.unwrap().via, Via::Signal);
+    assert_eq!(job.item().await["state"], "stopping");
+    // Asked again: the first is on its way.
+    assert_eq!(job.stop().await.unwrap().via, Via::Pending);
+    let item = job.ended().await;
+    assert_eq!(
+        (&item["state"], &item["stopped_by"]),
+        (&json!("stopped"), &json!("user"))
+    );
+    assert!(
+        asked.elapsed() >= Duration::from_millis(450),
+        "{:?}",
+        asked.elapsed()
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(child, 0) } == 0 {
+        assert!(Instant::now() < deadline, "the job's child outlived it");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn what_ended_a_job_is_said() {
+    let _alone = alone().await;
+    // The agent's own kill.
+    let killed = start(cfg(0), "sleep 30").await;
+    crate::functions::kill::handle(KillRequest {
+        job_id: killed.job_id.clone(),
+    })
+    .await
+    .unwrap();
+    let item = killed.ended().await;
+    assert_eq!(
+        (&item["state"], &item["stopped_by"]),
+        (&json!("stopped"), &json!("agent"))
+    );
+    assert!(killed.status().await.get("note").is_none());
+
+    // The host's cap, which the output says too.
+    let capped = start(cfg(200), "echo up; sleep 30").await;
+    let item = capped.ended().await;
+    assert_eq!(
+        (&item["state"], &item["stopped_by"]),
+        (&json!("stopped"), &json!("timeout"))
+    );
+    assert!(
+        item["last_line"]
+            .as_str()
+            .unwrap()
+            .contains("hard cap of 200ms")
+    );
+
+    // A signal from outside: no exit code, so the shell's.
+    #[cfg(unix)]
+    {
+        let signalled = start(cfg(0), "kill -9 $$").await;
+        let item = signalled.ended().await;
+        assert_eq!(
+            (&item["state"], &item["exit_code"]),
+            (&json!("exited"), &json!(137))
+        );
+    }
+}
+
+#[tokio::test]
+async fn stopping_the_conversation_is_the_person_s_stop() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "sleep 30").await;
+    crate::functions::kill::handle_session(crate::functions::types::KillSessionJobsRequest {
+        session_ids: vec![job.session.clone()],
+    })
+    .await;
+    assert_eq!(job.ended().await["stopped_by"], "user");
+}
+
+#[tokio::test]
+async fn a_worker_that_closes_blames_nobody() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "sleep 30").await;
+    assert!(crate::jobs::kill_running_host_jobs().await >= 1);
+    let item = job.ended().await;
+    assert_eq!(item["state"], "stopped");
+    assert!(item.get("stopped_by").is_none(), "{item}");
+    flush().await;
+    assert_eq!(sent(&job.id).last().unwrap().1["state"], "stopped");
+}
+
+#[tokio::test]
+async fn a_job_is_only_for_the_sessions_that_own_it() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "echo secret; sleep 30").await;
+    let others = || vec!["someone-else".to_string(), String::new()];
+    let listed = list(ListRequest {
+        session_ids: others(),
+    })
+    .await;
+    assert!(listed.jobs.is_empty());
+    let error = read(ReadRequest {
+        session_ids: others(),
+        id: job.id.clone(),
+        after: None,
+        limit: None,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "S211");
+    let error = stop(StopRequest {
+        session_ids: others(),
+        id: job.id.clone(),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "S211");
+    assert_eq!(job.item().await["state"], "running");
+    job.stop().await.unwrap();
+    job.ended().await;
+}
+
+#[tokio::test]
+async fn a_job_no_session_owns_is_not_here() {
+    let _alone = alone().await;
+    let argv = ["true"].map(str::to_string).to_vec();
+    let job_id = spawn_host_job(None, None, cfg(0), argv, ExecOverrides::default())
+        .await
+        .unwrap()
+        .job_id;
+    let handle = jobs::get(&job_id).await.unwrap();
+    assert!(handle.lock().await.background.is_none());
+}
+
+// ---------------------------------------------------------------------------
+// A sandbox job, whose output comes with its end
+
+struct Sandbox {
+    answer: Result<Value, ()>,
+    go: Arc<Notify>,
+}
+
+#[async_trait::async_trait]
+impl crate::calls::CallFwd for Sandbox {
+    async fn call(&self, _function_id: &str, _payload: Value) -> Result<Value, Error> {
+        self.go.notified().await;
+        self.answer
+            .clone()
+            .map_err(|()| Error::Handler("the sandbox went away".into()))
+    }
+}
+
+async fn start_in_sandbox(answer: Result<Value, ()>) -> (Started, Arc<Notify>) {
+    let owner = owner();
+    let session = owner.session_id.clone();
+    let go = Arc::new(Notify::new());
+    let fwd = Arc::new(Sandbox {
+        answer,
+        go: go.clone(),
+    });
+    let name = format!("named-{}", uuid::Uuid::new_v4());
+    let argv = ["npm", "test"].map(str::to_string).to_vec();
+    let job_id = spawn_sandbox_job(
+        Some(owner),
+        Some(name),
+        cfg(0),
+        fwd,
+        uuid::Uuid::new_v4(),
+        argv,
+        60_000,
+    )
+    .await
+    .unwrap()
+    .job_id;
+    let mut job = Started {
+        session,
+        id: String::new(),
+        job_id,
+    };
+    job.id = job.item().await["id"].as_str().unwrap().to_string();
+    (job, go)
+}
+
+fn sandbox_answer(exit_code: i32, timed_out: bool) -> Value {
+    json!({
+        "stdout": "out\n", "stderr": "err\n", "exit_code": exit_code, "timed_out": timed_out,
+        "stdout_truncated": false, "stderr_truncated": false, "duration_ms": 5, "success": exit_code == 0,
+    })
+}
+
+#[tokio::test]
+async fn a_sandbox_job_shows_its_output_when_it_ends() {
+    let _alone = alone().await;
+    let (job, go) = start_in_sandbox(Ok(sandbox_answer(2, false))).await;
+    let item = job.item().await;
+    assert_eq!(
+        (&item["state"], &item["bytes"]),
+        (&json!("running"), &json!(0))
+    );
+    assert_eq!(item["command"], "npm test");
+    assert_eq!(
+        item["id"],
+        json!(format!("{}@{}", job.job_id, item["started_at_ms"]))
+    );
+    go.notify_one();
+    let item = job.ended().await;
+    assert_eq!(
+        (&item["state"], &item["exit_code"]),
+        (&json!("exited"), &json!(2))
+    );
+    assert_eq!(job.read(None).await.text, "out\nerr\n");
+
+    let (timed_out, go) = start_in_sandbox(Ok(sandbox_answer(0, true))).await;
+    go.notify_one();
+    let item = timed_out.ended().await;
+    assert_eq!(
+        (&item["state"], &item["stopped_by"]),
+        (&json!("stopped"), &json!("timeout"))
+    );
+
+    let (gone, go) = start_in_sandbox(Err(())).await;
+    go.notify_one();
+    let item = gone.ended().await;
+    assert_eq!(item["state"], "exited");
+    assert!(item.get("exit_code").is_none(), "{item}");
+}
+
+#[tokio::test]
+async fn a_sandbox_job_stops_when_its_sandbox_answers() {
+    let _alone = alone().await;
+    let (job, go) = start_in_sandbox(Ok(sandbox_answer(0, false))).await;
+    assert_eq!(job.stop().await.unwrap().via, Via::Pending);
+    let item = job.item().await;
+    assert_eq!(item["state"], "stopping");
+    assert!(item.get("ended_at_ms").is_none(), "{item}");
+    go.notify_one();
+    let item = job.ended().await;
+    assert_eq!(
+        (&item["state"], &item["stopped_by"]),
+        (&json!("stopped"), &json!("user"))
+    );
+}

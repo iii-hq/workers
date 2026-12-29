@@ -13,6 +13,7 @@ pub async fn handle(req: StatusRequest) -> Result<StatusResponse, ExecError> {
         .ok_or_else(|| no_such_job(&req.job_id))?;
     let h = handle.lock().await;
     Ok(StatusResponse {
+        note: h.record.note(),
         job: h.record.clone(),
     })
 }
