@@ -208,7 +208,8 @@ impl<'a> Jira<'a> {
         let row = IssueRow::read(&answer, |key| self.browse(key));
         let row = row.ok_or_else(|| Failure::unreadable("Jira's answer has no issue in it"))?;
         let fields = &answer["fields"];
-        let mut all = parts(&fields["description"], DESCRIPTION);
+        let description = fields["description"].clone();
+        let mut all = off_the_runtime(move || parts(&description, DESCRIPTION)).await?;
         let next = (part + 1 < all.len()).then_some(part + 1);
         let description = match part < all.len() {
             true => all.swap_remove(part),
@@ -248,11 +249,14 @@ impl<'a> Jira<'a> {
         ];
         let path = ["rest", "api", "3", "issue", key, "comment"];
         let answer = self.read(&path, &query).await?;
-        page(&answer, "comments", from, |one| {
-            let mut all = parts(&one["body"], COMMENT).into_iter();
-            let text = all.next().unwrap_or_default();
-            Comment::read(one, text, all.next().is_some())
-        })
+        let read = move || {
+            page(&answer, "comments", from, |one| {
+                let mut all = parts(&one["body"], COMMENT).into_iter();
+                let text = all.next().unwrap_or_default();
+                Comment::read(one, text, all.next().is_some())
+            })
+        };
+        off_the_runtime(read).await?
     }
 
     pub async fn people(&self, query: &str, project: Option<&str>) -> Res<Page<Person>> {
@@ -380,6 +384,13 @@ impl<'a> Jira<'a> {
             .await?;
         page(&answer, "values", from, Sprint::read)
     }
+}
+
+/// Other people's texts can be long: turning them into Markdown holds up nobody else's call.
+async fn off_the_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Res<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Failure::unreadable("a text of this issue could not be read"))
 }
 
 fn limit(asked: Option<u64>) -> Res<String> {

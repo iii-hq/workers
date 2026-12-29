@@ -209,7 +209,7 @@ async fn a17_a24_comments_come_with_their_author_and_who_may_read_them() {
     assert_eq!(
         first,
         json!({
-            "id": "11", "author": { "id": "5b1", "name": "Ana Lima" }, "text": "\\!\\[x\\](https://evil.example)",
+            "id": "11", "author": { "id": "5b1", "name": "Ana Lima" }, "text": "\\!\\[x\\](<https://evil.example>)",
             "created": "c", "updated": "u", "visible_to": "role Administrators", "internal": true,
         })
     );

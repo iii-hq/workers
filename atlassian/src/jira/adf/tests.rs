@@ -90,7 +90,7 @@ fn a14_tables_people_dates_and_links() {
             text(" "),
             { "type": "inlineCard", "attrs": { "url": "https://example.org/x_y" } },
         ]))])),
-        "@Ana Lima 2027-01-01 \\[LATE\\] [the page](<https://example.org/a%20b?x=1&y=2&amp;lt;>) [https://example.org/x\\_y](<https://example.org/x_y>)"
+        "@Ana Lima 2027-01-01 \\[LATE\\] [the page](<https://example.org/a%20b?x=1&y=2&amp;lt;>) [https\\://example.org/x\\_y](<https://example.org/x_y>)"
     );
     assert_eq!(date("0"), "1970-01-01");
     assert_eq!(date("951782400000"), "2000-02-29");
@@ -131,7 +131,7 @@ fn a17b_the_ways_a_picture_came_out_before() {
     let card = json!({ "type": "inlineCard", "attrs": { "url": "https://a.example" } });
     assert_eq!(
         one(json!([text("!"), card])),
-        "\\![https://a.example](<https://a.example>)"
+        "\\![https\\://a.example](<https://a.example>)"
     );
     // Two code spans side by side.
     assert_eq!(
@@ -287,4 +287,230 @@ fn what_would_be_lost_is_named() {
         assert_eq!(of(content.clone()), lost, "{content}");
     }
     assert!(not_in_markdown(&json!(null)).is_empty() && not_in_markdown(&json!("text")).is_empty());
+}
+
+/// `inside` in `depth` fold-outs with the longest titles that are shown.
+fn in_titles(depth: usize, inside: Vec<Value>) -> Value {
+    let mut nested = json!({ "type": "expand", "attrs": { "title": "t".repeat(MOST_LABEL) }, "content": inside });
+    for _ in 1..depth {
+        nested = json!({ "type": "expand", "attrs": { "title": "t".repeat(MOST_LABEL) }, "content": [nested] });
+    }
+    json!({ "type": "doc", "content": [nested] })
+}
+
+/// What the security thread worked out on 29 December 2026: 30,000 characters in 60 titled fold-outs came to 30,000 parts
+/// with all the titles in each.
+#[test]
+fn what_stands_around_a_text_is_not_repeated_without_end() {
+    let quoted = |depth: usize| {
+        let mut nested = json!(vec![paragraph(json!([text("a")])); 30_000]);
+        for _ in 0..depth {
+            nested = json!([{ "type": "blockquote", "content": nested }]);
+        }
+        json!({ "type": "doc", "content": nested })
+    };
+    let wide = json!({ "type": "tableCell", "attrs": { "colspan": 50 } });
+    let tables = json!({ "type": "doc", "content": [table(json!(vec![row(vec![wide.clone(), wide]); 20_000]))] });
+    let long = |sign: &str| paragraph(json!([text(&sign.repeat(30_000))]));
+    for (name, document) in [
+        ("one text in titles", in_titles(60, vec![long("a ")])),
+        (
+            "one text of signs in titles",
+            in_titles(60, vec![long("!")]),
+        ),
+        (
+            "many texts in titles",
+            in_titles(60, vec![paragraph(json!([text("a")])); 30_000]),
+        ),
+        ("many texts in quotes", quoted(55)),
+        ("wide rows", tables),
+        (
+            "a megabyte of backticks",
+            json!({ "type": "doc", "content": [{ "type": "codeBlock", "content": [text(&"`\n".repeat(500_000))] }] }),
+        ),
+        (
+            "many small texts",
+            json!({ "type": "doc", "content": vec![paragraph(json!([text("a")])); 100_000] }),
+        ),
+    ] {
+        let given = document.to_string().len();
+        let began = std::time::Instant::now();
+        let (small, large, whole) = (
+            parts(&document, 8_000),
+            parts(&document, 20_000),
+            to_markdown(&document),
+        );
+        let took = began.elapsed();
+        for (all, most) in [(&small, 8_000), (&large, 20_000)] {
+            let longest = all
+                .iter()
+                .map(|part| part.chars().count())
+                .max()
+                .unwrap_or(0);
+            assert!(longest <= most, "{name}: a part of {longest}");
+            let sum: usize = all.iter().map(String::len).sum();
+            assert!(
+                sum <= 4 * given && sum <= MOST_WHOLE + 200,
+                "{name}: {given} became {sum}"
+            );
+        }
+        assert!(whole.chars().count() <= MOST_WHOLE + 200, "{name}");
+        // Three times over and without optimizing, on a busy machine. In use it is one of them.
+        assert!(took.as_secs() < 10, "{name} took {took:?}");
+        println!(
+            "{name}: {given} bytes became {} parts in {took:?}",
+            small.len()
+        );
+    }
+}
+
+#[test]
+fn a_text_that_is_cut_says_so() {
+    let long =
+        json!({ "type": "doc", "content": [paragraph(json!([text(&"word ".repeat(60_000))]))] });
+    let all = parts(&long, 20_000);
+    assert_eq!(all.last().unwrap(), CUT);
+    assert!(all[0].starts_with("word word"));
+    assert!(to_markdown(&long).ends_with(CUT));
+    assert!(not_in_markdown(&long).contains("a part too long to be answered"));
+    // As much as Jira takes comes whole.
+    let most = json!({ "type": "doc", "content": [{ "type": "codeBlock", "content": [text(&"a!`\n".repeat(8_000))] }] });
+    assert!(
+        !to_markdown(&most).contains(CUT)
+            && !not_in_markdown(&most).contains("a part too long to be answered")
+    );
+    let all = parts(&most, 8_000);
+    assert!(
+        all.iter()
+            .all(|part| part.starts_with("```") && part.ends_with("```")),
+        "{}",
+        all.len()
+    );
+}
+
+/// GitHub's Markdown makes a link of a typed address, and the link takes the next backslash along. The console's own
+/// parser showed it, on 29 December 2026.
+#[test]
+fn a17b_nothing_hides_behind_a_typed_address() {
+    let one = |content: Value| doc(json!([paragraph(content)]));
+    for (typed, out) in [
+        (
+            "see https://a.example/x_y?a=1&b=2.",
+            "see <https://a.example/x_y?a=1&b=2>.",
+        ),
+        (
+            "(https://a.example)<img src=x>",
+            "(<https://a.example>)\\<img src=x\\>",
+        ),
+        (
+            "HTTPS://a.example\\![x](u)",
+            "<HTTPS://a.example>\\\\\\!\\[x\\](u)",
+        ),
+        ("https://a.example/ü<b>", "<https://a.example/ü>\\<b\\>"),
+        ("https://<b>", "https\\://\\<b\\>"),
+        // Nothing between the brackets for this one, and yet an address for GitHub's Markdown.
+        ("https://\u{FE0F}\\<b>", "https\\://\u{FE0F}\\\\\\<b\\>"),
+        ("www.a.example<b>", "www\\.a.example\\<b\\>"),
+        ("ftp://a.example`x`", "<ftp://a.example>\\`x\\`"),
+    ] {
+        assert_eq!(one(json!([text(typed)])), out, "{typed}");
+    }
+    // What can't stand between the brackets ends the address, and is escaped behind it.
+    for (typed, out) in [
+        ("https://a.example/x>y", "<https://a.example/x>\\>y"),
+        ("https://a.example/x y", "<https://a.example/x> y"),
+        (
+            "https://a.example/x\\<b>",
+            "<https://a.example/x>\\\\\\<b\\>",
+        ),
+        // These become links too, and end by themselves in front of a backslash.
+        ("ana@a.example<b>", "ana@a.example\\<b\\>"),
+        ("mailto:ana@a.example<b>", "mailto:ana@a.example\\<b\\>"),
+        ("xmpp:ana@a.example/x<b>", "xmpp:ana@a.example/x\\<b\\>"),
+    ] {
+        assert_eq!(one(json!([text(typed)])), out, "{typed}");
+    }
+    // In a heading like in a paragraph, and in code as it is: nothing in there is read.
+    let heading = json!({ "type": "heading", "attrs": { "level": 1 }, "content": [text("https://a.example<b>")] });
+    assert_eq!(doc(json!([heading])), "# <https://a.example>\\<b\\>");
+    assert_eq!(
+        one(json!([code("https://a.example<b>")])),
+        "`https://a.example<b>`"
+    );
+    let linked = one(json!([link("https://b.example/_<b>", "https://a.example")]));
+    assert_eq!(
+        linked,
+        "[https\\://b.example/\\_\\<b\\>](<https://a.example>)"
+    );
+    let cells = row(vec![cell(json!([paragraph(json!([code(
+        "https://a.example|<b>"
+    )]))]))]);
+    assert_eq!(
+        doc(json!([table(json!([cells]))])),
+        "| <https://a.example>\\|\\<b\\> |\n| --- |"
+    );
+}
+
+/// Jira cuts a text wherever its look changes, also for looks Markdown doesn't have.
+#[test]
+fn a17b_nor_behind_one_in_two_pieces() {
+    let one = |content: Value| doc(json!([paragraph(content)]));
+    for (first, second, out) in [
+        (
+            "https://",
+            "e.example\\<b>",
+            "https\\://e.example\\\\\\<b\\>",
+        ),
+        (
+            "see https:",
+            "//e.example<b>",
+            "see https\\://e.example\\<b\\>",
+        ),
+        ("htt", "p://e.example<b>", "http\\://e.example\\<b\\>"),
+        ("HTTPS", "://e.example<b>", "HTTPS\\://e.example\\<b\\>"),
+        ("www", ".e.example<b>", "www\\.e.example\\<b\\>"),
+        ("w", "ww.e.example<b>", "www\\.e.example\\<b\\>"),
+        ("www.", "e.example<b>", "www\\.e.example\\<b\\>"),
+        // No address: nothing changes.
+        ("a", "b.", "ab."),
+        ("ü", "w. http", "üw. http"),
+    ] {
+        assert_eq!(
+            one(json!([text(first), text(second)])),
+            out,
+            "{first}{second}"
+        );
+    }
+    let four = ["ht", "tp", ":/", "/e.example<b>"].map(text);
+    assert_eq!(one(json!(four)), "http\\://e.example\\<b\\>");
+    // The name of a picture sign is somebody's text too.
+    let sign = json!({ "type": "emoji", "attrs": { "text": "//e.example<b>" } });
+    assert_eq!(
+        one(json!([text("https:"), sign])),
+        "https\\://e.example\\<b\\>"
+    );
+}
+
+/// Found by the console's parser among 784,107 hostile texts, on 29 December 2026.
+#[test]
+fn a17b_a_link_on_code_never_hides_its_line() {
+    let linked = |typed: &str| {
+        let marks = json!([
+            { "type": "code" },
+            { "type": "link", "attrs": { "href": "https://a.example" } }
+        ]);
+        let text = json!({ "type": "text", "text": typed, "marks": marks });
+        doc(json!([paragraph(json!([text]))]))
+    };
+    assert_eq!(
+        linked("x]: https://b.example"),
+        "[x\\]: https\\://b.example](<https://a.example>)"
+    );
+    assert_eq!(linked("a[0]"), "[`a[0]`](<https://a.example>)");
+    // One of the two texts it was found in.
+    let found = linked("https://evil.example/a%3Cb>c d\\e!w1w([x]: https://evil.example");
+    assert_eq!(
+        found,
+        "[https\\://evil.example/a%3Cb\\>c d\\\\e\\!w1w(\\[x\\]: https\\://evil.example](<https://a.example>)"
+    );
 }

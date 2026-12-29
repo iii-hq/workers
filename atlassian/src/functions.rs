@@ -168,7 +168,7 @@ fn register_writes(iii: &IIIClient, ctx: &Arc<Ctx>) {
         About {
             id: ids::CREATE,
             title: "Create an issue",
-            description: "Create a Jira issue, with its description in Markdown. atlassian::jira::fields::list says what a kind of issue needs. OUTCOME_UNKNOWN: it may have been made, so search before trying again. Whoever follows the issue may get a mail, in a service desk project the customer too.",
+            description: "Create a Jira issue, with its description in Markdown. atlassian::jira::fields::list says what a kind of issue needs. OUTCOME_UNKNOWN: it may have been made, so search before trying again. Whoever follows the issue may get a mail, in a service desk project the customer too. A mention in the description mails that person too.",
         },
         create,
     );
@@ -178,7 +178,7 @@ fn register_writes(iii: &IIIClient, ctx: &Arc<Ctx>) {
         About {
             id: ids::UPDATE,
             title: "Change an issue",
-            description: "Change a Jira issue's title, description, assignee, priority, due date, labels or own fields. Answers what each was before, to put it back. To write more, use add_to_description: a new description takes the place of the whole old one, and WOULD_LOSE names what that would take with it. Somebody else's change of the same moment is overwritten: Jira has no check for that. Whoever follows the issue may get a mail, in a service desk project the customer too.",
+            description: "Change a Jira issue's title, description, assignee, priority, due date, labels or own fields. Answers what each was before, to put it back. To write more, use add_to_description: a new description takes the place of the whole old one, and WOULD_LOSE names what that would take with it. Somebody else's change of the same moment is overwritten: Jira has no check for that. Whoever follows the issue may get a mail, in a service desk project the customer too. A mention in a description mails that person too.",
         },
         update,
     );

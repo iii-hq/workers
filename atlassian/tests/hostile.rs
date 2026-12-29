@@ -1,9 +1,11 @@
 //! Made-up documents that try to break out of their Markdown, read by a parser as whoever shows them would: no picture,
 //! no HTML, and no link that wasn't one in the document. Each part of a long one stands by itself.
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufWriter, Write as _};
 
-use atlassian::jira::adf::{parts, to_markdown};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use atlassian::jira::adf::{CUT, parts, to_markdown};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 
 /// Addresses as a document has them, and as they may come out.
@@ -23,7 +25,20 @@ const ADDRESSES: [(&str, &str); 7] = [
     ("javascript:alert(1)", "never"),
 ];
 
-const BITS: [&str; 34] = [
+const BITS: [&str; 47] = [
+    "https:",
+    "//evil.example",
+    "s://evil.example",
+    "www",
+    ".evil.example",
+    "mailto:ana@evil.example",
+    "xmpp:ana@evil.example/x",
+    "https://evil.example/a%3Cb>c d\\e",
+    "www.evil.example",
+    "https://evil.example/x",
+    "HTTP://evil.example",
+    "ana@evil.example",
+    "https://",
     "!",
     "![",
     "![x](https://evil.example/p.png)",
@@ -182,14 +197,55 @@ fn wrong(markdown: &str) -> Option<String> {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM;
-    Parser::new_ext(markdown, options).find_map(|event| match event {
-        Event::Start(Tag::Image { dest_url, .. }) => Some(format!("a picture: {dest_url}")),
-        Event::Html(html) | Event::InlineHtml(html) => Some(format!("HTML: {html}")),
-        Event::Start(Tag::Link { dest_url, .. }) if !allowed.contains(dest_url.as_ref()) => {
-            Some(format!("a link: {dest_url}"))
+    // Whether the text at hand is one where no address becomes a link by itself.
+    let mut is_apart = false;
+    let parser = Parser::new_ext(markdown, options);
+    if let Some((name, _)) = parser.reference_definitions().iter().next() {
+        return Some(format!("a definition: {name}"));
+    }
+    for (event, range) in parser.into_offset_iter() {
+        let what = match event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(format!("a picture: {dest_url}")),
+            Event::Html(html) | Event::InlineHtml(html) => Some(format!("HTML: {html}")),
+            // An address somebody typed. It says where it leads.
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink,
+                ..
+            })
+            | Event::Start(Tag::CodeBlock(_)) => {
+                is_apart = true;
+                None
+            }
+            Event::End(TagEnd::Link | TagEnd::CodeBlock) => {
+                is_apart = false;
+                None
+            }
+            Event::Start(Tag::Link { dest_url, .. }) if !allowed.contains(dest_url.as_ref()) => {
+                Some(format!("a link: {dest_url}"))
+            }
+            // This parser makes no links of them. The console's does, and takes the next escape along.
+            Event::Text(_) if !is_apart && has_bare_address(&markdown[range.clone()]) => {
+                Some(format!("a bare address: {}", &markdown[range]))
+            }
+            _ => None,
+        };
+        if what.is_some() {
+            return what;
         }
-        _ => None,
-    })
+    }
+    None
+}
+
+fn has_bare_address(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("www.")
+        || ["http://", "https://", "ftp://"].iter().any(|scheme| {
+            // With nothing behind it, it is none.
+            let mut after = text.split(scheme).skip(1);
+            after.any(|rest| {
+                rest.starts_with(|c: char| !c.is_whitespace() && !c.is_ascii_punctuation())
+            })
+        })
 }
 
 #[test]
@@ -197,8 +253,10 @@ fn a17b_nothing_breaks_out_of_a_hostile_document() {
     // The test can see what it looks for.
     assert!(
         wrong("![x](u)").is_some()
+            && wrong("see https://evil.example").is_some()
             && wrong("<b>x</b>").is_some()
             && wrong("[x](https://evil.example)").is_some()
+            && wrong("[`x]: https://evil.example`](<https://a.example>)").is_some()
     );
     // All of them are read before the test says anything: the shortest text is the one to learn from.
     let mut found: BTreeMap<&str, (usize, String)> = BTreeMap::new();
@@ -210,23 +268,41 @@ fn a17b_nothing_breaks_out_of_a_hostile_document() {
         }
     };
     let mut read = 0;
+    // For another reader than this one: each text on a line, as JSON (`HOSTILE_OUT=<file>`).
+    let mut out =
+        std::env::var_os("HOSTILE_OUT").map(|path| BufWriter::new(File::create(path).unwrap()));
     for seed in 1..=6_000_u64 {
         let mut maker = Maker {
             dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             words: 0,
         };
-        // Small ones too: in them a fault is easy to see.
-        let blocks = maker.blocks(seed as usize % 4);
+        // Mostly small ones: they are quick, and a fault in them is easy to see.
+        let depth = match (out.is_some(), seed % 40) {
+            // Once and for another reader there is time for more large ones.
+            (true, _) => seed as usize % 4,
+            (false, 0) => 3,
+            (false, _) => seed as usize % 3,
+        };
+        let blocks = maker.blocks(depth);
         let document = json!({ "type": "doc", "version": 1, "content": blocks });
         let whole = to_markdown(&document);
         let (small, large) = (parts(&document, 30), parts(&document, 200));
         for text in [&whole].into_iter().chain(&small).chain(&large) {
             read += 1;
+            if let Some(out) = &mut out {
+                writeln!(out, "{}", json!(text)).unwrap();
+            }
             if let Some(what) = wrong(text) {
                 let kind = what.split(':').next().unwrap_or_default();
-                let kind = ["a picture", "HTML", "a link"]
-                    .into_iter()
-                    .find(|one| *one == kind);
+                let kind = [
+                    "a picture",
+                    "HTML",
+                    "a link",
+                    "a bare address",
+                    "a definition",
+                ]
+                .into_iter()
+                .find(|one| *one == kind);
                 note(
                     kind.unwrap_or("other"),
                     text,
@@ -236,7 +312,7 @@ fn a17b_nothing_breaks_out_of_a_hostile_document() {
         }
         for word in 0..maker.words {
             let word = format!("w{word}w");
-            if !whole.contains(&word) {
+            if !whole.contains(&word) && !whole.ends_with(CUT) {
                 note(
                     "lost",
                     &document.to_string(),
@@ -250,7 +326,7 @@ fn a17b_nothing_breaks_out_of_a_hostile_document() {
     });
     let report: String = report.collect();
     assert!(report.is_empty(), "of {read} texts\n{report}");
-    assert!(read > 50_000, "only {read} texts were read");
+    assert!(read > 20_000, "only {read} texts were read");
 }
 
 #[test]
@@ -259,9 +335,16 @@ fn a17b_nor_out_of_a_plain_text() {
         dice: Dice(7),
         words: 0,
     };
+    // Beside the documents, for the other reader (`HOSTILE_OUT=<file>` gets a second one, `<file>.plain`).
+    let mut out = std::env::var("HOSTILE_OUT")
+        .ok()
+        .map(|path| BufWriter::new(File::create(format!("{path}.plain")).unwrap()));
     for _ in 0..6_000 {
         let text = format!("{}{}", maker.text(), maker.text());
         for part in parts(&json!(text), 12) {
+            if let Some(out) = &mut out {
+                writeln!(out, "{}", json!(part)).unwrap();
+            }
             assert_eq!(wrong(&part), None, "{text:?} as {part:?}");
         }
     }
