@@ -835,6 +835,10 @@ tailscale::file::receive  asks
 tailscale::file::send  each time
 tailscale::file::targets  asks
 tailscale::ip  read
+tailscale::keys::create  each time
+tailscale::keys::delete  each time
+tailscale::keys::get  asks
+tailscale::keys::list  asks
 tailscale::lock::status  asks
 tailscale::login  each time
 tailscale::logout  each time

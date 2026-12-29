@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { createOutputGap, type OutputGap } from './output-gap'
 import {
   backendConfirmedSessionMissing,
   closeTerminalConnection,
@@ -420,6 +421,14 @@ export function useTerminalSession(
     }, 250)
   }, [])
 
+  const outputGapRef = useRef<OutputGap | null>(null)
+  if (!outputGapRef.current) {
+    outputGapRef.current = createOutputGap(() =>
+      setRestartToken((token) => token + 1),
+    )
+  }
+  const outputGap = outputGapRef.current
+
   const applyExit = useCallback(
     (exit: {
       exit_code: number | null
@@ -455,12 +464,9 @@ export function useTerminalSession(
           return
         }
         for (const frame of frames) applyFrame(frame)
-        if (liveFramesRef.current.size > 0) {
-          scheduleReplay()
-        } else if (gapReplayTimerRef.current !== null) {
-          window.clearTimeout(gapReplayTimerRef.current)
-          gapReplayTimerRef.current = null
-        }
+        outputGap.arrived(
+          liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+        )
       }
       if (event.eof) {
         applyExit({
@@ -470,7 +476,7 @@ export function useTerminalSession(
         })
       }
     },
-    [applyExit, applyFrame, scheduleReplay],
+    [applyExit, applyFrame, outputGap],
   )
 
   const writeInput = useCallback(
@@ -895,7 +901,9 @@ export function useTerminalSession(
               )
               for (const pendingFrame of contiguous) applyFrame(pendingFrame)
             }
-            if (liveFramesRef.current.size > 0) scheduleReplay()
+            outputGap.arrived(
+              liveFramesRef.current.size > 0 ? active.lastSequence + 1 : null,
+            )
           }
           for (const event of activated.events) applyOutputEvent(event)
 
@@ -978,6 +986,7 @@ export function useTerminalSession(
       cancelled = true
       const active = activeRef.current
       activeRef.current = null
+      outputGap.clear()
       queuedInputRef.current = []
       queuedInputBytesRef.current = 0
       if (!active) return
@@ -1006,6 +1015,7 @@ export function useTerminalSession(
     host,
     leaseStore,
     loadError,
+    outputGap,
     paneId,
     removeLease,
     restartToken,

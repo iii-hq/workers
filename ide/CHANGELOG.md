@@ -320,6 +320,10 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
+- **Umlauts and accents in a terminal where the worker has no language setting.** Under a service or
+  in a container without `LANG` or `LC_*`, a shell took `ü` for two characters and its line got
+  garbled. A terminal now starts with a UTF-8 `LC_CTYPE` there: `en_US.UTF-8` on a Mac, `C.UTF-8` on
+  Linux where it is installed.
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
@@ -328,6 +332,15 @@
   command that had ended by then has none in front, so what it left running in
   its group was forgotten: closing the terminal didn't end it. A number the
   system has given to another program since is left alone.
+- **Ctrl+C shows within seconds on a slow line.** After a flood of output, a
+  terminal on a phone or a distant machine ran seconds or minutes behind,
+  because everything printed was already on its way. Now the program waits when
+  the line is slower than it is, as in any terminal.
+- **A terminal on a slow line no longer starts over again and again.** When a
+  piece of output came later than the one after it, the page asked for all of
+  it again after a quarter of a second, over the same slow line, and what was
+  typed meanwhile was lost. Now it waits: 5 seconds when nothing comes any
+  more, 10 at most.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
