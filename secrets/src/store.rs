@@ -4,6 +4,7 @@
 //! store's operations take the same lock: its grants live in the vault, its
 //! values in `.env`.
 mod once;
+mod saved;
 mod values;
 
 use std::collections::HashMap;
@@ -337,6 +338,7 @@ fn commit_write(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
+                handed_out: Vec::new(),
                 created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint: fingerprint.clone(),
@@ -1442,6 +1444,7 @@ impl Store {
             updated_at: at.clone(),
             last_resolved_at: None,
             last_resolved_by: None,
+            handed_out: Vec::new(),
         });
         if let Some(consumers) = consumers {
             grant.consumers = consumers;

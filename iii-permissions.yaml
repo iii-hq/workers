@@ -84,6 +84,8 @@ rules:
   - '!secrets::once::set'
   - '!secrets::once::status'
   - '!secrets::once::forget'
+  - '!secrets::once::handed-out'
+  - '!secrets::once::on-handed-out'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
   # identity: who comes into a team and who goes is the person's to say, and an

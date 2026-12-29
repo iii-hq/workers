@@ -195,9 +195,11 @@ atomically and left owner-only (`0600`).
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer, or for `secret://once.<id>` once to its reader, with the same `for` | denied |
-| `secrets::once::set` | Save one-use values `{request_id, reader, expires_in_s?, fields: [{name, value, for?, open?}]}`; returns `{refs, expires_at}`. Takes `manager_token` | denied |
+| `secrets::once::set` | Save one-use values `{request_id, reader, expires_in_s?, fields: [{name, value or from, for?, open?}]}`; returns `{refs, expires_at}`. Takes `manager_token` | denied |
 | `secrets::once::status` | What became of a `{request_id}`: `{state, refs?, expires_at?}`, never a value | denied |
 | `secrets::once::forget` | Remove the values of a `{request_id}` that nobody has read, or refuse them if they arrive later; returns `{forgotten}`, whether that changed anything | denied |
+| `secrets::once::handed-out` | Which saved secrets went to a worker once: `{handed_out: [{name, ref, worker, at}]}`, for each the last ten times, the newest first | denied |
+| `secrets::once::on-handed-out` | Private: the worker calls it with `{name, ref, worker, at}` after a worker read a saved secret that the person let it have once | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
@@ -215,10 +217,10 @@ and saving one `ONCE_EXISTS` and `ONCE_FULL`. Other codes are
 `BACKEND_AUTH_FAILED` and `BACKEND_ERROR`. No error message contains a value. Schemas are
 available through `iii call <function> --help`.
 
-Every function above except `secrets::on-changed` is registered with
-`observable: false`: observing one fails with `NOT_OBSERVABLE`. An observer
-would get a copy of each input and output, a value or a key pasted into any
-other field.
+Every function above except `secrets::on-changed` and
+`secrets::once::on-handed-out` is registered with `observable: false`: observing one fails with
+`NOT_OBSERVABLE`. An observer would get a copy of each input and output, a value
+or a key pasted into any other field.
 
 The "Agents" column is the default in
 [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/secrets/iii-permissions.yaml).
@@ -268,7 +270,23 @@ resolves that reference, and the value is gone:
 - **Open text.** A field with `open: true` holds something that is not secret,
   such as a user name: `secrets::resolve` answers `open: true` with it, and
   leaves `open` out for everything else. With every one-use value it answers
-  `once: true`, so that a reader can tell it from a saved secret.
+  `once: true`, so that a reader knows that it can't read it again.
+- **A saved secret.** In place of `value`, a field can have
+  `from: {name, store?}`: a secret that `secrets::list` has. The reader gets its
+  value once, as it is when it reads it, and becomes no consumer. It needs a
+  `for`: without one, whatever the reader runs would get it. Who the
+  consumers are makes no difference: the person's choice counts. Only the name is
+  kept until then, so there is no copy. A secret that a worker made for itself is
+  refused, where `created_by` says so; one from before 0.2.7 doesn't. If the
+  secret was deleted meanwhile, or a variable is no longer shared, the answer is
+  `SECRET_NOT_FOUND`, also when there is a new one under the name. To take a
+  choice back, use `secrets::once::forget`. If the worker that keeps the value
+  can't be reached, the answer is `VAULT_ERROR`, the log says why, and the
+  reference stays good. When and to which worker a secret
+  went is written down before the value is handed out, the last ten times;
+  `secrets::once::handed-out` says it, and `secrets::once::on-handed-out` is
+  called. Neither the reader's answer nor the metadata says that a value was a
+  saved one.
 - **For a time.** `expires_in_s` is 1 to 86400 seconds, 3600 by default. After
   that the answer is `SECRET_EXPIRED` and the value is erased, at the next
   start if the worker was off.
@@ -287,9 +305,10 @@ resolves that reference, and the value is gone:
   requests whose time is not up (`ONCE_FULL`).
 
 The values and their `for` are sealed in `<data_dir>/once.json` with the
-vault's master key, each bound to its id. They have no hint and no
-fingerprint, are in no list, call no `secrets::on-changed`, and are never sent
-to a [worker backend](#worker-backends). While one waits to be read, a missing
+vault's master key, each bound to its id. A typed value has no hint and no
+fingerprint, is in no list, calls no `secrets::on-changed`, and is never sent
+to a [worker backend](#worker-backends); of a saved secret only the name is
+there. While one waits to be read, a missing
 key file is reported and no other one is made. If the file as a whole can't be
 read, every call that needs it fails with `VAULT_ERROR` and the file is left as
 it is; move it aside to start with an empty one. If a single value is damaged,
@@ -348,9 +367,10 @@ hints leave the worker. Login-shell detection is Unix-only.
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
 | `secrets::on-changed` | none; filter on `input.name` or `input.ref` | iii delivers each call to every observer whose filters match, fire-and-forget | A secret is created, rotated, deleted or its consumers change; for the env store, also when an edit to `.env` sets, changes or removes a shared variable |
+| `secrets::once::on-handed-out` | none; filter on `input.name` or `input.ref` | the same | A worker read a saved secret that the person let it have once. The secret is the same as before, so its consumers have nothing to load again |
 
-The function is private: only this worker calls it, and any worker may observe
-it. Its handler returns the event it is called with:
+Both are private: only this worker calls them, and any worker may observe them.
+Their handlers return the event they are called with, for `secrets::on-changed`:
 
 ```json
 { "name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
@@ -675,7 +695,7 @@ This first version is a local protected store, not a hardware-backed vault.
 - A resolved value is plaintext in the consumer's memory and crosses the
   local engine connection. This worker turns off the SDK's payload capture in
   traces for its own handlers, and every `secrets::*` function but
-  `secrets::on-changed` refuses observers (`NOT_OBSERVABLE`), which would get
+  `secrets::on-changed` and `secrets::once::on-handed-out` refuses observers (`NOT_OBSERVABLE`), which would get
   a copy of each input and output: a value, or a key pasted into another
   field. Follow changes by observing `secrets::on-changed`, whose events never
   carry a value. Each consumer is responsible for not logging

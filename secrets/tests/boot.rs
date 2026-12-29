@@ -336,6 +336,7 @@ async fn check(signal: Option<&str>) {
     let mut expected: BTreeSet<&str> = secrets::api::ids::ALL_FUNCTIONS.into_iter().collect();
     expected.insert("secrets::on-config-change");
     expected.insert("secrets::on-changed");
+    expected.insert("secrets::once::on-handed-out");
     assert_eq!(functions, expected);
     let registration = |id: &str| {
         frames
@@ -375,6 +376,12 @@ async fn check(signal: Option<&str>) {
     assert!(on_changed.get("args_format").is_none());
     assert!(on_changed["response_format"]["properties"]["action"].is_object());
     assert!(on_changed["request_format"]["properties"]["ref"].is_object());
+    let handed_out = registration("secrets::once::on-handed-out");
+    assert_eq!(handed_out["private"], true);
+    for id in ["secrets::once::on-handed-out", "secrets::once::handed-out"] {
+        assert_eq!(registration(id)["metadata"]["trace_hidden"], true, "{id}");
+    }
+    assert!(handed_out["response_format"]["properties"]["worker"].is_object());
     // Every secrets::* function refuses observers: an observer gets the
     // input, and a key can be pasted into any field, not only `value`.
     for id in secrets::api::ids::ALL_FUNCTIONS {

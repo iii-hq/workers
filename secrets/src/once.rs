@@ -1,4 +1,6 @@
-//! One-use values: what a person types for one worker, to be read once.
+//! One-use values: what a person types for one worker, to be read once, or a
+//! saved secret they let it have once. Of that one only the name is kept here,
+//! and `crate::store` reads its value when the reader comes.
 //!
 //! They live in `<data_dir>/once.json`, apart from the vault: never in
 //! `vault.json`, `secrets::list` or `secrets::get`, and never with the worker
@@ -21,9 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::api::{OnceField, OnceSetRequest};
+use crate::api::{OnceField, OnceSetRequest, SavedSecret};
 use crate::error::SecretsError;
-use crate::names::{ONCE_PREFIX, is_worker_name};
+use crate::events::HandedOutEvent;
+use crate::names::{ONCE_PREFIX, is_valid_name, is_worker_name};
 use crate::secret::{REDACTED, SecretString};
 use crate::store::MAX_VALUE_BYTES;
 
@@ -78,12 +81,30 @@ impl JsonSchema for BoundTo {
     }
 }
 
+/// What a field holds until its reader comes.
+#[derive(Debug)]
+pub enum Held {
+    Value(SecretString),
+    Saved(Chosen),
+}
+
+/// A saved secret as the person chose it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub secret: SavedSecret,
+    /// `created_at` of its record: another one saved under the name after this
+    /// one was deleted is not what the person chose. A new value keeps it.
+    pub created_at: String,
+}
+
 /// A one-use value on its way to its reader.
 #[derive(Debug)]
 pub struct Taken {
     pub value: SecretString,
     /// Saved as text that is not secret.
     pub open: bool,
+    /// It was a saved secret's: what the consoles hear of it.
+    pub handed_out: Option<HandedOutEvent>,
 }
 
 impl OnceSetRequest {
@@ -109,8 +130,9 @@ impl OnceSetRequest {
         for OnceField {
             name,
             value,
+            from,
             bound_to,
-            open: _,
+            open,
         } in &self.fields
         {
             if !is_field_name(name) {
@@ -121,8 +143,25 @@ impl OnceSetRequest {
             if !names.insert(name) {
                 return refuse("every field needs a name of its own".to_owned());
             }
-            if value.expose().is_empty() || value.expose().len() > MAX_VALUE_BYTES {
-                return refuse(format!("a value must be 1 to {MAX_VALUE_BYTES} bytes"));
+            match (value, from) {
+                (Some(value), None) => {
+                    if value.expose().is_empty() || value.expose().len() > MAX_VALUE_BYTES {
+                        return refuse(format!("a value must be 1 to {MAX_VALUE_BYTES} bytes"));
+                    }
+                }
+                (None, Some(from)) => {
+                    if !is_valid_name(&from.name) {
+                        return refuse("from must name a saved secret".to_owned());
+                    }
+                    if *open {
+                        return refuse("a saved secret can't be open text".to_owned());
+                    }
+                    // Without it, whatever the reader runs would get it.
+                    if bound_to.is_none() {
+                        return refuse("a saved secret needs a for".to_owned());
+                    }
+                }
+                _ => return refuse("a field needs either value or from".to_owned()),
             }
             if bound_to
                 .as_ref()
@@ -213,6 +252,10 @@ mod tests {
             json!({"fields": [{"name": "a".repeat(32), "value": " "}]}),
             json!({"fields": [{"name": "_A1", "value": "v"}]}),
             json!({"fields": [{"name": "a", "value": "x".repeat(MAX_VALUE_BYTES)}]}),
+            json!({"fields": [{"name": "a", "from": {"name": "ACME_TOKEN"}, "for": 1}]}),
+            json!({"fields": [
+                {"name": "a", "from": {"name": "ACME_TOKEN", "store": "env"}, "for": 1}
+            ]}),
         ] {
             request(fine).validate().unwrap();
         }
@@ -237,6 +280,12 @@ mod tests {
             json!({"fields": [{"name": "a", "value": "made-up-marker"}, {"name": "a", "value": "v"}]}),
             json!({"fields": [{"name": "a", "value": ""}]}),
             json!({"fields": [{"name": "a", "value": "x".repeat(MAX_VALUE_BYTES + 1)}]}),
+            json!({"fields": [{"name": "a"}]}),
+            json!({"fields": [{"name": "a", "value": "made-up-marker", "from": {"name": "A"}}]}),
+            json!({"fields": [{"name": "a", "from": {"name": "made-up marker"}, "for": 1}]}),
+            json!({"fields": [{"name": "a", "from": {"name": "A"}, "for": 1, "open": true}]}),
+            json!({"fields": [{"name": "a", "from": {"name": "A"}}]}),
+            json!({"fields": [{"name": "a", "from": {"name": "A"}, "for": null}]}),
         ] {
             let shown = wrong.to_string();
             let error = request(wrong).validate().expect_err(&shown);
