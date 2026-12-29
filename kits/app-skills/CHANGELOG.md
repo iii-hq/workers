@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- The kit brings the **`ui-simulator`** worker, which shows and uses a worker's screen on a phone, a tablet and a computer,
+  and at every width between them, before a person opens it. Installing the kit adds it to the compose file.
+- **`native-ui`**, a skill for iii's own agents: the same screen as `iii-native-ui` makes, with function calls only.
+  `iii-native-ui` runs the `iii` CLI in a shell, which the harness doesn't let its agents do.
+- **`iii-native-ui`** looks at the screen with `ui-simulator` before the worker starts, and says how a page follows its
+  width. It said "no layout per device", which gave a computer the phone's page, stretched.
+
 ## 0.3.3
 
 - **`iii-native-ui`** takes the SDK from npm. It copied it from one commit of `iii-hq/workers` written in the skill,
