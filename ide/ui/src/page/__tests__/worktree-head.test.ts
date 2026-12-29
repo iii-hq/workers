@@ -58,7 +58,7 @@ describe('readHead', () => {
       iii: {
         call: async (_fn: string, { args, cwd }: { args: string[]; cwd: string }) => {
           calls.push(`${cwd} ${args[0]}`)
-          return args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args[0] === 'rev-parse' ? MAIN : CLEAN
+          return args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args.includes('rev-parse') ? MAIN : CLEAN
         },
       },
     } as unknown as Host
@@ -88,7 +88,7 @@ function engine(answer: (args: string[]) => { exit_code: number; stdout: string 
     iii: {
       browserId: 'tab',
       call: async (_fn: string, { args }: { args: string[] }) => {
-        calls.push(args[0] === '--no-optional-locks' ? 'status' : args[0])
+        calls.push(args[0] === '--no-optional-locks' ? args[1] : args[0])
         return answer(args)
       },
       on: (functionId: string, handler: (payload: unknown) => void) => {
@@ -119,7 +119,7 @@ describe('useHead', () => {
     vi.useFakeTimers()
     let branch = 'main'
     const { host, calls, observed, fire } = engine((args) =>
-      args[0] === 'symbolic-ref' ? ok(`refs/heads/${branch}\n`) : args[0] === 'rev-parse' ? MAIN : CLEAN,
+      args[0] === 'symbolic-ref' ? ok(`refs/heads/${branch}\n`) : args.includes('rev-parse') ? MAIN : CLEAN,
     )
     // The IDE's header and the chat's composer on the same folder.
     const header = mount(() => useHead(host, '/switched', 'turn'), null)
@@ -153,7 +153,7 @@ describe('useHead', () => {
     const { host, calls, fire } = engine((args) =>
       args[0] === 'symbolic-ref'
         ? ok('refs/heads/main\n')
-        : args[0] === 'rev-parse'
+        : args.includes('rev-parse')
           ? MAIN
           : ok(dirty ? ' M a.txt\n' : ''),
     )
@@ -185,7 +185,7 @@ describe('useHead', () => {
     let repo = false
     const fatal = { exit_code: 128, stdout: '' }
     const { host, calls, observed, fire } = engine((args) =>
-      !repo ? fatal : args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args[0] === 'rev-parse' ? MAIN : CLEAN,
+      !repo ? fatal : args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args.includes('rev-parse') ? MAIN : CLEAN,
     )
     let key = 'idle'
     const chip = mount(() => useHead(host, '/plain', key), null)
@@ -212,7 +212,7 @@ describe('useHead', () => {
   it('takes the IDE page’s file events with no watch of its own', async () => {
     vi.useFakeTimers()
     const { host, calls, observed } = engine((args) =>
-      args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args[0] === 'rev-parse' ? MAIN : CLEAN,
+      args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args.includes('rev-parse') ? MAIN : CLEAN,
     )
     const page = publishWorktree(host, '/ide-root')
     const chip = mount(() => useHead(host, '/ide-root', 'turn'), null)
