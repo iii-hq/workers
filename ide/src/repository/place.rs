@@ -235,12 +235,16 @@ impl Made {
                 return Ok(());
             }
             if !self.is_at(&self.place) {
+                // Never noted as made: it can only be empty.
+                if self.is.is_none() {
+                    return fs::remove_dir(&self.place);
+                }
                 // Another folder has the name by now, and ours is elsewhere.
-                if self.is.is_some() && on_disk(&self.place).is_some() {
+                if on_disk(&self.place).is_some() {
                     return Ok(());
                 }
-                // Never noted as made: it can only be empty.
-                return fs::remove_dir(&self.place);
+                // A link, a file, or a drive that does not say.
+                return Err(io::Error::other("something else has its name"));
             }
             if fs::remove_dir_all(&self.place).is_ok() {
                 return Ok(());
