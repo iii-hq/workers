@@ -130,7 +130,8 @@ let leftOn: string | null = null
 
 /** The page closed on `route`. The console opens it anew after a lost connection, so what was lost with that is still said. */
 export const leaveRefusal = (route: string | null) => {
-  leftOn = route
+  // Without one it closed before it knew its screen: the one before it counts.
+  if (route !== null) leftOn = route
   if (launch?.kind === 'refused' && !launch.lost) setLaunch(null)
 }
 

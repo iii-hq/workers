@@ -5116,7 +5116,9 @@ export function useConversations(
     const isOver = () => runs.get(pending.id) !== run
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
-        if (isOver()) return
+        // Over a break it must not go out before it is clear what the session
+        // holds. The text is still here, and is saved with the answer to that.
+        if (isOver() || draftBreakRef.current?.holds(pending.id)) return
         // Re-check under the chain: an earlier link may have saved this very
         // value already. The saved-marker moves only AFTER the RPC resolves —
         // a failed save stays eligible for retry on the next flush.
