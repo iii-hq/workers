@@ -201,7 +201,15 @@ impl Worker {
             Some(p) => {
                 self.clear_prompt(id, &p, given_up).await;
                 let entered = p.paste_and_enter(&text, given_up).await;
-                self.with(id, |s| p.note_paste(&text, &mut s.pasted));
+                self.with(id, |s| {
+                    p.note_paste(&text, &mut s.pasted);
+                    if matches!(entered, Ok(true))
+                        && let Some(aside) = s.put_aside.take()
+                    {
+                        let aside = crate::cli::turns::user_message(&aside);
+                        s.unsent.take_if(|unsent| *unsent == aside);
+                    }
+                });
                 self.save_state();
                 entered.map_err(|e| e.to_string())
             }
