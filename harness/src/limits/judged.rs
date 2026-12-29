@@ -183,11 +183,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
              fp::pipe or fp::batch, writes files in this conversation's folder. Call it yourself."
         ));
     }
-    let in_folder = in_folder
-        && matches!(
-            bare(function_id),
-            "fp::pipe" | "fp::batch" | "cron::schedules::create" | "cron::schedules::update"
-        );
+    let in_folder = in_folder && matches!(bare(function_id), "fp::pipe" | "fp::batch");
     inside(call).into_iter().find_map(|inner| {
         let Inside::Call(inner) = inner else {
             return None;

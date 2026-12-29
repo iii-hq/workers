@@ -822,6 +822,10 @@ fn writes_without_the_folder() -> Vec<(&'static str, Value)> {
         ),
         ("bridge.invoke", queued("coder::update-file")),
         (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "coder::create-file", "input": files } }),
+        ),
+        (
             SHELL,
             json!({ "command": "iii call shell::fs::rm path=notes" }),
         ),

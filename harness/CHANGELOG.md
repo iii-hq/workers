@@ -147,9 +147,11 @@
   a pipe, a batch, a schedule, a queued message, a bridge and a plain `iii call` in iii's shell, in
   every chat: a function no agent calls (`approval::*`, `harness::function::resolve`) is refused. A
   call that writes files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) is the agent's own or a
-  step of its own `fp::pipe` or `fp::batch`, which carry the chat's folder; a queued message, a
-  bridge, an `iii call` and a post-turn validator make none. And `configuration::*`, `state::*`,
-  `coder::*`, `shell::*` and the calls that make others take their fields by name, never as a list.
+  step of its own `fp::pipe` or `fp::batch`, which carry the chat's folder; a schedule, a queued
+  message, a bridge, an `iii call` and a post-turn validator make none, and neither does a call an
+  observer delivers for a conversation that has no turn in this harness. And `configuration::*`,
+  `state::*`, `coder::*`, `shell::*` and the calls that make others take their fields by name,
+  never as a list.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the

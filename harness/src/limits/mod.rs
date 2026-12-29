@@ -231,7 +231,8 @@ pub(crate) fn persons_only(function_id: &str, payload: &Value) -> Option<String>
     refused(function_id, payload, true)
 }
 
-/// [`persons_only`], of a call that carries no folder: a validator's.
+/// [`persons_only`], of a call that carries no folder: a validator's, or one
+/// delivered for a conversation with no turn here.
 pub(crate) fn persons_only_without_folder(function_id: &str, payload: &Value) -> Option<String> {
     refused(function_id, payload, false)
 }

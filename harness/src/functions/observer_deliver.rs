@@ -744,6 +744,12 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
+    // No turn here, so no folder to put on the call.
+    if turn.is_none()
+        && let Some(reason) = crate::limits::persons_only_without_folder(target, &payload)
+    {
+        return (payload, Err(reason));
+    }
     let now = match &turn {
         Some(record) => Ok(record.options.functions.clone()),
         // Never run, or run by another harness.
@@ -1893,6 +1899,21 @@ mod tests {
             assert_eq!(shown, payload);
             assert!(outcome.is_err(), "{target}");
         }
+    }
+
+    /// The folder comes from the conversation's turn: without one, no write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delivered_file_write_needs_a_turn_of_this_harness() {
+        use crate::side_chat::tests::Fake;
+        let fake = Fake::with_conversation().await;
+        let mut binding = notify_binding("state::on-changed");
+        binding.owner.session_id = "s_never_run".into();
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let write = "coder::create-file";
+        let payload = json!({ "files": [{ "path": "notes/a.md", "content": "x" }] });
+        let (_, outcome) = call_target(&fake.deps, &binding, write, payload).await;
+        assert!(outcome.is_err_and(|e| e.contains("was not called")));
+        assert!(fake.calls_to(write).is_empty());
     }
 
     fn notify_binding(function_id: &str) -> Binding {

@@ -3129,7 +3129,8 @@ CLI, a worker, an agent another harness runs) names the session with
 create, under the session's last turn policy, or `default_functions` when no
 iii turn ran. An observer notifying a session another harness runs starts a
 turn there (queued behind a running one); one notifying an iii session that
-never ran a turn is refused, since it has no model to run on.
+never ran a turn is refused, since it has no model to run on. With no iii turn
+there is no folder either, so such an observer's call writes no files.
 
 To be notified when another iii session's turn ends (a session you started
 with `harness::send`, or any other this harness runs), observe
