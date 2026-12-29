@@ -113,15 +113,23 @@ async fn settle_try(deps: &Deps, session_id: &str) -> Result<bool, HarnessError>
     let Some(wait) = store::get(deps, session_id).await? else {
         return Ok(true);
     };
-    if let Beside::Same(..) = beside(deps, &wait).await? {
+    match beside(deps, &wait).await? {
+        Beside::Runs | Beside::Gone => {}
+        // A record that could not be written is only logged there.
+        Beside::CaughtUp => {
+            let now = store::get(deps, session_id).await?;
+            return Ok(now.is_none_or(|now| now.shown.trying.is_none()));
+        }
         // It went down before the turn was there: nothing was tried.
-        store::update(deps, session_id, |now| {
-            Ok(now.cloned().map(|mut now| {
-                now.shown.trying = None;
-                now
-            }))
-        })
-        .await?;
+        Beside::Same(..) => {
+            store::update(deps, session_id, |now| {
+                Ok(now.cloned().map(|mut now| {
+                    now.shown.trying = None;
+                    now
+                }))
+            })
+            .await?;
+        }
     }
     Ok(true)
 }
@@ -135,7 +143,10 @@ async fn beside(deps: &Deps, wait: &Wait) -> Result<Beside, HarnessError> {
     };
     if crate::functions::send::is_read_only(&metadata) {
         drop_wait(deps, session_id).await?;
-        crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id.clone()));
+        // The failure of one that did not wait was told as the end at once.
+        if wait.shown.state == WaitState::Waiting {
+            crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id.clone()));
+        }
         return Ok(Beside::Gone);
     }
     let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {

@@ -1,10 +1,12 @@
 //! The loop, over the stand-ins of the parent's `tests.rs`.
 use super::*;
-use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request};
+use crate::functions::ext_turn::tests::{
+    Stack, codex_accounts, codex_harness, request, start as sends,
+};
 use crate::functions::ext_turn::{TURN_START_TIMEOUT_MS, swap_record};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
-    limit_failure, put_turn, set_carry_on, start, state, status, stored, told,
+    limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
 use crate::limit_wait::{
     CarryOnRequest, TryAccount, carry_on, foreign_turn_ended, starting, try_account, turn_ended,
@@ -539,7 +541,7 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     assert_eq!(stack.calls(TURN).len(), 1, "nothing starts by it");
 
     // While the turn runs, in another worker: its end counts, not this.
-    let turn = start(&stack, "again").await;
+    let turn = sends(&stack, "again").await;
     went_down_trying(&stack, Trier::Person).await;
     assert!(settle_left(&stack.deps).await);
     assert_eq!(trying().await, Some(Trier::Person));
@@ -557,6 +559,10 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     let swapped = swap_record(&stack.deps, Some(&running), Some(&ended)).await;
     assert!(swapped.unwrap());
     assert_eq!(ended.turn_id, turn);
+    // A record that can't be written then is not settled yet.
+    stack.data.lock().unwrap().fail_limit_swap = true;
+    assert!(!settle_left(&stack.deps).await);
+    stack.data.lock().unwrap().fail_limit_swap = false;
     assert!(settle_left(&stack.deps).await);
     assert_eq!(state(&stack).await, None, "the limit is behind it");
 }
@@ -567,7 +573,7 @@ async fn a_try_of_a_chat_that_does_not_wait_is_over_too() {
     let stack = agent().await;
     set_carry_on(&stack.deps, false).await;
     hit(&stack).await;
-    start(&stack, "again").await;
+    sends(&stack, "again").await;
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     let running = stack.record("s1").await;
     let mut ended = running.clone();
@@ -584,10 +590,31 @@ async fn a_try_of_a_chat_that_does_not_wait_is_over_too() {
         Some(Trier::Person),
         "not due, so never looked at"
     );
+    // A harness that starts does.
+    let looping = tokio::spawn(run(Arc::new(stack.deps.clone())));
+    let settled = async {
+        loop {
+            let wait = stored(&stack, "s1").await.unwrap().shown;
+            if wait.trying.is_none() {
+                return wait;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let settled = tokio::time::timeout(Duration::from_secs(20), settled).await;
+    looping.abort();
+    let wait = settled.expect("settled as it starts");
+    assert_eq!((wait.turn_id, wait.state), (ended.turn_id, WaitState::Off));
+
+    // Its failure was the end when it happened, and is not told as one again.
+    went_down_trying(&stack, Trier::Person).await;
+    stack.data.lock().unwrap().metadata = json!({ "read_only": true });
+    let told = || stack.calls(crate::events::ON_TURN_COMPLETED_FN).len();
+    let before = told();
     assert!(settle_left(&stack.deps).await);
-    let wait = stored(&stack, "s1").await.unwrap().shown;
-    assert_eq!((wait.trying, wait.turn_id), (None, ended.turn_id));
-    assert_eq!(wait.state, WaitState::Off);
+    assert_eq!(state(&stack).await, None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(told(), before);
 }
 
 // Prevents: a parent that waits for hours for a sub-agent whose last try ended
