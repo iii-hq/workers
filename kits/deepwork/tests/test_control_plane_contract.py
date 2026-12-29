@@ -29,12 +29,13 @@ class ControlPlaneContractTests(unittest.TestCase):
         """0.10.4: the keys of a card's `Depends on:` line go in the ticket's `after` too, in the same write."""
         for text in (
             "its cards opening with `Depends on: <the keys it needs>` and the same keys in `after` (an item that needs none has no `after`).",
-            "a write that puts a key on a `Depends on:` line, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card.",
-            "It only informs and people may change it: Step C goes by the line. A write refused over one of these keys is sent again without that one.",
+            "a write that puts a key on a `Depends on:` line, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card (of more, the first 10).",
+            "It only informs and people may change it: Step C goes by the line. A write refused over one of these keys is sent again without that one; the line keeps it.",
             "Keep the ready tickets: every key on the card's `Depends on:` line is in `done`",
             "`Depends on: <the keys of its after entries>`, and those keys in the call's `after`.",
             "gets `Depends on: <its key>` and `add_after`)",
             "names a dropped key (one that stays gets `remove_after`).",
+            """with `"add_after":["<key>"]` when its card waits for others.""",
         ):
             with self.subTest(text=text):
                 self.assertIn(text, self.orchestrator)

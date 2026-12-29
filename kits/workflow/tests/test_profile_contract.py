@@ -1579,11 +1579,12 @@ class ProfileContractTests(unittest.TestCase):
         """0.2.9: the keys of a card's `Depends on` bullet go in the ticket's `after` too, in the same write."""
         self.assertHasAll(self.annex, [
             "with a `- **Depends on:** <keys>` bullet on its card and the same keys in `after` (an item without the bullet has no `after`):",
-            "a write that puts a key on a `Depends on` bullet, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card.",
-            "It only informs and people may change it: Step C goes by the bullet. A write refused over one of these keys is sent again without that one.",
+            "a write that puts a key on a `Depends on` bullet, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card (of more, the first 10).",
+            "It only informs and people may change it: Step C goes by the bullet. A write refused over one of these keys is sent again without that one; the bullet keeps it.",
             "Ready = every key on the card's `Depends on` bullet is in `done`.",
             "a `Depends on` bullet and those keys in the call's `after`.",
-            "also gets the new keys on that bullet (`add_after`)"])
+            "also gets the new keys on that bullet (`add_after`)",
+            """when its card waits for others, `"add_after":["<key>"]`."""])
         item = re.search(r'kanban::ticket::create (\{"title":"<what it delivers.*\})', self.annex)[1]
         self.assertEqual(json.loads(item)["after"], ["<key>"])
         self.assertIn('is created after them, with `"after":["<their keys>"]`', (KIT / "agents/workflow-card.md").read_text())
@@ -1611,8 +1612,8 @@ class ProfileContractTests(unittest.TestCase):
         # limit came down with the hard budget's file, taken out before release: 415,629. 0.2.7 adds the core's growth,
         # and Search in the program's opening. 0.2.8 adds 560 for observers in place of wakes (the renamed notices are
         # longer) across every file. Then 148 for a card's plan and criteria and the milestones in the two copies of DL.
-        # 0.2.9 adds 599 for `after`, with which a card says on the board what it waits for.
-        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 421412)
+        # 0.2.9 adds 701 for `after`, with which a card says on the board what it waits for.
+        self.assertLessEqual(sum(len(path.read_bytes()) for path in (KIT / "agents").glob("*.md")), 421514)
         # Measured for 0.2.2 on Opus: without the effort line 2 of 4 sessions stopped right after opening the pull
         # request, where 4 of 4 with it followed the checks. On DeepSeek the line costs time (medium is sent as high).
         self.assertHasAll(head.splitlines(), ["skills_index: false", "reasoning_effort: medium"])
