@@ -360,9 +360,19 @@ fn summarizes_checks_by_their_worst_state() {
         ),
         ([run("SUCCESS", late), run("SUCCESS", early)], one(1, 0, 0)),
         ([run("SUCCESS", early), run("", never)], one(0, 0, 1)),
-        ([run("SUCCESS", early), run("SKIPPED", late)], one(0, 0, 0)),
-        // Ended without a start: never the later one.
-        ([run("SUCCESS", early), run("SKIPPED", never)], one(1, 0, 0)),
+        // A skipped run says nothing, so it replaces nothing.
+        ([run("SUCCESS", early), run("SKIPPED", late)], one(1, 0, 0)),
+        (
+            [run("CANCELLED", early), run("SKIPPED", late)],
+            one(0, 1, 0),
+        ),
+        // Cancelled while it waited, and the next one waits too.
+        ([run("CANCELLED", never), run("", never)], one(0, 0, 1)),
+        ([run("", never), run("CANCELLED", never)], one(0, 0, 1)),
+        (
+            [run("CANCELLED", never), run("CANCELLED", never)],
+            one(0, 2, 0),
+        ),
         (
             [run("CANCELLED", never), run("SUCCESS", early)],
             one(1, 0, 0),

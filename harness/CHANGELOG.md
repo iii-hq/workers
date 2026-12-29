@@ -10,8 +10,9 @@
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
 - `harness::context-items` counts a pull request's checks: `check_counts {total, passed, failed,
-  running}` beside the word in `checks`. Skipped and neutral checks are in none of them. An
-  earlier run of a check that was cancelled no longer makes `checks` say `failing`.
+  running}` beside the word in `checks`. Skipped, neutral and stale checks are in none of them. An
+  earlier run that passed or was cancelled gives way to a later one of the same check, so a
+  cancelled one no longer makes `checks` say `failing`.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

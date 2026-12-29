@@ -1801,10 +1801,11 @@ fn check_outcome(check: &Value) -> (bool, bool, bool) {
     (failed, running, passed)
 }
 
-/// Whether `newer` is a later run of the same check as `older`. GitHub gives a
-/// run that has not started no time, or the year 1. One that ended without ever
-/// starting (skipped, or cancelled while it waited) can have that too: it is
-/// taken as the older one, since it says nothing about the code.
+/// Whether `newer` is a later run of the same check as `older`, and says
+/// something: a skipped one replaces nothing, a workflow for `push` and
+/// `pull_request` can skip a job in one of them. GitHub gives a run that has not
+/// started no time, or the year 1. One that was cancelled while it waited can
+/// have that too: it is taken as the older one.
 fn supersedes(newer: &Value, older: &Value) -> bool {
     let name = check_field(older, "name");
     let started = |check: &Value| {
@@ -1814,6 +1815,7 @@ fn supersedes(newer: &Value, older: &Value) -> bool {
     if name.is_empty()
         || name != check_field(newer, "name")
         || check_field(older, "workflowName") != check_field(newer, "workflowName")
+        || check_outcome(newer) == (false, false, false)
     {
         return false;
     }
@@ -1822,20 +1824,22 @@ fn supersedes(newer: &Value, older: &Value) -> bool {
         (Some(newer), Some(older)) => newer > older,
         (None, Some(_)) => !ended(newer),
         (Some(_), None) => ended(older),
-        (None, None) => false,
+        (None, None) => ended(older) && !ended(newer),
     }
 }
 
 /// A PR's checks from `statusCheckRollup`; `None` without any. It lists every
 /// run of a check. An earlier one that passed or was cancelled gives way to
 /// the later one. One that failed counts: the rollup does not say which event
-/// each ran for, so it may still stand.
+/// each ran for, so it may still stand. Nor does it tell jobs of one workflow
+/// apart that have the same name: one that passed or was cancelled gives way to
+/// any that started later.
 ///
 /// The same doubt holds for a cancelled one, and there it is left aside on
 /// purpose: with a workflow that runs on `push` and `pull_request`, a cancelled
 /// push run gives way to a later pull request run that passed. Being cancelled
 /// says nothing about the code, and nearly always a newer run is the reason.
-/// Without a later run it still counts as failed.
+/// Without a later run that says something it still counts as failed.
 pub fn count_checks(rollup: &[Value]) -> Option<CheckCounts> {
     if rollup.is_empty() {
         return None;
