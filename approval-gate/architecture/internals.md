@@ -108,11 +108,11 @@ adapt to).
    glob (seed entries are documented as "ids / globs"); `approved_always`
    entries match by equality only, since an approval prompt stores the held
    call's id as it arrived.
-   Whatever would continue here or below first reads the function's own mark
+   Outside `full`, and in it with `ask_unmarked_in_full`, whatever would continue here or below first reads the function's own mark
    (`ladder::mark`: `metadata.needs_human` from `engine::functions::info`, at
    most 500 ms; marked or unread → **hold**, unless `needs_no_human` lists the
    function). An `approved_always` grant lifts `true`, not `"each_time"` and not
-   an unread mark. With `ask_unmarked_in_full`, an unmarked function that only
+   an unread mark. With that setting, an unmarked function that only
    mode `full` allows holds too (`ladder::only_full_allows`).
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
