@@ -1966,8 +1966,9 @@ async fn start_queued(
     Ok(())
 }
 
-/// The end of one turn: its terminal record, the session status, the
-/// notices and `harness::on-turn-completed`. Answers the terminal record and
+/// The end of one turn: its terminal record, the notices, what the chat does
+/// at a usage limit, the session status and `harness::on-turn-completed`, in
+/// this order. Answers the terminal record and
 /// the queued messages to start now, oldest first: none while the turn holds
 /// the queue ([`holds_queue`]), and none when the queue cannot be read (its
 /// messages then start when the session's next turn ends). `None` when the
