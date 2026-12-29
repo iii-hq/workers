@@ -343,8 +343,9 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   function's description as one line of at most 300 characters, for the person
   to read. For what can't be undone.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
-  cannot free its own functions from a question this deployment asks. A
-  function without a mark is decided as before.
+  cannot free its own functions from a question this deployment asks. The
+  console's menu for a lasting answer offers "Doesn't need me" only for such a
+  function. A function without a mark is decided as before.
 - **A value the gate doesn't know counts as `"each_time"`,** so a misspelled one
   is the stricter one. The gate logs it.
 - **You have the last word.** `always_ask` makes a function ask whatever its
