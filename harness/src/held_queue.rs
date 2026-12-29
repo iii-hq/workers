@@ -91,8 +91,8 @@ pub(crate) enum Release<'a> {
     Message,
     /// The person's Resume of the queue: all of them.
     Resume,
-    /// The person's Resume of a chat that stopped: its turn goes on, and what waited behind
-    /// it. Not what the agent may have already: that is sent again only on its own.
+    /// `harness::resume`, the person's Resume of a chat: its turn goes on, and what waited
+    /// behind it. Not what the agent may have already, which that says nothing about.
     GoOn,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,

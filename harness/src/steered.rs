@@ -14,6 +14,7 @@
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -24,7 +25,7 @@ const SCOPE: &str = "harness_steered";
 /// The newest ones of a session; older ones lose their mark in the chat.
 const MAX: usize = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Row {
     entry_id: String,
     /// The turn it was sent into.
@@ -35,6 +36,17 @@ struct Row {
     /// The worker says that the agent never got it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     lost: bool,
+    /// The worker can have it and nobody knows, and the chat does not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given: Option<Given>,
+}
+
+/// A message as the worker was given it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Given {
+    pub message: AgentMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
 }
 
 /// A message sent into a running turn, as `harness::status` tells it.
@@ -89,24 +101,70 @@ pub(crate) fn taken<'a>(
     confirms_read: bool,
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        let noted = async {
-            let mut rows = rows(deps, session_id).await?;
-            rows.retain(|row| row.entry_id != entry_id);
-            rows.push(Row {
-                entry_id: entry_id.into(),
-                turn_id: turn_id.into(),
-                read: confirms_read.then_some(false),
-                lost: false,
-            });
-            let over = rows.len().saturating_sub(MAX);
-            rows.drain(..over);
-            store(deps, session_id, &rows).await
+        let row = Row {
+            entry_id: entry_id.into(),
+            turn_id: turn_id.into(),
+            read: confirms_read.then_some(false),
+            lost: false,
+            given: None,
         };
-        if let Err(error) = noted.await {
+        if let Err(error) = note(deps, session_id, row).await {
             tracing::warn!(session_id, entry_id, %error, "a message sent into the turn has no mark");
             return;
         }
         ring(deps, session_id, entry_id).await;
+    })
+}
+
+async fn note(deps: &Deps, session_id: &str, row: Row) -> Result<(), HarnessError> {
+    let mut rows = rows(deps, session_id).await?;
+    rows.retain(|noted| noted.entry_id != row.entry_id);
+    rows.push(row);
+    let over = rows.len().saturating_sub(MAX);
+    rows.drain(..over);
+    store(deps, session_id, &rows).await
+}
+
+/// The worker can have the message, and did not say so or the chat could not write it down.
+/// Kept as it was given, for when the worker says that the agent has read it ([`given`]): by
+/// then the person can have changed what waits in the queue, or let it go. Best effort. The
+/// caller holds the session lock.
+pub(crate) fn may_have<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    turn_id: &'a str,
+    entry_id: &'a str,
+    given: Given,
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let row = Row {
+            entry_id: entry_id.into(),
+            turn_id: turn_id.into(),
+            read: None,
+            lost: false,
+            given: Some(given),
+        };
+        if let Err(error) = note(deps, session_id, row).await {
+            tracing::warn!(session_id, entry_id, %error, "could not note a message the agent may have");
+        }
+    })
+}
+
+/// Those of `entry_ids` that nobody knew the agent had ([`may_have`]).
+pub(crate) fn given<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_ids: &'a [String],
+) -> BoxFuture<'a, Result<Vec<(String, Given)>, HarnessError>> {
+    Box::pin(async move {
+        if entry_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = rows(deps, session_id).await?.into_iter();
+        let named = rows.filter(|row| entry_ids.contains(&row.entry_id));
+        Ok(named
+            .filter_map(|row| Some((row.entry_id, row.given?)))
+            .collect())
     })
 }
 
@@ -170,7 +228,8 @@ pub(crate) fn turn_of<'a>(
 ) -> BoxFuture<'a, Result<Option<String>, HarnessError>> {
     Box::pin(async move {
         let rows = rows(deps, session_id).await?;
-        let row = rows.into_iter().find(|row| row.entry_id == entry_id);
+        // Not one the chat could not write down: that send is to be made again.
+        let row = (rows.into_iter()).find(|row| row.entry_id == entry_id && row.given.is_none());
         Ok(row.map(|row| row.turn_id))
     })
 }
@@ -184,7 +243,11 @@ pub(crate) fn list<'a>(
 ) -> BoxFuture<'a, Vec<SteeredMessage>> {
     Box::pin(async move {
         match rows(deps, session_id).await {
-            Ok(rows) => rows.into_iter().map(|row| shown(row, running)).collect(),
+            // One the agent may have stands in the queue, which says so.
+            Ok(rows) => (rows.into_iter())
+                .filter(|row| row.given.is_none())
+                .map(|row| shown(row, running))
+                .collect(),
             Err(error) => {
                 tracing::warn!(session_id, %error, "could not read which messages the agent has read");
                 Vec::new()

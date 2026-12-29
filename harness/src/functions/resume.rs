@@ -82,7 +82,8 @@ pub struct GetResponse {
     /// The chat's last turn, for `harness::resume`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
-    /// Messages held in the queue, which going on releases too.
+    /// Messages held in the queue, which going on releases too. Not those the agent may have
+    /// already: they are sent again one by one, or with `harness::resume_queued`.
     pub held: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<i64>,
@@ -304,7 +305,10 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
     cards.items.retain(|card| waits(card.kind));
     let facts = Facts {
         last,
-        held: queued.iter().filter(|row| row.held).count(),
+        held: queued
+            .iter()
+            .filter(|row| held_queue::holds_up(row))
+            .count(),
         read_only: super::send::is_read_only(&stored.metadata),
         needs_you: !cards.items.is_empty(),
         connected: route.is_ok(),
@@ -369,8 +373,6 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // through lets it go. Read before the turn starts, which can end the wait.
     let release = match crate::limit_wait::queue::still_waits(deps, session_id).await {
         true => held_queue::Release::Message,
-        // Only the queue goes on: that is about all of it.
-        false if how == How::Release => held_queue::Release::Resume,
         false => held_queue::Release::GoOn,
     };
     // The turn goes on first, then what waited behind it, as it was written.

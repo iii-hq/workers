@@ -919,7 +919,9 @@ pub async fn send(
     }
     // The agent can have it, and nobody knows. It waits for the person then, in a client
     // that shows such a message: sent again by itself, the agent could get it twice.
-    let mut unconfirmed = None;
+    let mut unconfirmed = false;
+    // The worker can know it by this: it waits in the queue under the same id.
+    let mut offered_as = None;
     let shows_held = written_at.is_some() && voice.is_none() && options.hold_on_restart;
     let steered = match last.as_ref().filter(|r| {
         was_running
@@ -934,15 +936,17 @@ pub async fn send(
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
             match steer_locked(deps, &target, record, &message, &entry_id, person).await {
                 Ok(Offer::Taken) => Some(entry_id),
-                Ok(Offer::Unanswered) if shows_held => {
-                    unconfirmed = Some(entry_id);
+                Ok(Offer::Unanswered) => {
+                    unconfirmed = shows_held;
+                    offered_as = Some(entry_id);
                     None
                 }
-                Ok(Offer::Refused | Offer::Unanswered) => None,
+                Ok(Offer::Refused) => None,
                 // The worker took it, and the chat could not write it down.
                 Err(Offered::NotWritten(error)) if shows_held => {
                     tracing::warn!(%session_id, %error, "the agent has a message the chat could not take: it is held");
-                    unconfirmed = Some(entry_id);
+                    unconfirmed = true;
+                    offered_as = Some(entry_id);
                     None
                 }
                 Err(Offered::NotWritten(error) | Offered::NotOffered(error)) => return Err(error),
@@ -957,12 +961,11 @@ pub async fn send(
             (response, entry_id)
         }
         (Some(live_turn_id), None) => {
-            // As the worker got it.
-            let given = keyed_entry.clone().or(unconfirmed.clone());
+            let given = keyed_entry.clone().or(offered_as);
             let id = given.clone().unwrap_or_else(ids::new_queued_id);
             let entry_id = given.unwrap_or_else(|| ids::queued_entry_id(&id));
             // Before the new one is there: it would pass them if the turn ended in between.
-            let released = match typed_at.filter(|_| !arrives_held && unconfirmed.is_none()) {
+            let released = match typed_at.filter(|_| !arrives_held && !unconfirmed) {
                 Some(at) => release_before(deps, last.as_ref(), &message, at).await?,
                 None => Vec::new(),
             };
@@ -986,8 +989,8 @@ pub async fn send(
                 answer
             };
             // Words said aloud are given back below, not held.
-            let held = unconfirmed.is_some()
-                || arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
+            let held =
+                unconfirmed || arrives_held && !crate::side_chat::voice::returnable(voice.as_ref());
             let row = QueuedMessage {
                 alone: None,
                 after_turn: options.after_turn && was_running,
@@ -1003,7 +1006,7 @@ pub async fn send(
                 voice,
                 hold_on_restart: options.hold_on_restart,
                 held: held || at_limit,
-                held_for: if unconfirmed.is_some() {
+                held_for: if unconfirmed {
                     Some(HeldFor::Unconfirmed)
                 } else if at_limit {
                     Some(HeldFor::Limit)
@@ -1627,12 +1630,23 @@ pub(crate) async fn offer(
             Offer::Unanswered
         }
     };
+    let may_have = || {
+        let (message, origin) = (message.clone(), origin.cloned());
+        let given = crate::steered::Given { message, origin };
+        crate::steered::may_have(deps, &record.session_id, &record.turn_id, entry_id, given)
+    };
     if taken != Offer::Taken {
+        if taken == Offer::Unanswered {
+            may_have().await;
+        }
         return Ok(taken);
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, origin).await?;
+    if let Err(error) = append_user(deps, &record.session_id, message, entry_id, origin).await {
+        may_have().await;
+        return Err(error);
+    }
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
@@ -2263,8 +2277,9 @@ pub async fn report(
     })
 }
 
-/// The agent has read these. One that waits for the person because nobody knew that
-/// ([`HeldFor::Unconfirmed`]) is in the chat now, and not in the queue. The caller holds the
+/// The agent has read these. One nobody knew that of ([`crate::steered::may_have`]) is in the
+/// chat now, as the agent got it, and does not wait in the queue any more, held or let go. What
+/// the person made of it meanwhile is another message, and waits on. The caller holds the
 /// session lock.
 async fn confirmed(
     deps: &Deps,
@@ -2272,21 +2287,48 @@ async fn confirmed(
     turn_id: &str,
     read: &[String],
 ) -> Result<(), HarnessError> {
-    if read.is_empty() {
-        return Ok(());
-    }
     let timeout = deps.cfg().await.session_timeout_ms;
-    for row in crate::state::list_queued(&deps.iii, session_id, timeout).await? {
-        if row.held_for != Some(HeldFor::Unconfirmed) || !read.contains(&row.entry_id) {
-            continue;
+    for (entry_id, given) in crate::steered::given(deps, session_id, read).await? {
+        let origin = given.origin.as_ref();
+        append_user(deps, session_id, &given.message, &entry_id, origin).await?;
+        let mut left = false;
+        for _ in 0..CONFIRM_TRIES {
+            let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+            let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
+                left = true;
+                break;
+            };
+            // Edited or moved just now: look again.
+            let Some(_claimed) = crate::state::claim_queued(&deps.iii, &row, timeout).await? else {
+                continue;
+            };
+            if row.message != given.message {
+                let id = ids::new_queued_id();
+                let changed = QueuedMessage {
+                    entry_id: ids::queued_entry_id(&id),
+                    id,
+                    held_for: row.held.then_some(HeldFor::Stop),
+                    ..row.clone()
+                };
+                crate::state::enqueue_message(&deps.iii, &changed, timeout).await?;
+            }
+            crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+            left = true;
+            break;
         }
-        let (entry_id, origin) = (row.entry_id.as_str(), row.origin.as_ref());
-        append_user(deps, session_id, &row.message, entry_id, origin).await?;
-        crate::state::swap_queued(&deps.iii, &row, None, timeout).await?;
-        crate::steered::taken(deps, session_id, turn_id, entry_id, true).await;
+        if !left {
+            // The worker says it again.
+            return Err(HarnessError::State(format!(
+                "the queued message {entry_id} of session {session_id} kept changing"
+            )));
+        }
+        crate::steered::taken(deps, session_id, turn_id, &entry_id, true).await;
     }
     Ok(())
 }
+
+/// How often [`confirmed`] looks at a queued message that changes under it.
+const CONFIRM_TRIES: usize = 3;
 
 /// A worker's restart cut the turn: what the person queued was written for that moment,
 /// so it waits for them, as when the harness itself starts again. The caller holds the
