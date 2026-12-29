@@ -153,6 +153,9 @@ export interface UserMessage extends BaseMessage {
   role: 'user'
   content: string
   attachments?: Attachment[]
+  /** Client-only, while it waits in the queue: skills the person asked for in
+   *  words of their own. */
+  skills?: string[]
   notification?: boolean
   /**
    * Harness observer that produced a machine-authored notification. Live
