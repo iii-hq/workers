@@ -48,6 +48,16 @@ pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prom
      OpenAI's Responses input_tokens route, falling back to the local tiktoken tokenizers on \
      Chat Completions endpoints or when that route fails; never runs the model and costs nothing.";
 
+pub const TALK_ID: &str = "provider::openai::talk";
+pub const TALK_DESC: &str = "Talk with GPT-Live over one WebSocket: {model?, voice?, instructions, history?, sample_rate?, \
+     input, output}. input is a stream of mono pcm16 and messages to read, output one of the voice \
+     and events to write; the reply {model, seconds, reason, confirmed} comes when it ends. What it \
+     cannot answer it hands to the caller. OpenAI bills every minute it is open, silence too.";
+
+pub const TALK_OPTIONS_ID: &str = "provider::openai::talk_options";
+pub const TALK_OPTIONS_DESC: &str = "Whether the key is there and has GPT-Live, by OpenAI's model endpoint, with the models, \
+     their price a minute and the voices. Costs nothing.";
+
 /// One function's complete agent-facing wire surface: id, registration
 /// description, and the schemars-derived request/response schemas.
 pub struct FunctionSpec {
@@ -96,6 +106,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::count_tokens::CountTokensRequest, crate::count_tokens::CountTokensResponse>(
             COUNT_TOKENS_ID,
             COUNT_TOKENS_DESC,
+        ),
+        spec::<crate::talk::TalkRequest, llm_router::talk::TalkEnd>(TALK_ID, TALK_DESC),
+        spec::<crate::talk::TalkOptionsRequest, llm_router::talk::TalkOptions>(
+            TALK_OPTIONS_ID,
+            TALK_OPTIONS_DESC,
         ),
     ]
 }

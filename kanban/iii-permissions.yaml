@@ -8,6 +8,8 @@ rules:
   - '!kanban::native-ui'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'
@@ -33,19 +35,36 @@ rules:
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
+  # How many agents work at once is what the person pays for.
+  - '!kanban::project::agents'
   - '!kanban::release::create'
   - '!kanban::release::update'
   - '!kanban::release::ship'
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
-  # The chat mention provider is console plumbing; agents read a mentioned
-  # ticket through kanban::ticket::get (the provider's declared details).
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
+  # The chat mention providers are console plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get.
   - '!kanban::mention::search'
   - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # Reads and the ticket working loop are safe to allow by default.
   - kanban::config::info
   - kanban::board::get
+  - kanban::overview::get
   - kanban::ticket::list
   - kanban::ticket::get
   - kanban::ticket::lookup
@@ -53,7 +72,13 @@ rules:
   - kanban::ticket::create
   - kanban::ticket::update
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list
