@@ -39,6 +39,26 @@ fn is_back(r: &Repos, folder: &Path) {
     );
 }
 
+// Prevents: a full disk that no worktree can be removed from.
+#[tokio::test]
+async fn on_a_full_disk_it_gives_up_what_was_kept_for_that() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let admin = admin(&folder);
+    let reserve = admin.join(mark::RESERVE);
+    assert_eq!(reserve.metadata().unwrap().len(), 16 << 10);
+    FULL.set(true);
+    let aside = Aside::put(&folder, &admin).unwrap();
+    assert!(!folder.exists() && !reserve.exists());
+    // It has one again when it comes back.
+    aside.back().unwrap();
+    is_back(&r, &folder);
+    assert!(reserve.exists());
+    drop(aside);
+    FULL.set(false);
+    goes(&folder).await;
+}
+
 #[tokio::test]
 async fn what_appears_after_the_first_look_keeps_it() {
     let r = repos();
