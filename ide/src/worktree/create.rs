@@ -247,15 +247,25 @@ pub async fn create(
         let cfg = cfg.clone();
         tokio::spawn(async move { cache.remember(&folder, &cfg).await });
     }
-    let (base, commit, base_note) = match start {
+    let mut notes: Vec<String> = Vec::new();
+    let (base, commit) = match start {
         Some(start) => {
+            notes.extend(start.note);
             // A branch given by name can have moved on until git read it.
-            let head = base::commit_of(at(&folder), "HEAD").await?;
-            (Some(start.name), head.or(Some(start.commit)), start.note)
+            let commit = match base::commit_of(at(&folder), "HEAD").await {
+                Ok(head) => head.or(Some(start.commit)),
+                // The worktree is there all the same: a hook can break the
+                // repository's settings after git wrote every file.
+                Err(_) => {
+                    notes.push("Git could not say afterwards which commit it is on.".into());
+                    None
+                }
+            };
+            (Some(start.name), commit)
         }
-        None => (None, None, None),
+        None => (None, None),
     };
-    let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
+    notes.extend(hook_note);
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
         folder: same_subfolder(&worktrees, &cwd, &folder),
@@ -373,11 +383,19 @@ async fn add(
         && holder(repo, branch).await?.is_none()
     {
         let full = format!("refs/heads/{branch}");
-        let args = ["update-ref", "-d", &full, &start.commit];
-        if git(repo, &args, QUICK).await?.ok() {
-            // The upstream it got when it starts from a remote branch.
-            let section = format!("branch.{branch}");
-            git(repo, &["config", "--remove-section", &section], QUICK).await?;
+        // A start given by name can have moved on until git read it.
+        let moved = match start.rev == start.commit {
+            true => None,
+            false => base::commit_of(repo, &start.rev).await?,
+        };
+        for commit in [Some(&start.commit), moved.as_ref()].into_iter().flatten() {
+            let args = ["update-ref", "-d", &full, commit];
+            if git(repo, &args, QUICK).await?.ok() {
+                // The upstream it got when it starts from a remote branch.
+                let section = format!("branch.{branch}");
+                git(repo, &["config", "--remove-section", &section], QUICK).await?;
+                break;
+            }
         }
     }
     let detail = out.stderr.trim();
