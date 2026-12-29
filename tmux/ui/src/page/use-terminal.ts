@@ -143,7 +143,11 @@ export function useTmuxTerminal({
         })
       void load(0).then(
         (xterm) => {
-          if (!cancelled) show(xtermScreen(xterm, { ...options, fontSize: fontSizeRef.current }))
+          if (cancelled) return
+          const own = xtermScreen(xterm, { ...options, fontSize: fontSizeRef.current })
+          show(own)
+          // The shared terminal broke under somebody's typing: the keyboard went with it.
+          if (ownXterm && document.activeElement === document.body) own.focus()
         },
         () => undefined,
       )

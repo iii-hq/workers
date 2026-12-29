@@ -12,7 +12,7 @@ export interface TmuxScreen {
   /** The grid that is drawn; 80x24 until it was measured. */
   readonly cols: number
   readonly rows: number
-  /** Resolves once the grid is the pane's, which has to have a size by then. */
+  /** Resolves once the grid is the pane's as it is now, which has to have a size. */
   measured(): Promise<void>
   write(bytes: Uint8Array): void
   /** Clears screen and scrollback, for a client that starts over. */
@@ -32,6 +32,10 @@ export interface ScreenOptions {
 
 type SharedTerminalComponent = ComponentType<SharedTerminalProps>
 
+/** The shared terminal says a new grid 150 ms after its pane stopped changing,
+    and nothing where the grid stayed the same. */
+const GRID_SAID_MS = 300
+
 /** A pane mid-layout or inside a hidden tab measures as a sliver or nothing. */
 export function measurable(container: Element): boolean {
   const rect = container.getBoundingClientRect()
@@ -48,7 +52,9 @@ export function sharedTerminal(): SharedTerminalComponent | null {
 
 /**
  * In a React root of its own, so that the page starts and ends it like an xterm.
- * `onFailed`: it could not be drawn at all, and what it was given is gone with it.
+ * `onFailed`: its engine didn't start or has broken, and what it was given is gone
+ * with it. Its own way out isn't waited for: tmux's xterm draws more glyphs, and
+ * scrolls by swiping.
  */
 export function sharedScreen(
   Shared: SharedTerminalComponent,
@@ -63,10 +69,11 @@ export function sharedScreen(
   let disposed = false
   let handle: SharedTerminalHandle | null = null
   const grid = { cols: 80, rows: 24 }
-  let settle: () => void = () => undefined
-  const settled = new Promise<void>((resolve) => {
-    settle = resolve
-  })
+  /** The pane's size when `grid` was said; null before the first time. */
+  let measuredAt: string | null = null
+  let said: (() => void)[] = []
+  const paneSize = () => `${element.clientWidth}x${element.clientHeight}`
+  const nextGrid = () => new Promise<void>((resolve) => void said.push(resolve))
   // Asked for before React had made the terminal.
   let waiting: ((terminal: SharedTerminalHandle) => void)[] = []
   const drive = (action: (terminal: SharedTerminalHandle) => void) => {
@@ -84,21 +91,41 @@ export function sharedScreen(
   const resized = (cols: number, rows: number) => {
     if (disposed) return
     Object.assign(grid, { cols, rows })
-    settle()
+    measuredAt = paneSize()
+    for (const tell of said) tell()
+    said = []
     onResize(cols, rows)
   }
+  // The pane may have changed while it was hidden, or was a sliver the last time:
+  // the grid of back then would resize the window for every other client of the
+  // session. For the same reason the first one is waited for without a limit, and
+  // nothing is said for a terminal that was closed. One that can't be drawn ends
+  // in `onFailed`.
+  const measured = async () => {
+    if (measuredAt === null) await nextGrid()
+    while (!disposed && (measuredAt !== paneSize() || !measurable(element))) {
+      const size = paneSize()
+      const quiet = new Promise<void>((resolve) => window.setTimeout(resolve, GRID_SAID_MS))
+      await Promise.race([nextGrid(), quiet])
+      if (size === paneSize()) measuredAt = size
+    }
+    if (disposed) await new Promise<never>(() => undefined)
+  }
 
-  const root = createRoot(element, {
-    onUncaughtError: (error) => {
-      if (disposed) return
-      console.error('[tmux] the shared terminal could not be drawn', error)
-      onFailed()
-    },
-  })
+  const failed = (error: unknown) => {
+    if (disposed) return
+    console.error('[tmux] the shared terminal could not be drawn', error)
+    onFailed()
+  }
+  const root = createRoot(element, { onUncaughtError: failed })
   const render = (size: number) => {
     if (disposed) return
     root.render(
-      createElement(Suspense, { fallback: null }, createElement(Shared, { ref: attach, fontSize: size, onResize: resized })),
+      createElement(
+        Suspense,
+        { fallback: null },
+        createElement(Shared, { ref: attach, fontSize: size, onResize: resized, onError: failed }),
+      ),
     )
   }
   render(fontSize)
@@ -110,10 +137,7 @@ export function sharedScreen(
     get rows() {
       return grid.rows
     },
-    // Without a limit, and never for one that was closed: a guessed size would
-    // resize the window for every other client of the session. A terminal that
-    // can't be drawn ends in `onFailed`.
-    measured: () => settled,
+    measured,
     write: (bytes) => drive((terminal) => terminal.write(bytes)),
     reset: () => drive((terminal) => terminal.reset()),
     focus: () => {
