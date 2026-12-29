@@ -55,10 +55,10 @@ import {
   manualSchedulePrompt,
   replaceSchedulePrompt,
 } from '../lib/prompts'
+import { type Editing, SavedSchedules, useNow, useSavedSchedules } from '../saved'
 import { ObserverDetail, TaskDetail } from './detail'
 import { answer, isAnswered, parsePageView, type View } from './kept-view'
 import { ManualTaskForm, type ManualTaskSpec } from './manual-form'
-import { type Editing, SavedSchedules, useNow, useSavedSchedules } from '../saved'
 import { parseCronPanelContext } from './panel-context'
 import {
   cadenceLabel,
