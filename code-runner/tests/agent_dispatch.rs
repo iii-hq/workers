@@ -100,6 +100,15 @@ const FORBIDDEN: &[&str] = &[
     "claude-code::background::stop",
     "claude-code::background::on-changed",
     "acp-x::background::stop",
+    "iii::background::list",
+    "iii::background::stop",
+    "harness::background::on-job-changed",
+    "shell::background::list",
+    "shell::background::read",
+    "shell::background::stop",
+    "shell::background::on-changed",
+    "shell::kill-session-jobs",
+    "laptop::shell::kill-session-jobs",
     "acp-x::harness::options::get",
     "acp-x::harness::options::set",
     "acp-x::harness::options::reset",
@@ -290,6 +299,59 @@ async fn guest_observers_cannot_observe_or_target_operator_functions() {
             })),
         )
         .await;
+    }
+}
+
+/// An observer's metadata is the metadata of its target's call, where the shell
+/// worker, cron and others read whose session the call is for: a guest that wrote
+/// it would speak for any conversation.
+#[tokio::test]
+async fn a_guest_observer_cannot_carry_the_harness_s_marks() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii);
+    let observe = |metadata: Value| {
+        node.observe(json!({
+            "source": { "function_id": "app::source" },
+            "target": "shell::exec_bg",
+            "options": { "metadata": metadata },
+        }))
+    };
+    for (mark, metadata) in [
+        ("__harness_session", json!({ "__harness_session": "s_1" })),
+        (
+            "__harness_session",
+            json!({ "a": 1, "__harness_session": null }),
+        ),
+        ("__HARNESS_Session", json!({ "__HARNESS_Session": "s_1" })),
+        (" __harness_session", json!({ " __harness_session": "s_1" })),
+        (
+            "__harness_schedule_checked",
+            json!({ "__harness_schedule_checked": true }),
+        ),
+        ("__binding", json!({ "__binding": "b_1" })),
+        (
+            "__harness_session",
+            json!({ "a": [0, { "b": { "__harness_session": "s_1" } }] }),
+        ),
+        ("__harness_session", json!([{ "__harness_session": "s_1" }])),
+    ] {
+        let error = observe(metadata.clone()).await.expect_err("refused");
+        assert!(
+            error.starts_with(&format!("`{mark}` in an observer's metadata")),
+            "{metadata}: {error}"
+        );
+    }
+    // The mark is the harness's own.
+    let harness = include_str!("../../harness/src/clients/engine.rs");
+    assert!(harness.contains(r#"pub const SESSION_STAMP: &str = "__harness_session";"#));
+    // Its own metadata still goes through.
+    let own = json!({ "owner": "app", "note": "__harness_session", "harness_session": 1 });
+    for (n, metadata) in [own, Value::Null, json!("__harness_session")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = observe(metadata.clone()).await;
+        assert!(id.is_ok(), "{n} {metadata}: {id:?}");
     }
 }
 

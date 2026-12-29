@@ -2543,7 +2543,7 @@ answers the harnesses a conversation can run in:
                         "attachments": true, "compact": true, "stop": true,
                         "switch_from": false, "switch_to": false,
                         "accounts": true, "retry": true, "steer": true,
-                        "background": false }
+                        "background": true }
     }
   ]
 }
@@ -2585,7 +2585,8 @@ one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in
 `<id>::background::list|read|stop|on-changed`, with acp-client's wire (the
 Chat's background tray; tech-specs/2026-12-chat-harnesses H26); the harness
-only passes the flag on, and iii's own loop declares none. `instructions` says a send's
+only passes the flag on. iii's own are the commands its agents leave running
+(see [Background commands](#background-commands)). `instructions` says a send's
 `options.system_prompt` reaches its agent beside the agent's own system prompt, as the
 turn's `instructions` (at most 32 KB, else `instructions_too_long`): the conversation's
 later turns keep the text until a send brings another. Where it is not set the option is
@@ -2693,7 +2694,7 @@ An iii agent cannot send to a session another harness runs
 (`agent_send_unsupported`; the refusal points at a [sub-agent there](#a-sub-agent-in-another-harness)), nor call `<namespace>::harness::turn`, `::cancel`,
 `::answer`, `::steer`, `::release`, `::adopt` or `::sessions` (the list of every session
 that agent has), `<namespace>::background::list`, `::read`, `::stop` or
-`::on-changed` (another agent's background processes, H26),
+`::on-changed` (an agent's background processes, H26; iii's own too),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
@@ -3004,11 +3005,55 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
+| `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
 turn events.
+
+### Background commands
+
+`iii::background::list|read|stop|on-changed` (internal; tech-specs/2026-12-chat-harnesses
+H26) are the commands that the agents of a conversation of iii left running with
+`shell::exec_bg`, in the wire every harness with `capabilities.background` uses:
+
+| Function | Answers |
+|---|---|
+| `iii::background::list { session_id, all? }` | `{ items, now_ms }`, oldest first: what runs and what ended in the last minute, or with `all` everything still kept (`job_retention_secs` of the shell worker). A conversation's session lists its sub-agents' too (`subagent_session_id`); a sub-agent's session lists only its own. |
+| `iii::background::read { session_id, id, after?, limit? }` | The output from the byte offset `after`, stdout and stderr as they came (a sandbox job's comes when it ends, stdout and then stderr): `{ id, kind, state, exit_code?, stopped_by?, rev, output_gen, from, next, text, more, truncated }`. |
+| `iii::background::stop { session_id, id }` | `{ id, state: "stopping", via }` at once; `on-changed` says when it ended. A host job's process group gets `SIGTERM`, then `SIGKILL`. A sandbox job gets no signal (`via: "pending"`): it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`. |
+| `iii::background::on-changed` | Observed only: an item with `session_id` (the conversation), `change` (`added`, `output`, `state`) and `now_ms`. Filter on `input.session_id`, or `input.transcript_session_id`. The engine may deliver two close ones out of order: keep the item with the higher `rev`, whatever its `change`. |
+
+The shell workers run the jobs and keep their output: the harness asks each one
+that lists `shell::exec_bg` through its `shell::background::*`, and observes
+their changes, and believes only the observers it registered itself. It stamps
+every agent's `shell::exec_bg` with the session and the call it came from,
+whatever the model wrote there. A `fp::pipe` or `fp::batch` step gets the session
+of the call that runs it, and an observer's delivery the observer's owner. A
+script (`code-runner`), a schedule or a queue has no session to give, so its job
+is in no conversation: the shell worker takes an owner only from a call whose
+metadata the harness stamped. An `id` that is not the asked session's is
+`harness/invalid_request`.
+
+An item's `state` is `running`, `stopping`, `exited`, `stopped` or `lost`. Jobs
+live in their shell worker's memory. The harness keeps the ones it knows in state
+(`harness_background`, private): one its shell answers without is `lost` at once,
+and one whose shell does not answer for 30 s is too, with a notice, or an app
+would show it running for ever. What its shell no longer has stays listed for an
+hour after it ended, without its output, and then leaves the state; a deleted
+session leaves nothing there.
+
+An app that shows an item end takes no more live news of it. So a job that was
+only out of reach, and comes back after it was said to be `lost`, is another item
+(`added`), whose `id` is `<id of the lost one>~<ms when it came back>`, also when
+the lost one has left the list meanwhile.
+
+`rev` never goes back, a restart included. Each change takes an item's to the
+clock, or one above the last, and the state holds a mark above all that was told
+(at most an hour), where the next run goes on from if the clock went back. The
+shell's own `rev` only orders what that shell says.
+An older shell worker, or none, is an empty list.
 
 ### Needs-you index
 

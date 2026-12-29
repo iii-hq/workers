@@ -154,8 +154,13 @@ SHARED_TEST_SUPPORT = {
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
-    "rbac-proxy/": ("identity",),
-    "secrets/": ("identity",),
+    # chat-client's run those, identity and chat-server.
+    "rbac-proxy/": ("identity", "chat-client"),
+    "secrets/": ("identity", "chat-client"),
+    "identity/Cargo.toml": ("chat-client",),
+    "identity/src/": ("chat-client",),
+    "chat-server/Cargo.toml": ("chat-client",),
+    "chat-server/src/": ("chat-client",),
     # harness's app picture test stands in for the browser worker with its schema, and for
     # mcp-client with what that one registers.
     "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
