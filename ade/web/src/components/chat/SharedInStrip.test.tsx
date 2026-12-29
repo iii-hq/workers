@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { File as NodeFile } from 'node:buffer'
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { areAttachments } from '@/lib/attachments/from-files'
 
 // The real public/sw.js keeps the share and the console's own code lists it:
 // the two spell the cache and its addresses separately.
@@ -20,11 +21,13 @@ const scope = `${window.location.origin}/console/`
 type Input = Request | string
 const keyOf = (input: Input) => (typeof input === 'string' ? input : input.url)
 
-/** The browser's Cache storage; `full` refuses files the way a full disk does. */
+/** The browser's Cache storage; `full` refuses files the way a full disk does,
+ *  `fullForEntries` the share itself. */
 function cacheStorage() {
   const stores = new Map<string, Map<string, Response>>()
   const storage = {
     full: false,
+    fullForEntries: false,
     broken: false,
     names: () => [...stores.keys()],
     has: async (name: string) => stores.has(name),
@@ -36,8 +39,10 @@ function cacheStorage() {
       stores.set(name, entries)
       return {
         put: async (input: Input, response: Response) => {
-          if (storage.full && /\/\d+$/.test(keyOf(input)))
-            throw new DOMException('full', 'QuotaExceededError')
+          const refused = /\/\d+$/.test(keyOf(input))
+            ? storage.full
+            : storage.fullForEntries
+          if (refused) throw new DOMException('full', 'QuotaExceededError')
           entries.set(keyOf(input), response)
         },
         match: async (input: Input) => entries.get(keyOf(input))?.clone(),
@@ -52,14 +57,27 @@ function cacheStorage() {
 let root: Root
 let storage: ReturnType<typeof cacheStorage>
 let handlers: Map<string, (event: unknown) => void>
+/** Files are read for their preview once this is done. */
+let reading: Promise<void>
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   window.history.replaceState(null, '', scope)
   storage = cacheStorage()
   vi.stubGlobal('caches', storage)
-  // jsdom's File is none that Node's Response can read.
+  // jsdom's File and Blob are none that Node's Response can read, nor can its
+  // FileReader read Node's.
   vi.stubGlobal('File', NodeFile)
+  vi.stubGlobal('Blob', NodeBlob)
+  reading = Promise.resolve()
+  vi.stubGlobal(
+    'FileReader',
+    class {
+      result = 'data:,'
+      onload = () => {}
+      readAsDataURL = () => void reading.then(() => this.onload())
+    },
+  )
   handlers = new Map()
   const self = {
     registration: { scope },
@@ -129,8 +147,11 @@ async function openConsole(address = scope, composerId?: string | null) {
     words.push(text)
   }, 'box')
   bus.onComposerAttach((added) => {
+    // Ready ones: they are in the message in the same moment as the words.
+    if (!areAttachments(added)) throw new Error('not read yet')
     files.push(...added.map(({ name }) => name))
-    for (const file of added) void file.text().then((it) => contents.push(it))
+    for (const { file } of added)
+      void file?.text().then((it) => contents.push(it))
   }, 'box')
   const arrived = shared.sharedInArrived()
   await shared.loadSharedIn()
@@ -143,6 +164,7 @@ async function openConsole(address = scope, composerId?: string | null) {
     ),
   )
   return {
+    shared,
     arrived,
     words,
     files,
@@ -181,6 +203,74 @@ describe('sharing into the console', () => {
     expect(page.contents).toEqual(['pixels'])
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Added')
     expect((await openConsole()).arrived).toBe(false)
+  })
+
+  it('puts words and files into the message in one go', async () => {
+    let read = () => {}
+    reading = new Promise((resolve) => {
+      read = resolve
+    })
+    await share({ text: 'Look', files: [picture()] })
+    const page = await openConsole()
+    await page.press('Add to message')
+    expect([page.words, page.files]).toEqual([[], []])
+    expect(document.body.textContent).not.toContain('Added')
+    await act(async () => {
+      read()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect([page.words, page.files]).toEqual([['Look'], ['screen.png']])
+    expect(document.body.textContent).toContain('Added')
+  })
+
+  it('is added even when that can not be written down', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await share({ text: 'Look' })
+    const page = await openConsole()
+    storage.fullForEntries = true
+    await page.press('Add to message')
+    expect(page.words).toEqual(['Look'])
+    expect(document.body.textContent).toContain('Added')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
+  })
+
+  it('does not come back when it is discarded while it is added', async () => {
+    let last = Promise.resolve()
+    const names: string[] = []
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (name: string, work: () => Promise<void>) => {
+          names.push(name)
+          last = last.then(work)
+          return last
+        },
+      },
+    })
+    await share({ text: 'Look', files: [picture()] })
+    const { shared } = await openConsole()
+    const cache = await storage.open(storage.names()[0])
+    const [{ url }] = (await cache.keys()).filter(
+      (key) => !key.url.endsWith('/0'),
+    )
+    const id = url.split('/').at(-1) ?? ''
+    await Promise.all([
+      shared.markSharedInAdded(id),
+      shared.discardSharedIn(id),
+    ])
+    expect(new Set(names).size).toBe(1)
+    expect(await cache.keys()).toEqual([])
+  })
+
+  it('leaves no files behind when the share itself could not be kept', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    storage.fullForEntries = true
+    const answer = await share({ text: 'Look', files: [picture()] })
+    expect(answer?.headers.get('location')).toBe(`${scope}?share-failed`)
+    const cache = await storage.open(storage.names()[0])
+    expect(await cache.keys()).toEqual([])
+    logged.mockRestore()
   })
 
   it('is out of the way after a send, and there again if that was lost', async () => {
@@ -258,9 +348,14 @@ describe('sharing into the console', () => {
     const files = Array.from({ length: 51 }, picture)
     expect((await share({ files }))?.headers.get('location')).toBe(failed)
 
-    for (let n = 0; n < 50; n++) await share({ text: `share ${n}` })
-    const last = await share({ text: 'one too many' })
-    expect(last?.headers.get('location')).toBe(failed)
+    for (let n = 0; n < 49; n++) await share({ text: `share ${n}` })
+    // Two at once, and room for one.
+    const [last, more] = await Promise.all([
+      share({ text: 'the last one' }),
+      share({ text: 'one too many' }),
+    ])
+    expect(last?.headers.get('location')).toBe(`${scope}?shared`)
+    expect(more?.headers.get('location')).toBe(failed)
     const page = await openConsole()
     expect(page.rows()).toHaveLength(50)
     await act(async () => {

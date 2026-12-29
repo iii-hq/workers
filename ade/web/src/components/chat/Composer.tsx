@@ -41,6 +41,7 @@ import {
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
+  areAttachments,
   attachmentsFromFiles,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
@@ -1236,9 +1237,12 @@ export function Composer({
   useEffect(
     () =>
       externalInput
-        ? onComposerAttach((files) => void attachFiles(files), composerId)
+        ? onComposerAttach((files) => {
+            if (areAttachments(files)) handleAttach(files)
+            else void attachFiles(files)
+          }, composerId)
         : undefined,
-    [attachFiles, externalInput, composerId],
+    [attachFiles, handleAttach, externalInput, composerId],
   )
 
   // An insert that asked to be sent goes out on its own, past the editor: it

@@ -567,7 +567,8 @@ export function ModelPicker({
       if (activePage === 'provider') closeProviderConfiguration()
       else if (!addProviderBusy) closeAddProvider()
     },
-    activePage,
+    // Turning the phone can change the sheet into a menu, which opens anew.
+    `${activePage} ${mobileSheet ? 'sheet' : 'menu'}`,
   )
 
   function handleOpenChange(nextOpen: boolean) {

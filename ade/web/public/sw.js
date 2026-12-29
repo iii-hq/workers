@@ -109,7 +109,15 @@ const MAX_SHARED_FILES = 50
 const MAX_SHARED_WORDS = 200_000
 const MAX_FILE_NAME = 200
 
-async function keepShare(request) {
+/* One after the other: two at once would both find room for the last one. */
+let keeping = Promise.resolve()
+function keepShare(request) {
+  const kept = keeping.then(() => keepOneShare(request))
+  keeping = kept.catch(() => {})
+  return kept
+}
+
+async function keepOneShare(request) {
   const form = await request.formData()
   const text = (name) => {
     const value = form.get(name)
@@ -136,18 +144,28 @@ async function keepShare(request) {
         : name,
     type,
   }))
+  const dropFiles = async () => {
+    for (const index of files.keys()) await cache.delete(`${url}/${index}`)
+  }
   try {
     for (const [index, file] of files.entries()) {
       await cache.put(`${url}/${index}`, new Response(file))
     }
   } catch {
     // No room for the files: the words still arrive, and say so.
-    for (const index of files.keys()) await cache.delete(`${url}/${index}`)
+    await dropFiles()
     names.length = 0
     share.text = `${share.text}\n(The shared files did not fit on this device.)`
   }
   // Last, so the console never takes half a share.
-  await cache.put(url, new Response(JSON.stringify({ ...share, files: names })))
+  try {
+    const entry = JSON.stringify({ ...share, files: names })
+    await cache.put(url, new Response(entry))
+  } catch (error) {
+    // Nobody would list its files, nor discard them.
+    await dropFiles()
+    throw error
+  }
 }
 
 self.addEventListener('install', (event) => {

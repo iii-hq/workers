@@ -8,7 +8,8 @@
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **On an Android phone, Back closes what is open.** The topmost picture, dialog, sheet, menu or
   sidebar drawer goes first, and the page stays; Back left the page before. Settings keeps its own
-  steps back. The traces page's menus and dialogs don't do it yet.
+  steps back. The traces page's menus and dialogs don't do it yet, nor do the message box's `/` and
+  `@` menus.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.

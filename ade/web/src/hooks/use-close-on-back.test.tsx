@@ -216,6 +216,34 @@ describe("Android's Back", () => {
     expect(await back()).toBe(false)
   })
 
+  it('still goes back a page first when the layer around it is another now', async () => {
+    let turn = () => {}
+    function Picker() {
+      const [page, setPage] = useState('provider')
+      const [sheet, setSheet] = useState(false)
+      turn = () => setSheet(true)
+      useCloseOnBack(
+        page !== 'models',
+        () => setPage('models'),
+        `${page} ${sheet ? 'sheet' : 'menu'}`,
+      )
+      return (
+        <Dialog key={String(sheet)} defaultOpen>
+          <DialogContent>
+            <DialogTitle>{page}</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      )
+    }
+    await render(<Picker />)
+    await act(async () => turn())
+    expect(await back()).toBe(true)
+    expect(shown('[data-slot="dialog-content"]')).toBe(true)
+    expect(document.body.textContent).toContain('models')
+    expect(await back()).toBe(true)
+    expect(shown('[data-slot="dialog-content"]')).toBe(false)
+  })
+
   it('is left to the history by a dialog with a route, not by its menus', async () => {
     await render(
       <Dialog open closeOnBack={false}>

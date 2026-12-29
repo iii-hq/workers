@@ -61,6 +61,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useOnceLaidOut } from '@/hooks/use-once-laid-out'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -230,9 +231,6 @@ function focusedPaneId(tab: WorkspaceTab): string | null {
     tabPaneIds(tab).find((paneId) => paneRoot(paneId)?.contains(active)) ?? null
   )
 }
-
-/** A layout that could not be read is asked for again every 5 seconds. */
-const SHORTCUT_WAIT_MS = 8_000
 
 export function App({
   injectableUiRuntime,
@@ -601,16 +599,11 @@ export function App({
 
   // What another app shared waits above the message box (`SharedInStrip`).
   // The service worker loads the page anew for a share, so one look is enough.
-  // The chat opens for it once the layout is there, and only on arrival.
   useEffect(() => {
     loadSharedIn().catch((error: unknown) => {
       console.error('[iii-pwa] could not read what was shared', error)
     })
   }, [])
-  useEffect(() => {
-    if (layoutSource === 'pending') return
-    if (sharedInArrived()) openWorkspaceScreen(CHAT_SCREEN)
-  }, [layoutSource, openWorkspaceScreen])
 
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
@@ -651,24 +644,17 @@ export function App({
     },
   })
 
-  // A shortcut on the installed console's icon. The chat pane opens once the
-  // layout is there; the request waits for it. A phone that just woke up may
-  // reach the engine a moment later, and its layout would replace the pane: it
-  // gets that long, and an engine that keeps no layout is then taken as it is.
-  useEffect(() => {
-    if (layoutSource === 'pending') return
-    const open = () => {
-      const shortcut = takeLaunchShortcut()
-      // `@` lists the chats alone.
-      if (shortcut === 'search') requestPaletteOpen({ query: '@' })
-      if (shortcut !== 'new-chat') return
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('new-chat')
-    }
-    if (layoutSource === 'server') return open()
-    const timer = window.setTimeout(open, SHORTCUT_WAIT_MS)
-    return () => window.clearTimeout(timer)
-  }, [layoutSource, openWorkspaceScreen])
+  // What the page was opened for: something shared into it, or a shortcut on
+  // the installed console's icon.
+  useOnceLaidOut(layoutSource, () => {
+    if (sharedInArrived()) openWorkspaceScreen(CHAT_SCREEN)
+    const shortcut = takeLaunchShortcut()
+    // `@` lists the chats alone.
+    if (shortcut === 'search') requestPaletteOpen({ query: '@' })
+    if (shortcut !== 'new-chat') return
+    openWorkspaceScreen(CHAT_SCREEN)
+    requestChatDialog('new-chat')
+  })
 
   return (
     <ConversationsProvider

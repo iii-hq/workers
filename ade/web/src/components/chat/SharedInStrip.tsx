@@ -2,7 +2,10 @@ import { Share, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { splitOversized } from '@/lib/attachments/from-files'
+import {
+  attachmentsFromFiles,
+  splitOversized,
+} from '@/lib/attachments/from-files'
 import {
   attachToComposer,
   insertIntoComposer,
@@ -66,9 +69,11 @@ export function SharedInStrip({ composerId }: { composerId?: string }) {
       const files = await sharedInFiles(share)
       const { notice } = splitOversized(files)
       if (notice) throw new Error(notice)
+      const attachments = await attachmentsFromFiles(files)
       if (!composerId || box.current !== composerId) return
+      // Together, so a message sent now has all of it or nothing.
       if (share.text) insertIntoComposer(share.text, { composerId })
-      attachToComposer(files, composerId)
+      attachToComposer(attachments, composerId)
       requestComposerFocus(composerId)
       await markSharedInAdded(share.id)
     })

@@ -139,13 +139,23 @@ export async function loadSharedIn(): Promise<void> {
   })
 }
 
+/** Changes to one share take turns, in every tab: "Added" written late would
+ *  bring back what another tab discarded. */
+function inTurn(url: string, change: () => Promise<void>): Promise<void> {
+  return navigator.locks
+    ? navigator.locks.request(`iii-shared-in ${url}`, change)
+    : change()
+}
+
 /** The share first: from then on it is gone for every tab. */
-async function clear(cache: Cache, id: string, files: number): Promise<void> {
+function clear(cache: Cache, id: string, files: number): Promise<void> {
   const url = `${scopeUrl()}${ENTRY_PATH}${id}`
-  await cache.delete(url)
-  for (let index = 0; index < files; index++) {
-    await cache.delete(`${url}/${index}`)
-  }
+  return inTurn(url, async () => {
+    await cache.delete(url)
+    for (let index = 0; index < files; index++) {
+      await cache.delete(`${url}/${index}`)
+    }
+  })
 }
 
 /** The files of a share. Throws when it or one of them is gone, so nothing is
@@ -163,7 +173,9 @@ export async function sharedInFiles(share: SharedIn): Promise<File[]> {
   )
 }
 
-/** The share is in a message now, also for a page loaded later. */
+/** The share is in a message now, also for a page loaded later. It is there
+ *  whether or not that can be written down: then the next page offers it as if
+ *  it had not been added. */
 export async function markSharedInAdded(id: string): Promise<void> {
   const addedAt = Date.now()
   publish({
@@ -171,13 +183,19 @@ export async function markSharedInAdded(id: string): Promise<void> {
       share.id === id ? { ...share, addedAt } : share,
     ),
   })
-  const cache = await openCache()
   const url = `${scopeUrl()}${ENTRY_PATH}${id}`
-  const entry: SharedInEntry | undefined = await (
-    await cache?.match(url)
-  )?.json()
-  if (!entry) return
-  await cache?.put(url, new Response(JSON.stringify({ ...entry, addedAt })))
+  try {
+    const cache = await openCache()
+    await inTurn(url, async () => {
+      const entry: SharedInEntry | undefined = await (
+        await cache?.match(url)
+      )?.json()
+      if (!entry) return
+      await cache?.put(url, new Response(JSON.stringify({ ...entry, addedAt })))
+    })
+  } catch (error) {
+    console.error('[iii-pwa] could not note that a share was added', error)
+  }
 }
 
 export async function discardSharedIn(id: string): Promise<void> {

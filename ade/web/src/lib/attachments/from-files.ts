@@ -53,6 +53,13 @@ export async function attachmentsFromFiles(
   )
 }
 
+/** Made by `attachmentsFromFiles` already, rather than files as they came. */
+export function areAttachments(
+  items: File[] | Attachment[],
+): items is Attachment[] {
+  return items.every((item) => 'id' in item)
+}
+
 /**
  * A pasted screenshot arrives as `image.png` on every platform, which makes
  * three of them indistinguishable in the chip strip. Only a genuinely nameless
