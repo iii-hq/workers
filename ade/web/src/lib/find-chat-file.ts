@@ -5,6 +5,7 @@
  * the folders the agent worked in, and a file that ends in it is looked for.
  * One that fits is opened; of several, none.
  */
+import type { AgentFolders } from './agent-folders'
 import { type CallFn, callOr } from './attachments/shared'
 import { errText } from './errors'
 import { SEARCH_FUNCTION_ID } from './file-search'
@@ -55,7 +56,7 @@ export async function findChatFile(
   path: string,
   folder: string,
   invoke?: CallFn,
-  worked?: () => Promise<string[]>,
+  worked?: () => Promise<AgentFolders>,
 ): Promise<string> {
   const root = folder.replace(/\/+$/, '')
   const written = `${root}/${path}`
@@ -100,7 +101,7 @@ export async function findChatFile(
       if (errText(error).includes('C215')) return null
       throw error
     })
-    if (looked === null) return { where }
+    if (looked === null) return { where, unclear: true }
     // A folder answers that it is no file; in a linked worktree it is one.
     const checkout = looked.pop()?.missing === false
     const first = looked.find((at) => !at.missing)
@@ -113,19 +114,26 @@ export async function findChatFile(
   try {
     const own = (await look(placesIn(root, path))).find((at) => !at.missing)
     if (own) return own.there ? own.place : written
-    const folders = (await worked?.().catch(() => [])) ?? []
-    const looked = await Promise.all(folders.map(lookWhereItWorked))
-    found = await search(root)
-    if (found.length === 0) {
-      if (looked.some((at) => at.unclear)) return written
-      // Another checkout is worth a walk; `/tmp` or a home folder isn't.
-      const outside = looked.filter(
-        ({ where, checkout }) =>
-          checkout && !`${where}/`.startsWith(`${root}/`),
-      )
-      found = (await Promise.all(outside.map((at) => search(at.where)))).flat()
+    const { folders, complete } = (await worked?.().catch(() => undefined)) ?? {
+      folders: [],
+      complete: worked === undefined,
     }
-    found = [...new Set([...looked.flatMap(({ hit }) => hit ?? []), ...found])]
+    const looked = await Promise.all(folders.map(lookWhereItWorked))
+    const inFolder = await search(root)
+    // Another checkout is worth a walk; `/tmp` or a home folder isn't.
+    const outside = looked.filter(
+      ({ where, checkout }) => checkout && !`${where}/`.startsWith(`${root}/`),
+    )
+    const others = await Promise.all(
+      outside.map((at) => search(at.where).catch(() => null)),
+    )
+    const unclear =
+      !complete || others.includes(null) || looked.some((at) => at.unclear)
+    // Then a file from elsewhere may not be the only one.
+    if (inFolder.length === 0 && unclear) return written
+    const hits = looked.flatMap(({ hit }) => hit ?? [])
+    const all = [...hits, ...inFolder, ...others.flatMap((at) => at ?? [])]
+    found = [...new Set(all)]
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written

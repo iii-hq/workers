@@ -209,7 +209,13 @@ it('fetchCallArguments gives the arguments of the calls in the entries', async (
   const content = [
     { type: 'text', text: 'Looking' },
     { type: 'function_call', id: 'c1', function_id: 'f', arguments: { a: 1 } },
-    { type: 'function_call', id: 'c2', function_id: 'f', arguments: { a: 2 } },
+    // As the harness wrapped them once: the payload is JSON text.
+    {
+      type: 'function_call',
+      id: 'c2',
+      function_id: 'shell::exec',
+      arguments: { description: 'Looks', payload: '{"cwd":"/other"}' },
+    },
   ]
   const call = vi.fn().mockResolvedValue({
     messages: [
@@ -220,7 +226,7 @@ it('fetchCallArguments gives the arguments of the calls in the entries', async (
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
   expect([...(await fetchCallArguments('s-1', ['e1', 'e2']))]).toEqual([
     ['c1', { a: 1 }],
-    ['c2', { a: 2 }],
+    ['c2', { cwd: '/other' }],
   ])
 })
 
