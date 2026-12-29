@@ -7,7 +7,7 @@
   display: inline-block;
   max-width: min(100%, 24rem);
   overflow-x: clip;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-xs);
   font-family: var(--font-inter);
   font-weight: var(--font-weight-medium);
   line-height: normal;
@@ -31,7 +31,8 @@
 .context-chip__label {
   text-decoration: underline 1px transparent;
   text-underline-offset: 0.2em;
-  transition: text-decoration-color 150ms ease-out;
+  transition: text-decoration-color var(--motion-duration-control)
+    var(--motion-ease-standard);
 }
 
 /* The folders in front of a file's short name: not drawn, but read out, found
@@ -129,10 +130,11 @@
 /* The globe in front of a web link: out of the line's flow, so no line ends between it and the link's first word. */
 .chat-link-mark {
   position: relative;
-  padding-left: 19px;
+  /* The symbol and a gap. */
+  padding-inline-start: calc(1rem + 3px);
 }
 .chat-link-mark > svg {
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   bottom: 0;
 }

@@ -8,7 +8,7 @@
  * so a version (`v1.2`) or a host isn't taken for one.
  */
 
-import { inlineFileIcon } from './inline-code-kind'
+import { inlineFileIcon, isKnownName } from './inline-code-kind'
 
 /** The lines a file name is followed by: `:12`, `:12-20`, `:12:5`, `#L12-L20`. */
 export const LINES = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L?\d+)?)$/
@@ -18,8 +18,14 @@ const ATTRIBUTE =
 const FILE_NAME =
   /^(?:\/|(?:\.{1,2}\/)*)\.?[\p{L}\p{N}_@][\p{L}\p{M}\p{N}_@./-]*\.[A-Za-z0-9]+$/u
 
+/** A name without an ending that is a file all the same: `Dockerfile`. */
+const BARE_NAME =
+  /^(?:\/|(?:\.{1,2}\/)*)[\p{L}\p{N}_@][\p{L}\p{M}\p{N}_@./-]*$/u
+
 const isFile = (word: string) =>
-  FILE_NAME.test(word) && (word.includes('/') || inlineFileIcon(word) !== null)
+  FILE_NAME.test(word)
+    ? word.includes('/') || inlineFileIcon(word) !== null
+    : BARE_NAME.test(word) && isKnownName(word)
 
 /**
  * What a fence says about itself after its language: "```ts src/app.ts" or

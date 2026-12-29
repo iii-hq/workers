@@ -352,6 +352,29 @@ describe('lastReplies', () => {
     expect(lines([...chat, asks('b')], true)).toEqual([])
   })
 
+  it('keeps the one of a turn that failed or was stopped while it is tried again', () => {
+    const note = { ...says('note'), stopReason: 'function_call' } as Message
+    for (const end of [
+      { id: 'x', role: 'system', kind: 'turn-failure' },
+      { id: 'e_t1_stopped', role: 'system', kind: 'notice' },
+    ]) {
+      const chat = [asks('a'), note, does('c1'), end as Message]
+      expect(lines(chat, true)).toEqual(['note: c1'])
+      expect(lines([...chat, does('c2')], true)).toEqual(['note: c1'])
+      expect(lines([...chat, does('c2'), says('done')])).toEqual([
+        'note: c1',
+        'done: c2',
+      ])
+    }
+  })
+
+  it('has none under a reply that was sent back for its form', () => {
+    const sent = { ...says('sent'), stopReason: 'end' } as Message
+    const chat = [asks('a'), sent, asks('nudge', { validation: true })]
+    expect(lines(chat, true)).toEqual([])
+    expect(lines([...chat, does('c1')], true)).toEqual([])
+  })
+
   it('keeps the one of a finished answer during `/compact`', () => {
     const done = { ...says('e_t1_1_assistant:0'), stopReason: 'end' } as Message
     const chat = [asks('a'), done]

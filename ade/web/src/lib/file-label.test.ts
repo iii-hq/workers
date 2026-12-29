@@ -23,6 +23,15 @@ it('tells two files of one name apart', () => {
   expect(shortName('src/b.ts', shared).name).toBe('b.ts')
 })
 
+it.each([
+  ['#file(src/[one]/widget.ts) #file(src/[two]/widget.ts)', 'widget.ts'],
+  ['`my notes/plan.md` and `old notes/plan.md`', 'plan.md'],
+  ['#file(old/Dockerfile) #file(new/Dockerfile)', 'Dockerfile'],
+  ['#file(ade/chat/) #file(ide/chat/)', 'chat'],
+])('knows a name used twice in %s', (text, name) => {
+  expect(sharedNames(text)).toBe(name)
+})
+
 it('shows the whole path where the folders are called the same too', () => {
   const shared = sharedNames('`ade/src/a.ts` and `ide/src/a.ts:12`.')
   expect(shortName('ade/src/a.ts', shared).name).toBe('ade/src/a.ts')

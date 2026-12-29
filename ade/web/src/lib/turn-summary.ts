@@ -332,7 +332,10 @@ export function lastReplies(
           fresh = null
         }
         ;(fresh ?? calls).push(message)
-        if (!fresh && !isBehind) goesOn = true
+        if (!fresh) {
+          goesOn = true
+          isBehind = false
+        }
       } else {
         const own = fresh
         if (isNew) close()
@@ -345,9 +348,15 @@ export function lastReplies(
       continue
     }
     if (mayStartTurn(message)) fresh ??= []
-    // Whatever that turn did, it ended without a word.
-    else if (isTurnEnd(message) && fresh) fresh = []
-    if (message.role === 'user' || message.role === 'system') isBehind = true
+    else if (isTurnEnd(message)) {
+      // It is over, whatever comes next. Of one without a word nothing stays.
+      close()
+      if (fresh) fresh = []
+    }
+    // A reply sent back for its form is no end: the turn goes on.
+    const isNudge = message.role === 'user' && message.validation
+    if (!isNudge && (message.role === 'user' || message.role === 'system'))
+      isBehind = true
   }
   const reply = last as AssistantMessage | null
   const isDone = isBehind && !goesOn && reply?.stopReason !== 'function_call'

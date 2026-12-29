@@ -35,16 +35,12 @@ it('gives a named thing a colour that reads wherever it stands', () => {
 })
 
 it('gives code colours that read on its block', () => {
-  const css = readFileSync('src/components/ui/code-block.css', 'utf8')
-  for (const [index, part] of css
-    .split('[data-theme="dark"] .chat-code-block.code-theme-editor')
-    .entries()) {
-    const tones = [...part.matchAll(/--(?:color-)?syntax-\w+: (#\w+);/g)]
-    expect(tones).toHaveLength(13)
-    for (const [line, tone] of tones)
-      expect(
-        contrast(tone, ['#f9f9f9', '#171717'][index]),
-        line,
-      ).toBeGreaterThan(4.45)
-  }
+  const css = readFileSync('src/index.css', 'utf8')
+  const tones = [...css.matchAll(/--color-code-\w+: (#[0-9a-f]{6});/g)]
+  expect(tones).toHaveLength(26)
+  for (const [index, [line, tone]] of tones.entries())
+    expect(
+      contrast(tone, index < 13 ? '#f9f9f9' : '#171717'),
+      line,
+    ).toBeGreaterThan(4.45)
 })

@@ -31,7 +31,12 @@ export function fragmentTarget(
   const withId = Array.from(
     root?.querySelectorAll<HTMLElement>('[id]') ?? [],
   ).filter((element) => element.closest('[data-markdown]') === root)
-  for (const id of [`${PREFIX}${plain}`, plain, written]) {
+  // A footnote's link is written with its whole id, and a heading can be called
+  // like it.
+  const isNote = link.matches('[data-footnote-ref], [data-footnote-backref]')
+  const ids = [plain, written]
+  if (!isNote) ids.unshift(`${PREFIX}${plain}`)
+  for (const id of ids) {
     const target = withId.find((element) => element.id === id)
     if (target) return target
   }
@@ -63,6 +68,8 @@ const slugOf = (text: string): string =>
 export function rehypeHeadingIds() {
   return (tree: Node) => {
     const taken = new Set<unknown>()
+    // Where the count of a name goes on: a long text has some of them often.
+    const counts = new Map<string, number>()
     const reserve = (node: Node) => {
       taken.add(node.properties?.id)
       node.children?.forEach(reserve)
@@ -76,9 +83,9 @@ export function rehypeHeadingIds() {
       const slug = slugOf(textOf(node))
       if (!slug || node.properties?.id !== undefined) return
       let id = `${PREFIX}${slug}`
-      for (let count = 1; taken.has(id); count++) {
-        id = `${PREFIX}${slug}-${count}`
-      }
+      let count = counts.get(slug) ?? 0
+      while (taken.has(id)) id = `${PREFIX}${slug}-${++count}`
+      counts.set(slug, count)
       taken.add(id)
       node.properties = { ...node.properties, id }
     }

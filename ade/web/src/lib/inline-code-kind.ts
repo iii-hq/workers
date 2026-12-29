@@ -99,6 +99,13 @@ export function inlineFileIcon(token: string): string | null {
   return null
 }
 
+/** Whether files are called just that, whatever folder they are in:
+ *  `Dockerfile`, `Makefile`. */
+export function isKnownName(path: string): boolean {
+  const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+  return Object.hasOwn(INLINE_FILE_ICON_BY_NAME, base)
+}
+
 export function inlineCodeKind(text: string): InlineCodeKind {
   const value = text.trim()
   if (value !== text || !value) return { kind: 'code' }

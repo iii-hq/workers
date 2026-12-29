@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Markdown } from './markdown'
-import { fragmentTarget } from './markdown-fragments'
+import { fragmentTarget, rehypeHeadingIds } from './markdown-fragments'
 
 let host: HTMLElement
 let root: Root
@@ -70,6 +70,26 @@ it.each([
   show(`[there](${href})\n\n${heading}`)
   expect(click(host.querySelector('a'))).toBe(false)
   expect(reached).toEqual([Array.from(host.querySelectorAll('h1, h2')).at(-1)])
+})
+
+it('leads to the note, not to a heading that is called like it', () => {
+  show('x[^a]\n\n[^a]: The note.\n\n# user-content-fn-a')
+  expect(click(host.querySelector('a[data-footnote-ref]'))).toBe(false)
+  expect(reached[0].textContent).toContain('The note.')
+})
+
+it('counts headings of one name in no time, however many', () => {
+  const headings = Array.from({ length: 4000 }, () => ({
+    type: 'element',
+    tagName: 'h2',
+    children: [{ type: 'text', value: 'Again' }],
+    properties: {} as Record<string, unknown>,
+  }))
+  const start = performance.now()
+  rehypeHeadingIds()({ type: 'root', children: headings })
+  expect(performance.now() - start).toBeLessThan(300)
+  expect(headings[0].properties.id).toBe('user-content-again')
+  expect(headings[3999].properties.id).toBe('user-content-again-3999')
 })
 
 it('stays in its text when another one is drawn inside it', () => {

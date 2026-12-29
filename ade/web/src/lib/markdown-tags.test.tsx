@@ -59,6 +59,19 @@ describe('a fold keeps what is written', () => {
     ).toContain('<p>a &lt;details&gt;x&lt;/details&gt;</p>')
   })
 
+  it('ends in the middle of a paragraph, too', () => {
+    const html = drawn(
+      '<details><summary>Log</summary>\n\nline</details> after **that**\n\nConclusion',
+    )
+    expect(html).not.toContain('&lt;/details&gt;')
+    const [fold, rest] = html.split('</details>')
+    expect(fold).toContain('line')
+    expect(rest).toContain('after <strong')
+    expect(rest).toContain('Conclusion')
+    // One that closes nothing leaves the paragraph whole.
+    expect(drawn('line</details> after').match(/<p/g)).toHaveLength(1)
+  })
+
   it('is only one with a summary, or its end', () => {
     for (const source of [
       '<details> is the tag for folding.\n\nMore text',

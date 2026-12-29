@@ -1,9 +1,15 @@
+import { isKnownName } from './inline-code-kind'
+
 /** Names so many folders have that they say nothing without theirs. */
 const EVERYWHERE =
   /^(?:index|mod|main|lib|page|route|layout|types|utils|README|package|Cargo|__init__|SKILL|iii\.worker)(?:\.\w+)+$/i
 
 /** What a line, a range or an anchor adds to a path. */
 const POSITION = /(?::\d.*|#L\d.*)$/
+
+/** What may name a file: a mention, inline code, a word. A path in the first
+ *  two can have spaces and brackets in it. */
+const NAMED = /#file\(([^)\n]+)\)|`([^`\n]+)`|[\w@.~+/-]+/g
 
 const last = (path: string, count: number) =>
   path.split('/').slice(-count).join('/')
@@ -14,11 +20,18 @@ const last = (path: string, count: number) =>
  * the folders are called the same.
  */
 export function sharedNames(source: string): string {
+  if (!source.includes('/')) return ''
   const files = new Map<string, Set<string>>()
-  for (const [word] of source.matchAll(/[\w@.~+/-]+/g)) {
-    if (!word.includes('/')) continue
-    const path = word.replace(/^\.?\//, '').replace(/\.$/, '')
-    if (!last(path, 1).includes('.')) continue
+  for (const [word, mention, code] of source.matchAll(NAMED)) {
+    const written = mention ?? code ?? word
+    if (!written.includes('/')) continue
+    const path = written
+      .replace(POSITION, '')
+      .replace(/^\.?\//, '')
+      .replace(mention ? /\/$/ : /\.$/, '')
+    // A mention is a file or a folder; other words have to look like a file.
+    const name = last(path, 1)
+    if (!mention && !name.includes('.') && !isKnownName(name)) continue
     for (const name of new Set([last(path, 1), last(path, 2)])) {
       const paths = files.get(name) ?? new Set()
       files.set(name, paths.add(path))

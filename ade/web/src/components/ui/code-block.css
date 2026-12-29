@@ -9,41 +9,25 @@
      in view of nothing. */
   overflow: clip;
   border: 1px solid color-mix(in srgb, var(--color-edge) 70%, transparent);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
 }
 
-/* T3 Code's colours for code. */
+/* The colours of a chat's code (`--color-code-*` in index.css). */
 .chat-code-block.code-theme-editor {
-  --syntax-plain: #0a0a0a;
-  --syntax-punctuation: #4b4b4b;
-  --syntax-comment: #5c5c5c;
-  --color-syntax-keyword: #b12251;
-  --color-syntax-function: #693acf;
-  --color-syntax-constant: #0b5267;
-  --color-syntax-string: #106a2b;
-  --color-syntax-type: #912ba7;
-  --color-syntax-attribute: #8f4e17;
-  --syntax-name: #8f4e17;
-  --syntax-property: #a43d23;
-  --syntax-operator: #006781;
-  --syntax-flag: #735b02;
-}
-
-[data-theme="dark"] .chat-code-block.code-theme-editor {
-  --syntax-plain: #fafafa;
-  --syntax-punctuation: #8f8f8f;
-  --syntax-comment: #8b8b8b;
-  --color-syntax-keyword: #ff678d;
-  --color-syntax-function: #9d6afb;
-  --color-syntax-constant: #68cdf2;
-  --color-syntax-string: #5ecc71;
-  --color-syntax-type: #d568ea;
-  --color-syntax-attribute: #ffa359;
-  --syntax-name: #ffa359;
-  --syntax-property: #ff855e;
-  --syntax-operator: #08c0ef;
-  --syntax-flag: #ffd452;
+  --syntax-plain: var(--color-code-plain);
+  --syntax-punctuation: var(--color-code-punctuation);
+  --syntax-comment: var(--color-code-comment);
+  --color-syntax-keyword: var(--color-code-keyword);
+  --color-syntax-function: var(--color-code-function);
+  --color-syntax-constant: var(--color-code-constant);
+  --color-syntax-string: var(--color-code-string);
+  --color-syntax-type: var(--color-code-type);
+  --color-syntax-attribute: var(--color-code-attribute);
+  --syntax-name: var(--color-code-name);
+  --syntax-property: var(--color-code-property);
+  --syntax-operator: var(--color-code-operator);
+  --syntax-flag: var(--color-code-flag);
 }
 
 .chat-code-block__head {

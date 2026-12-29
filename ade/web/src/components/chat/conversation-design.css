@@ -364,7 +364,7 @@
 .chat-prose :not(pre) > code {
   padding: 0.1em 0.35em;
   border: 1px solid transparent;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-xs);
   box-decoration-break: clone;
   background: color-mix(in srgb, currentColor 10%, transparent);
   font-family: var(--font-geist-mono);

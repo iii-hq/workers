@@ -13,8 +13,15 @@ const PARTS =
 /** No reply nests deeper; a longer row of open tags stays text. */
 const DEEPEST = 20
 
-/** `home`: the paragraph a closing tag ended, where it goes back to if it closes nothing. */
-type Tag = { tag: string; close: boolean; written: string; home?: Element }
+/** `home`: the paragraph a closing tag ended, where it goes back to if it closes
+ *  nothing, with the words that stood behind it (`rest`). */
+type Tag = {
+  tag: string
+  close: boolean
+  written: string
+  home?: Element
+  rest?: Element
+}
 type Piece = RootContent | Tag
 type Open = { tag: string; written: string; inside: RootContent[] }
 
@@ -75,7 +82,7 @@ function pair(pieces: Piece[], foldable: boolean): RootContent[] {
       into().push(piece)
       continue
     }
-    const { tag, close, written, home } = piece
+    const { tag, close, written, home, rest } = piece
     const fits =
       tag === 'details'
         ? foldable
@@ -86,22 +93,38 @@ function pair(pieces: Piece[], foldable: boolean): RootContent[] {
       while (open.at(-1)?.tag !== tag) drop()
       const last = open.pop()
       if (last) into().push(element(tag, last.inside))
-    } else if (home) home.children.push(text(written) as ElementContent)
-    else into().push(text(written))
+      if (rest) into().push(rest)
+    } else if (home) {
+      home.children.push(text(written) as ElementContent)
+      for (const node of rest?.children ?? []) home.children.push(node)
+    } else into().push(text(written))
   }
   while (open.length > 0) drop()
   return done
 }
 
-/** Take a `</details>` off the end of a paragraph: the fold it closes began outside. */
+/** Take a `</details>` and what is behind it out of a paragraph: the fold it
+ *  closes began outside. */
 function foldEndOf(node: Element): Tag | null {
-  const last = node.tagName === 'p' ? node.children.at(-1) : undefined
-  if (last?.type !== 'raw' || !/^<\/details\s*>$/i.test(last.value)) return null
-  const own = (child: ElementContent) =>
-    child.type === 'raw' && /^<details\s*>$/i.test(child.value)
-  if (node.children.some(own)) return null
-  node.children.pop()
-  return { tag: 'details', close: true, written: last.value, home: node }
+  if (node.tagName !== 'p') return null
+  const isRaw = (child: ElementContent, tag: RegExp) =>
+    child.type === 'raw' && tag.test(child.value)
+  if (node.children.some((child) => isRaw(child, /^<details\s*>$/i)))
+    return null
+  const at = node.children.findIndex((child) =>
+    isRaw(child, /^<\/details\s*>$/i),
+  )
+  const end = node.children[at]
+  if (end?.type !== 'raw') return null
+  const behind = node.children.splice(at).slice(1)
+  const tag: Tag = {
+    tag: 'details',
+    close: true,
+    written: end.value,
+    home: node,
+  }
+  if (behind.some((child) => !isBlank(child))) tag.rest = element('p', behind)
+  return tag
 }
 
 /** Draw the tags above; `raw` is what the Markdown parser found as HTML. */
@@ -117,6 +140,7 @@ export function rehypeTags() {
       if (child.type !== 'element') continue
       const end = foldEndOf(child)
       walk(child)
+      if (end?.rest) walk(end.rest)
       if (end) {
         found = true
         pieces.push(end)
