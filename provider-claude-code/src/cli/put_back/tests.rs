@@ -820,6 +820,29 @@ async fn a_retry_types_the_message_that_was_back_too_late() {
     }
 }
 
+// Prevents: a Stop that runs on for seconds, because the look at the terminal, once a
+// second, erased the message first: words, a command, or what was sent into the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_over_whoever_erases_the_message() {
+    for (message, sent_into_it) in [("first", false), ("!sleep 30", false), ("first", true)] {
+        let mut rig = Rig::new();
+        rig.send(message).await;
+        // The Stop itself never finds it.
+        std::fs::write(rig.root.join("keeps"), "").unwrap();
+        rig.stop().await;
+        rig.w.with("c1", |s| {
+            let mut typed = s.typed.take().unwrap();
+            typed.entry.take_if(|_| sent_into_it);
+            give_back(s, typed);
+        });
+        let erased = Instant::now();
+        rig.stopped().await;
+        // The Stop waits a second in tests.
+        let took = erased.elapsed();
+        assert!(took < Duration::from_millis(700), "{message}: {took:?}");
+    }
+}
+
 // Prevents: a stopped message lost that the harness has no turn for: one that
 // waited behind a card, or several sent into a turn, which are back together.
 #[tokio::test]
