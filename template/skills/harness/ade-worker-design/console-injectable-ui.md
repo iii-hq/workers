@@ -640,7 +640,7 @@ All registration goes through the per-script `host`; every entry is disposed
 automatically on hot reload and worker disconnect. Each `register` also
 returns a remover for manual teardown.
 
-`host.pages.register({id, title, render})` creates `#/ext/<id>` and adds it to
+`host.pages.register({id, title, belongsTo?, render})` creates `#/ext/<id>` and adds it to
 the nav. Its `render` receives:
 
 - `panelSide`: `'left' | 'right'` — which side of the workspace tab the
@@ -653,8 +653,24 @@ the nav. Its `render` receives:
   `tabId` when absent (older consoles);
 - `onRequestClose`: close the pane hosting your page (a split drops the
   column; a single pane detaches); wire it to `PageHeader.onClose`;
-- `workingDir`: the active conversation's live working directory, or
-  `null`/absent; use only for filesystem-shaped pages and react to changes.
+- `workingDir`: the live working directory of the page's chat, or
+  `null`/absent; use only for filesystem-shaped pages and react to changes;
+- `conversationId`: the page's chat.
+
+A page's `belongsTo` says whose it is. `'workspace'` (the default) is the
+same page whatever chat is on screen: a board, a schedule, a database.
+`'chat'` is for a page that shows what one chat is working on (its browser,
+its files, its terminals): opened from a chat it is that chat's, leaves the
+screen with it and comes back with the same `paneId`; two chats side by side
+each have their own. The person can switch one panel with "Show in every chat"
+in the pane menu, so handle both: in a chat's own panel `conversationId` never
+changes, in a shared one it is the chat used last. Either way show what belongs
+to `conversationId` first, and never pass off another chat's as this one's. A
+record a worker keeps for a chat carries `conversation_id`, taken from the
+call's `iii.session.id` baggage, else from the caller's input. It decides what
+is shown, never what is allowed.
+Expect neither: an older console ignores `belongsTo` and shows the page in every
+chat, and `conversationId` can be absent or `null`.
 
 | Surface | What it is |
 |---|---|
