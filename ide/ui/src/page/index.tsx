@@ -2895,7 +2895,7 @@ export function ShellExplorerPage({
                 <span className="shui-review-notice-copy">
                   <span className="shui-review-notice-title">{homelessPath} could not be opened</span>
                   <span className="shui-review-notice-detail">
-                    The IDE&apos;s worker doesn&apos;t say where the home folder is. Start it with HOME set, or open the file by its full path.
+                    The IDE&apos;s worker doesn&apos;t know the home folder. Start it with HOME set.
                   </span>
                 </span>
                 <span className="shui-review-notice-actions">
