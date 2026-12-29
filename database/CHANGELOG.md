@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Update if you use PostgreSQL.
+
+### Changed
+
+- **A Postgres call no longer waits for the reset of its connection.** Seven
+  commands clean the session between two callers. They ran whenever a call drew
+  a connection. Now they run after a write or a transaction, when the caller
+  has its answer, and not at all after a read, which is rolled back.
+  `pool.reset_on_return: false` brings the old order back.
+- A session lock that `database::execute` took on Postgres is released when the
+  call ends, not when another call draws the connection.
+- A connection to Postgres that was in use less than 500 ms ago is not asked
+  whether it still answers. The README says what that means when the network
+  drops it without a word.
+
+### Added
+
+- `pool.statement_cache` (Postgres, off by default): how many statements each
+  connection keeps prepared, so that the server does not parse and plan them for
+  every call. Not for a pooler in transaction mode. The README says what to look
+  at before you turn it on.
+
+### Fixed
+
+- A `database::transaction` on Postgres that was cancelled in the middle left
+  its connection in the pool with the transaction open. The next
+  `database::execute` on it reported a write that was never committed.
+
 ## 0.6.13
 
 Update if you run the SQL that `database::formatSql` returns.
