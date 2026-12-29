@@ -186,9 +186,7 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         complete,
         ..parse(&Value::Null)
     };
-    let listed = list(of(true), &config, &[], Named::default());
-    assert!(listed.complete);
-    assert_eq!(listed.places, ["repo:o/n"]);
+    assert!(list(of(true), &config, &[], Named::default()).complete);
     let KindsResponse {
         kinds, complete, ..
     } = list(of(false), &config, &[], Named::default());

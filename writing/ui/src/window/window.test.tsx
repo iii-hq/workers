@@ -68,7 +68,12 @@ async function show(answer: Answer, { places = [] as string[], compose = vi.fn()
   const asked: Record<string, unknown>[] = []
   const saved = { places }
   const call = async (id: string, payload: Record<string, unknown>) => {
-    if (id === 'writing::kinds') return { kinds: KINDS, places: saved.places }
+    if (id === 'writing::kinds') return { kinds: KINDS }
+    if (id === 'writing::configuration-id') return { id: 'writing' }
+    if (id === 'configuration::get') {
+      expect(payload).toEqual({ id: 'writing', raw: true })
+      return { value: { scopes: Object.fromEntries(saved.places.map((scope) => [scope, { style: 'Short' }])) } }
+    }
     if (id === 'harness::projects::list') return { projects: [{ id: 'p1', name: 'Atlas' }] }
     asked.push(payload)
     return answer(payload)

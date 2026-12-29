@@ -1,7 +1,8 @@
 /** What the window offers: the kinds, and the places that have settings of their own. */
-import type { ExtensionIii } from '@iii-dev/console-ui'
+import type { ExtensionIii, JsonValue } from '@iii-dev/console-ui'
 import type { Kind, Project } from '../live'
 import { placeOf } from '../places'
+import { asObject, at } from '../value'
 import { type Choice, choices } from './kinds'
 
 export interface Found {
@@ -21,8 +22,20 @@ export function placeLabels(scopes: readonly string[], projects: readonly Projec
   })
 }
 
+const TIMEOUT = { timeoutMs: 15_000 }
+
+/** The places in the saved settings, where the settings page puts them. */
+async function savedPlaces(iii: Pick<ExtensionIii, 'call'>): Promise<string[]> {
+  const { id } = await iii.call<{ id: string }>('writing::configuration-id', {}, TIMEOUT)
+  const { value } = await iii.call<{ value?: JsonValue }>('configuration::get', { id, raw: true }, TIMEOUT)
+  return Object.keys(asObject(at(value, ['scopes'])))
+}
+
 export async function find(iii: Pick<ExtensionIii, 'call'>): Promise<Found> {
-  const { kinds, places } = await iii.call<{ kinds: Kind[]; places: string[] }>('writing::kinds', {}, { timeoutMs: 15_000 })
+  const [{ kinds }, places] = await Promise.all([
+    iii.call<{ kinds: Kind[] }>('writing::kinds', {}, TIMEOUT),
+    savedPlaces(iii),
+  ])
   // Only for the names of projects, so without a harness their ids stand there.
   const projects = places.some((scope) => scope.startsWith('project:'))
     ? await iii
