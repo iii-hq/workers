@@ -182,7 +182,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
   <QueryClientProvider client={new QueryClient()}>
     <TooltipProvider>
       {/* `look` draws one whatever is chosen. */}
-      <PickerLookContext value={parsePickerLook(query.get('look'))}>
+      <PickerLookContext value={parsePickerLook(`ade:${query.get('look')}`)}>
         {at ? <ConsolePicker at={at} /> : <Fixture />}
       </PickerLookContext>
     </TooltipProvider>

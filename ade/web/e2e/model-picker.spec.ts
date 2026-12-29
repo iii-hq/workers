@@ -91,6 +91,12 @@ async function openPicker(page: Page, query = '') {
   await openPage(page, query)
   await page.locator(TRIGGER).click()
   await expect(page.getByPlaceholder(SEARCH)).toBeVisible()
+  // Or a test would prove nothing of the look it is for.
+  if (look)
+    await expect(page.locator('[data-model-picker-content]')).toHaveAttribute(
+      'data-picker-look',
+      look,
+    )
 }
 
 async function boxOf(page: Page, selector = BOX) {
