@@ -218,6 +218,11 @@ pub struct WorkerConfig {
     #[serde(skip, default = "default_handoff_budget_bytes")]
     pub handoff_budget_bytes: usize,
 
+    /// [`ChatEntry::goal_max_turns`], filled from the chat entry. Never
+    /// written here.
+    #[serde(skip, default = "default_goal_max_turns")]
+    pub goal_max_turns: u32,
+
     /// [`ChatEntry::claude_code`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
@@ -261,6 +266,14 @@ pub struct ChatEntry {
     )]
     pub handoff_budget_bytes: usize,
 
+    /// Turns a `/goal` runs before it asks the person; a resume gives it as
+    /// many again. 0 counts as 1. Left out while it is the default.
+    #[serde(
+        default = "default_goal_max_turns",
+        skip_serializing_if = "is_default_goal_max_turns"
+    )]
+    pub goal_max_turns: u32,
+
     /// The Chat's Claude Code settings (claude-code-skip-permissions §1):
     /// `skip_permissions`, the global default projects inherit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left
@@ -279,6 +292,7 @@ impl Default for ChatEntry {
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
+            goal_max_turns: default_goal_max_turns(),
             claude_code: ClaudeCodeConfig::default(),
         }
     }
@@ -321,6 +335,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("goal_max_turns") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<u32>(stored.clone()) {
+                Ok(turns) => entry.goal_max_turns = turns,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable goal_max_turns in the harness chat entry; using the default");
+                }
+            },
+        }
         match map.get("claude_code") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<ClaudeCodeConfig>(stored.clone()) {
@@ -338,6 +361,7 @@ impl ChatEntry {
             default_model: cfg.default_model.clone(),
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
+            goal_max_turns: cfg.goal_max_turns,
             claude_code: cfg.claude_code.clone(),
         }
     }
@@ -347,6 +371,7 @@ impl ChatEntry {
         cfg.default_model = self.default_model;
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
+        cfg.goal_max_turns = self.goal_max_turns;
         cfg.claude_code = self.claude_code;
     }
 
@@ -572,6 +597,12 @@ pub struct BootSignature {
 fn default_max_turns() -> u32 {
     500
 }
+fn default_goal_max_turns() -> u32 {
+    25
+}
+fn is_default_goal_max_turns(value: &u32) -> bool {
+    *value == default_goal_max_turns()
+}
 fn default_pending_timeout_ms() -> u64 {
     1_800_000
 }
@@ -720,6 +751,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             default_max_turns: default_max_turns(),
+            goal_max_turns: default_goal_max_turns(),
             default_pending_timeout_ms: default_pending_timeout_ms(),
             max_depth: default_max_depth(),
             max_children: default_max_children(),
@@ -928,6 +960,15 @@ mod tests {
         let odd = ChatEntry::from_stored(&serde_json::json!({ "handoff_budget_bytes": "lots" }));
         assert_eq!(odd.handoff_budget_bytes, 64_000);
         assert!(applied.to_json().get("handoff_budget_bytes").is_none());
+        // The turns of a goal: the same.
+        let set = ChatEntry::from_stored(&serde_json::json!({ "goal_max_turns": 5 }));
+        assert_eq!(set.to_json(), serde_json::json!({ "goal_max_turns": 5 }));
+        set.apply(&mut applied);
+        assert_eq!(applied.goal_max_turns, 5);
+        assert_eq!(ChatEntry::of(&applied).goal_max_turns, 5);
+        let odd = ChatEntry::from_stored(&serde_json::json!({ "goal_max_turns": -1 }));
+        assert_eq!(odd.goal_max_turns, 25);
+        assert!(applied.to_json().get("goal_max_turns").is_none());
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "handoff_budget_bytes": 1 })).is_err()
         );

@@ -784,6 +784,28 @@ async fn a_message_that_cannot_be_sent_leaves_no_goal() {
     );
 }
 
+// Prevents: a goal for the night that stops after 25 turns whatever the person set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_runs_as_many_turns_as_the_settings_say() {
+    let stack = chat().await;
+    let set = async |turns: u32| {
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.goal_max_turns = turns;
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    };
+    set(5).await;
+    let goal = types(&stack, "/goal All tests pass").await.unwrap().goal;
+    assert_eq!(goal.unwrap().max_turns, 5);
+    let mut used = serde_json::to_value(stored(&stack).await).unwrap();
+    used["turn"] = json!(5);
+    used["status"] = json!("paused");
+    stack.data.lock().unwrap().state.insert(row("s1"), used);
+    // 0 counts as 1.
+    set(0).await;
+    let resumed = types(&stack, "/goal resume").await.unwrap().goal.unwrap();
+    assert_eq!((resumed.turn, resumed.max_turns), (5, 6));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_goal_waits_for_the_person() {
     let stack = chat().await;
@@ -1116,8 +1138,10 @@ async fn a_fresh_session_ends_it() {
     let stack = chat().await;
     types(&stack, "/goal All tests pass").await.unwrap();
     let first = completes(&stack, "Not yet.").await;
-    let clear = json!({ "session_id": "s1", "message": "/clear" });
-    let cleared = send::handle(&stack.deps, request(clear)).await.unwrap();
+    let clear = json!({ "session_id": "s1", "message": "/clear", "idempotency_key": "c" });
+    let cleared = send::handle_call(&stack.deps, request(clear))
+        .await
+        .unwrap();
     assert_eq!(cleared.cleared, Some(true));
     assert!(read(&stack.deps, "s1").await.unwrap().is_none());
     assert_eq!(
