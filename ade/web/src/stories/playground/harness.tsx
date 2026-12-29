@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { ChatView } from '@/components/chat/ChatView'
 import { uid } from '@/hooks/use-conversations'
 import type { ChatBackend, StreamEvent } from '@/lib/backend'
+import { applyMessagePatch } from '@/lib/sessions/entry-mapper'
 import type {
   Conversation,
   Message,
@@ -109,12 +110,14 @@ export function PlaygroundHarness({
   }, [])
 
   const updateMessage = useCallback(
-    (_id: string, messageId: string, patch: MessagePatch) => {
+    (
+      _id: string,
+      messageId: string,
+      patch: MessagePatch | ((message: Message) => MessagePatch),
+    ) => {
       setConvo((c) => ({
         ...c,
-        messages: c.messages.map((m) =>
-          m.id === messageId ? ({ ...m, ...patch } as Message) : m,
-        ),
+        messages: applyMessagePatch(c.messages, messageId, patch),
         updatedAt: Date.now(),
       }))
     },
