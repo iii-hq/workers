@@ -160,19 +160,44 @@ describe('findChatFile', () => {
     },
   )
 
-  it.each([
-    ['C216', '/repo/a.ts'],
-    // A folder the IDE may not read is no place the link can lead to.
-    ['C215', '/repo/src/a.ts'],
-  ])('is careful when a folder answers %s', async (code, expected) => {
+  it('counts what is in another checkout, not only the first hit', async () => {
+    const files = ['/old/a.ts', '/new/.git', '/new/api/a.ts']
+    await expect(find('a.ts', files, '/new', '/old')).rejects.toThrow(
+      'Several files fit: /old/a.ts, /new/api/a.ts.',
+    )
+  })
+
+  it('leaves a folder out that the IDE may not read at all', async () => {
     const disk = worker(['/repo/src/a.ts'])
     const call: typeof disk = vi.fn(async (id, payload) => {
       if (!JSON.stringify(payload).includes('/shut')) return disk(id, payload)
-      throw new Error(`handler error: {"code":"${code}","message":"no"}`)
+      throw new Error('handler error: {"code":"C215","message":"no"}')
     })
     const found = findChatFile('a.ts', '/repo', call, async () => ['/shut'])
-    expect(await found).toBe(expected)
+    expect(await found).toBe('/repo/src/a.ts')
   })
+
+  it.each([
+    ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
+    // The latest folder could have it too, and nobody knows.
+    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+  ])(
+    'is careful when a folder cannot be looked at and the file %s',
+    async (_, file, expected) => {
+      const disk = worker([file])
+      const call: typeof disk = vi.fn(async (id, payload) => {
+        const answer = await disk(id, payload)
+        const { results } = answer as {
+          results?: { path: string; error?: { code: string } }[]
+        }
+        for (const result of results ?? [])
+          if (result.path.startsWith('/root/')) result.error = { code: 'C216' }
+        return answer
+      })
+      const folders = async () => ['/root', '/old']
+      expect(await findChatFile('a.ts', '/repo', call, folders)).toBe(expected)
+    },
+  )
 
   it('asks for those folders only when nothing is there', async () => {
     const worked = vi.fn().mockRejectedValue(new Error('away'))

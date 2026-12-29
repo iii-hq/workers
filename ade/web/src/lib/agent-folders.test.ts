@@ -25,6 +25,12 @@ describe('foldersOfCall', () => {
     [{ command: 'cd ~/repo' }, []],
     // No change of folder on this machine.
     [{ command: 'ssh host "cd /srv && ls"' }, []],
+    [{ command: 'cd /b && docker run x sh -c "cd /srv"', cwd: '/a' }, ['/b']],
+    [{ command: 'cd /srv/docker/app && make', cwd: '/a' }, ['/srv/docker/app']],
+    [{ command: 'git commit -m "x; cd /y"', cwd: '/a' }, ['/a']],
+    [{ sandbox_id: 's', cmd: 'bash', args: ['-lc', 'cd /tmp'] }, []],
+    [{ command: 'ls', cwd: '/x', target: { sandbox_id: 's' } }, []],
+    [{ command: 'ls', cwd: '/x', target: { kind: 'host' } }, ['/x']],
     [{ command: 'echo cd /repo; gcd /repo; grep -C /repo' }, []],
     [undefined, []],
   ])('reads %j', (input, folders) => {
@@ -81,5 +87,15 @@ describe('agentFolders', () => {
       '/old',
     ])
     expect(load).toHaveBeenCalledWith(['1'])
+  })
+
+  it('keeps the folders it has when the others cannot be asked for', async () => {
+    const load = vi.fn().mockRejectedValue(new Error('timeout'))
+    const messages = [
+      call('1', undefined, { unloaded: true }),
+      call('2', { cwd: '/new' }),
+      reply,
+    ]
+    expect(await agentFolders(messages, 'reply', load)).toEqual(['/new'])
   })
 })

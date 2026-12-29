@@ -17,8 +17,20 @@ const MOVES = new RegExp(
   String.raw`(?:^|[;&|(\n]|\b(?:ba|da|z)?sh\s+-\w*c\s+["']?)\s*(cd|git(?:\s+-c\s+\S+)*\s+-C)\s+(?:--\s+)?${OPERAND}`,
   'g',
 )
-/** Folders in such a command are on another machine, or in a container. */
-const ELSEWHERE = /\b(?:ssh|docker|podman|kubectl|chroot)\b/
+/** What follows is on another machine, or in a container. */
+const ELSEWHERE =
+  /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:ssh|docker|podman|kubectl|chroot)\s/
+const QUOTED = /"[^"]*"|'[^']*'/g
+/** What a quote after this says is a folder, or a command of its own. */
+const TAKES_QUOTE = /(?:\bcd|-C|\bcd\s+--|sh\s+-\w*c)\s+$/
+
+/** The part of a command that runs here, without what it only quotes. */
+function runsHere(script: string): string {
+  const bare = script.replace(QUOTED, (quoted, at: number) =>
+    TAKES_QUOTE.test(script.slice(0, at)) ? quoted : '""',
+  )
+  return bare.slice(0, ELSEWHERE.exec(bare)?.index)
+}
 
 /** Where `path` leads from `from`. Null when only the shell knows: a variable,
     a pattern, or a relative path from an unknown folder. */
@@ -38,7 +50,10 @@ function resolve(path: string, from: string | null): string | null {
     where Git ran. */
 export function foldersOfCall(input: unknown, depth = 0): string[] {
   if (!input || typeof input !== 'object' || depth > 3) return []
-  const { cwd, command, cmd, args } = input as Record<string, unknown>
+  const { cwd, command, cmd, args, ...rest } = input as Record<string, unknown>
+  // In a sandbox a path names another disk.
+  const target = rest.target as { sandbox_id?: unknown } | null | undefined
+  if (rest.sandbox_id || target?.sandbox_id) return []
   // The arguments of a recorded call may be wrapped in those of another.
   const inner = Object.values(input).flatMap((value) =>
     Array.isArray(value) ? [] : foldersOfCall(value, depth + 1),
@@ -47,12 +62,11 @@ export function foldersOfCall(input: unknown, depth = 0): string[] {
   const words = [command ?? cmd, args].flat()
   const script = words.filter((word) => typeof word === 'string').join(' ')
   const git: (string | null)[] = []
-  if (!ELSEWHERE.test(script)) {
-    for (const [, move, double, single, bare] of script.matchAll(MOVES)) {
-      const to = resolve(double ?? single ?? bare, at)
-      if (move === 'cd') at = to
-      else git.push(to)
-    }
+  for (const match of runsHere(script).matchAll(MOVES)) {
+    const [, move, double, single, bare] = match
+    const to = resolve(double ?? single ?? bare, at)
+    if (move === 'cd') at = to
+    else git.push(to)
   }
   return [...inner, ...git, at].filter((folder) => folder !== null)
 }
@@ -80,7 +94,8 @@ export async function agentFolders(
     leftOut.length > 0
       ? await load([
           ...new Set(leftOut.map((call) => entryIdOfMessage(call.id))),
-        ])
+          // Those that are here still count.
+        ]).catch(() => undefined)
       : undefined
   const folders = calls.flatMap((call) =>
     foldersOfCall(

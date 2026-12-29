@@ -100,12 +100,12 @@ export async function findChatFile(
       if (errText(error).includes('C215')) return null
       throw error
     })
-    if (looked === null) return { where, hit: undefined, checkout: false }
+    if (looked === null) return { where }
     // A folder answers that it is no file; in a linked worktree it is one.
     const checkout = looked.pop()?.missing === false
     const first = looked.find((at) => !at.missing)
-    if (first && !first.there) throw new Error('unclear')
-    return { where, hit: first?.real, checkout }
+    const hit = first?.there ? first.real : undefined
+    return { where, hit, checkout, unclear: first && !hit }
   }
   let found: string[] = []
   // Whatever isn't clear is for the IDE to say, about the path as written. The
@@ -115,8 +115,9 @@ export async function findChatFile(
     if (own) return own.there ? own.place : written
     const folders = (await worked?.().catch(() => [])) ?? []
     const looked = await Promise.all(folders.map(lookWhereItWorked))
-    found = [...looked.flatMap(({ hit }) => hit ?? []), ...(await search(root))]
+    found = await search(root)
     if (found.length === 0) {
+      if (looked.some((at) => at.unclear)) return written
       // Another checkout is worth a walk; `/tmp` or a home folder isn't.
       const outside = looked.filter(
         ({ where, checkout }) =>
@@ -124,7 +125,7 @@ export async function findChatFile(
       )
       found = (await Promise.all(outside.map((at) => search(at.where)))).flat()
     }
-    found = [...new Set(found)]
+    found = [...new Set([...looked.flatMap(({ hit }) => hit ?? []), ...found])]
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written
