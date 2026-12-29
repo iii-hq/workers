@@ -36,6 +36,7 @@ it('keeps the selected commit, rechecks the graph and observes once on return', 
   const root = createRoot(container)
   let observers = 0
   const handlers = new Set<() => void>()
+  const connections = new Set<(state: string) => void>()
   const log = { exit_code: 0, stdout: ['123abc', '', 'main', 'Jo', '0', 'First'].join('\u001f') }
   let pending: Promise<typeof log> | undefined
   const call = vi.fn(async (_id: string, request: { args: string[] }) =>
@@ -44,6 +45,10 @@ it('keeps the selected commit, rechecks the graph and observes once on return', 
   const host = {
     iii: {
       call,
+      addConnectionStateListener: (handler: (state: string) => void) => {
+        connections.add(handler)
+        return () => connections.delete(handler)
+      },
       on: (_id: string, handler: () => void) => {
         handlers.add(handler)
         return () => handlers.delete(handler)
@@ -84,12 +89,25 @@ it('keeps the selected commit, rechecks the graph and observes once on return', 
     await act(async () => {
       for (const handler of handlers) handler()
     })
+    await act(async () => {
+      for (const handler of connections) {
+        handler('connected')
+        handler('disconnected')
+        handler('connected')
+      }
+    })
     expect(call.mock.calls).toHaveLength(reads)
+    await act(async () => container.querySelectorAll('button')[1].click())
+    expect(call.mock.calls).toHaveLength(reads + 1)
     act(() => toggle.click())
     await act(async () => {
       for (const handler of handlers) handler()
     })
-    expect(call.mock.calls).toHaveLength(reads + 1)
+    expect(call.mock.calls).toHaveLength(reads + 2)
+    await act(async () => root.render(null))
+    pending = new Promise(() => {})
+    await show('visible')
+    expect(container.querySelector('.gh-ui-graph-row')).toBeNull()
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()

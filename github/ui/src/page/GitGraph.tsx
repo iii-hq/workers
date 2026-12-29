@@ -41,9 +41,12 @@ import {
   type KeyboardEvent,
   type MutableRefObject,
   memo,
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { ON_CALLED_SOURCE } from './events'
@@ -191,21 +194,33 @@ const logRequest = {
 function useGitGraph(host: Host) {
   const [live, setLive] = useState(true)
   const instance = useId()
-  const { data, error, loading, refresh, fresh } = useWorkerLive<Commit[]>({
+  const frozen = useRef<Commit[] | null>(null)
+  const manual = useRef(false)
+  const { data, error, loading, refresh: read, fresh } = useWorkerLive<Commit[]>({
     iii: host.iii,
     handlerId: `${GRAPH_EVENTS_FN}::${instance}`,
     sources: [ON_CALLED_SOURCE],
     // Keep the observer while paused so focusing the tab doesn't refresh it.
     onEvent: (shown) => (live ? undefined : shown),
-    remember: ['shell::exec', logRequest],
     fetch: async () => {
+      const requested = manual.current
+      manual.current = false
+      if (frozen.current && !requested) return frozen.current
       const res = await host.iii.call<ExecResponse>('shell::exec', logRequest)
+      if (frozen.current && !requested) return frozen.current
       if (res.exit_code !== 0) {
         throw new Error(res.stderr.trim() || `git exited ${res.exit_code}`)
       }
       return enrichWithGithub(parseLog(res.stdout), host)
     },
   })
+  useLayoutEffect(() => {
+    frozen.current = live ? null : data
+  }, [live, data])
+  const refresh = useCallback(() => {
+    manual.current = true
+    read()
+  }, [read])
   return {
     commits: data ?? [],
     status: data ? 'ready' : error ? 'error' : 'loading',
