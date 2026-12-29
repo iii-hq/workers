@@ -1172,12 +1172,19 @@ impl Worker {
     /// and stop at the first call it asks for; once it ends, the message
     /// starts one of its own (2.1.357). The draft of a message stopped under
     /// the dialog goes too.
-    async fn stop_owed(self: &Arc<Self>, id: &str, pane: &Pane, screen: &str, any: bool) {
+    pub(crate) async fn stop_owed(
+        self: &Arc<Self>,
+        id: &str,
+        pane: &Pane,
+        screen: &str,
+        any: bool,
+    ) {
         if any {
             return;
         }
         if pane::open_dialog(screen).is_none() {
             let _ = pane.erase_left();
+            self.take_back(id, pane, true).await;
         }
         if self.with(id, |s| s.stop_owed.is_some()) != Some(true) {
             return;
@@ -1198,7 +1205,10 @@ impl Worker {
         // Owed until it is pressed: the next message's dialog may be up.
         if due.flatten().is_some() && matches!(pane.escape(), Ok(true)) {
             tracing::info!(session = %id, "stopping what Claude Code went on with behind a held message");
-            self.with(id, |s| s.stop_owed = None);
+            self.with(id, |s| {
+                s.stop_owed = None;
+                crate::cli::put_back::stopped(s);
+            });
         }
     }
 }
