@@ -33,5 +33,29 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "New chat",
+      "url": "./?open=new-chat",
+      "icons": [
+        {
+          "src": "./icons/shortcut-new-chat.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Find a chat",
+      "url": "./?open=search",
+      "icons": [
+        {
+          "src": "./icons/shortcut-search.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

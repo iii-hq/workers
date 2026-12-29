@@ -81,7 +81,10 @@ import {
   useConversationsCtx,
 } from '@/lib/conversations-context'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import {
+  onPaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -92,6 +95,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { takeLaunchShortcut } from '@/lib/launch-shortcuts'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -629,6 +633,18 @@ export function App({
       if (tab) workspaceRef.current.activateTab(tab.id)
     },
   })
+
+  // A shortcut on the installed console's icon. The chat pane opens once the
+  // layout is there; the request waits for it.
+  useEffect(() => {
+    if (layoutSource === 'pending') return
+    const shortcut = takeLaunchShortcut()
+    // `@` lists the chats alone.
+    if (shortcut === 'search') requestPaletteOpen({ query: '@' })
+    if (shortcut !== 'new-chat') return
+    openWorkspaceScreen(CHAT_SCREEN)
+    requestChatDialog('new-chat')
+  }, [layoutSource, openWorkspaceScreen])
 
   return (
     <ConversationsProvider
