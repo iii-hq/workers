@@ -3816,7 +3816,7 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
         turns[1],
         json!({"session_id":"s1","turn_id":retried.turn_id,"harness":"cc-fake","retry":true,
             "model":"m","provider":"claude-code","thinking_level":"high",
-            "cwd": turns[0]["cwd"],
+            "cwd": turns[0]["cwd"], "person": false,
             "account":{"id":"main","source":"session"}})
     );
     assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
