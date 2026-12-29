@@ -686,68 +686,82 @@ async fn an_undo_never_writes_through_an_old_link_the_turn_moved() {
     assert!(!work.outside("f.txt").exists());
 }
 
-/// A settings file can be a link. An agent's undo puts none back that leads to what only
-/// a person changes, whether the turn deleted it or moved it: from another folder it can
-/// lead nowhere, and be one again at its old place. The person's own click does.
-#[tokio::test]
-async fn an_agents_undo_puts_no_link_to_own_files_back() {
-    use crate::filesystem_access::{OwnFiles, fixture};
+/// What an agent's undo says of `path`: that only a person changes it.
+async fn is_refused(work: &Work, path: &Path) -> RevertOutput {
+    let own = crate::filesystem_access::OwnFiles::at(&work.root);
+    let allow = |_: &str| Ok(());
+    let out = work.log.revert("s", "t", None, &allow, Some(&own)).await;
+    let out = out.unwrap();
+    let mut results = out.results.iter();
+    let result = results.find(|result| Path::new(&result.path) == path);
+    let error = result.unwrap().error.as_deref().unwrap_or("done");
+    assert!(error.contains("only a person changes"), "{:?}", out.results);
+    out
+}
+
+/// A folder with settings, and beside it an entry that only a person changes.
+async fn work_with_settings() -> Work {
+    use crate::filesystem_access::fixture::entry;
     let work = Work::new().await;
     fs::create_dir(work.at("config")).unwrap();
-    work.write("deep/entry.yaml", &fixture::entry("default-approval-gate"));
-    work.write("deep/plain.yaml", &fixture::entry("default-database"));
-    let links = ["deleted", "moved", "plain"].map(|name| work.at(&format!("config/{name}.yaml")));
-    let [deleted, moved, plain] = &links;
-    symlink("../deep/entry.yaml", deleted).unwrap();
-    symlink("../deep/entry.yaml", moved).unwrap();
-    symlink("../deep/plain.yaml", plain).unwrap();
-    fs::create_dir_all(work.at("far/away")).unwrap();
-    let away = work.at("far/away/moved.yaml");
+    work.write("deep/entry.yaml", &entry("default-approval-gate"));
+    work.write("deep/plain.yaml", &entry("default-database"));
+    work
+}
 
-    work.begin("t").await;
-    let gone = || {
-        fs::remove_file(deleted).unwrap();
-        fs::remove_file(plain).unwrap();
+/// A settings file can be a link. An agent's undo puts none back that leads to what only
+/// a person changes. The person's own click does.
+#[tokio::test]
+async fn an_agents_undo_puts_no_link_to_own_files_back() {
+    let work = work_with_settings().await;
+    let (gate, plain) = (work.at("config/a.yaml"), work.at("config/b.yaml"));
+    symlink("../deep/entry.yaml", &gate).unwrap();
+    symlink("../deep/plain.yaml", &plain).unwrap();
+    let act = || {
+        fs::remove_file(&gate).unwrap();
+        fs::remove_file(&plain).unwrap();
     };
-    work.call("s", &work.root(), "shell::exec", Path::new(""), gone)
+    let seen = [("config/a.yaml", "deleted"), ("config/b.yaml", "deleted")];
+    work.turn(act, &seen).await;
+
+    let out = is_refused(&work, &gate).await;
+    assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+    assert!(fs::symlink_metadata(&gate).is_err());
+    assert_eq!(leads_to(&plain), "../deep/plain.yaml");
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(leads_to(&gate), "../deep/entry.yaml");
+}
+
+/// A link the turn made and a tool moved away: from another folder it leads nowhere, and
+/// to one of iii's own files again once it is back.
+#[tokio::test]
+async fn an_agents_undo_moves_no_link_to_own_files_back() {
+    let work = work_with_settings().await;
+    fs::create_dir_all(work.at("far/away")).unwrap();
+    let (link, away) = (work.at("config/a.yaml"), work.at("far/away/a.yaml"));
+    symlink("../deep/plain.yaml", &link).unwrap();
+    work.begin("t").await;
+    let lead = || relink("../deep/entry.yaml", &link);
+    work.call("s", &work.root(), "shell::exec", Path::new(""), lead)
         .await;
-    work.saw(&[
-        ("config/deleted.yaml", "deleted"),
-        ("config/plain.yaml", "deleted"),
-    ])
-    .await;
     let input = || HookInput {
         call: Some(HookCall {
             id: "m".into(),
             function_id: "coder::move".into(),
-            arguments: serde_json::json!({ "files": [{ "from": moved, "to": away }] }),
+            arguments: serde_json::json!({ "files": [{ "from": link, "to": away }] }),
         }),
         ..turn_hook("s", "t", &work.root())
     };
     work.log.on_pre_call(input()).await;
-    fs::rename(moved, &away).unwrap();
+    fs::rename(&link, &away).unwrap();
     work.log.on_post_call(input()).await;
     work.end("t").await;
 
-    let is_there = |link: &Path| fs::symlink_metadata(link).is_ok();
-    let own = OwnFiles::at(&work.root);
-    let allow = |_: &str| Ok(());
-    let out = work.log.revert("s", "t", None, &allow, Some(&own)).await;
-    let out = out.unwrap();
-    assert_eq!((out.reverted, out.failed), (1, 2), "{:?}", out.results);
-    for result in out.results.iter().filter(|result| !result.success) {
-        let error = result.error.as_deref().unwrap();
-        assert!(error.contains("only a person changes"), "{error}");
-    }
-    let there = links.each_ref().map(|link| is_there(link));
-    assert_eq!(there, [false, false, true]);
-    assert!(is_there(&away));
-
-    let out = work.undo(None).await;
-    assert_eq!(out.failed, 0, "{:?}", out.results);
-    for link in [deleted, moved] {
-        assert_eq!(leads_to(link), "../deep/entry.yaml");
-    }
+    is_refused(&work, &away).await;
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(leads_to(&away), "../deep/entry.yaml");
 }
 
 /// Written through a link that was there: the link is as it was, and what it leads to
