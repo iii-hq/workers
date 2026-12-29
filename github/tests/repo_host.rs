@@ -52,6 +52,9 @@ fn needs_no_gh(id: &str) -> bool {
         || id.starts_with("github::webhooks::")
 }
 
+/// These take a run or one of its jobs, never both, and stop before gh without one.
+const RUN_OR_JOB: [&str; 2] = ["github::run::failed-log", "github::run::rerun"];
+
 /// The hosts that are listed are the process's, so these run one at a time.
 static ALONE: Mutex<()> = Mutex::const_new(());
 
@@ -309,6 +312,9 @@ impl Worker {
             }
             if ["github::repo::file", "github::commit::files"].contains(&id.as_str()) {
                 least.insert("commit".into(), json!(SHA));
+            }
+            if RUN_OR_JOB.contains(&id.as_str()) {
+                least.insert("run_id".into(), json!(1));
             }
             if id == "github::comment::reactions" {
                 least.insert("node_ids".into(), json!(["x"]));
@@ -664,6 +670,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         own.remove("remove_milestone");
         // And this one goes with a single reason.
         own.remove("duplicate_of");
+        if RUN_OR_JOB.contains(&id) {
+            own.remove("job_id");
+            own.insert("run_id".into(), json!(1));
+        }
         if id == "github::pr::artifact-media" {
             own.remove("url");
             // Not the one that was read for `pr::artifact`, which it would lend.
@@ -753,6 +763,18 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     assert!(internet.asked().iter().any(|a| a["writes"] == true));
     let lines = addresses(host).into_iter();
     texts.extend(lines.map(|text| (review.into(), "comments".into(), on_a_line(&text))));
+
+    // And a job of a run has one.
+    for id in RUN_OR_JOB {
+        let of_a_job = json!({ "repo": "acme/shop", "job_id": 1 });
+        let said = worker.call(id, of_a_job).await;
+        let asked = internet.asked();
+        assert_eq!(
+            hosts(&asked),
+            BTreeSet::from(["api.github.com"]),
+            "{id}: {said:?}"
+        );
+    }
 
     refuses_every_other_host(&worker, &stranger, OWN_OF_THE_REAL_ONE).await;
     assert!(internet.asked().is_empty(), "gh is not even started");

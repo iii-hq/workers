@@ -90,18 +90,21 @@ impl Kept {
 async fn names(cfg: &Config, repo: &str, number: u64) -> Option<Vec<String>> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let vars = json!({ "owner": owner, "name": name, "number": number });
-    let answer = match graphql(cfg, None, &query(), vars).await {
-        Ok(answer) => answer,
+    let read = graphql(cfg, None, &query(), vars).await;
+    let read = read.map_err(Failure::read);
+    let data = match read.and_then(|answer| match answer.rules_failed {
+        Some(problem) => Err(problem.into()),
+        None => Ok(answer.data),
+    }) {
+        Ok(data) => data,
         Err(e) => {
             tracing::warn!(error = %e, "cannot read which checks {repo}#{number} requires");
             // An older GitHub server without these fields never says.
             let unknown = e.to_string().contains("doesn't exist on type");
-            return (unknown || !Failure::read(e).passes()).then(Vec::new);
+            return (unknown || !e.passes()).then(Vec::new);
         }
     };
-    Some(names_in(
-        &answer.data["repository"]["pullRequest"]["baseRef"],
-    ))
+    Some(names_in(&data["repository"]["pullRequest"]["baseRef"]))
 }
 
 /// Whether somebody who hears `w` wants to know when all its checks have passed.

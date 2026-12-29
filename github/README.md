@@ -966,7 +966,7 @@ every worker with such items answers, so the page needs to know none of them:
 |---|---|---|
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem`. `watches` names what needs no timer: `item` and `list` |
 | `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
-| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks (`required` where its branch asks for one, also for one that has not reported) and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
+| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks (`required` where its branch asks for one of that name, also for one that has not reported) and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
 | `github::items::file` | `{ id, path, head_sha, side? }` | One whole file of a pull request with the change (`new`), or as it was where its branch began (`old`) |
 | `github::items::choices` | `{ kind, field, id?, places?, search? }` | People, labels or milestones to choose from, each with its name and with the `id` that a filter or a call takes |
@@ -1006,9 +1006,9 @@ is empty in an archived repository. `watch` is there while the item is open: add
 that was read in `was`, so nobody's words are overwritten, and names no `body`
 when the text was too long to be read whole, since the function replaces all of
 it. A `choice` can have `needs` of its own, such as the message of a squash
-commit. A failed job of Actions has a `can` in its check: `log` for what it
-printed, and `rerun_check`, which starts it again with the jobs that need it. A
-check of another service has only its `url`.
+commit. A job of Actions has a `can` in its check: `log` for what it printed, when
+it failed, and `rerun_check`, which starts it again with the jobs that need it,
+also when it was cancelled. A check of another service has only its `url`.
 
 Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
 thread, `react`, and `edit` and `delete` for what the login wrote itself. Those

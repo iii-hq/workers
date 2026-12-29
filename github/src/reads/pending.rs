@@ -865,6 +865,7 @@ mod tests {
             problems: Vec::new(),
             missing: Vec::new(),
             kept_back: Vec::new(),
+            rules_failed: None,
         }
     }
 

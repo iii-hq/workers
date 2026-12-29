@@ -410,6 +410,53 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
     );
 }
 
+/// `github::run::rerun`. A call that names no run or job, or both, is refused before
+/// anything counts as written.
+pub(crate) async fn rerun(
+    cfg: &Config,
+    r: &actions::RunRerunRequest,
+) -> Result<TextResponse, Error> {
+    actions::may_rerun(r)?;
+    let args = actions::run_rerun_args(r);
+    let out = gh::run(cfg, &args, None, None).await.map_err(Error::from)?;
+    // Even a failed one may have written something.
+    crate::items::wrote(&args, &out.stdout);
+    let out = expect_ok(actions::RUN_RERUN_ID, out, OK)?;
+    Ok(TextResponse::of(&out))
+}
+
+/// It is hand-registered, since it can refuse.
+fn register_rerun(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        actions::RUN_RERUN_ID,
+        RegisterFunction::new_async(move |req: actions::RunRerunRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args = actions::run_rerun_args(&req);
+                let args_summary = events::summarize_args(&args);
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(
+                    &emitter,
+                    actions::RUN_RERUN_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        rerun(&cfg, &req).await
+                    },
+                )
+                .await
+            }
+        })
+        .description(actions::RUN_RERUN_DESC)
+        .metadata(titles::metadata(actions::RUN_RERUN_ID)),
+    );
+}
+
 /// `github::pr::viewed` is hand-registered: a mutation takes the pull
 /// request's node id, which a read gives first.
 fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
@@ -654,25 +701,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         OK,
         actions::run_view_args,
     );
-    register_write(
-        iii,
-        cell,
-        emitter,
-        (actions::RUN_RERUN_ID, actions::RUN_RERUN_DESC),
-        |r: &actions::RunRerunRequest| About {
-            summary: events::summarize_args(&actions::run_rerun_args(r)),
-            repo: r.repo.as_str().into(),
-            items: Vec::new(),
-        },
-        |cfg, r| async move {
-            actions::may_rerun(&r)?;
-            let out = gh::run(&cfg, &actions::run_rerun_args(&r), None, None)
-                .await
-                .map_err(Error::from)?;
-            let out = expect_ok(actions::RUN_RERUN_ID, out, OK)?;
-            Ok::<_, Error>(TextResponse::of(&out))
-        },
-    );
+    register_rerun(iii, cell, emitter);
     register_text(
         iii,
         cell,

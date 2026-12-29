@@ -132,6 +132,9 @@ pub(crate) struct Answer {
     /// `problems` again, each with the place of the repository it is about,
     /// where GitHub names one of several.
     pub kept_back: Vec<(Option<usize>, Problem)>,
+    /// GitHub failed to say what the base branch requires, which is more than
+    /// keeping it back: asked again, it may. All else is there.
+    pub rules_failed: Option<Problem>,
 }
 
 /// Run `gh api graphql` with the query and its variables on stdin, so that no
@@ -185,6 +188,7 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     let mut problems: Vec<Problem> = Vec::new();
     let mut missing: Vec<(usize, Problem)> = Vec::new();
     let mut kept_back: Vec<(Option<usize>, Problem)> = Vec::new();
+    let mut rules_failed = None;
     for error in body["errors"].as_array().into_iter().flatten() {
         let message = error["message"]
             .as_str()
@@ -213,14 +217,17 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             continue;
         }
         let partial = matches!(code, "missing_scope" | "saml" | "forbidden");
-        if !partial || body["data"].is_null() {
-            return Err(failure(code, message));
-        }
-        // Which checks its branch requires is a word beside them. Kept back, it is
+        // Which checks its branch requires is a word beside them. Without it, it is
         // not said, and nothing else of the answer is missing.
         let mut path = error["path"].as_array().into_iter().flatten();
-        if path.any(|part| part == "baseRef") {
+        if !body["data"].is_null() && path.any(|part| part == "baseRef") {
+            if !partial {
+                rules_failed = Some(problem());
+            }
             continue;
+        }
+        if !partial || body["data"].is_null() {
+            return Err(failure(code, message));
         }
         if !problems.iter().any(|p| p.message == message) {
             problems.push(problem());
@@ -241,6 +248,7 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
         problems,
         missing,
         kept_back,
+        rules_failed,
     })
 }
 
@@ -286,6 +294,18 @@ pub(crate) async fn run(
     }
     if out.stdout_truncated {
         return Err(failure(TOO_BIG, "GitHub's answer is over 24 MB"));
+    }
+    Ok(out)
+}
+
+/// The same for a log, whose end counts: over the limit its start is missing, and
+/// `stdout_truncated` says so.
+pub(crate) async fn run_for_end(cfg: &Config, args: &[String]) -> Result<GhOutcome, Error> {
+    let mut cfg = cfg.clone();
+    cfg.max_output_bytes = cfg.max_output_bytes.max(READ_BYTES);
+    let out = gh::run_for_end(&cfg, args).await.map_err(Error::from)?;
+    if out.timed_out {
+        return Err(GhError::timeout(out.duration_ms).into());
     }
     Ok(out)
 }
@@ -550,17 +570,30 @@ mod tests {
         assert_eq!(codes, ["missing_scope", "saml"]);
     }
 
-    // Prevents: a page that says its checks were kept back when only the rules of
-    // the branch were.
+    // Prevents: an item that is not shown, or whose checks seem kept back, because
+    // GitHub did not say the rules of its branch.
     #[test]
-    fn rules_that_are_kept_back_are_no_problem() {
-        let answer = read_answer(json!({
-            "data": { "repository": { "issueOrPullRequest": { "baseRef": { "refUpdateRule": null } } } },
-            "errors": [{ "type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
-                "path": ["repository", "issueOrPullRequest", "baseRef", "refUpdateRule"] }]
-        }))
-        .unwrap();
-        assert!(answer.problems.is_empty() && answer.kept_back.is_empty());
+    fn rules_that_cannot_be_read_are_no_problem() {
+        let path = ["repository", "issueOrPullRequest", "baseRef", "rules"];
+        for (error, failed) in [
+            (
+                json!({ "type": "FORBIDDEN", "message": "Resource not accessible by personal access token", "path": path }),
+                false,
+            ),
+            // Without a type: it went wrong on GitHub's side.
+            (
+                json!({ "message": "Something went wrong while executing your query.", "path": path }),
+                true,
+            ),
+        ] {
+            let data = json!({ "repository": { "issueOrPullRequest": { "number": 482, "baseRef": null } } });
+            let answer = read_answer(json!({ "data": data, "errors": [error] })).unwrap();
+            assert_eq!(answer.data, data);
+            assert!(answer.problems.is_empty() && answer.kept_back.is_empty());
+            assert_eq!(answer.rules_failed.is_some(), failed);
+            // With nothing else there it is a failure as any other.
+            assert!(read_answer(json!({ "data": null, "errors": [error] })).is_err());
+        }
     }
 
     #[test]

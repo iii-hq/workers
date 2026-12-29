@@ -462,8 +462,8 @@ fn goes_on(checks: &[facts::Check], run: u64) -> Option<Blocked> {
     goes.then(|| Blocked::new("Other jobs of this run are not done yet."))
 }
 
-/// What can be done with one `check` of the item: with a failed job of Actions,
-/// and with nothing else. The number of its check is the job's.
+/// What can be done with one `check` of the item: with a job of Actions that failed
+/// or was cancelled, and with nothing else. The number of its check is the job's.
 pub(super) fn on_check(
     repo: &str,
     node: &Value,

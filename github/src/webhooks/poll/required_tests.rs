@@ -104,8 +104,10 @@ async fn a_missing_check_counts_whatever_else_holds_the_merge_back() {
 #[tokio::test]
 async fn trouble_that_passes_is_no_answer() {
     for trouble in [
-        "error connecting to api.github.com",
-        "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+        json!("error connecting to api.github.com"),
+        json!("gh: API rate limit exceeded for user ID 1. (HTTP 403)"),
+        // Of the rules alone, beside an answer.
+        json!({ "failed": "Something went wrong while executing your query." }),
     ] {
         let fake = Fake::started().await;
         ask_for_all_passed(&fake);

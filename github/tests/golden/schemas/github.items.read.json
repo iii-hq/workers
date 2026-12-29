@@ -200,7 +200,7 @@
         "description": "One check, as its last run.",
         "properties": {
           "can": {
-            "description": "For a job of Actions that failed: `log` reads what it printed, and `rerun_check` starts it again, with the jobs that need it.",
+            "description": "For a job of Actions. `log` reads what it printed when it failed, and `rerun_check` starts it again, with the jobs that need it, when it failed or was cancelled.",
             "items": {
               "$ref": "#/definitions/Action"
             },
@@ -230,7 +230,7 @@
             ]
           },
           "required": {
-            "description": "True when the branch it goes into requires it. Not there when it does not, or when GitHub did not say.",
+            "description": "True when the branch it goes into requires a check of this name, whichever app has to report it. Not there when it does not, or when GitHub did not say.",
             "type": [
               "boolean",
               "null"
@@ -300,7 +300,7 @@
             "type": "integer"
           },
           "waiting": {
-            "description": "How many of the running ones wait for a person. Never added up.",
+            "description": "How many of the running ones wait for a person, or to be reported. Never added up.",
             "format": "uint64",
             "minimum": 0.0,
             "type": [

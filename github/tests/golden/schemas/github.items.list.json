@@ -391,7 +391,7 @@
             "type": "integer"
           },
           "waiting": {
-            "description": "How many of the running ones wait for a person. Never added up.",
+            "description": "How many of the running ones wait for a person, or to be reported. Never added up.",
             "format": "uint64",
             "minimum": 0.0,
             "type": [

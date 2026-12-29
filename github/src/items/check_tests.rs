@@ -8,7 +8,8 @@ use super::can::Action;
 use super::can_tests::{day, item, opened};
 use super::read::{Check, CheckState, ReadResponse};
 use super::read_tests::{PULL, action};
-use crate::functions::actions;
+use super::tests::spent;
+use crate::functions::{actions, rerun};
 use crate::reads::demo::{Day, asked};
 use crate::reads::failed_log::{FailedStep, failed_log};
 
@@ -202,6 +203,28 @@ async fn only_that_job_runs_again() {
     let got = opened(&day, PULL).await;
     assert_eq!(check(&got, JOB).state, CheckState::Running);
     assert_eq!(check(&got, JOB - 4).state, CheckState::Failed);
+}
+
+// Prevents: everything read again from GitHub for a call that did nothing.
+#[tokio::test]
+async fn a_rerun_that_is_refused_has_written_nothing() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    let before = spent(&day);
+    for more in [
+        json!({}),
+        json!({ "job_id": JOB, "run_id": 482_001 }),
+        json!({ "job_id": JOB, "failed": true }),
+    ] {
+        let mut wrong = more;
+        wrong["repo"] = json!("acme/shop");
+        assert!(rerun(&day.cfg, &asked(wrong)).await.is_err());
+        opened(&day, PULL).await;
+        assert_eq!(spent(&day), before);
+    }
+    rerun(&day.cfg, &asked(of(JOB))).await.unwrap();
+    opened(&day, PULL).await;
+    assert!(spent(&day) > before, "what was written is read back");
 }
 
 // Prevents: a page that shows all checks as done while the branch waits for one

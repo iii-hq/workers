@@ -110,14 +110,15 @@ pub struct Check {
     /// GitHub's word: `timed_out`, `cancelled`, `action_required`…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_of_state: Option<String>,
-    /// True when the branch it goes into requires it. Not there when it does not,
-    /// or when GitHub did not say.
+    /// True when the branch it goes into requires a check of this name, whichever
+    /// app has to report it. Not there when it does not, or when GitHub did not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// For a job of Actions that failed: `log` reads what it printed, and
-    /// `rerun_check` starts it again, with the jobs that need it.
+    /// For a job of Actions. `log` reads what it printed when it failed, and
+    /// `rerun_check` starts it again, with the jobs that need it, when it failed or
+    /// was cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can: Option<Vec<Action>>,
 }

@@ -60,7 +60,7 @@
             "type": "string"
           },
           "left_out": {
-            "description": "Lines before those.",
+            "description": "Lines before those. Of one job over 24 MB only the end is read: there can be more of them.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -92,7 +92,7 @@
     "description": "`github::run::failed-log` response.",
     "properties": {
       "steps": {
-        "description": "The failed steps, in the order they ran: 20 at most. Empty while the run, or the job that was named, goes on, and once GitHub deleted its log. GitHub gives the steps of one job in whole seconds, so what ran right before or after can stand at the ends.",
+        "description": "The failed steps, in the order they ran: 20 at most. Empty while the run, or the job that was named, goes on, when it did not fail, and once GitHub deleted its log. GitHub gives the steps of one job in whole seconds, so the last of what ran before can stand at the start of one.",
         "items": {
           "$ref": "#/definitions/FailedStep"
         },

@@ -47,9 +47,9 @@ there, empty when there is nothing in it.
 | `private?`, `fields?` | Whether the place is, and what else there is: `[{ name, value }]` |
 
 - `checks.total` is exactly `passed + failed + running`. `waiting` says how many
-  jobs wait for a person and is never added up. Skipped jobs do not count, one
-  that is allowed to fail counts as passed, and when not all could be read there
-  are no `checks`.
+  of the running ones wait for a person, or to be reported, and is never added
+  up. Skipped jobs do not count, one that is allowed to fail counts as passed,
+  and when not all could be read there are no `checks`.
 - `merge.state` is `unknown` while the service is still working it out, never
   `conflict`.
 
@@ -123,6 +123,18 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
   `own_unsent_review` for a review of the person's own that waits at the service.
 - `problems` says what the service kept back, as in a list. A check that it
   keeps back is in `unread`, and never one that failed.
+- `checks` is `[{ id, name, group?, state, name_of_state?, optional?, required?, url?, can? }]`,
+  with the `state` `passed`, `failed`, `running`, `waiting` or `skipped`.
+  - `required: true` when the branch it goes into asks for a check of that name.
+    Say nothing when the service did not say it.
+  - A required check that never reported is an entry too, while the item is open
+    and all checks were read: `waiting`, with `expected` in `name_of_state`, its
+    name for an `id`, and no `url`. `item.checks` counts only what the service
+    lists, so not this one.
+  - `can` has what belongs to one check: `log` reads what a failed job printed and
+    asks nothing, `rerun_check` starts that job again and always `asks`, since
+    nobody knows whether it deploys. Go by the number of the job, never by its
+    name: two of them can share it.
 - What others wrote is outside text. Say so in the description.
 
 `can` is what this account can do with it now, so that no page guesses:

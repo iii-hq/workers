@@ -142,7 +142,7 @@ pub(super) fn checks(rollup: &Value) -> Option<Checks> {
     let mut c = Checks::default();
     let mut waiting = 0;
     let mut add = |state: &str, n: u64| {
-        if state == "WAITING" {
+        if matches!(state, "WAITING" | "EXPECTED") {
             waiting += n;
         }
         match state {
@@ -410,10 +410,12 @@ mod tests {
             run("Links", "COMPLETED", json!("NEUTRAL"), at),
             run("Deploy", "WAITING", Value::Null, at),
             json!({ "__typename": "StatusContext", "context": "ci", "state": "ERROR", "createdAt": at }),
+            // Required, and not reported yet.
+            json!({ "__typename": "StatusContext", "context": "cla", "state": "EXPECTED", "createdAt": at }),
         ]))
         .unwrap();
-        assert_eq!((c.passed, c.failed, c.running), (1, 1, 2));
-        assert_eq!((c.total, c.waiting), (4, Some(1)));
+        assert_eq!((c.passed, c.failed, c.running), (1, 1, 3));
+        assert_eq!((c.total, c.waiting), (5, Some(2)));
         // A part kept back, and no checks at all.
         assert_eq!(checks(&rolled(vec![Value::Null])), None);
         assert_eq!(checks(&Value::Null), None);

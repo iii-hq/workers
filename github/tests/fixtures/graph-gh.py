@@ -6,7 +6,8 @@ GH_TOKEN names a private state file, not a token:
   pages  {"<cursor>": <a later page of statusCheckRollup.contexts>}
   heavy  one of the nodes, which GitHub gives up on, with all asked for beside it
   rules  {"owner/repo#1": <the baseRef with the checks it requires, or what gh prints
-         on stderr instead>}; without one GitHub refuses
+         on stderr instead, or {"failed": <why GitHub could not say it>}>}; without
+         one GitHub refuses
   kept   {"owner/repo#1": <why GitHub keeps a part of it back>}
   fail   what gh prints on stderr instead of answering
   login  who is signed in
@@ -61,6 +62,11 @@ if 'number' in asked:
     base = state.get('rules', {}).get(f"{asked['owner']}/{asked['name']}#{asked['number']}", refused)
     if isinstance(base, str):
         print(base, file=sys.stderr)
+        sys.exit(1)
+    if 'failed' in base:
+        error = {'message': base['failed'], 'path': ['repository', 'pullRequest', 'baseRef', 'rules']}
+        print(json.dumps({'data': {'repository': {'pullRequest': {'baseRef': None}}}, 'errors': [error]}))
+        print(f"gh: {base['failed']}", file=sys.stderr)
         sys.exit(1)
     print(json.dumps({'data': {'repository': {'pullRequest': {'baseRef': base}}}}))
     sys.exit(0)

@@ -113,7 +113,8 @@ pub struct Checks {
     pub failed: u64,
     /// Running or waiting to run.
     pub running: u64,
-    /// How many of the running ones wait for a person. Never added up.
+    /// How many of the running ones wait for a person, or to be reported. Never
+    /// added up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting: Option<u64>,
 }

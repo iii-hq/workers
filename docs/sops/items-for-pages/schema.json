@@ -432,7 +432,8 @@
               "name_of_state": { "$ref": "#/definitions/text" },
               "url": { "$ref": "#/definitions/text" },
               "optional": { "type": "boolean" },
-              "required": { "type": "boolean" }
+              "required": { "type": "boolean" },
+              "can": { "type": "array", "items": { "$ref": "#/definitions/action" } }
             }
           }
         },
