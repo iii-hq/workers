@@ -1,5 +1,5 @@
 import { ChevronDown } from '@iii-workers/icons'
-import { type RefObject, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -13,6 +13,9 @@ import { approvalHolds } from '@/lib/chat-snooze'
 import type { Conversation } from '@/types/chat'
 import type { SettleActions } from './use-settle-actions'
 import type { SnoozeActions } from './use-snooze-actions'
+
+// Give a mouse a second click on the name before showing the menu.
+const DOUBLE_CLICK_MS = 350
 
 export interface ChatTitleActions {
   conversations: readonly Conversation[]
@@ -53,6 +56,9 @@ export function ChatTitleMenu({
   actions: ChatTitleActions
 }) {
   const [open, setOpen] = useState(false)
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const cancelMenu = () => clearTimeout(pending.current)
+  useEffect(() => () => clearTimeout(pending.current), [])
   const { id } = conversation
   // Look through the chats below this one only while the menu is open.
   const hold =
@@ -60,22 +66,52 @@ export function ChatTitleMenu({
       ? archiveHolds(conversations).get(id)
       : undefined
   const approval =
-    open && !archived && snooze.available && approvalHolds(conversations).has(id)
+    open &&
+    !archived &&
+    snooze.available &&
+    approvalHolds(conversations).has(id)
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next, details) => {
+        cancelMenu()
+        const { event } = details
+        if (
+          next &&
+          event instanceof MouseEvent &&
+          event.detail > 0 &&
+          !('pointerType' in event && event.pointerType === 'touch')
+        ) {
+          details.cancel()
+          if (event.detail === 1)
+            pending.current = setTimeout(() => setOpen(true), DOUBLE_CLICK_MS)
+          return
+        }
+        setOpen(next)
+      }}
+    >
       <DropdownMenuTrigger
+        onDoubleClick={() => {
+          cancelMenu()
+          setOpen(false)
+          onDetails()
+        }}
+        onBlur={cancelMenu}
+        onKeyDown={cancelMenu}
         render={
           <Pressable
             ref={triggerRef}
-            className="group/title flex h-control-md max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:ring-inset pointer-coarse:h-control-touch"
+            className="group/title flex h-control-md max-w-full cursor-pointer items-center text-left pointer-coarse:h-control-touch"
           />
         }
       >
-        <span className="truncate">{title}</span>
-        <ChevronDown
-          aria-hidden
-          className="size-4 shrink-0 text-ink-faint opacity-0 group-hover/title:opacity-100 group-focus-visible/title:opacity-100 group-aria-expanded/title:opacity-100 pointer-coarse:opacity-100"
-        />
+        <span className="flex min-w-0 items-center gap-1">
+          <span className="truncate">{title}</span>
+          <ChevronDown
+            aria-hidden
+            className="size-4 shrink-0 text-ink-faint opacity-0 group-hover/title:opacity-100 group-focus-visible/title:opacity-100 group-aria-expanded/title:opacity-100 pointer-coarse:opacity-100"
+          />
+        </span>
       </DropdownMenuTrigger>
       <ChatMenuContent data-row-menu="" align="start">
         <ConversationRowMenu

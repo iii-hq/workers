@@ -4948,7 +4948,9 @@ export function ChatView({
             ) : null}
             <h2
               className={cn(
-                'min-w-0 truncate font-medium text-ink',
+                'min-w-0 font-medium text-ink',
+                // The menu truncates the name inside the button, clear of its focus ring.
+                !(titleActions && canEditDetails) && 'truncate',
                 // Phone: the chat's name is the screen's title.
                 phoneViewport && 'text-base font-semibold',
               )}

@@ -1037,7 +1037,10 @@ export function ChatPanel({
                     onTogglePin: undoable.pin,
                     onArchive: (id, hold) => {
                       if (hold === 'asks')
-                        setAskArchive({ id, title: displayedConversation.title })
+                        setAskArchive({
+                          id,
+                          title: displayedConversation.title,
+                        })
                       else undoable.archive(id)
                     },
                     snooze,
