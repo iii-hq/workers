@@ -55,7 +55,8 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
              for its own: choose a folder outside of it",
         ));
     }
-    if target.starts_with(plain(real(own))) {
+    // Both ways, as not every path has a short form.
+    if target.starts_with(plain(real(own))) || real(&target).starts_with(real(own)) {
         return Err(refuse("this folder is the worker's own"));
     }
     Ok(target)
