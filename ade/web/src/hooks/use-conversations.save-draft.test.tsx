@@ -163,14 +163,10 @@ it('a file still on its way is waited for, and the text is saved before it', asy
   await act(async () => {
     api.setDraftText('s-1', 'And the pears')
     api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
-    const saved = api.saveDraftNow('s-1')
-    await vi.waitFor(() =>
-      expect(setSessionDraft).toHaveBeenLastCalledWith(
-        's-1',
-        'And the pears',
-        [],
-      ),
-    )
+    const onWords = vi.fn()
+    const saved = api.saveDraftNow('s-1', undefined, onWords)
+    await vi.waitFor(() => expect(onWords).toHaveBeenCalledOnce())
+    expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
     stored()
     expect(await saved).toBe(true)
   })

@@ -40,7 +40,7 @@ const options: KeptMessagesOptions = {
   clearDraft: () => steps.push('cleared'),
   saveDraft: async () => {
     steps.push(saves ? 'saved' : 'not saved')
-    return saves && 'whole'
+    return saves
   },
   tell: (_id, _copy, unsure) => steps.push(unsure ? 'may be sent' : 'not sent'),
 }
@@ -133,6 +133,15 @@ it('one whose words the draft has only brings what is missing of its files', asy
   expect(steps.filter((step) => step.startsWith('back'))).toEqual(['back: |b'])
 })
 
+// Prevents: one of two files that look the same gone without a word.
+it('a file in the draft stands for one of the copy, not for two', async () => {
+  const twins = [plan, { ...plan, id: 'twin' }]
+  left.messages = [{ ...message('preparing', twins), wordsSaved: true }]
+  draft = { text: 'Mine', attachments: [{ ...plan, id: 'stored' }] }
+  await open()
+  expect(steps[0]).toBe('back: |twin')
+})
+
 it('a short one is not taken for a word of the draft', async () => {
   left.messages = [{ ...message('preparing'), text: 'Continue' }]
   draft.text = 'Continue with the tests after that'
@@ -201,7 +210,7 @@ function Edits(props: Shown) {
     open: (id, { text }) => steps.push(`open ${id}: ${text}`),
     keepAsDraft: (_id, { text }, unsure) =>
       steps.push(`draft: ${text}${unsure ? ' (unsure)' : ''}`),
-    saveDraft: async () => 'whole',
+    saveDraft: async () => true,
     removeQueued,
     ...props,
   })

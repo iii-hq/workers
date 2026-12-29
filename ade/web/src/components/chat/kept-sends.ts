@@ -17,31 +17,34 @@ interface Copy {
   /** The draft that is saved has its words, but not all of its files. */
   inDraft?: () => void
 }
-/** `words`: saved without all of its files. */
-export type DraftSaved = 'whole' | 'words' | false
+/** Saves the draft and answers whether all of it is saved. `onWords` hears of its words,
+ *  which go before the files. */
+export type SaveDraft = (onWords: () => void) => Promise<boolean>
 
 /** By chat: they stand in the composer, and no saved draft has all of them yet. */
 const unsaved = new Map<string, Set<Copy>>()
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The message is back in the composer. `save` answers how much of the draft is saved. */
+/** The message is back in the composer. */
 export async function cameBack(
   conversationId: string,
   copy: Copy,
-  save: () => Promise<DraftSaved>,
+  save: SaveDraft,
 ): Promise<void> {
   const copies = unsaved.get(conversationId) ?? new Set<Copy>()
   unsaved.set(conversationId, copies.add(copy))
   let noted = false
+  const onWords = () => {
+    if (noted || !copies.has(copy)) return
+    noted = true
+    copy.inDraft?.()
+  }
   for (let i = 0; i < TRIES && copies.has(copy); i += 1) {
-    const saved = await save().catch(() => false as const)
-    if (saved === 'whole') {
+    if (await save(onWords).catch(() => false)) {
       copies.delete(copy)
       copy.done()
       return
     }
-    if (saved === 'words' && !noted && copies.has(copy)) copy.inDraft?.()
-    noted ||= saved === 'words'
     await wait(TRY_AGAIN_MS)
   }
 }
@@ -62,7 +65,7 @@ export function editWentToDraft(
   queuedId: string,
   edit: QueuedEditPayload,
   why: 'edit' | 'unsure',
-  save: () => Promise<DraftSaved>,
+  save: SaveDraft,
 ): void {
   const copy = keepDraftedEdit(conversationId, queuedId, edit, why)
   void cameBack(conversationId, copy, save)

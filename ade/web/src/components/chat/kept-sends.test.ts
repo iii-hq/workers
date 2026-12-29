@@ -21,7 +21,7 @@ const copy = () => ({ open: true, done: vi.fn() })
 it('a copy goes once the draft is saved whole', async () => {
   const kept = copy()
   const save = vi.fn().mockRejectedValueOnce(new Error('down'))
-  save.mockResolvedValueOnce(false).mockResolvedValue('whole')
+  save.mockResolvedValueOnce(false).mockResolvedValue(true)
   void cameBack('s-1', kept, save)
   await vi.advanceTimersByTimeAsync(499)
   expect(kept.done).not.toHaveBeenCalled()
@@ -31,7 +31,10 @@ it('a copy goes once the draft is saved whole', async () => {
 
 it('a draft that waits for a file is noted to have the words, once', async () => {
   const kept = { ...copy(), inDraft: vi.fn() }
-  void cameBack('s-1', kept, async () => 'words')
+  void cameBack('s-1', kept, async (onWords) => {
+    onWords()
+    return false
+  })
   await vi.advanceTimersByTimeAsync(5_000)
   expect(kept.inDraft).toHaveBeenCalledOnce()
   expect(kept.done).not.toHaveBeenCalled()
@@ -69,7 +72,7 @@ it('an edit in the composer is kept until that is saved, apart from the next one
   }
   setOutboxStoreForTests(store as OutboxStore)
   const words = () => [...rows.values()].map((row) => row.text)
-  let saves: 'whole' | false = false
+  let saves = false
   keepEdit('s-1', 'e_9', { text: 'And the pears', attachments: [] })
   // Its end is told before or after it went to the draft.
   forgetEdit('e_9')
@@ -79,7 +82,7 @@ it('an edit in the composer is kept until that is saved, apart from the next one
   await vi.advanceTimersByTimeAsync(400)
   expect(words()).toEqual(['And the pears'])
   keepEdit('s-1', 'e_9', { text: 'And the figs', attachments: [] })
-  saves = 'whole'
+  saves = true
   await vi.advanceTimersByTimeAsync(600)
   expect(words()).toEqual(['And the figs'])
   forgetEdit('e_9')

@@ -8,7 +8,7 @@ import {
 } from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
 import { editsInPlace } from './held-queue'
-import { cameBack, type DraftSaved } from './kept-sends'
+import { cameBack } from './kept-sends'
 import { missingFromComposer, type QueuedRow } from './stop-queued'
 import type { QueuedEditPayload } from './use-queued-edits'
 
@@ -36,8 +36,8 @@ export interface KeptMessagesOptions {
   putBack: (conversationId: string, copy: Copy) => void
   /** The draft still showed a message that was sent. */
   clearDraft: (conversationId: string) => void
-  /** Answers how much of the draft is saved. */
-  saveDraft: (conversationId: string) => Promise<DraftSaved>
+  /** Answers whether the draft is saved, files and all. */
+  saveDraft: (conversationId: string, onWords?: () => void) => Promise<boolean>
   /** `unsure`: it may have arrived. */
   tell: (conversationId: string, copy: Copy, unsure: boolean) => void
 }
@@ -77,14 +77,19 @@ export function missingFromDraft(
   now: { text: string; attachments: Attachment[] },
   wordsSaved = false,
 ): Copy | null {
-  // One that was stored after the copy was made has another id there.
-  const stored = (a: Attachment) =>
-    wordsSaved &&
-    now.attachments.find((b) => b.name === a.name && b.size === a.size)
-  const attachments = copy.attachments.map((a) => ({
-    ...a,
-    id: storedId(stored(a) || a),
-  }))
+  // One that was stored after the copy was made has another id there. Each stands for one.
+  const ids = new Set(copy.attachments.map(storedId))
+  const others = wordsSaved
+    ? now.attachments.filter((a) => !ids.has(storedId(a)))
+    : []
+  const has = new Set(now.attachments.map(storedId))
+  const attachments = copy.attachments.map((a) => {
+    const at = has.has(storedId(a))
+      ? -1
+      : others.findIndex((b) => b.name === a.name && b.size === a.size)
+    const stored = at < 0 ? a : others.splice(at, 1)[0]
+    return { ...a, id: storedId(stored) }
+  })
   const there = now.attachments.map((a) => ({ id: storedId(a) }))
   if (wordsSaved)
     return missingFromComposer({ ...copy, text: '', attachments }, '', there)
@@ -128,7 +133,9 @@ async function settle(
   const missing = missingFromDraft(copy, now, message.wordsSaved)
   if (missing) putBack(conversationId, missing)
   tell(conversationId, copy, arrived === undefined)
-  void cameBack(conversationId, message, () => saveDraft(conversationId))
+  void cameBack(conversationId, message, (onWords) =>
+    saveDraft(conversationId, onWords),
+  )
 }
 
 export interface KeptEditOptions {
@@ -148,7 +155,7 @@ export interface KeptEditOptions {
     unsure: boolean,
     wordsSaved?: boolean,
   ) => void
-  saveDraft: (conversationId: string) => Promise<DraftSaved>
+  saveDraft: (conversationId: string, onWords?: () => void) => Promise<boolean>
 }
 
 /** An edit that waits until its message is on screen. */
@@ -187,7 +194,9 @@ export function useKeptEdit(options: KeptEditOptions): void {
         )) !== false
       await left.toDraft(unsure ? 'unsure' : 'edit').catch(() => {})
       keepAsDraft(conversationId, edit, unsure)
-      await cameBack(conversationId, left, () => saveDraft(conversationId))
+      await cameBack(conversationId, left, (onWords) =>
+        saveDraft(conversationId, onWords),
+      )
     }
     /** Takes the edit that waits, for whoever settles it. */
     const take = () => {
@@ -209,7 +218,9 @@ export function useKeptEdit(options: KeptEditOptions): void {
           const { keepAsDraft, saveDraft } = latest.current
           const unsure = left.drafted === 'unsure'
           keepAsDraft(conversationId, edit, unsure, left.wordsSaved)
-          void cameBack(conversationId, left, () => saveDraft(conversationId))
+          void cameBack(conversationId, left, (onWords) =>
+            saveDraft(conversationId, onWords),
+          )
           continue
         }
         const row = rows.find((row) => row.id === id)
