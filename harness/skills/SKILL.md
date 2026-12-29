@@ -123,11 +123,6 @@ Consumer-facing:
   `Header: answer` line per question (`(skipped)` for a question the user
   passed on; a dismissed card sends a notice instead). Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
-- `harness::settle` — say that this conversation is done, when the person asked
-  for it ("and then settle this"), as the last thing you do; it always means the
-  calling conversation. For "once X happens, settle", make it the `target` of a
-  `harness::observe` with `once: true`: no turn starts for it. Never on your own
-  idea.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
@@ -353,9 +348,8 @@ harness::observe {
 ```
 
 Omit `target` to be notified in this session; name `target: { function_id,
-payload?, event_into? }` to have a plain function called with the event
-(never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
-deadline.
+payload?, event_into? }` to have a plain function called with the event.
+`harness::on-timer { at | in_ms }` is the one-shot deadline.
 
 Agents cannot observe the turn events. `harness::observe` refuses
 `harness::on-turn-completed`, `harness::on-turn-started` and every other

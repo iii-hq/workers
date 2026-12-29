@@ -2989,6 +2989,13 @@ that.
 An agent settles only the conversation it works in: `session::settle` and
 `session::reopen` stay with the person, and a script can't call any of the three.
 
+[`tests/settle_prompt/run.sh`](tests/settle_prompt/run.sh) checks whether
+`anthropic::claude-haiku-5-5` settles only when asked. Each of five requests
+must pass at least 9 of 10 times. It runs on Mondays or by hand in
+[Harness settle eval](../.github/workflows/harness-settle-prompt.yml).
+Locally it needs Cargo, pnpm, Node, the iii CLI and `ANTHROPIC_API_KEY`.
+Only the recorded answers run in ordinary tests.
+
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
 | `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |

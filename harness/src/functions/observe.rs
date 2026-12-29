@@ -200,9 +200,10 @@ pub struct UnobserveResponse {
 /// native provider tool AND overlaid onto `engine::functions::info/list` responses, so
 /// discovery describes exactly what the intercept accepts.
 pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness session: each time it runs, omit `target` to be \
-     notified in this session with what it returned, or name a non-harness `target.function_id` \
-     to call with it. Pass the function's `args` when it takes them and `filters` on its \
-     `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
+     notified in this session with what it returned, or name a `target.function_id` \
+     to call with it. The only harness target is `harness::settle`. Pass the function's `args` \
+     when it takes them and `filters` on its `input.<field>` to choose calls. \
+     Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
      minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
@@ -266,9 +267,10 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
 pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness session named in `session_id` (required outside a \
      turn: an existing session of this harness). Each time the function runs, omit `target` to \
      notify that session with what it returned (a session another harness runs gets it as a new \
-     turn there), or name a non-harness `target.function_id` to call with it. Pass the \
-     function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
-     Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
+     turn there), or name a `target.function_id` to call with it. The only harness \
+     target is `harness::settle`. Pass the function's `args` when it takes them and \
+     `filters` on its `input.<field>` to choose calls. Without a `target`, set \
+     `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
      without it expires after 10 minutes with a notice. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
      `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
