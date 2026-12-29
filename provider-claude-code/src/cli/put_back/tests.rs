@@ -541,32 +541,34 @@ async fn a_long_message_goes_as_the_paste_it_is() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_stopped_before_its_enter_goes_with_its_name() {
     let mut rig = Rig::new();
-    let command = "/plain 1\n2\n3\n4\n5";
     rig.send("first").await;
     rig.w.end_turn("c1", "completed", json!({}), false).await;
     let pane = rig.w.pane("c1").unwrap();
-    for theirs in ["", "mine: "] {
-        std::fs::write(rig.root.join("type"), theirs).unwrap();
-        rig.until("not written", |rig| rig.read("box") == theirs)
-            .await;
-        let entered = pane.paste_command_and_enter(command, || true).await;
+    for (behind, theirs) in [(" ", ""), ("\n", ""), (" ", "mine: "), ("\n", "mine: ")] {
+        let command = format!("/plain{behind}{}", long());
+        if !theirs.is_empty() && rig.read("box").is_empty() {
+            std::fs::write(rig.root.join("type"), theirs).unwrap();
+            rig.until("not written", |rig| rig.read("box") == theirs)
+                .await;
+        }
+        let entered = pane.paste_command_and_enter(&command, || true).await;
         assert!(!entered.unwrap());
+        rig.until("not erased", |rig| rig.read("box") == theirs)
+            .await;
         sleep_ms(300).await;
-        assert_eq!(rig.read("box"), theirs);
+        assert_eq!(rig.read("box"), theirs, "{behind:?}");
+
+        // And one that waits under a dialog to be erased.
+        let draft = |before: &str| Draft {
+            text: format!("{before}/plain[Pastedtext#1+4lines]"),
+            cut: false,
+            moved: false,
+        };
+        let texts = [command];
+        let found = draft("").find(&texts, None);
+        assert!(found.unwrap().keys > "/plain ".len(), "{behind:?}");
+        assert_eq!(draft("mine:").find(&texts, None), None);
     }
-    // And one that waits under a dialog to be erased.
-    let draft = |text: &str| Draft {
-        text: text.into(),
-        cut: false,
-        moved: false,
-    };
-    let texts = [command.to_string()];
-    let found = draft("/plain[Pastedtext#1+4lines]").find(&texts, None);
-    assert!(found.unwrap().keys > "/plain ".len());
-    assert_eq!(
-        draft("mine:/plain[Pastedtext#1+4lines]").find(&texts, None),
-        None
-    );
     assert_eq!(rig.sent(), ["first"]);
 }
 

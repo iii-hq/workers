@@ -206,7 +206,9 @@ fn before_paste<'a>(shown: &'a str, text: &str) -> Option<(&'a str, u32)> {
     let paste = PASTE.captures(shown)?;
     let more: usize = paste.get(2).map_or(Some(0), |n| n.as_str().parse().ok())?;
     let ends = |text: &str| text.matches('\n').count();
-    if !long(text) || more != ends(text) && more != ends(text.trim()) {
+    // A new line right behind a command's name is not in this paste.
+    let last = &text[name_before(text).len()..];
+    if !long(text) || ![text, text.trim(), last].map(ends).contains(&more) {
         return None;
     }
     let before = &shown[..paste.get(0)?.start()];
