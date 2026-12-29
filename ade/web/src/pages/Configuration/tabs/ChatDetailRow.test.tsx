@@ -28,7 +28,7 @@ it('shows the level, follows another tab and is found by search', async () => {
   await act(() => saveChatDetail('zen'))
   expect(row()?.textContent).toContain('Zen')
   expect(row()?.textContent).toContain(
-    'Approvals, questions and failures always show.',
+    'Approvals and questions always show, failures while the agent works.',
   )
 
   localStorage.setItem('iii-chat-detail', 'hide-all')

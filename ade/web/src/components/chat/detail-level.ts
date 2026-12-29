@@ -18,10 +18,11 @@ import type { TurnVisualPhase } from './turn-visual-state'
 /**
  * Which messages a chat shows at each detail level. Two rules stand above the
  * levels: what waits for the person (an approval, a question) is never hidden,
- * and what went wrong isn't while the turn runs. Hidden messages leave the list before it is grouped,
- * so they leave no gap and no empty group. One line per turn says how many
- * there are and brings them back. A finished turn has its line already, "Worked
- * for 9s" (`turn-folds.ts`): there the level only adds what it hides besides.
+ * and what went wrong isn't while the turn runs. Hidden messages leave the list
+ * before it is grouped, so they leave no gap and no empty group. One line per
+ * turn says how many there are and brings them back. A finished turn has its
+ * line already, "Worked for 9s" (`turn-folds.ts`): there the level only adds
+ * what it hides besides.
  */
 
 type Renderers = readonly FunctionCallRenderer[]

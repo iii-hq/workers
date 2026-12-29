@@ -25,7 +25,7 @@ export function ChatDetailRow() {
       description={
         detail === 'all'
           ? chosen?.description
-          : `${chosen?.description} Approvals, questions and failures always show.`
+          : `${chosen?.description} Approvals and questions always show, failures while the agent works.`
       }
       control={
         <Select
