@@ -90,7 +90,8 @@ impl Worker {
     }
 
     /// Counts what stands in `id`'s transcript up to `end` and was written
-    /// while the worker was away: from `offset` on, and newer than `newest`.
+    /// while the worker was away: from `offset` on, and, where the file is not
+    /// known from there (`newest`), newer than that.
     pub(crate) fn count_while_away(&self, id: &str, offset: u64, newest: Option<&str>, end: u64) {
         let Some(file) = self.jsonl_path(id).filter(|_| end > offset) else {
             return;
@@ -98,28 +99,35 @@ impl Worker {
         let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
             return;
         };
-        for line in String::from_utf8_lossy(&bytes).lines() {
+        // In its own transcript a sub-agent's lines all say so.
+        let main = self.with(id, |s| s.parent.is_none()) == Some(true);
+        let text = String::from_utf8_lossy(&bytes);
+        for line in text.lines().filter(|line| line.contains("\"assistant\"")) {
             let Ok(entry) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let old = newest
-                .is_some_and(|newest| entry["timestamp"].as_str().is_none_or(|at| at <= newest));
-            if !old {
+            let old = newest.is_some_and(|newest| {
+                let at = entry["timestamp"].as_str();
+                at.is_none_or(|at| at <= newest)
+            });
+            if !old && !(main && entry["isSidechain"] == true) {
                 self.count_spent(id, &entry);
             }
         }
     }
 
     /// Puts what the conversation used since its last end into `report`, the
-    /// end of a turn. One that never got to Claude Code used nothing.
-    pub(crate) fn report_spent(self: &Arc<Self>, id: &str, report: &mut Value) {
+    /// end of a turn. One that never got to Claude Code used nothing. Saved
+    /// before it goes out: a worker killed right after tells too little then,
+    /// never the same twice.
+    pub(crate) async fn report_spent(self: &Arc<Self>, id: &str, report: &mut Value) {
         if report["undelivered"] == true {
             return;
         }
         let spent = self.with(id, |s| std::mem::take(&mut s.spent));
         if let Some(usage) = spent.and_then(|spent| spent.report()) {
             report["usage"] = usage;
-            self.save_state();
+            let _ = self.save_now().await;
         }
     }
 }
@@ -247,7 +255,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let w = conversation(dir.path());
         let child = w.new_child("c1", "a1", "sub-1").expect("a child");
-        let inner = w.new_child(&child, "a2", "sub-2");
         let model = "claude-opus-5-6";
         w.count_spent("c1", &answer("m1", 1, model, 1));
         w.count_spent(&child, &answer("s1", 2, model, 20));
@@ -255,12 +262,7 @@ mod tests {
         w.count_spent("c1", &answer("m1", 3, model, 1));
         assert_eq!(ends(&w, "t1").await, sum(2, 21));
         w.count_spent(&child, &answer("s2", 4, model, 300));
-        let mut answers = 1;
-        if let Some(inner) = inner {
-            w.count_spent(&inner, &answer("i1", 5, model, 0));
-            answers = 2;
-        }
-        assert_eq!(ends(&w, "t2").await, sum(answers, 300));
+        assert_eq!(ends(&w, "t2").await, sum(1, 300));
     }
 
     // Prevents: what Claude Code used while the worker was replaced in nobody's
@@ -290,6 +292,52 @@ mod tests {
         assert_eq!(ends(&again, "t1").await, sum(3, 21));
     }
 
+    // Prevents: a sum told twice, by a worker killed right after a report, and
+    // an answer lost that began a few seconds before the line saved last.
+    #[tokio::test]
+    async fn a_killed_worker_tells_nothing_twice_and_loses_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = conversation(dir.path());
+        let model = "claude-opus-5-6";
+        write(dir.path(), &[answer("m1", 9, model, 5)]);
+        reads(&w).await;
+        w.save_now().await.unwrap();
+        assert_eq!(ends(&w, "t1").await, sum(1, 5));
+        // No more is saved: the next worker finds the disk as it is now. The
+        // line that comes next is older than the last one read.
+        write(dir.path(), &[answer("m2", 6, model, 7)]);
+        let next = worker(dir.path());
+        next.load_state().await;
+        record_calls(&next);
+        assert_eq!(ends(&next, "t2").await, sum(1, 7));
+        assert_eq!(ends(&next, "t3").await, Value::Null);
+    }
+
+    // Prevents: what a sub-agent used while the worker was away in no turn.
+    #[tokio::test]
+    async fn a_sub_agent_that_wrote_meanwhile_is_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = conversation(dir.path());
+        let child = w.new_child("c1", "a1", "sub-1").expect("a child");
+        let file = w.with(&child, |c| c.file.clone()).flatten().unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let model = "claude-opus-5-6";
+        let line = |id: &str, at: u32| {
+            let mut line = answer(id, at, model, 20);
+            line["isSidechain"] = json!(true);
+            format!("{line}\n")
+        };
+        std::fs::write(&file, line("s1", 1)).unwrap();
+        w.with(&child, |c| c.ready = true);
+        assert!(w.poll_session(&child).await);
+        w.save_now().await.unwrap();
+        std::fs::write(&file, line("s1", 1) + &line("s1", 2) + &line("s2", 3)).unwrap();
+        let next = worker(dir.path());
+        next.load_state().await;
+        record_calls(&next);
+        assert_eq!(ends(&next, "t1").await, sum(2, 40));
+    }
+
     // Prevents: a message that never got to Claude Code charged for what was
     // used before it.
     #[tokio::test]
@@ -298,7 +346,7 @@ mod tests {
         let w = conversation(dir.path());
         w.count_spent("c1", &answer("m1", 1, "claude-opus-5-6", 5));
         let mut never = json!({ "undelivered": true });
-        w.report_spent("c1", &mut never);
+        w.report_spent("c1", &mut never).await;
         assert!(never.get("usage").is_none());
         assert_eq!(ends(&w, "t1").await, sum(1, 5));
     }

@@ -197,7 +197,9 @@ impl Worker {
             s.last_ts = saved.last_ts;
             s.spent = saved.spent;
             s.counted = saved.counted;
-            let (offset, newest) = (s.offset, s.last_ts.clone());
+            // A copy is read from its start, past what was handled.
+            let offset = s.offset;
+            let newest = s.last_ts.clone().filter(|_| offset == 0);
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;

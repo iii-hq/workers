@@ -2268,7 +2268,7 @@ impl Worker {
             }
         }
         let mut report = end_report(id, &turn, status, extra);
-        self.report_spent(id, &mut report);
+        self.report_spent(id, &mut report).await;
         self.send_end(report).await;
         self.pass_summary_later(id);
     }
