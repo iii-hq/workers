@@ -1821,7 +1821,8 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         )
     };
     let ship = |client: &IIIClient, name: &str, path: &str| {
-        let content_fn = format!("{name}::ui-content");
+        // One for each, since a worker here ships two.
+        let content_fn = format!("{name}::{}", path.replace(['/', '.'], "-"));
         let fetches = recording_content(client, &content_fn, "1");
         let args = json!({ "kind": "script", "path": path });
         let observer = client.observe(
