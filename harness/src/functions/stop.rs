@@ -616,3 +616,24 @@ pub(crate) fn has_unconfirmed_external_pending(record: &crate::types::turn::Turn
             && call.child_session_id.is_none()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: a `/compact` in the queue taken back by the Stop that only ended the automatic
+    // compaction before it, or one that no later Stop takes back.
+    #[test]
+    fn the_stop_of_an_automatic_compaction_leaves_the_command_behind_it() {
+        let mut record = crate::types::turn::tests::record();
+        record.compaction_stopped = true;
+        record.queue_next = true;
+        record.written_at = Some(5);
+        assert!(keeps_what_follows(&record, 5));
+        assert!(!keeps_what_follows(&record, 6));
+
+        // An ordinary message queued during it is not what a later one is about.
+        record.queue_next = false;
+        assert!(keeps_what_follows(&record, 6));
+    }
+}
