@@ -5,6 +5,7 @@ pub mod keys;
 pub mod node;
 pub mod peers;
 pub mod share;
+pub mod tailnet;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -112,6 +113,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
     specs.extend(keys::catalog());
+    specs.extend(tailnet::catalog());
     specs
 }
 
@@ -128,6 +130,7 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
     ));
     devices::register(iii, &api);
     keys::register(iii, &api);
+    tailnet::register(iii, &api);
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

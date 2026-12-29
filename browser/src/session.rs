@@ -48,6 +48,8 @@ use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
+use crate::recorder::Recording;
+use crate::recorder::library::Library;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -73,6 +75,8 @@ const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// that frame while the page has not laid out its new size yet.
 const FRESH_FRAME_ATTEMPTS: u32 = 10;
 const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a recording waits for its first picture.
+const FIRST_FRAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
 /// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
@@ -394,47 +398,6 @@ const MAX_REFS: usize = 20_000;
 pub enum SessionKind {
     Launched,
     Attached { owns_page: bool },
-}
-
-/// An in-progress screen recording: the ffmpeg child the screencast pump
-/// feeds decoded JPEG frames, plus the bookkeeping `recording::stop` returns.
-pub struct Recording {
-    pub child: tokio::process::Child,
-    /// Bounded queue the screencast pump feeds decoded JPEG frames onto with
-    /// `try_send` (dropping frames when full) so the pump never awaits ffmpeg
-    /// I/O. Drained by `writer`.
-    pub tx: tokio::sync::mpsc::Sender<Vec<u8>>,
-    /// Dedicated task that writes queued frames to ffmpeg's stdin and bumps
-    /// `frames` per successful write.
-    pub writer: tokio::task::JoinHandle<()>,
-    /// Frames actually written to ffmpeg, shared with the writer task.
-    pub frames: Arc<AtomicU64>,
-    pub path: String,
-    pub started_ms: i64,
-}
-
-/// Bounded frame queue depth: a few frames of slack so a brief ffmpeg stall
-/// doesn't drop everything, small enough that memory stays bounded and stale
-/// frames are dropped rather than buffered forever.
-const RECORDING_QUEUE_DEPTH: usize = 8;
-
-/// Drain decoded frames onto ffmpeg's stdin, counting successful writes.
-/// Exits when the channel closes (recording stopped) or the pipe breaks
-/// (ffmpeg gone), shutting stdin so ffmpeg can finalize the file.
-async fn recording_writer(
-    mut stdin: tokio::process::ChildStdin,
-    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    frames: Arc<AtomicU64>,
-) {
-    use tokio::io::AsyncWriteExt;
-    while let Some(bytes) = rx.recv().await {
-        if stdin.write_all(&bytes).await.is_ok() {
-            frames.fetch_add(1, Ordering::Relaxed);
-        } else {
-            break;
-        }
-    }
-    let _ = stdin.shutdown().await;
 }
 
 /// The back/forward stack a tab keeps for itself. Chromium's own navigation
@@ -1207,8 +1170,7 @@ pub struct Session {
     /// Phone emulation in force (`browser::resize` with `mobile: true`):
     /// touch input and an Android user agent on top of the mobile viewport.
     mobile: AtomicBool,
-    /// Set while a `browser::recording` is capturing; the screencast pump
-    /// writes decoded frames into it.
+    /// Set while a `browser::recording` is capturing `frames`.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
     pub page: Page,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
@@ -1930,22 +1892,13 @@ impl Session {
         if streams > 0 {
             tracing::info!(session_id = %self.id, streams, "page closed; dropped its live-view streams");
         }
-        // Finalize any recording first: closing the sender ends the writer,
-        // which shuts ffmpeg's stdin so it flushes the file; then reap the
-        // child so it is not orphaned. Bound the wait so an ffmpeg that
-        // ignores its closed stdin cannot block shutdown forever; on timeout,
-        // kill it and reap the terminated process.
-        if let Some(recording) = self.recording.lock().await.take() {
-            let mut child = recording.child;
-            drop(recording.tx);
-            if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-            let _ = recording.writer.await;
+        // Finish any recording first: its video is kept like one stopped by
+        // hand, and the wait is bounded there.
+        let recording = self.recording.lock().await.take();
+        if let Some(recording) = recording
+            && let Err(error) = recording.close().await
+        {
+            tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
         for task in self
             .tasks
@@ -2066,6 +2019,8 @@ pub struct Sessions {
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
+    /// The recordings kept under `data_dir`.
+    pub recordings: Arc<Library>,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2089,6 +2044,7 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
             handoff_counter: AtomicU64::new(0),
+            recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
             emitter,
@@ -2099,6 +2055,7 @@ impl Sessions {
             sessions.arm_expiry(&tab);
         }
         sessions.spawn_viewer_reaper();
+        sessions.recordings.spawn_keeper();
         sessions
     }
 
@@ -2144,6 +2101,7 @@ impl Sessions {
     pub fn config_changed(&self) {
         self.render_slots
             .resize(self.config.load().render_pdf_max_concurrent);
+        self.recordings.config_changed();
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -2608,10 +2566,14 @@ impl Sessions {
             }
             let mut candidates: Vec<Arc<Session>> = Vec::new();
             for session in self.live_sessions() {
-                if session.id != for_id
-                    && !session.watched()
-                    && session.recording.lock().await.is_none()
-                {
+                if session.id == for_id || session.watched() {
+                    continue;
+                }
+                // One that ended by itself only waits for its stop, and
+                // needs the tab no more.
+                let recording = session.recording.lock().await;
+                if recording.as_ref().is_none_or(Recording::over) {
+                    drop(recording);
                     candidates.push(session);
                 }
             }
@@ -3323,103 +3285,45 @@ impl Sessions {
         Some(key)
     }
 
-    /// Start recording a session's viewport to `path`, encoded as `codec`
-    /// via ffmpeg reading the screencast JPEG stream on stdin. Ensures
-    /// screencast is on (remembering whether we turned it on) so a plain
-    /// `recording::start` works without a separate screencast call.
-    pub async fn start_recording(
-        &self,
+    /// Hold the screencast on for a recording, whoever else watches, and
+    /// return the tab's frames once the newest one is of the page as it is
+    /// now: a page that does not repaint is captured. Pair with
+    /// `let_frames_go`.
+    pub(crate) async fn hold_frames(
+        self: &Arc<Self>,
         session: &Arc<Session>,
-        path: &str,
-        codec: &str,
-    ) -> Result<(), String> {
-        // Hold the recording lock across the whole check-and-set so two
-        // concurrent starts cannot both spawn ffmpeg and overwrite each
-        // other's Recording (leaking a process).
-        let mut guard = session.recording.lock().await;
-        if guard.is_some() {
-            return Err(format!(
-                "session '{}' is already recording; stop it first",
-                session.id
-            ));
+    ) -> Result<tokio::sync::watch::Receiver<Option<LatestFrame>>, String> {
+        let mut frames = session.frames.subscribe();
+        let before = session.tab.frame_seq.load(Ordering::Relaxed);
+        let began = self.acquire_screencast(session).await?;
+        if !began {
+            self.expect_fresh_frame(session, false);
         }
-
-        // Acquire a screencast consumer (starts CDP screencast if we are the
-        // first). Released again on any failure below.
-        self.acquire_screencast(session).await?;
-
-        let args = crate::functions::recording::ffmpeg_args(codec, path);
-        let spawn = tokio::process::Command::new("ffmpeg")
-            .args(&args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let mut child = match spawn {
-            Ok(c) => c,
-            Err(e) => {
-                self.release_screencast(session).await;
-                return Err(format!(
-                    "failed to launch ffmpeg ({e}); install ffmpeg and put it on PATH"
-                ));
-            }
-        };
-        let stdin = match child.stdin.take() {
-            Some(s) => s,
-            None => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                self.release_screencast(session).await;
-                return Err("ffmpeg stdin unavailable".to_string());
-            }
-        };
-
-        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(RECORDING_QUEUE_DEPTH);
-        let frames = Arc::new(AtomicU64::new(0));
-        let writer = tokio::spawn(recording_writer(stdin, rx, frames.clone()));
-
-        *guard = Some(Recording {
-            child,
-            tx,
-            writer,
-            frames,
-            path: path.to_string(),
-            started_ms: now_ms(),
+        // Not `has_fresh_frame`: it takes the lock `publish_frame` holds
+        // while it writes to this channel.
+        let sized = matches!(session.backing, Backing::Shared(_));
+        let current = frames.wait_for(|latest| {
+            latest.as_ref().is_some_and(|latest| {
+                (!began || latest.seq > before)
+                    && (!sized || (latest.width(), latest.height()) == session.viewport())
+            })
         });
-        Ok(())
+        let found = tokio::time::timeout(FIRST_FRAME_LIMIT, current)
+            .await
+            .is_ok_and(|found| found.is_ok());
+        if found {
+            return Ok(frames);
+        }
+        self.let_frames_go(session).await;
+        Err("no picture of the page came; is it still loading?".to_string())
     }
 
-    /// Stop a session's recording: close ffmpeg's stdin so it finalizes the
-    /// file, wait for it, and turn screencast back off if recording started
-    /// it. Returns None when nothing was recording.
-    pub async fn stop_recording(&self, session_id: &str) -> Option<(String, i64, u64)> {
-        let session = self.get(session_id)?;
-        let recording = session.recording.lock().await.take()?;
-        let Recording {
-            mut child,
-            tx,
-            writer,
-            frames,
-            path,
-            started_ms,
-        } = recording;
-        // Closing the sender ends the writer, which drains queued frames and
-        // shuts ffmpeg's stdin so ffmpeg finalizes the file.
-        drop(tx);
-        // Bound the reap so an ffmpeg that ignores its closed stdin cannot
-        // hang the caller; on timeout kill and reap the terminated process.
-        if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        // The child is done (or killed), so the writer's pipe is closed and
-        // it exits promptly; awaiting it makes the frame count final.
-        let _ = writer.await;
-        self.release_screencast(&session).await;
-        Some((path, now_ms() - started_ms, frames.load(Ordering::Relaxed)))
+    /// The recording needs no more frames. It always happens, on a task of
+    /// its own; the wait for it is short, since the page may be gone.
+    pub(crate) async fn let_frames_go(self: &Arc<Self>, session: &Arc<Session>) {
+        let (sessions, session) = (self.clone(), session.clone());
+        let release = tokio::spawn(async move { sessions.release_screencast(&session).await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), release).await;
     }
 
     /// Register a screencast consumer (a console viewer or a recording).
@@ -5581,7 +5485,7 @@ async fn spawn_event_pumps(
             // (the settled page after a resize or a navigation) is always
             // delivered. Dropping it instead left a stale picture on a
             // static page.
-            let mut held: Option<(Arc<ScreencastFrameEvent>, Vec<u8>)> = None;
+            let mut held: Option<Arc<ScreencastFrameEvent>> = None;
             loop {
                 let wait = std::time::Duration::from_millis(
                     (FRAME_MIN_INTERVAL_MS - (now_ms() - last_push_ms))
@@ -5624,27 +5528,20 @@ async fn spawn_event_pumps(
                         );
                         continue;
                     }
-                    held = Some((event, bytes));
+                    held = Some(event);
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
                 }
-                let Some((event, bytes)) = held.take() else {
+                let Some(event) = held.take() else {
                     continue;
                 };
                 last_push_ms = now_ms();
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
-                // seed for a fresh viewer's first paint.
+                // seed for a fresh viewer's first paint, and a recording
+                // reads the same channel at its own pace.
                 s.publish_frame(event);
-                // Feed the recorder the same capped frame flow through a
-                // bounded queue with try_send: the pump never awaits ffmpeg
-                // I/O, and frames are dropped rather than backing up if the
-                // encoder falls behind.
-                let rec = s.recording.lock().await;
-                if let Some(recording) = rec.as_ref() {
-                    let _ = recording.tx.try_send(bytes);
-                }
             }
         }));
     }
@@ -5773,7 +5670,7 @@ fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
 }
 
 /// A JPEG's (or PNG's) pixel size, read from its header.
-fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(jpeg))
         .with_guessed_format()
         .ok()?
