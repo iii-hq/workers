@@ -327,6 +327,8 @@ export interface FunctionCallMessage {
   durationMs?: number
   running?: boolean
   pendingApproval?: boolean
+  /** The conversation the call was made in. Absent where there is none (a trace), and in older consoles. */
+  sessionId?: string
   createdAt: number
 }
 

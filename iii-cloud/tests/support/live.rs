@@ -744,6 +744,7 @@ pub fn request(kind: HandoffKind) -> HandoffRequest {
         environment_id: Some(COURIER.into()),
         moment: None,
         reach: None,
+        session_id: None,
         device: Default::default(),
     }
 }
@@ -873,12 +874,39 @@ pub fn fix_production() -> HandoffRequest {
     }
 }
 
-/// The agent's own check found this commit ready.
-pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
-    let id = format!("chk-{}", &commit[..7]);
+/// A check that found this commit ready, of no hand-off's.
+pub fn check_of(s: &Setup, commit: &str) -> Check {
     let (plan, _) = iii_cloud::check::plan_part(
         &json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
     );
+    Check {
+        id: format!("chk-{}", &commit[..7]),
+        environment_id: COURIER.into(),
+        commit: commit.into(),
+        base: s.v2.clone(),
+        checked_at: "t".into(),
+        duration_ms: 0,
+        plan,
+        here: HerePart {
+            problems: 0,
+            iii_version: None,
+            accepts_cloud_block: true,
+        },
+        problems: vec![],
+        run: None,
+        ready: true,
+        deployable: true,
+        report: String::new(),
+        manifest: None,
+        handoff_id: None,
+        commits: vec![],
+    }
+}
+
+/// The agent's own check found this commit ready.
+pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
+    let check = check_of(s, commit);
+    let id = check.id.clone();
     s.h.ctx.store.update(|st| {
         let env = st
             .handoffs
@@ -887,31 +915,12 @@ pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
             .unwrap()
             .environment_id
             .clone();
-        st.put_check_for(
-            Check {
-                id: id.clone(),
-                environment_id: env,
-                commit: commit.into(),
-                base: s.v2.clone(),
-                checked_at: "t".into(),
-                duration_ms: 0,
-                plan,
-                here: HerePart {
-                    problems: 0,
-                    iii_version: None,
-                    accepts_cloud_block: true,
-                },
-                problems: vec![],
-                run: None,
-                ready: true,
-                deployable: true,
-                report: String::new(),
-                manifest: None,
-                handoff_id: Some(handoff.into()),
-                commits: vec![],
-            },
-            false,
-        )
+        let check = Check {
+            environment_id: env,
+            handoff_id: Some(handoff.into()),
+            ..check
+        };
+        st.put_check_for(check, false)
     });
     id
 }

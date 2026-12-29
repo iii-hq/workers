@@ -40,6 +40,10 @@
     "message": "This hand-off is another chat's: only the agent the person gave it to can act with it."
   },
   {
+    "code": "CHAT_NOT_REACHED",
+    "message": "iii could not reach this chat, so it can't deploy: nothing changed. Try again."
+  },
+  {
     "code": "CHAT_CANT_ACT",
     "message": "This chat runs in Claude Code, and a call from there does not say which chat it is from, so its agent can't act on production by itself. It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
   },

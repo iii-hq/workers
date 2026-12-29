@@ -1696,6 +1696,7 @@ async fn a_hand_offs_check_of_another_environment_still_records_its_compose_file
             environment_id: None,
             moment: None,
             reach: None,
+            session_id: None,
             device: Default::default(),
         },
     )
