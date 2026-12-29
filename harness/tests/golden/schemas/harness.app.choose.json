@@ -21,8 +21,7 @@
             "type": "null"
           }
         ],
-        "default": null,
-        "description": "`null` takes a server's own choice back."
+        "description": "Always given. `null` takes a server's own choice back; for all servers it is no choice."
       },
       "identity": {
         "default": null,

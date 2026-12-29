@@ -2910,18 +2910,27 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
-## Pictures of MCP Apps (`harness::app`)
+## MCP Apps in the chat (`harness::app`)
 
 When a tool of an MCP server brings an app along (a `ui://` page), the page that
-shows the call can have a still picture of it. Two functions, internal and
+shows the call can have a still picture of it. These functions are internal and
 refused to agents:
 
 - `harness::app::picture { session_id, entry_id, dark?, again? }` answers the
   picture of the call whose result is `entry_id`, and draws it when there is none
-  yet: `{ server, picture?: { attachment_id, width, height, cut, reduced },
-  reason?, left_out?, at }`, or `null` when the call brought no app. `again` tries
-  once more where there is no picture; a picture that is there stays.
+  yet: `{ server, namespace, picture?: { attachment_id, width, height, cut,
+  reduced, unasked }, changed?: { identity, read }, reason?, left_out?, at }`, or
+  `null` when the call brought no app or the person doesn't want this server's.
+  `again` tries once more where there is no picture; a picture that is there
+  stays.
 - `harness::app::pictures { session_id }` answers the kept ones, by entry.
+- `harness::app::servers {}` answers whose apps show: `{ all, servers: [{ server,
+  namespace, choice?, changed, identity? }] }`, the connected ones.
+- `harness::app::choose { choice, server?, namespace?, identity? }` keeps the
+  person's choice, `show` or `dont_show`, and answers as `servers` does. `null`
+  takes a server's own choice back. Without `server` it is the choice for all
+  that have none of their own. A request without `choice`, or with a field nobody
+  knows, is refused.
 
 The app's page is read from the call's own server (`mcp::<server>::ui::read`) and
 drawn by `browser::render-html`, 760 px wide and up to 2,000 px high. It is told
@@ -2935,8 +2944,18 @@ couldn't be read), `no_browser` (no browser worker, or one that draws no apps),
 `no_answer` (whether there is one couldn't be asked), `no_chromium`,
 `no_sandbox`, `too_big`, `too_slow`, `too_many` (this session tried 20 within the
 last hour), `left_its_page`, `empty`, `withheld` (the app shows nothing from what
-is left of a changed call) and `failed`. All but `no_answer` and `too_many` are
-kept with the session, as a picture is.
+is left of a changed call), `server_changed` (below) and `failed`. All but
+`no_answer`, `too_many` and `server_changed` are kept with the session, as a
+picture is.
+
+Whose apps show is the person's choice, for one server or for all that have none
+of their own. The choice belongs to the server and not to its name: the harness
+notes the `mcp.identity` that mcp-client writes on a server's tools. While another
+server stands behind a known name, `harness::app::picture` answers
+`server_changed` and draws nothing, until the person has said yes to that one:
+`harness::app::choose` takes `show` for a changed server only with the `identity`
+that stands there now, and answers `changed_again` otherwise. A server whose tools
+carry no identity, or not all the same one, has no picture.
 
 ## Observable functions
 
@@ -3087,17 +3106,6 @@ arguments than the ones shown, and a result shown with other text, count as
 changed too. Only the harness writes the note: an annotation of that name is
 dropped.
 An entry without the note counts as changed.
-
-Whose apps show is the person's choice, for one server or for all that have
-none of their own (`harness::app::servers`, `harness::app::choose`, internal and
-closed to agents like everything under `harness::app::`). The choice belongs to
-the server and not to its name: the harness notes the `mcp.identity` that
-mcp-client writes on a server's tools. While another server stands behind a
-known name, `harness::app::picture` answers `server_changed` and draws nothing,
-until the person has said yes to that one: `harness::app::choose` takes `show`
-for a changed server only with the `identity` that stands there now, and
-answers `changed_again` otherwise. A server whose tools carry no identity, or
-not all the same one, has no picture.
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select

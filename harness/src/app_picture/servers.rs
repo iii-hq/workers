@@ -360,8 +360,9 @@ pub struct ChooseRequest {
     pub server: Option<String>,
     #[serde(default)]
     pub namespace: Option<String>,
-    /// `null` takes a server's own choice back.
-    #[serde(default)]
+    /// Always given. `null` takes a server's own choice back; for all servers
+    /// it is no choice.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub choice: Option<Choice>,
     /// The server the person says yes to (`changed.identity` of
     /// `harness::app::picture`, `identity` of `harness::app::servers`). `show`
@@ -369,9 +370,38 @@ pub struct ChooseRequest {
     /// by now, and for a changed server also without it.
     #[serde(default)]
     pub identity: Option<String>,
+    /// What was sent beside these.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub more: BTreeMap<String, Value>,
+}
+
+impl ChooseRequest {
+    /// A request that leaves open whom it is for never becomes one for every
+    /// server.
+    fn check(&self) -> Result<(), HarnessError> {
+        let invalid = |why: String| Err(HarnessError::InvalidRequest(why));
+        // The engine adds who calls, as `_caller_worker_id`.
+        if let Some(field) = self.more.keys().find(|field| !field.starts_with('_')) {
+            return invalid(format!("unknown field `{field}`"));
+        }
+        if self.server.is_some() {
+            return Ok(());
+        }
+        if self.namespace.is_some() || self.identity.is_some() {
+            return invalid(
+                "`namespace` and `identity` are of one server: name it as `server`".into(),
+            );
+        }
+        if self.choice.is_none() {
+            return invalid("the choice for all servers is `show` or `dont_show`".into());
+        }
+        Ok(())
+    }
 }
 
 pub async fn choose(deps: &Deps, request: ChooseRequest) -> Result<ServersResponse, HarnessError> {
+    request.check()?;
     let ms = deps.cfg().await.session_timeout_ms;
     let live = connected(deps).await?;
     let _alone = ROW_GATE.lock().await;
@@ -460,6 +490,43 @@ mod tests {
             // A changed one is asked about only where apps showed.
             let expected = if shows { Stand::Changed } else { Stand::Hidden };
             assert_eq!(stand(&known, "two"), expected, "{own:?} {everyone:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_that_leaves_open_whom_it_is_for_changes_nothing() {
+        let read = |sent: Value| {
+            let request = serde_json::from_value::<ChooseRequest>(sent);
+            request.map_err(|e| e.to_string()).and_then(|request| {
+                let checked = request.check();
+                checked.map(|()| request).map_err(|e| e.to_string())
+            })
+        };
+        for taken in [
+            json!({ "choice": "dont_show" }),
+            json!({ "server": null, "choice": "show", "_caller_worker_id": "ade" }),
+            json!({ "server": "garden", "namespace": "default", "choice": null }),
+            json!({ "server": "garden", "choice": "show", "identity": "two" }),
+        ] {
+            assert!(read(taken.clone()).is_ok(), "{taken}");
+        }
+        for (refused, why) in [
+            (json!({}), "choice"),
+            (json!({ "server": "garden" }), "choice"),
+            (json!({ "choice": null }), "all servers"),
+            (
+                json!({ "sever": "garden", "choice": "dont_show" }),
+                "`sever`",
+            ),
+            (
+                json!({ "namespace": "default", "choice": "show" }),
+                "name it",
+            ),
+            (json!({ "identity": "two", "choice": "show" }), "name it"),
+            (json!({ "choice": "hide" }), "hide"),
+        ] {
+            let said = read(refused.clone()).unwrap_err();
+            assert!(said.contains(why), "{refused}: {said}");
         }
     }
 
