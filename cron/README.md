@@ -443,7 +443,7 @@ that run is an ordinary one: it hears nothing of the wait.
 
 | `waiting` | Description |
 |---|---|
-| `reason` | `limit`: the usage limit. |
+| `reason` | `limit`: the usage limit. `unknown`: something a newer cron worker wrote and this one doesn't know. |
 | `since` | The first time that did not run. |
 | `until` | When it goes on, or tries again. |
 | `provider_named` | Whether the provider said that the limit is back at `until`. |
