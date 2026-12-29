@@ -61,7 +61,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
-import { useOnceLaidOut } from '@/hooks/use-once-laid-out'
+import { useOpenedFor } from '@/hooks/use-opened-for'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -81,7 +81,6 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
-import { takeLaunchShortcut } from '@/lib/launch-shortcuts'
 import { registerPageCommands } from '@/lib/page-commands'
 import {
   onPaletteOpenRequest,
@@ -97,7 +96,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
-import { loadSharedIn, sharedInArrived } from '@/lib/shared-in'
+import { loadSharedIn } from '@/lib/shared-in'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -644,16 +643,11 @@ export function App({
     },
   })
 
-  // What the page was opened for: something shared into it, or a shortcut on
-  // the installed console's icon.
-  useOnceLaidOut(layoutSource, () => {
-    if (sharedInArrived()) openWorkspaceScreen(CHAT_SCREEN)
-    const shortcut = takeLaunchShortcut()
+  useOpenedFor(layoutSource, {
+    chat: () => openWorkspaceScreen(CHAT_SCREEN),
+    newChat: () => requestChatDialog('new-chat'),
     // `@` lists the chats alone.
-    if (shortcut === 'search') requestPaletteOpen({ query: '@' })
-    if (shortcut !== 'new-chat') return
-    openWorkspaceScreen(CHAT_SCREEN)
-    requestChatDialog('new-chat')
+    search: () => requestPaletteOpen({ query: '@' }),
   })
 
   return (
