@@ -60,7 +60,7 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
   /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
   /** An agent reads 20 files in the open chat. */
-  working: { kilobytes: 2_000, pages: 0 },
+  working: { kilobytes: 900, pages: 0 },
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

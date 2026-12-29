@@ -97,8 +97,9 @@ a time, but the difference between two pages that take turns on one machine.
 Its chats are the real session-manager's, which the step builds first.
 [`chat-traffic.spec.ts`](../../ade/web/e2e/stress/chat-traffic.spec.ts) does for
 an open chat what the cold start limits do for the console. It fails when
-opening a chat, scrolling back, switching, reconnecting or an answer in another
-chat brings the page more from the engine than the limits in the spec.
+opening a chat, scrolling back, switching, reconnecting, an answer in another
+chat or an agent at work in this one brings the page more from the engine than
+the limits in the spec.
 
 ### Rust reproducibility and caches
 
