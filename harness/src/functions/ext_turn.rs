@@ -1618,7 +1618,7 @@ async fn end_unstarted(
     let _guard = deps.locks.guard(session_id).await;
     let stored = get_record(deps, session_id).await?;
     if let Some(stored) = stored.filter(|stored| stored.turn_id == turn_id) {
-        // The Stop's deadline ends it, and says what becomes of the queue.
+        // The Stop's deadline ends it.
         if stored.stopping || holds_queue(&stored) {
             return Ok(true);
         }

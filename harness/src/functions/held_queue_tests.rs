@@ -2,7 +2,7 @@
 //! restart is `hold_at_boot` on the stored queue: that is all a new process
 //! has of it.
 use super::*;
-use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, resume};
+use crate::held_queue::{ResumeQueuedRequest, hold_at_boot, release, resume};
 use crate::state::{QueuedMessage, list_queued};
 
 /// The person writes in a client that shows held messages.
@@ -217,6 +217,29 @@ async fn a_message_whose_held_ones_cannot_be_written_promises_nothing() {
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
     let last = turn(&stack).await;
     assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
+}
+
+// Prevents: a message edited just as it is released staying behind, and the one after it
+// going first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_edited_during_the_release_keeps_its_place() {
+    let stack = restarted(TurnStatus::Running).await;
+    let edited: Meanwhile = Box::new(|data| {
+        let rows = data.state.iter_mut();
+        let mut rows = rows.filter(|((scope, _), _)| scope == crate::state::QUEUE_SCOPE);
+        let first = rows.find(|(_, row)| row["entry_id"] == "e_idem_k1");
+        first.unwrap().1["message"] = json!(AgentMessage::user_text("edited"));
+    });
+    // The first row is read once more before it is written.
+    stack.data.lock().unwrap().meanwhile = Some(("state::get", edited));
+    let at = stack.deps.cancels.tick(None);
+
+    let released = release(&stack.deps, "s", at).await.unwrap();
+
+    let ids: Vec<_> = released.iter().map(|row| &*row.entry_id).collect();
+    assert_eq!(ids, ["e_idem_k1", "e_idem_k2"]);
+    assert_eq!(json!(released[0].message)["content"][0]["text"], "edited");
+    assert!(held(&stack).await.is_empty());
 }
 
 // Prevents: messages stranded when the turn ends just as they are released.

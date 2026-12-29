@@ -34,6 +34,9 @@ use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
 
+/// How often the queue is read for a message that was edited or moved while it was released.
+const TRIES: usize = 3;
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ResumeQueuedRequest {
     pub session_id: String,
@@ -128,29 +131,50 @@ pub(crate) fn release<'a>(
 ) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
     Box::pin(async move {
         let timeout = deps.cfg().await.session_timeout_ms;
-        let mut released = Vec::new();
-        for row in list_queued(&deps.iii, session_id, timeout).await? {
-            if !row.held {
-                continue;
-            }
-            let next = QueuedMessage {
-                held: false,
-                written_at: row.written_at.map(|_| at),
-                ..row.clone()
-            };
-            match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
-                Ok(true) => released.push(next),
-                Ok(false) => {}
+        let mut released: Vec<QueuedMessage> = Vec::new();
+        for _ in 0..TRIES {
+            let rows = match list_queued(&deps.iii, session_id, timeout).await {
+                Ok(rows) => rows,
                 Err(error) => {
-                    // The write may have landed, and only its answer was lost.
-                    released.push(next);
                     hold_again(deps, released).await;
                     return Err(error);
                 }
+            };
+            let mut changed = false;
+            for row in rows {
+                if !row.held {
+                    continue;
+                }
+                let next = QueuedMessage {
+                    held: false,
+                    written_at: row.written_at.map(|_| at),
+                    ..row.clone()
+                };
+                match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
+                    Ok(true) => released.push(next),
+                    // Edited, moved or taken out since. Those behind it wait until it
+                    // is read again, or they would go before it.
+                    Ok(false) => {
+                        changed = true;
+                        break;
+                    }
+                    Err(error) => {
+                        // The write may have landed, and only its answer was lost.
+                        released.push(next);
+                        hold_again(deps, released).await;
+                        return Err(error);
+                    }
+                }
+            }
+            if !changed {
+                announce(deps, &released).await;
+                return Ok(released);
             }
         }
-        announce(deps, &released).await;
-        Ok(released)
+        hold_again(deps, released).await;
+        Err(HarnessError::State(format!(
+            "the queued messages of session {session_id} kept changing and stay held"
+        )))
     })
 }
 
