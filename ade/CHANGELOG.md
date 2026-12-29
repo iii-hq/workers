@@ -41,6 +41,10 @@
   being made. Otherwise, and over plain `http` from another device, the message waits in the
   composer, and sending it uses the worktree that is there. Needs an IDE worker with
   `shell::worktree::setup::get`; with an older one "preparing worktree" stays.
+- **A new chat's worktree is made while you write.** Two seconds after the first letter the console
+  begins with it, so in most cases it is ready when you send. Pick another folder, delete the chat or
+  leave it unsent for ten minutes, and it is removed again. The project's scripts still wait for the
+  message. Needs an IDE worker with `shell::worktree::remove`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files

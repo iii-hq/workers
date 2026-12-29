@@ -148,6 +148,7 @@ import {
   startNewChat,
   stopChatStart,
 } from '@/lib/chat-start'
+import { messageGoesOut, writing } from '@/lib/worktree-ahead'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import { composerRefills, refillComposers } from '@/lib/composer-refills'
@@ -2636,8 +2637,9 @@ export function ChatView({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       conversationsCtx?.setDraftText(conversation.id, text)
+      if (backend.id === 'real') writing(conversationNowRef.current, text)
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, backend.id],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -2975,6 +2977,7 @@ export function ChatView({
           // and its project with it.
           const { projectId, keepFolder, noProject } =
             conversationNowRef.current
+          messageGoesOut(conversationId)
           try {
             const made = await orStopped(
               startNewChat({

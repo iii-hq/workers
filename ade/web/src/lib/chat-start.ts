@@ -35,6 +35,12 @@ import {
 } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  noteAhead,
+  taken,
+  takeBack,
+  WORKTREE_REMOVE_FUNCTION_ID,
+} from '@/lib/unused-worktrees'
 import { fetchNewChatWorkingDir } from '@/lib/working-dir'
 import type { Conversation } from '@/types/chat'
 
@@ -126,6 +132,8 @@ interface Made {
   start: Promise<ChatStart>
   /** The send that waits for it, by its Stop. */
   begun: (() => void) | undefined
+  /** Made ahead of its message, and no send has taken it yet. */
+  ahead?: boolean
 }
 const unused = new Map<string, Made>()
 
@@ -149,9 +157,26 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   const begun = starting.get(chat.id)
   const how = await wanted(chat)
   if (!('from' in how)) return how
-  const from = JSON.stringify([how.dir, how.projectId, how.from])
+  const from = keyOf(how)
   const known = unused.get(chat.id)
-  if (known?.from === from) {
+  if (known?.ahead) {
+    if (known.from === from) {
+      known.ahead = false
+      known.begun = begun
+      try {
+        const start = await known.start
+        // Stopped meanwhile: it waits for the next message.
+        if (begun !== starting.get(chat.id)) known.ahead = true
+        else if (start.worktree) taken(start.worktree.path)
+        return start
+      } catch {
+        // Nobody saw it fail. Made again, the chat says what is wrong.
+        if (begun !== starting.get(chat.id)) throw new Error('it was stopped')
+        return startNewChat(chat)
+      }
+    }
+    dropAhead(chat.id)
+  } else if (known?.from === from) {
     // One that was stopped meanwhile takes nothing from the send after it.
     if (begun === starting.get(chat.id)) known.begun = begun
     return known.start
@@ -170,6 +195,68 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   })
   return start
 }
+
+/**
+ * Makes the worktree this chat gets, if it gets one, before its message is
+ * sent: `startNewChat` then finds it. Answers its folder, or null when there is
+ * none to make. Only where the IDE worker can take one back that nobody used.
+ */
+export async function startAhead(
+  chat: NewChat,
+  /** Still so once it is known what to make. */
+  wantedStill: () => boolean,
+): Promise<string | null> {
+  if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
+    return null
+  const how = await wanted(chat)
+  if (!('from' in how)) return null
+  const ide = await functions('shell::')
+  if (!ide.has(WORKTREE_CREATE_FUNCTION_ID)) return null
+  if (!ide.has(WORKTREE_REMOVE_FUNCTION_ID)) return null
+  // A send came first, or the message is gone.
+  if (starting.has(chat.id) || unused.has(chat.id) || !wantedStill())
+    return null
+  const from = keyOf(how)
+  const start = makeAhead(how)
+  const made: Made = { from, begun: undefined, ahead: true, start }
+  unused.set(chat.id, made)
+  try {
+    return (await start).worktree?.path ?? null
+  } catch (error) {
+    if (unused.get(chat.id) === made) unused.delete(chat.id)
+    throw error
+  }
+}
+
+/** Takes the worktree back that was made ahead for this chat, unless its
+    message took it. */
+export function dropAhead(chatId: string): void {
+  const made = unused.get(chatId)
+  if (!made?.ahead) return
+  unused.delete(chatId)
+  void made.start
+    .then(({ worktree }) => worktree && takeBack(worktree.path))
+    .catch(() => {})
+}
+
+async function makeAhead({ dir, projectId, from }: Wanted): Promise<ChatStart> {
+  const client = await getIiiClient()
+  const made = await client.call<CreatedWorktree>(
+    WORKTREE_CREATE_FUNCTION_ID,
+    { path: dir, from_remote: from.fromRemote },
+    { timeoutMs: CREATE_TIMEOUT_MS },
+  )
+  noteAhead(made.path)
+  return {
+    folder: made.folder,
+    worktree: made,
+    ...(projectId ? { projectId } : {}),
+    notice: worktreeNotice(made),
+  }
+}
+
+const keyOf = (how: Wanted) =>
+  JSON.stringify([how.dir, how.projectId, how.from])
 
 interface Wanted {
   dir: string
