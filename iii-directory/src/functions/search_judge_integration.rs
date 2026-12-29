@@ -40,6 +40,7 @@ fn skill_roots(root: &std::path::Path) -> SkillsConfig {
         local_skills_folder: root.join("local").display().to_string(),
         agents_skills_folder: root.join("agents").display().to_string(),
         global_agents_skills_folder: root.join("global-agents").display().to_string(),
+        global_claude_skills_folder: None,
         ..SkillsConfig::default()
     }
 }

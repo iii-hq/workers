@@ -142,6 +142,8 @@ skills_folder: skills                  # under III_COMPOSE_DIR, or the process c
 local_skills_folder: skills/iii        # project-scoped overrides (whole-namespace local-wins)
 agents_folder: agents                  # direct <id>.md agent profiles
 agents_skills_folder: .agents/skills   # READ-ONLY agent skills, with the same relative-path base
+global_agents_skills_folder: ~/.agents/skills   # READ-ONLY skills of every project on this machine
+global_claude_skills_folder: ~/.claude/skills   # READ-ONLY skills of Claude Code, served to iii's agents too; null or "" leaves them unread
 auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
 # function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle, also router::embed's local fallback (loads on first use in every mode); null disables both
 function_search_model_download: true   # download the pinned bundle at boot in Hybrid mode
@@ -354,7 +356,12 @@ refused by `update`/`delete` — edit them with their owning tool, or
 copy one into `skills_folder` on disk to fork it. Precedence is
 `local_skills_folder` > `skills_folder` > `agents_skills_folder`,
 namespace-wise: a top-level namespace directory in a higher root
-shadows the same namespace below. A folder a kit installed for the coding
+shadows the same namespace below. Two more such roots come after it, shared by
+every project on the machine: `global_agents_skills_folder` (`~/.agents/skills`),
+which Codex and most other coding agents read too, and
+`global_claude_skills_folder` (`~/.claude/skills`), Claude Code's own. So a
+skill you keep for one of them is there for iii's agents as well, once: a
+folder that is linked or copied into both is served from the first. A folder a kit installed for the coding
 agents (it has the kit's marker, `.iii-kit.json`) is left out of every such
 root: the project already sees that skill through the kit.
 

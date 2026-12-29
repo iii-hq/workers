@@ -39,7 +39,8 @@ worker at boot, and again whenever a worker connects (it observes
 `engine::on-workers-changed`), so a worker added with `compose::add` appears
 once it is up, without a manual download. System-installed agent skills
 under the read-only `agents_skills_folder` (`.agents/skills` under
-`III_COMPOSE_DIR`, or the process current directory when standalone) are
+`III_COMPOSE_DIR`, or the process current directory when standalone), and
+those in `~/.agents/skills` and `~/.claude/skills`, are
 also always visible in `list`/`get` — they are skills, not workers, so they
 never appear in `index` and `update`/`delete` refuse them.
 

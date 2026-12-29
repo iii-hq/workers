@@ -2191,6 +2191,37 @@ mod tests {
         assert_eq!(agents_namespaces(agents.path()), vec!["mine"]);
     }
 
+    /// Prevents: a skill listed twice because the person linked or copied it
+    /// for two agents, and one kept for Claude Code that nobody else has.
+    #[test]
+    fn a_skill_kept_for_two_agents_is_served_once() {
+        let agents = tempfile::tempdir().unwrap();
+        let claude = tempfile::tempdir().unwrap();
+        write_fixture(
+            agents.path(),
+            "both/SKILL.md",
+            "---\nname: both\n---\nFor all.",
+        );
+        write_fixture(agents.path(), "copied/SKILL.md", "First.");
+        write_fixture(claude.path(), "copied/SKILL.md", "Second.");
+        write_fixture(claude.path(), "alone/SKILL.md", "Claude Code's.");
+        write_fixture(claude.path(), "from-a-kit/SKILL.md", "A kit's.");
+        write_fixture(claude.path(), "from-a-kit/.iii-kit.json", "{}");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(agents.path().join("both"), claude.path().join("both")).unwrap();
+        let roots = [agents.path().to_path_buf(), claude.path().to_path_buf()];
+        let nothing = Path::new("/no/such/dir");
+        let (skills, skipped) = merge_agents_roots(Vec::new(), nothing, nothing, &roots);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let served: Vec<_> = skills.iter().map(|s| s.abs_path.as_path()).collect();
+        let expected = [
+            claude.path().join("alone/SKILL.md"),
+            agents.path().join("both/SKILL.md"),
+            agents.path().join("copied/SKILL.md"),
+        ];
+        assert_eq!(served, expected);
+    }
+
     #[test]
     fn scan_agents_skills_missing_dir_is_empty() {
         let (skills, skipped) = scan_agents_skills(Path::new("/no/such/agents/dir"));

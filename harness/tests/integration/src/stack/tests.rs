@@ -46,6 +46,7 @@ fn directory_seed_separates_agent_and_skill_roots() {
     for key in [
         "agents_skills_folder",
         "global_agents_skills_folder",
+        "global_claude_skills_folder",
         "global_agents_folder",
     ] {
         let path = PathBuf::from(seed[key].as_str().expect("isolated directory root"));
