@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { outputs } from '@/lib/sessions/brief-rows.fixtures'
+import { registerExtRenderer } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import { MessageList } from './MessageList'
 
@@ -169,6 +172,124 @@ describe('historical call details hydration', () => {
     // Opening the row asks for its whole output.
     await click(title)
     expect(load).toHaveBeenLastCalledWith(['e_brief', 'e_brief_result'])
+  })
+
+  it.each([
+    'shell::exec',
+    'database::query',
+    'fp::pipe',
+    'fp::batch',
+    'browser::elements',
+    'github::pr::list',
+    'memory::recall',
+    'mcp-client::process::logs',
+    'sandbox::run',
+    'code-runner::run',
+    'engine::functions::list',
+    'harness::status',
+    'workflow::status',
+    'state::list',
+    'directory::search_functions',
+    'pdf::extract-text',
+  ])(
+    'keeps the words of %s and loads only on opening its row',
+    async (functionId) => {
+      const load = vi.fn()
+      const details = outputs[functionId][0]
+      const output = {
+        content: [{ type: 'text', text: JSON.stringify(details) }],
+        details,
+      }
+      const brief = briefOf(output)
+      if (!brief) throw new Error('expected a long result')
+      const call = { ...hydrated, functionId, output }
+      const closed = { ...call, unloaded: true, output: undefined, brief }
+      const words = () => container.querySelector(title)?.textContent
+      await render([call], load)
+      const whole = words()
+      expect(whole).toContain('10ms')
+      await render([closed], load)
+      expect(words()).toBe(whole)
+      expect(load).not.toHaveBeenCalled()
+      await click(title)
+      expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
+    },
+  )
+
+  it('shows a running command and its eventual failure without a detail read', async () => {
+    const load = vi.fn()
+    const call = {
+      ...hydrated,
+      functionId: 'shell::exec',
+      input: { argv: ['make'] },
+    }
+    await render(
+      [{ ...call, running: true, output: undefined, resultEntryId: undefined }],
+      load,
+    )
+    expect(
+      container.querySelector(card)?.getAttribute('data-function-status'),
+    ).toBe('running')
+    const output = {
+      error: { message: 'make failed', details: { exit_code: 1 } },
+    }
+    await render([{ ...call, output }], load)
+    expect(container.querySelector(title)?.textContent).toContain('make failed')
+    await click(title)
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('keeps a group in brief until another renderer needs the whole result', async () => {
+    const load = vi.fn()
+    const functionId = 'shell::exec'
+    const renderer = {
+      id: 'one',
+      isMatch: (id: string) => id === functionId,
+      tryRender: () => null,
+      rowSummary: () => ({ title: 'Build' }),
+      rowFromBrief: [functionId],
+    }
+    const remove = registerExtRenderer({
+      scope: 'one',
+      path: 'one/page.js',
+      renderer,
+    })
+    const shell = {
+      ...placeholder,
+      id: 'e_shell:0',
+      functionId,
+      functionCallId: 'shell-call',
+      resultEntryId: 'e_shell_result',
+      input: { argv: ['make'] },
+      brief: { bytes: 9000, content: [], details: { exit_code: 0 } },
+    }
+    const failedCall = { ...hydrated, output: { error: 'no such function' } }
+    let cleanUpSecond: (() => void) | undefined
+    try {
+      await render([shell, failedCall], load)
+      expect(
+        container.querySelector('.chat-tool-group__head')?.textContent,
+      ).toContain('1 failed')
+      await click('.chat-tool-group__head')
+      expect(container.textContent).toContain('exit 0')
+      expect(load).not.toHaveBeenCalled()
+      await act(() => {
+        cleanUpSecond = registerExtRenderer({
+          scope: 'two',
+          path: 'two/page.js',
+          renderer: { ...renderer, id: 'two', rowFromBrief: [] },
+        })
+      })
+      expect(load).toHaveBeenCalledExactlyOnceWith([
+        'e_shell',
+        'e_shell_result',
+      ])
+    } finally {
+      await act(() => {
+        cleanUpSecond?.()
+        remove()
+      })
+    }
   })
 
   // The page was read before the renderer was here that words this function.

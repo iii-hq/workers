@@ -207,6 +207,7 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
     FunctionIdLabel: renderer.FunctionIdLabel,
     primaryTabLabel: renderer.primaryTabLabel,
     metadata: renderer.metadata,
+    rowFromBrief: renderer.rowFromBrief,
     redactRaw: renderer.redactRaw
       ? (value: unknown) => {
           try {

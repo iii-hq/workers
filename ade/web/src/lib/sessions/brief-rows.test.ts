@@ -3,56 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { resultSummary } from '@/components/function-call/row-summary'
 import type { FunctionCallRenderer } from '@/types/injectable-ui'
 import { briefFunctions, briefOutput, OWN_BRIEF_ROWS } from './brief-rows'
-
-const line = 'const answer = 42 // a line of the file\n'
-const entry = (n: number) => ({
-  name: `file-${n}.ts`,
-  path: `/work/src/file-${n}.ts`,
-  kind: 'file',
-  size: 1_000 + n,
-})
-const entries = Array.from({ length: 90 }, (_, n) => entry(n))
-const matches = entries.map(({ path }, n) => ({ path, line: n, text: line }))
-
-/** What each function answers, longer than a brief leaves whole. */
-const outputs: Record<string, unknown[]> = {
-  'coder::read-file': [
-    {
-      path: '/work/a.ts',
-      content: line.repeat(90),
-      is_utf8: true,
-      total_lines: 90,
-      more_lines: false,
-    },
-    {
-      results: [1, 2, 3].map((n) => ({
-        path: `/work/${n}.ts`,
-        success: true,
-        content: line.repeat(40),
-      })),
-    },
-  ],
-  'coder::search': [
-    { content_matches: matches, path_matches: entries, truncated: true },
-    { content_matches: matches, truncated: false },
-  ],
-  'coder::tree': [
-    {
-      path: '/work/src',
-      root: { name: 'src', kind: 'dir', children: entries },
-    },
-  ],
-  'coder::list-folder': [
-    {
-      path: '/work/src',
-      entries,
-      page: 1,
-      page_size: 90,
-      total: 90,
-      has_more: false,
-    },
-  ],
-}
+import { outputs } from './brief-rows.fixtures'
 
 const renderer = (
   extra: Partial<FunctionCallRenderer>,
@@ -83,6 +34,37 @@ describe('the calls the console words itself', () => {
       resultSummary(whole),
     )
   })
+
+  it('keeps short, empty and failed answers whole', () => {
+    expect(briefOf({ content: [], details: null })).toBeNull()
+    expect(briefOf({ content: [], details: { rows: [] } })).toBeNull()
+    const content = [{ type: 'text', text: 'failure'.repeat(1000) }]
+    for (const details of [
+      { exit_code: 1 },
+      { job: { exit_code: null } },
+      { ok: false, failed: 1, results: [] },
+      { error: 'invalid query' },
+      { success: false },
+    ]) {
+      expect(briefOf({ content, details })).toBeNull()
+    }
+  })
+
+  it('keeps the words for odd answers with no list, one list or several', () => {
+    const content = [{ type: 'text', text: 'line\n'.repeat(4000) }]
+    for (const details of [
+      null,
+      'just text',
+      [null, {}, 1],
+      { matches: [], total: 18 },
+      { rows: [], columns: [], total: 18 },
+      { status: 'up_to_date', children: [] },
+    ]) {
+      const brief = briefOf({ content, details })
+      expect(brief).not.toBeNull()
+      expect(resultSummary(brief)).toEqual(resultSummary({ content, details }))
+    }
+  })
 })
 
 describe('briefFunctions', () => {
@@ -90,6 +72,21 @@ describe('briefFunctions', () => {
     expect(briefFunctions([])).toEqual(OWN_BRIEF_ROWS)
     const named = renderer({ rowFromBrief: ['orders::list'] })
     expect(briefFunctions([named])).toContain('orders::list')
+  })
+
+  it('does not guess about images, dynamic tools or unknown cards', () => {
+    const names = briefFunctions([])
+    for (const name of [
+      'web::fetch',
+      'browser::screenshot',
+      'browser::screenshot-url',
+      'browser::render-pdf-page',
+      'github::pr::artifact-media',
+      'mcp::example::tool',
+      'orders::list',
+    ]) {
+      expect(names).not.toContain(name)
+    }
   })
 
   it('leaves one whole until everybody who words it agrees', () => {
