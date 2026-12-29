@@ -100,8 +100,8 @@ interface LoadedScript {
   setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
-  /** While it is set up again, its pages and forms wait here: they take the
-   *  place of those on screen all at once, when nobody writes in one. */
+  /** While it is set up again, what it registers waits here: it takes the
+   *  place of what is there all at once, when nobody writes in a page. */
   waiting?: Array<() => void>
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
@@ -215,7 +215,7 @@ function makeHost(
     cleanups.push(off)
     return off
   }
-  /** Put a page or a form on screen, now or with the others of its script. */
+  /** Register something, now or with the rest of its script. */
   const show = (register: () => () => void, pageId?: string): (() => void) => {
     const { waiting } = entry
     if (!waiting) return track(register())
@@ -285,7 +285,7 @@ function makeHost(
     },
     commands: {
       register(pageId, commands) {
-        return track(
+        return show(() =>
           registerPageCommands({ pageId, source: 'worker', commands }),
         )
       },
@@ -310,7 +310,7 @@ function makeHost(
     },
     palette: {
       registerSource(source) {
-        return track(registerPaletteSource(scope, source))
+        return show(() => registerPaletteSource(scope, source))
       },
       open(options) {
         requestPaletteOpen(options)
@@ -318,12 +318,12 @@ function makeHost(
     },
     functionCalls: {
       register(renderer) {
-        return track(registerExtRenderer({ renderer, scope, path }))
+        return show(() => registerExtRenderer({ renderer, scope, path }))
       },
     },
     observerRenderers: {
       register(renderer) {
-        return track(
+        return show(() =>
           registerExtObserverActivityRenderer({ renderer, scope, path }),
         )
       },
@@ -385,7 +385,7 @@ function makeHost(
     overlays: {
       register(overlay) {
         const Overlay = overlay.render
-        return track(
+        return show(() =>
           registerExtOverlay({
             ...overlay,
             scope,
@@ -445,7 +445,7 @@ function makeHost(
             'mentions.registerRenderer: provider and Preview are required',
           )
         }
-        return track(
+        return show(() =>
           registerExtMentionRenderer({
             provider: renderer.provider,
             Preview: renderer.Preview,
@@ -469,7 +469,7 @@ function makeHost(
       },
       registerSessionChip(chip) {
         const Chip = chip.render
-        return track(
+        return show(() =>
           registerExtSessionChip({
             ...chip,
             scope,
@@ -484,7 +484,7 @@ function makeHost(
       },
       registerTurnSummary(summary) {
         const Summary = summary.render
-        return track(
+        return show(() =>
           registerExtSessionTurnSummary({
             ...summary,
             scope,
@@ -499,7 +499,7 @@ function makeHost(
       },
       registerContextSection(section) {
         const Body = section.render
-        return track(
+        return show(() =>
           registerExtContextSection({
             ...section,
             scope,
@@ -523,7 +523,7 @@ function makeHost(
           )
         }
         const Block = renderer.render
-        return track(
+        return show(() =>
           registerExtMessageBlockRenderer({
             tag: renderer.tag,
             scope,
@@ -538,7 +538,7 @@ function makeHost(
       },
       registerComposerAction(action) {
         const Action = action.render
-        return track(
+        return show(() =>
           registerExtComposerAction({
             ...action,
             scope,
@@ -553,7 +553,7 @@ function makeHost(
       },
       registerComposerControl(control) {
         const Control = control.render
-        return track(
+        return show(() =>
           registerExtComposerControl({
             ...control,
             scope,
@@ -783,6 +783,11 @@ export function startUiLoader(
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
       const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      // The loader stopped while this was set up.
+      if (!active) {
+        disposeEntry(entry)
+        return false
+      }
       const { waiting = [] } = entry
       // The workspace is in use while the scripts are set up again one after
       // another, and a setup may wait for its worker.
