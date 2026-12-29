@@ -49,7 +49,7 @@ export interface AnalysisDetailProps {
   onBack?: () => void
   onSelect: (evaluationId: string) => void
   onChanged: () => void
-  onDeleted: () => void
+  onDeleted: (evaluationId: string) => void
 }
 
 /** One skeleton block of a given size. */
@@ -319,8 +319,7 @@ function DetailBody({
           })
           if (!accepted) return
           await api.delete(evaluationId)
-          onChanged()
-          onDeleted()
+          onDeleted(evaluationId)
         }),
       openSession: canOpen && sessionId ? () => show(sessionId) : undefined,
       openInvestigation: canOpen && investigationSession ? () => show(investigationSession) : undefined,

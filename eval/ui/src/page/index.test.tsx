@@ -120,6 +120,10 @@ it('keeps the session draft and waits for fresh history before allowing analysis
       for (const handler of handlers) handler()
     })
     expect(container.textContent).toContain('Earlier analysis')
+    await act(async () => root.render(null))
+    read = new Promise(() => {})
+    await show('visible')
+    expect(container.textContent).not.toContain('Earlier analysis')
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()

@@ -1,4 +1,5 @@
 import {
+  Button,
   EmptyState,
   type Host,
   type LiveAnnouncement,
@@ -123,6 +124,7 @@ export function MonitorView({
   // Responses carry the counter they were requested with; an older one never
   // overwrites a newer one.
   const monitorSeq = useRef(0)
+  const monitorReading = useRef<'idle' | 'reading' | 'again'>('idle')
   const recordsRef = useRef<AnalysisRecord[] | null>(null)
   const monitorRef = useRef<MonitorState | null>(null)
   monitorRef.current = monitor
@@ -148,19 +150,35 @@ export function MonitorView({
     setAnnouncement((previous) => ({ seq: (previous?.seq ?? 0) + 1, text, urgency: 'polite' }))
   }, [])
 
-  const loadMonitor = useCallback(async () => {
-    const seq = ++monitorSeq.current
-    try {
-      const next = await api.monitor(false)
-      if (seq !== monitorSeq.current) return
-      if (settingsDirty.current && next.config) setSettingsOpen(true)
-      setMonitorFresh(true)
-      setMonitor(next)
-      setMonitorError(null)
-    } catch (error) {
-      if (seq === monitorSeq.current) setMonitorError(errorMessage(error))
-    }
-  }, [api])
+  const loadMonitor = useCallback(
+    async (afterWrite = false) => {
+      if (monitorReading.current !== 'idle' && !afterWrite) {
+        monitorReading.current = 'again'
+        return
+      }
+      const seq = ++monitorSeq.current
+      do {
+        monitorReading.current = 'reading'
+        try {
+          const next = await api.monitor(false)
+          if (seq !== monitorSeq.current) return
+          if (settingsDirty.current && next.config) setSettingsOpen(true)
+          setMonitorFresh(true)
+          setMonitor(next)
+          setMonitorError(null)
+        } catch (error) {
+          if (seq !== monitorSeq.current) return
+          setMonitorError(errorMessage(error))
+        }
+      } while (readAgain())
+      monitorReading.current = 'idle'
+
+      function readAgain() {
+        return monitorReading.current === 'again'
+      }
+    },
+    [api],
+  )
 
   /**
    * Whether Jev can triage, before anything is spent: the monitor lists the judge's models. A read that fails keeps
@@ -205,6 +223,7 @@ export function MonitorView({
     return () => {
       if (focusFrame.current !== undefined) window.cancelAnimationFrame(focusFrame.current)
       monitorSeq.current++
+      monitorReading.current = 'idle'
       reviewSeq.current++
       triageSeq.current++
     }
@@ -413,7 +432,7 @@ export function MonitorView({
       const next = await api.toggle(config)
       setMonitor((previous) => (previous ? { ...previous, config: next } : previous))
       announce(next.enabled ? 'Observation resumed' : 'Observation paused')
-      void loadMonitor()
+      void loadMonitor(true)
     } catch (error) {
       setActionError(errorMessage(error))
     } finally {
@@ -424,19 +443,23 @@ export function MonitorView({
   const saved = useCallback(
     (config: MonitorConfig) => {
       setMonitor((previous) => (previous ? { ...previous, config } : previous))
-      void loadMonitor()
+      void loadMonitor(true)
     },
     [loadMonitor],
   )
 
-  const deleted = useCallback(() => {
-    // The row goes now, so focus has a stable first row to land on.
-    setRemoved(selectedRef.current)
-    focusList.current = true
-    setSelectedId(null)
-    setDrilled(false)
-    reload()
-  }, [reload, setSelectedId])
+  const deleted = useCallback(
+    (evaluationId: string) => {
+      setRemoved(evaluationId)
+      if (selectedRef.current === evaluationId) {
+        focusList.current = true
+        setSelectedId(null)
+        setDrilled(false)
+      }
+      reload()
+    },
+    [reload, setSelectedId],
+  )
 
   const spend: SpendGuide = useMemo(
     () => ({ estimate: estimateLine(estimateFor(monitor, records)), confirm: guard }),
@@ -564,7 +587,16 @@ export function MonitorView({
       <LiveRegion announcement={announcement} />
       {!canChange && (records || monitor) ? (
         <span className="eval-ui-status-note" role="status">
-          {listError || monitorError ? 'Could not update' : 'Updating…'}
+          {listError || monitorError ? (
+            <>
+              Could not update{' '}
+              <Button variant="ghost" size="sm" onClick={reload}>
+                Retry
+              </Button>
+            </>
+          ) : (
+            'Updating…'
+          )}
         </span>
       ) : null}
       <PageBody side={panelSide} className="eval-ui-body">

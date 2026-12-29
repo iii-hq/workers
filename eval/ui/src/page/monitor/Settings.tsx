@@ -44,6 +44,7 @@ import {
   lastWeekLine,
   limitRows,
   MIN_ESTIMATE,
+  mergeDraft,
   modelLabel,
   modelPriceHint,
   notReportedLine,
@@ -142,17 +143,14 @@ export function MonitorSettings({
   const [notice, setNotice] = useState<string | null>(null)
   const { confirm, dialog } = useConfirm()
 
-  // A config that changes elsewhere replaces the form only while it has no edits.
+  const [conflicts, setConflicts] = useState<string[]>([])
   const config = state?.config ?? null
-  const previousBase = useRef(base)
-  useEffect(() => {
+  if (config !== baseline) {
+    const merged = mergeDraft(base, draft, draftFromConfig(config))
     setBaseline(config)
-  }, [config])
-  useEffect(() => {
-    const previous = previousBase.current
-    previousBase.current = base
-    setDraft((current) => (isDirty(previous, current) ? current : base))
-  }, [base])
+    setDraft(merged.draft)
+    if (merged.conflicts.length) setConflicts([...new Set([...conflicts, ...merged.conflicts])])
+  }
 
   const [catalog, reloadCatalog] = useRequest(() => api.models())
   const [triageResult, reloadTriage] = useRequest(async () => (await api.monitor(true)).triage ?? null)
@@ -175,7 +173,7 @@ export function MonitorSettings({
   const busy = saving !== null
   const dirty = isDirty(base, draft)
   const cap = parseCostCap(draft.costCap)
-  const canSave = canChange && entry !== undefined && !busy && cap.error === undefined
+  const canSave = canChange && conflicts.length === 0 && entry !== undefined && !busy && cap.error === undefined
 
   const capRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -205,7 +203,7 @@ export function MonitorSettings({
   }
 
   const save = async (enabled: boolean, kind: 'paused' | 'observing' | 'changes') => {
-    if (!canChange || !entry || busy) return
+    if (!canSave || !entry) return
     setSaving(kind)
     setSaveError(null)
     setCodeError(null)
@@ -655,6 +653,20 @@ export function MonitorSettings({
           </SettingsSection>
         ) : null}
 
+        {conflicts.length > 0 ? (
+          <StatusPanel
+            variant="warn"
+            role="alert"
+            headline="Settings changed elsewhere"
+            detail={`Review these edits before saving: ${conflicts.join(', ')}.`}
+            action={
+              <Button variant="pill" size="sm" onClick={() => setConflicts([])}>
+                Keep my edits
+              </Button>
+            }
+          />
+        ) : null}
+
         {saveError ? (
           <StatusPanel
             variant="alert"
@@ -675,6 +687,7 @@ export function MonitorSettings({
                 disabled={!dirty || busy}
                 onClick={() => {
                   setDraft(base)
+                  setConflicts([])
                   setSaveError(null)
                 }}
               >
