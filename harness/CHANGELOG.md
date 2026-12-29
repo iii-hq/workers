@@ -92,7 +92,7 @@
   screen, and the agent starts with nothing from before. It works from every
   client, in iii's own loop and in the harnesses that declare `clear`. Before,
   the model got the word as a sentence, and Claude Code started a session the
-  chat didn't follow.
+  chat didn't follow. Only a person's own message clears a chat.
 - **`/clear` waits its turn.** While the chat works or messages wait, it takes its
   place in the queue (`harness::status` → `queued[].alone`): what stands before
   it runs in the old session, what stands behind it in the new one. It can be
