@@ -584,6 +584,23 @@ describe('chat file navigation', () => {
       box.remove()
     })
 
+    it('shows the menu when the last one gives the focus back to its own link', async () => {
+      const last = document.body.appendChild(document.createElement('button'))
+      findChatFile.mockImplementationOnce(async () => {
+        last.focus()
+        throw new SeveralFilesError(files, '/repo', false, 'x.ts')
+      })
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      container.querySelector('button')?.focus()
+      await click()
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+      last.remove()
+    })
+
     it('shows the menu after the question about the folder', async () => {
       findChatFile.mockRejectedValue(
         new SeveralFilesError(files, '/repo', false, 'x.ts'),

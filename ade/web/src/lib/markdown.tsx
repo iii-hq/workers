@@ -256,16 +256,16 @@ function FileReferenceButton({
   const id = useId()
   const open = async (path?: string) => {
     setError(null)
-    // Somebody who was elsewhere meanwhile, also when they are back by then, no
-    // longer waits for a menu. The question about the folder is part of the link.
-    const focused = document.activeElement
-    const isElsewhere = (at: EventTarget | null) =>
+    // Somebody who began to write meanwhile, also when they are back by then, no
+    // longer waits for a menu. The focus also moves by itself: a menu that closes
+    // gives it back to its own link.
+    const isWriting = (at: EventTarget | null) =>
       at instanceof Element &&
-      ![button.current, focused, document.body].includes(at as HTMLElement) &&
-      !at.closest('[role="dialog"], [role="alertdialog"]')
+      at.closest('input, textarea, [contenteditable="true"]') !== null
+    const focused = document.activeElement
     let left = false
     const onFocus = ({ target }: FocusEvent) => {
-      if (isElsewhere(target)) left = true
+      if (target !== focused && isWriting(target)) left = true
     }
     document.addEventListener('focusin', onFocus)
     try {
@@ -273,7 +273,8 @@ function FileReferenceButton({
       if (reference) await openFile?.(path ? { ...reference, path } : reference)
     } catch (cause) {
       if (cause instanceof SeveralFilesError) {
-        if (!left && !isElsewhere(document.activeElement))
+        const now = document.activeElement
+        if (!left && (now === focused || !isWriting(now)))
           setChoice({ of: cause, open: true })
         return
       }
