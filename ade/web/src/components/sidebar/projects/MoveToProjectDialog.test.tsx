@@ -4,10 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
-import {
-  parseHarnessCatalog,
-  setHarnessCatalogForTests,
-} from '@/lib/harnesses'
+import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { currentUndo } from '@/lib/undo-offers'
 import * as folders from '@/lib/working-directory-request'
