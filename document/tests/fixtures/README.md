@@ -11,6 +11,9 @@ no third-party licensing.
 | `sample.xlsx` | A workbook with inline strings and no shared string table — the shape a machine-generated export takes. |
 | `sample.pptx` | A one-slide deck carrying an embedded PNG, so asset extraction has real bytes to return. |
 | `sample.rtf` | A signature-carrying format that is not a ZIP package. |
+| `notes.docx` | A heading by its style, a footnote, and a table cell with two paragraphs. |
+| `sample.odt` | An OpenDocument text. |
+| `sample.epub` | A book with one chapter. |
 | `sample.csv` | The one format with no signature at all: recognised only by its name. |
 
 Regenerate with:
