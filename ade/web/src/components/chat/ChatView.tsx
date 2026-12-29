@@ -5298,12 +5298,19 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
-              {/* A settled one says so, and is done. */}
-              {conversation.settled ? null : (
+              {/* A settled one says so, and an archived one can't be. */}
+              {conversation.settled ||
+              archive?.chats.some(({ id }) => id === conversation.id) ? null : (
                 <SettlesWhen
                   observers={mergedObservers}
-                  onRemove={async (id, keyboard) => {
-                    await handleDisposeObserver(id)
+                  onRemove={async (id) => {
+                    await backend.disposeObserver?.(id, conversation.id)
+                    setSessionObservers((rows) =>
+                      rows.filter((row) => row.id !== id),
+                    )
+                    refreshObservers()
+                  }}
+                  onRemoved={(keyboard) => {
                     if (keyboard) requestComposerFocus(composerId)
                   }}
                 />
