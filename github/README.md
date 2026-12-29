@@ -409,6 +409,11 @@ agents.
   and not passed on, and no proxy of the environment is used.
 - **It closes** with `close`, after two minutes without a word of git's, and
   when the worker ends. Up to eight are open at once.
+- **The log says what the login was used for:** that a relay opened, each
+  request with GitHub's status, the first stranger who was turned away, and why
+  it ended, in the trace of the call that opened it. It names the relay and the
+  repository's number, never the repository, the account, the token or the
+  secret.
 
 `no_own_login` says that `token` is empty: gh then uses the login of the
 computer, which this worker does not take out of there. Nothing is opened, and

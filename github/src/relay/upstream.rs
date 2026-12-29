@@ -47,6 +47,14 @@ pub(super) enum Ask {
 }
 
 impl Ask {
+    /// For the log.
+    pub fn what(&self) -> &'static str {
+        match self {
+            Self::Refs => "branches and tags",
+            Self::Pack { .. } => "commits",
+        }
+    }
+
     /// What GitHub answers with, and nothing else is passed on.
     pub fn kind(&self) -> &'static str {
         match self {

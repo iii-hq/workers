@@ -2,6 +2,7 @@
 //! two requests a fetch is made of.
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use super::login::Login;
 use super::sieve::{Broken, Sieve};
@@ -54,12 +56,21 @@ pub(super) struct Door {
     pub upstream: Arc<Upstream>,
     pub silence: Duration,
     pub last: Mutex<Instant>,
+    /// Somebody without the secret came. Said once: they could come for ever.
+    pub turned_away: AtomicBool,
 }
 
 impl Door {
     /// Something of the fetch moved. What strangers send does not count.
     pub fn heard(&self) {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    fn turn_away(&self) -> Answer {
+        if !self.turned_away.swap(true, Ordering::Relaxed) {
+            tracing::warn!("somebody who may not use this relay was turned away");
+        }
+        says(StatusCode::FORBIDDEN, "This is not for you.")
     }
 
     fn quiet_at(&self) -> Instant {
@@ -70,29 +81,31 @@ impl Door {
 /// Until `stop` says so or its other end is gone, or nothing was heard for
 /// too long. Then every connection has ended.
 pub(super) async fn serve(listener: TcpListener, door: Arc<Door>, mut stop: oneshot::Receiver<()>) {
+    tracing::info!("a relay is open: Git may fetch one repository with this worker's login");
     let mut open = JoinSet::new();
-    loop {
+    let why = loop {
         let quiet_at = door.quiet_at();
         tokio::select! {
             biased;
-            _ = &mut stop => break,
+            _ = &mut stop => break "it was closed",
             () = tokio::time::sleep_until(quiet_at) => {
                 if door.quiet_at() <= Instant::now() {
-                    break;
+                    break "nothing was heard of it for too long";
                 }
             }
             Some(_) = open.join_next() => {}
             came = listener.accept(), if open.len() < CONNECTIONS => match came {
                 Ok((stream, _)) => {
-                    open.spawn(connection(stream, door.clone()));
+                    open.spawn(connection(stream, door.clone()).in_current_span());
                 }
                 // No file handle is free, say: not again at once.
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             },
         }
-    }
+    };
     drop(listener);
     open.shutdown().await;
+    tracing::info!(why, "a relay has ended");
 }
 
 async fn connection(stream: TcpStream, door: Arc<Door>) {
@@ -116,7 +129,7 @@ async fn answer(door: Arc<Door>, request: Request<Incoming>) -> Answer {
     // A web page can reach this port too, by another name of this computer
     // as well.
     if one(headers, HOST) != Some(door.host.as_bytes()) || headers.contains_key(ORIGIN) {
-        return says(StatusCode::FORBIDDEN, "This is not for you.");
+        return door.turn_away();
     }
     let target = request.uri().to_string();
     if request.method() == Method::GET
@@ -130,7 +143,7 @@ async fn answer(door: Arc<Door>, request: Request<Incoming>) -> Answer {
     let secret = one(headers, SECRET).unwrap_or_default();
     let given: [u8; 32] = Sha256::digest(secret).into();
     if !bool::from(given[..].ct_eq(&door.hash[..])) {
-        return says(StatusCode::FORBIDDEN, "This is not for you.");
+        return door.turn_away();
     }
     match (request.method(), &*target) {
         (&Method::GET, REFS) | (&Method::POST, PACK) => {}
@@ -160,13 +173,16 @@ async fn answer(door: Arc<Door>, request: Request<Incoming>) -> Answer {
         Err((status, words)) => return says(status, words),
     };
     let kind = ask.kind();
+    let what = ask.what();
     let sent = door
         .upstream
         .send(&door.login, &door.full_name, version, ask);
     let Some(came) = sent.await else {
+        tracing::warn!(what, "GitHub could not be reached");
         return says(StatusCode::BAD_GATEWAY, "GitHub could not be reached.");
     };
     door.heard();
+    tracing::info!(what, status = came.status().as_u16(), "GitHub answered");
     pass_on(door, came, kind)
 }
 
@@ -212,6 +228,7 @@ fn pass_on(door: Arc<Door>, came: reqwest::Response, kind: &'static str) -> Answ
     let headers = came.headers();
     let ours = |part: &[u8]| door.login.is_in(part);
     if (headers.iter()).any(|(name, value)| ours(name.as_ref()) || ours(value.as_bytes())) {
+        tracing::error!("GitHub's answer had this worker's login in it, and was not passed on");
         return odd();
     }
     match came.status() {

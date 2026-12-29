@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use super::door::{Door, serve};
 use super::login::Login;
@@ -63,6 +65,12 @@ impl Relays {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
         let listener = listener.map_err(failed)?;
         let port = listener.local_addr().map_err(failed)?.port();
+        let mut id = [0; 16];
+        rand::rngs::OsRng.fill_bytes(&mut id);
+        let id = format!("relay-{}", hex::encode(id));
+        // Of the call that opens it, so what the account was used for can be
+        // followed from there. By number: a private name is nobody's business.
+        let span = tracing::info_span!("relay", relay = %id, repository_id = about.id);
         let door = Door {
             host: format!("{}:{port}", Ipv4Addr::LOCALHOST),
             hash,
@@ -71,10 +79,8 @@ impl Relays {
             upstream: self.upstream.clone(),
             silence: self.silence,
             last: Mutex::new(Instant::now()),
+            turned_away: AtomicBool::new(false),
         };
-        let mut id = [0; 16];
-        rand::rngs::OsRng.fill_bytes(&mut id);
-        let id = format!("relay-{}", hex::encode(id));
         let mut all = self.all();
         all.retain(|_, open| !open.ended.is_finished());
         if all.len() >= MOST {
@@ -84,7 +90,7 @@ impl Relays {
             ));
         }
         let (stop, stopped) = oneshot::channel();
-        let ended = tokio::spawn(serve(listener, Arc::new(door), stopped));
+        let ended = tokio::spawn(serve(listener, Arc::new(door), stopped).instrument(span));
         all.insert(id.clone(), Open { stop, ended });
         Ok(Opened { id, port, about })
     }

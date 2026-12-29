@@ -275,3 +275,71 @@ async fn github_is_asked_for_the_number_and_the_name_first() {
         "{fetch}"
     );
 }
+
+/// What a log would have, for this thread.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// On one thread, as the log is only this one's.
+#[tokio::test]
+async fn the_log_says_what_the_account_was_used_for_and_nothing_private() {
+    let log = Log::default();
+    let to = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || to.clone())
+        .finish();
+    let _here = tracing::subscriber::set_default(subscriber);
+    let github = GitHub::new();
+    let relays = github.relays();
+    let relay = opened(&relays).await;
+    let port = relay.port;
+    let refs = |secret: &str| {
+        let head = format!("GET {REFS} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        format!("{head}{}: {secret}\r\n\r\n", door::SECRET.as_str())
+    };
+    for _ in 0..3 {
+        assert_eq!(status(&raw(port, refs("no").as_bytes()).await), "403");
+    }
+    assert_eq!(status(&raw(port, refs(SECRET).as_bytes()).await), "200");
+    github.answers(|_| Some(response("404 Not Found", "", b"")));
+    assert_eq!(status(&raw(port, refs(SECRET).as_bytes()).await), "404");
+    assert!(relays.close(&relay.id).await);
+
+    let said = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let ours: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("relay{"))
+        .collect();
+    let times = |what: &str| ours.iter().filter(|line| line.contains(what)).count();
+    assert_eq!(times(&format!("relay={}", relay.id)), ours.len(), "{said}");
+    assert_eq!(times("repository_id=42"), ours.len(), "{said}");
+    for (what, count) in [
+        ("a relay is open", 1),
+        ("turned away", 1),
+        ("status=200", 1),
+        ("status=404", 1),
+        ("it was closed", 1),
+    ] {
+        assert_eq!(times(what), count, "{what}: {said}");
+    }
+    let hash = hex::encode(hash());
+    for private in [TOKEN, SECRET, &*hash, &*basic(), "octocat", "acme/web"] {
+        assert!(
+            !ours.iter().any(|line| line.contains(private)),
+            "{private}: {said}"
+        );
+    }
+}

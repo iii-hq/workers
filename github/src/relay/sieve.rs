@@ -67,7 +67,10 @@ impl Body for Sieve {
                         continue;
                     };
                     match this.pass(bytes) {
-                        None => return this.ends("the answer had the login in it"),
+                        None => {
+                            tracing::error!("an answer of GitHub had this worker's login in it");
+                            return this.ends("the answer had the login in it");
+                        }
                         Some(bytes) if bytes.is_empty() => {}
                         Some(bytes) => return Poll::Ready(Some(Ok(Frame::data(bytes)))),
                     }
