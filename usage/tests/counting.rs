@@ -403,6 +403,29 @@ async fn what_is_thrown_away_stays_away_and_counting_goes_on() {
     assert_eq!(usage.world.lock().unwrap().rows.len(), 1);
 }
 
+/// Prevents: the day that just ended coming back after it was thrown away, or
+/// going with another one.
+#[tokio::test]
+async fn the_day_that_just_ended_goes_only_when_it_is_asked_for() {
+    for (thrown, left) in [
+        ("2026-12-28", ["12-27 0+", "12-29 0+"]),
+        ("2026-12-27", ["12-28 5+", "12-29 0+"]),
+    ] {
+        let mut usage = Usage::new();
+        usage.read(NOON - DAY_MS).await;
+        usage.read(NOON).await;
+        usage.called("a::b", 5);
+        usage.read(NOON + MIN).await;
+        // The 28th ends with the reading that throwing away begins with.
+        let now = NIGHT + DAY_MS / 2;
+        assert_eq!(usage.forget(thrown, thrown, now).await.unwrap().days, 1);
+        usage.world(|world| world.rows = world.saved.clone());
+        usage.start_again();
+        assert_eq!(usage.days(now + MIN).await, left, "without {thrown}");
+        assert_eq!(usage.days(now + 2 * MIN).await, left, "without {thrown}");
+    }
+}
+
 /// Prevents: a slip in a field's name that throws away or shows something else.
 #[tokio::test]
 async fn a_field_that_does_not_exist_is_refused() {
