@@ -1176,7 +1176,9 @@ pub fn dialog_is_anothers(dialog: &str, tool: &str, input: &Value) -> bool {
         }
         Kind::File => {
             let path = told("file_path").replace('\\', "/");
-            let title: String = lines.take_while(|l| !is_dashes(l)).collect();
+            // Under the path of a file in a linked folder stands where it is.
+            let target = |l: &str| l.trim_start().starts_with("Symlink target:");
+            let title: String = lines.take_while(|l| !is_dashes(l) && !target(l)).collect();
             // From the folder Claude Code works in, or from the home folder.
             let drawn = ascii(&title).replace('\\', "/");
             let from = drawn.trim_start_matches("../").trim_start_matches("~/");
@@ -2514,6 +2516,13 @@ pub(crate) mod tests {
             "Bash",
             &bash("sed -i s/3/5/ src/billing.ts")
         ));
+        // A file in a linked folder.
+        let linked = dialog(
+            "Edit file\n src/billing.ts\n Symlink target: /srv/shared/billing.ts",
+            " 5 -const A = 3;",
+        );
+        assert_eq!(of(&linked, "Edit", &file("/w/src/billing.ts")), MAY);
+        assert_eq!(of(&linked, "Edit", &file("/w/src/retry.ts")), NOT);
         // An edit of a file that is not there creates it.
         let create = dialog("Create file\n src/new.ts", "  1 export {};");
         assert_eq!(of(&create, "Write", &file("/w/src/new.ts")), MAY);
