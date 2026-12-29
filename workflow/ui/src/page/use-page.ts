@@ -2,9 +2,7 @@ import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { WORKFLOW_IDLE_LIST_MS, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
 import { runStatusSchema, safeParseResponse } from '../lib/parsers'
-import { isLiveRun } from '../lib/run-view'
 
 const summary = z.object({
   run_id: z.string(),
@@ -37,7 +35,52 @@ export function usePageVisible(visible = true) {
   return useSyncExternalStore(subscribe, inSight, () => false) && visible
 }
 
+const FALLBACK_MS = 60_000
+// Match the worker's node sessions and the direct children indexed by holds.
+const node = { 'input.session_id': { $prefix: 'wf_' } }
+const approval = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
+const changes = [
+  { function_id: 'workflow::on-run-completed' },
+  { function_id: 'workflow::start' },
+  { function_id: 'workflow::pause' },
+  { function_id: 'workflow::resume' },
+  { function_id: 'workflow::skip' },
+  { function_id: 'workflow::tick', filters: { 'output.skipped': { $eq: false } } },
+  { function_id: 'harness::on-turn-started', filters: node },
+  { function_id: 'harness::on-turn-completed', filters: node },
+  { function_id: 'approval::on-pending-created', filters: approval },
+  { function_id: 'approval::on-pending-resolved', filters: approval },
+]
+
 let instance = 0
+
+function observeChanges(iii: ExtensionIii, refresh: () => Promise<void>) {
+  const id = `iii::workflow_page_${++instance}`
+  const dispose: Array<() => void> = []
+  try {
+    dispose.push(iii.on(id, refresh))
+  } catch {
+    return
+  }
+  for (const change of changes) {
+    try {
+      // A successful call is enough. Leave turn results and approval details out.
+      const source = { ...change, capture: [] }
+      dispose.push(iii.observe(source, `${id}::${iii.browserId}`))
+    } catch {
+      // One unavailable source shouldn't stop the others.
+    }
+  }
+  return () => {
+    for (const off of dispose.reverse()) {
+      try {
+        off()
+      } catch {
+        // Keep releasing the other observers and the handler.
+      }
+    }
+  }
+}
 
 export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
   const [page, setPage] = useState<Page>()
@@ -51,7 +94,7 @@ export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
     let again = false
     let timer: number | undefined
 
-    // A completion during a read may be newer than the reply. Coalesce a burst
+    // A change during a read may be newer than the reply. Coalesce a burst
     // into one more read, and start the next timer only after the reply.
     const refresh = async () => {
       if (disposed || document.hidden) return
@@ -61,7 +104,6 @@ export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
         return
       }
       reading = true
-      let delay = WORKFLOW_IDLE_LIST_MS
       try {
         const reply = await iii.call('workflow::list-all', { offset }, { timeoutMs: 15_000 })
         if (disposed) return
@@ -69,7 +111,6 @@ export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
         if (!next) throw new Error('Invalid workflow list')
         setPage(next)
         setFailure(undefined)
-        if (next.runs.some((run) => isLiveRun(run.status))) delay = WORKFLOW_REFRESH_MS
       } catch (error) {
         if (disposed) return
         const missing =
@@ -84,30 +125,18 @@ export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
         again = false
         void refresh()
       } else {
-        timer = window.setTimeout(refresh, delay)
+        timer = window.setTimeout(refresh, FALLBACK_MS)
       }
     }
 
-    const id = `iii::workflow_page_${++instance}`
-    let offHandler: (() => void) | undefined
-    let offObserver: (() => void) | undefined
-    try {
-      offHandler = iii.on(id, refresh)
-      offObserver = iii.observe('workflow::on-run-completed', `${id}::${iii.browserId}`)
-    } catch {
-      // Older consoles can still catch up on focus and on the next timer.
-    }
+    const stopObserving = observeChanges(iii, refresh)
     window.addEventListener('focus', refresh)
     void refresh()
     return () => {
       disposed = true
       window.clearTimeout(timer)
       window.removeEventListener('focus', refresh)
-      try {
-        offObserver?.()
-      } finally {
-        offHandler?.()
-      }
+      stopObserving?.()
     }
   }, [iii, active, offset, attempt])
 

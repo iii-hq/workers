@@ -62,7 +62,8 @@ const offObserver = vi.fn()
 const offHandler = vi.fn()
 const observe = vi.fn(() => offObserver)
 const removePage = vi.fn()
-let complete: () => Promise<void>
+let target: string
+let refresh: () => Promise<void>
 let registration: PageRegistration
 let root: Root
 let container: HTMLElement
@@ -99,8 +100,9 @@ beforeEach(() => {
       call,
       observe,
       browserId: 'tab',
-      on: (_: string, handler: typeof complete) => {
-        complete = handler
+      on: (id: string, handler: typeof refresh) => {
+        target = `${id}::tab`
+        refresh = handler
         return offHandler
       },
     },
@@ -245,16 +247,73 @@ it('opens shared steps read-only, including one step, and stops reading on colla
   expect(text()).not.toContain('Review draft')
 })
 
+it('observes changes across chats without asking for turn results or approval details', async () => {
+  await render()
+  const node = { 'input.session_id': { $prefix: 'wf_' } }
+  const approval = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
+  for (const source of [
+    { function_id: 'workflow::on-run-completed' },
+    { function_id: 'workflow::start' },
+    { function_id: 'workflow::pause' },
+    { function_id: 'workflow::resume' },
+    { function_id: 'workflow::skip' },
+    { function_id: 'workflow::tick', filters: { 'output.skipped': { $eq: false } } },
+    { function_id: 'harness::on-turn-started', filters: node },
+    { function_id: 'harness::on-turn-completed', filters: node },
+    { function_id: 'approval::on-pending-created', filters: approval },
+    { function_id: 'approval::on-pending-resolved', filters: approval },
+  ]) {
+    expect(observe).toHaveBeenCalledWith({ ...source, capture: [] }, target)
+  }
+})
+
+it('coalesces changes during a read and waits a minute between fallback reads, live or idle', async () => {
+  let finish!: (page: unknown) => void
+  list.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  await render()
+  await act(async () => {
+    await refresh()
+    await refresh()
+  })
+  expect(list).toHaveBeenCalledOnce()
+  await act(async () => finish({ runs: [], total: 0 }))
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(text()).toContain('Needs approval')
+  list.mockResolvedValue({ runs: [ended], total: 1 })
+  await advance(59_999)
+  expect(list).toHaveBeenCalledTimes(2)
+  await advance(1)
+  expect(text()).toContain('Completed')
+  await advance(59_999)
+  expect(list).toHaveBeenCalledTimes(3)
+  await advance(1)
+  expect(list).toHaveBeenCalledTimes(4)
+})
+
+it('keeps the other observers when one source fails and releases them on hide', async () => {
+  observe.mockImplementationOnce(() => {
+    throw new Error('unavailable')
+  })
+  await render()
+  expect(observe.mock.calls.length).toBeGreaterThan(1)
+  await render(false)
+  expect(offObserver).toHaveBeenCalledTimes(observe.mock.calls.length - 1)
+  expect(offHandler).toHaveBeenCalledOnce()
+})
+
 it('refreshes on completion and reads the final steps once', async () => {
   list
     .mockResolvedValueOnce({ runs: [{ ...ended, status: 'running' }], total: 1 })
     .mockResolvedValue({ runs: [ended], total: 1 })
   status.mockResolvedValueOnce({ ...BATCH, status: 'running' })
   await render()
-  expect(observe).toHaveBeenCalledWith('workflow::on-run-completed', expect.stringMatching(/::tab$/))
   await click('Run tests')
   expect(text()).toContain('Running')
-  await act(async () => complete())
+  await act(async () => refresh())
   expect(text()).toContain('Completed')
   expect(text()).toContain('2 of 2 steps done')
   expect(container.querySelectorAll('[data-workflow-phase]')).toHaveLength(2)
@@ -269,10 +328,10 @@ it('does no reads in a hidden pane or document, including on focus or a stale ev
   await render()
   await click('Check the report')
   await render(false)
-  expect(offObserver).toHaveBeenCalledOnce()
+  expect(offObserver).toHaveBeenCalledTimes(observe.mock.calls.length)
   expect(offHandler).toHaveBeenCalledOnce()
   call.mockClear()
-  await act(async () => complete())
+  await act(async () => refresh())
   await advance(60_000)
   expect(call).not.toHaveBeenCalled()
   await render()
