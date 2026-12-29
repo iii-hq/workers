@@ -30,7 +30,9 @@ import { Bell, CircleAlert, Info, Milestone, RotateCcw, Tag } from '@iii-workers
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -190,12 +192,16 @@ export function DrillBar({ root, name, onBack }: { root: string; name: string; o
   return <Crumbs name={name} onBack={onBack} root={root} />
 }
 
+// Keep edits with the pane while its current plan is unavailable.
+export const PlanDrafts = createContext<Map<string, string> | null>(null)
+
 /**
  * Edit one field in place: the caller draws the value and a pencil, and swaps in `editor` while `editing`.
  * Enter or leaving the field saves a single line; a multi-line field has Save and Cancel (⌘↵ saves) so a stray
  * click never ships a half-written paragraph. Escape cancels. A refused save (a taken name) stays in the field.
  */
 export function useInlineEdit({
+  entityId,
   label,
   value,
   onSave,
@@ -205,6 +211,7 @@ export function useInlineEdit({
   validate,
   emptyAllowed = true,
 }: {
+  entityId: string
   label: string
   value: string
   onSave: (next: string) => Promise<void>
@@ -215,8 +222,18 @@ export function useInlineEdit({
   emptyAllowed?: boolean
 }) {
   const fresh = useBoardFresh()
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+  const drafts = useContext(PlanDrafts)
+  const key = JSON.stringify([entityId, label])
+  const [editing, setEditing] = useState(() => drafts?.has(key) ?? false)
+  const [draft, updateDraft] = useState(() => drafts?.get(key) ?? '')
+  const setDraft = useCallback((next: string) => {
+    drafts?.set(key, next)
+    updateDraft(next)
+  }, [drafts, key])
+  const finish = () => {
+    if (drafts?.get(key) === draft) drafts.delete(key)
+    setEditing(false)
+  }
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -228,11 +245,12 @@ export function useInlineEdit({
     setError(null)
     skipBlur.current = false
     setEditing(true)
-  }, [value])
+  }, [value, setDraft])
 
   const cancel = () => {
+    if (busyRef.current) return
     skipBlur.current = true
-    setEditing(false)
+    finish()
     setError(null)
   }
 
@@ -240,7 +258,7 @@ export function useInlineEdit({
     if (!fresh || busyRef.current) return
     const next = draft.trim()
     if (next === value.trim()) {
-      setEditing(false)
+      finish()
       return
     }
     const problem =
@@ -254,7 +272,7 @@ export function useInlineEdit({
     setError(null)
     try {
       await onSave(next)
-      setEditing(false)
+      finish()
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -268,6 +286,7 @@ export function useInlineEdit({
     'aria-invalid': error ? (true as const) : undefined,
     'aria-label': titleCase(label),
     autoFocus: true,
+    readOnly: busy,
     placeholder,
   }
 
@@ -314,7 +333,7 @@ export function useInlineEdit({
       )}
       {multiline ? (
         <div className="kb-plan-edit__foot">
-          <ShadcnButton onClick={cancel} size="sm" type="button" variant="ghost">
+          <ShadcnButton disabled={busy} onClick={cancel} size="sm" type="button" variant="ghost">
             Cancel
           </ShadcnButton>
           <ShadcnButton disabled={!fresh || busy} onClick={() => void commit()} size="sm" type="button">

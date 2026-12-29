@@ -513,7 +513,7 @@ export function BoardPage({
       const moving = before?.columns.flatMap((column) => column.tickets).find((ticket) => ticket.id === id)
       if (!before || !moving) return
       // Optimistic: the worker renumbers the target lane (and compacts the one the card left); so do we.
-      const placed = { ...moving, status, order: index + 1, ...(facet ? { [`${facet.key}_id`]: facet.value } : {}) }
+      const placed = { id, status, order: index + 1, ...(facet ? { [`${facet.key}_id`]: facet.value } : {}) }
       setMoves((previous) => [...previous, placed])
       // The card as the worker has it once its swimlane is saved: if the move then fails, that is what stays.
       let relocated: Ticket | null = null

@@ -372,12 +372,14 @@ function ProjectDetail({
     }
   }
   const rename = useInlineEdit({
+    entityId: project.id,
     emptyAllowed: false,
     label: 'name',
     onSave: (name) => patch({ name }),
     value: project.name,
   })
   const describe = useInlineEdit({
+    entityId: project.id,
     label: 'description',
     multiline: true,
     onSave: (description) => patch({ description }),
@@ -385,6 +387,7 @@ function ProjectDetail({
     value: project.description,
   })
   const repositories = useInlineEdit({
+    entityId: project.id,
     label: 'repositories',
     multiline: true,
     onSave: (repos) => patch({ repos: repos ? repos.split(/\s+/) : null }),

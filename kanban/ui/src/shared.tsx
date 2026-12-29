@@ -218,10 +218,7 @@ export const TICKET_PAGE_ID = 'kanban-ticket'
 export const RELEASES_PAGE_ID = 'kanban-releases'
 export const PROJECTS_PAGE_ID = 'kanban-projects'
 
-/**
- * Project and release writes call no 'kanban::on-change'. Pages that make one dispatch this window event
- * (same tab) so open boards and pickers read the plan again; other tabs catch up on their next read.
- */
+// Notify same-tab pickers too. Board observers also receive plan.updated from the worker.
 export const PLAN_CHANGED_EVENT = 'kanban:plan-changed'
 
 export function announcePlanChange(): void {

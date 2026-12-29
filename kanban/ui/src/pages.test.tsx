@@ -4,7 +4,7 @@ import { Activity, act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import KanbanPage from '../page-body'
-import { editCard } from './live-board'
+import { editCard, placeCard } from './live-board'
 import type { BoardData } from './shared'
 
 vi.mock('@iii-dev/console-ui', () => {
@@ -74,12 +74,19 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
   let observers = 0
   const handlers = new Set<(event: unknown) => void>()
   const read = vi.fn(async () => board)
+  const get = vi.fn(async (_id: string) => ticket)
+  const write = vi.fn(async (_id: string, _args: Record<string, unknown>) => ({ ticket }))
+  const observe = vi.fn((_source: unknown) => {
+    observers++
+    return () => observers--
+  })
   const host = {
     iii: {
       browserId: 'tab',
-      call: async (id: string) => {
+      call: async (id: string, args: Record<string, unknown>) => {
         if (id === 'kanban::board::get') return read()
-        if (id === 'kanban::ticket::get') return ticket
+        if (id === 'kanban::ticket::get') return get(String(args.id))
+        if (id === 'kanban::comment::create' || id.endsWith('::update')) return write(id, args)
         if (id === 'kanban::ticket::links') return { mentions: [], mentioned_by: [] }
         return { agents: [], columns: board.columns }
       },
@@ -87,10 +94,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
         handlers.add(fn)
         return () => handlers.delete(fn)
       },
-      observe: () => {
-        observers++
-        return () => observers--
-      },
+      observe,
     },
   } as unknown as Host
   const panelContext = entry === 'ticket' ? { pageId: 'kanban-ticket', id: 10, context: { id: card.key } } : undefined
@@ -103,7 +107,7 @@ function page(entry: ComponentProps<typeof KanbanPage>['entry']) {
     expect(observers).toBe(mode === 'visible' ? 1 : 0)
     expect(handlers.size).toBe(observers)
   }
-  return { render, read, handlers }
+  return { render, read, handlers, observe, get, write }
 }
 
 function type(field: HTMLInputElement | HTMLTextAreaElement, text: string) {
@@ -113,16 +117,14 @@ function type(field: HTMLInputElement | HTMLTextAreaElement, text: string) {
   })
 }
 
-it.each(['board', 'projects', 'releases', 'ticket'] as const)('keeps the %s draft or filter across workspaces', async (entry) => {
+it.each(['board', 'projects', 'releases'] as const)('keeps the %s draft or filter across workspaces', async (entry) => {
   const { render, read } = page(entry)
   await render('visible')
   if (entry === 'projects' || entry === 'releases') {
     act(() => element.querySelector<HTMLButtonElement>('.kb-plan-row')!.click())
     act(() => element.querySelector<HTMLButtonElement>('.kb-plan-desc')!.click())
-  } else if (entry === 'ticket') {
-    act(() => element.querySelector<HTMLButtonElement>('.kb-comment__reply')!.click())
   }
-  const selector = entry === 'board' ? '.kb-search input' : entry === 'ticket' ? '.kb-composer textarea' : '.kb-plan-edit textarea'
+  const selector = entry === 'board' ? '.kb-search input' : '.kb-plan-edit textarea'
   const field = () => element.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!
   type(field(), 'Paint blue')
   await render('hidden')
@@ -131,17 +133,26 @@ it.each(['board', 'projects', 'releases', 'ticket'] as const)('keeps the %s draf
   read.mockReturnValueOnce(pending)
   await render('visible')
   expect(field().value).toBe('Paint blue')
-  if (entry !== 'ticket') {
-    expect(element.textContent).toContain('Updating…')
-    expect(element.querySelector<HTMLButtonElement>('header button')?.disabled).toBe(true)
-  }
+  expect(element.textContent).toContain('Updating…')
+  expect(element.querySelector<HTMLButtonElement>('header button')?.disabled).toBe(true)
   await act(async () => resolve({ ...board }))
+  expect(field().value).toBe('Paint blue')
+  if (entry === 'board') return
+  await render('hidden')
+  read.mockRejectedValueOnce(new Error('Unavailable'))
+  await render('visible')
+  expect(field()).toBeNull()
+  await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
   expect(field().value).toBe('Paint blue')
 })
 
 it('edits one card without a read and leaves counts and ordering to the worker', async () => {
-  const { render, handlers, read } = page('board')
+  const { render, handlers, read, observe } = page('board')
   await render('visible')
+  expect(observe.mock.calls[0][0]).toMatchObject({
+    args: { events: expect.arrayContaining(['plan.updated', 'ticket.updated', 'comment.created', 'config.updated']) },
+  })
+  expect(editCard(board, { event: 'plan.updated' })).toBeUndefined()
   const edited = { ...card, updated_at: '2026-01-02T00:00:00Z', title: 'Paint blue' }
   const emit = (row: typeof card) => act(() => {
     for (const handle of handlers) handle({ event: 'ticket.updated', ticket: row })
@@ -154,4 +165,84 @@ it('edits one card without a read and leaves counts and ordering to the worker',
   expect(editCard(board, { ticket: { ...edited, release_id: 'other' } })).toBeUndefined()
   expect(editCard(board, { ticket: { ...edited, order: 2 } })).toBeUndefined()
   expect(editCard(board, { event: 'config.updated' })).toBeUndefined()
+})
+
+it('places only cards still on the board and uses their latest details during a move', () => {
+  const move = { id: card.id, order: 1, status: 'done', project_id: 'second' }
+  const updated = { ...card, title: 'Blue', assignee: 'Mina' }
+  const next = {
+    ...board,
+    columns: [{ ...board.columns[0], tickets: [updated] }, { id: 'done', label: 'Done', tickets: [] }],
+  }
+  expect(placeCard(next, move).columns[1].tickets).toEqual([{ ...updated, ...move }])
+  const empty = { ...board, columns: next.columns.map((column) => ({ ...column, tickets: [] })) }
+  expect(placeCard(empty, move)).toBe(empty)
+})
+
+const reply = () => element.querySelector<HTMLButtonElement>('.kb-comment__reply')!
+const body = () => element.querySelector<HTMLTextAreaElement>('.kb-composer textarea')!
+const send = () => element.querySelector<HTMLButtonElement>('.kb-composer__foot button')!
+
+it('keeps the reply and waits for the same ticket to answer, including after Retry', async () => {
+  const { render, get, write } = page('ticket')
+  await render('visible')
+  act(() => reply().click())
+  type(body(), 'Blue')
+  await render('hidden')
+  let resolve!: (value: typeof ticket) => void
+  get.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+  await render('visible')
+  expect(get).toHaveBeenLastCalledWith(ticket.id)
+  expect(body().value).toBe('Blue')
+  expect(send().disabled).toBe(true)
+  await act(async () => resolve(ticket))
+  expect(send().disabled).toBe(false)
+  await render('hidden')
+  get.mockResolvedValueOnce({ ...ticket, id: 'other' })
+  await render('visible')
+  expect(send().disabled).toBe(true)
+  expect(body().value).toBe('Blue')
+  await render('hidden')
+  get.mockRejectedValueOnce(new Error('Unavailable'))
+  await render('visible')
+  expect(send().disabled).toBe(true)
+  expect(body().readOnly).toBe(true)
+  await act(async () => element.querySelector<HTMLButtonElement>('.kb-notice button')!.click())
+  expect(body().value).toBe('Blue')
+  expect(send().disabled).toBe(false)
+  write.mockImplementationOnce(() => new Promise(() => {}))
+  act(() => send().click())
+  expect(write).toHaveBeenCalledWith('kanban::comment::create', expect.objectContaining({ ticket_id: ticket.id, parent_id: 'c' }))
+  expect(reply().disabled).toBe(true)
+  expect(element.querySelector<HTMLButtonElement>('.kb-composer__reply button')!.disabled).toBe(true)
+  expect(body().readOnly).toBe(true)
+})
+
+it('keeps an unsent reply available through deletion and restoration', async () => {
+  const { render, handlers } = page('ticket')
+  await render('visible')
+  act(() => reply().click())
+  type(body(), 'Blue')
+  const change = (at: string, deleted: boolean) => act(() => {
+    for (const handler of handlers) handler({ ticket: { ...ticket, updated_at: at, deleted_at: deleted ? at : null } })
+  })
+  change('2026-01-02T00:00:00Z', true)
+  expect(body().value).toBe('Blue')
+  expect(send().disabled).toBe(true)
+  change('2026-01-03T00:00:00Z', false)
+  expect(body().value).toBe('Blue')
+  expect(send().textContent).toBe('Reply')
+  expect(send().disabled).toBe(false)
+})
+
+it.each(['projects', 'releases', 'ticket'] as const)('holds the %s description steady during save', async (entry) => {
+  const { render, write } = page(entry)
+  await render('visible')
+  if (entry !== 'ticket') act(() => element.querySelector<HTMLButtonElement>('.kb-plan-row')!.click())
+  act(() => element.querySelector<HTMLButtonElement>(entry === 'ticket' ? '.kb-description__empty' : '.kb-plan-desc')!.click())
+  const editor = element.querySelector<HTMLTextAreaElement>('.kb-description__input, .kb-plan-edit__area')!
+  type(editor, 'Blue')
+  write.mockImplementationOnce(() => new Promise(() => {}))
+  act(() => { editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })) })
+  expect(editor.readOnly).toBe(true)
 })

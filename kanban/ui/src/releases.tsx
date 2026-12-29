@@ -452,12 +452,14 @@ function ReleaseDetail({
     reload()
   }
   const rename = useInlineEdit({
+    entityId: release.id,
     emptyAllowed: false,
     label: 'name',
     onSave: (name) => patch({ name }),
     value: release.name,
   })
   const retarget = useInlineEdit({
+    entityId: release.id,
     label: 'target date',
     mono: true,
     onSave: (next) => patch({ target_at: next === '' ? null : next }),
@@ -466,6 +468,7 @@ function ReleaseDetail({
     value: release.target_at ?? '',
   })
   const describe = useInlineEdit({
+    entityId: release.id,
     label: 'description',
     multiline: true,
     onSave: (description) => patch({ description }),

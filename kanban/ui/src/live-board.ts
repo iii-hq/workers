@@ -7,6 +7,11 @@ import { api, type BoardData, CHANGE_FN, PLAN_CHANGED_EVENT, summarizeTicket, ty
 export const BoardFresh = createContext(false)
 export const useBoardFresh = () => useContext(BoardFresh)
 
+const events = [
+  'ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored',
+  'comment.created', 'config.updated', 'plan.updated',
+]
+
 let instance = 0
 
 /** Only a card edit leaves all the worker's project, release and column counts alone. */
@@ -55,7 +60,7 @@ export function useLiveBoard(host: Host) {
   const live = useWorkerLive({
     iii: host.iii,
     handlerId,
-    sources: [{ function_id: CHANGE_FN, args: { ticket: 'summary' } }],
+    sources: [{ function_id: CHANGE_FN, args: { ticket: 'summary', events } }],
     remember: ['kanban::board::get', {}],
     fetch: async () => shownBoard(await api.board(host.iii)),
     onEvent: editCard,
@@ -77,9 +82,18 @@ export function useLiveBoard(host: Host) {
   return live
 }
 
+type Placement = Pick<TicketSummary, 'id' | 'status' | 'order'> &
+  Partial<Pick<TicketSummary, 'release_id' | 'project_id' | 'parent_id'>>
+
+export function placeCard(board: BoardData, move: Placement): BoardData {
+  const current = board.columns.flatMap((column) => column.tickets).find((row) => row.id === move.id)
+  if (!current || !board.columns.some((column) => column.id === move.status)) return board
+  return { ...board, columns: upsertSummary(board.columns, { ...current, ...move }, true) }
+}
+
 /** Keep guesses and write replies local to this pane, outside the remembered board. */
 export function useBoardEdits(board: BoardData | null) {
-  const [moves, setMoves] = useState<TicketSummary[]>([])
+  const [moves, setMoves] = useState<Placement[]>([])
   const [writes, setWrites] = useState<Write[]>([])
   const asOf = board?.as_of ?? board?.updated_at
   useEffect(() => {
@@ -89,7 +103,7 @@ export function useBoardEdits(board: BoardData | null) {
     if (!board) return null
     const newer = writes.filter(({ summary }) => Date.parse(summary.updated_at) > Date.parse(asOf ?? ''))
     let next = newer.length ? applyRead(board, newer, new Map()) : board
-    for (const move of moves) next = { ...next, columns: upsertSummary(next.columns, move, true) }
+    for (const move of moves) next = placeCard(next, move)
     return next
   }, [board, asOf, writes, moves])
   return { data, setMoves, setWrites }
