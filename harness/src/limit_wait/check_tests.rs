@@ -186,6 +186,19 @@ fn a_chat_on_another_model_goes_by_that_model() {
     let on = |account: &str| json!({ "model": "gpt-6-sol", "account": account });
     assert!(!to(on("work"), &of_work));
     assert!(to(on("home"), &of_work));
+    // The same model in another harness, iii's own loop too.
+    let of_claude = [wait(json!({ "harness": "claude-code" }))];
+    let through = |harness: Value| json!({ "model": "gpt-6-sol", "harness": harness });
+    for (harness, ready) in [
+        (json!("claude-code"), false),
+        (json!(null), false),
+        (json!("iii"), true),
+        (json!("codex"), true),
+    ] {
+        assert_eq!(to(through(harness.clone()), &of_claude), ready, "{harness}");
+    }
+    let of_iii = [wait(json!({ "session_id": "s2" })), of_claude[0].clone()];
+    assert!(!to(through(json!("iii")), &of_iii), "another chat's limit there");
     // A chat that waits is held by its wait first, which says of which model it is.
     let waiting = [wait(json!({ "state": "waiting", "due_at_ms": NOW + 5 }))];
     assert!(!to(json!({}), &waiting));

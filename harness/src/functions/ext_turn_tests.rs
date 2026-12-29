@@ -37,10 +37,14 @@ pub(crate) struct Data {
     pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
     pub(crate) picked_provider: Option<&'static str>,
+    /// How the last look of the provider `openai` for its models went.
+    pub(crate) discovery: Option<&'static str>,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -122,6 +126,8 @@ impl Data {
             } else {
                 self.release.clone()
             }),
+            "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
+                { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
             "router::models::get" if self.picked_provider.is_some() => Ok(json!({ "model": {
                 "id": p["id"], "provider": self.picked_provider,
                 "context_window": 1, "max_output_tokens": 1 } })),
@@ -185,6 +191,15 @@ impl Data {
                 if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
             {
                 Err("state unavailable".into())
+            }
+            "harness::state::compare-and-set"
+                if scope == crate::limit_wait::SCOPE && !self.limit_swap_errors.is_empty() =>
+            {
+                if self.limit_swap_errors.remove(0) {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Err("no answer in time".into())
             }
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())

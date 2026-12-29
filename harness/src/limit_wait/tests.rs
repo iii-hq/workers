@@ -665,7 +665,7 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
 async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
     let stack = agent().await;
     hit(&stack).await;
-    let wakes = async |over: Value, by: &str| {
+    let looks = async |over: Value, by: &str, op: &str| {
         let due = AgentMessage::now_ms() + HOUR;
         store::update(&stack.deps, "s1", |wait| {
             let mut wait = serde_json::to_value(wait.cloned().unwrap()).unwrap();
@@ -678,10 +678,16 @@ async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
         })
         .await
         .unwrap();
-        sign_in_changed(&stack.deps, by).await;
+        sign_in_changed(&stack.deps, by, op).await;
         stored(&stack, "s1").await.unwrap().shown.due_at_ms.unwrap() < due
     };
+    let wakes = async |over: Value, by: &str| looks(over, by, "register").await;
     let named = json!({ "provider": "openai", "model": "gpt" });
+    // A look for its models says so only when it worked.
+    for (outcome, looked) in [("authentication", false), ("success", true)] {
+        stack.data.lock().unwrap().discovery = Some(outcome);
+        assert_eq!(looks(named.clone(), "openai", "discovery").await, looked);
+    }
     assert!(wakes(named.clone(), "openai").await);
     assert!(!wakes(named, "anthropic").await);
     let in_one = json!({ "model": "openai::gpt" });
@@ -696,4 +702,21 @@ async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
     // Another agent's model is none of llm-router's.
     let agents = json!({ "harness": "agent", "model": "gpt" });
     assert!(!wakes(agents, "openai").await);
+}
+
+// Prevents: a chat that waits for ever, because the store was away as its turn ended, or
+// wrote the wait and nobody heard of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_whose_write_failed_is_not_lost() {
+    for wrote in [false, true] {
+        let stack = agent().await;
+        stack.data.lock().unwrap().limit_swap_errors = vec![wrote];
+        let turn = hit(&stack).await;
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!((wait.state, wait.turn_id), (WaitState::Waiting, turn));
+        assert!(stack.deps.limit_waits.has("s1"));
+        let changed = stack.deps.limit_waits.changed.notified();
+        let told = tokio::time::timeout(Duration::from_secs(5), changed).await;
+        told.expect("the loop looks again");
+    }
 }
