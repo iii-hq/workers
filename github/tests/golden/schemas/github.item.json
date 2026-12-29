@@ -64,7 +64,7 @@
         "description": "What the signed-in person may do to it.",
         "properties": {
           "auto_merge": {
-            "description": "Have GitHub merge it once the requirements pass.",
+            "description": "Have GitHub merge it once the requirements pass. Of a draft: once it is out of draft, which GitHub asks for first.",
             "type": "boolean"
           },
           "close": {
@@ -72,6 +72,10 @@
           },
           "merge": {
             "description": "Merge it: they can write there. Whether it can go in is `merge_state`.",
+            "type": "boolean"
+          },
+          "ready": {
+            "description": "Take it out of draft, or make it one again: their own, or where they can write.",
             "type": "boolean"
           },
           "reopen": {
@@ -94,6 +98,7 @@
           "auto_merge",
           "close",
           "merge",
+          "ready",
           "reopen",
           "review",
           "triage",
@@ -564,6 +569,37 @@
         ],
         "type": "object"
       },
+      "LastRun": {
+        "description": "The checks of a commit that is not the newest one any more.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "behind": {
+            "description": "How many commits came after it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "checks": {
+            "description": "Every check of it, 100 at most.",
+            "items": {
+              "$ref": "#/definitions/Check"
+            },
+            "type": "array"
+          },
+          "commit": {
+            "$ref": "#/definitions/CommitRef"
+          }
+        },
+        "required": [
+          "at",
+          "behind",
+          "checks",
+          "commit"
+        ],
+        "type": "object"
+      },
       "Milestone": {
         "description": "A milestone and how much of it is done.",
         "properties": {
@@ -707,7 +743,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -756,6 +792,17 @@
           "in_queue": {
             "description": "True while it waits its turn in that queue.",
             "type": "boolean"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LastRun"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only while it is open and its newest commit has no check: the last commit before that one that had some, among the ten last."
           },
           "merge_commit": {
             "description": "The commit it went in as.",
@@ -887,6 +934,13 @@
             "description": "True when nothing keeps it from being merged now.",
             "type": "boolean"
           },
+          "unread": {
+            "description": "What GitHub did not answer of it this time: nothing is known of that, so `checks.total: 0` is not \"no checks\", and `ready` is false.",
+            "items": {
+              "$ref": "#/definitions/Unread"
+            },
+            "type": "array"
+          },
           "waits_for": {
             "description": "Who was asked for a review and has not answered. A team has its `organization/team` for a login.",
             "items": {
@@ -907,6 +961,7 @@
           "head_sha",
           "opinions",
           "ready",
+          "unread",
           "waits_for"
         ],
         "type": "object"
@@ -960,6 +1015,13 @@
             "description": "The issue is assigned to them.",
             "enum": [
               "assigned"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Theirs, still a draft, and nothing of the above: it waits for them to go on with it or to take it out of draft. Its checks may have failed.",
+            "enum": [
+              "draft"
             ],
             "type": "string"
           }
@@ -1125,6 +1187,25 @@
           "title"
         ],
         "type": "object"
+      },
+      "Unread": {
+        "description": "A part of a pull request that is read apart from the others in a list.",
+        "oneOf": [
+          {
+            "description": "Whether it merges: `conflicts` and `decision`.",
+            "enum": [
+              "merge"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its checks.",
+            "enum": [
+              "checks"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Waits": {
         "description": "What waits for the person asking.",

@@ -12,6 +12,19 @@
       "message": {
         "description": "The person's message, as a turn gets it (attachments included)."
       },
+      "person": {
+        "default": false,
+        "description": "As a turn's.",
+        "type": "boolean"
+      },
+      "said": {
+        "default": null,
+        "description": "As a turn's.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },

@@ -128,6 +128,11 @@ function live<T>(ref: { current: Record<string, T> | undefined }): Record<string
   })
 }
 
+/** What a box says of itself as env's width and height; nothing before it is laid out. */
+function boxOf(el: HTMLElement | null): Pick<Env, 'width' | 'height'> {
+  return el?.clientWidth ? { width: el.clientWidth, height: el.clientHeight } : {}
+}
+
 /** Runs a native-ui bundle and draws it, filling its box (give the box a height). */
 export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
   const { bundle, src, ns, page, params, widget, env, theme, windowClass, storage, className, style } = props
@@ -164,7 +169,8 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
       JsonObject | null,
       JsonObject | null,
     ]
-    const width = box.current?.clientWidth ?? 0
+    const size = boxOf(box.current)
+    const width = size.width ?? 0
     const e = envRef.current
     const h = new WebHost({
       ...extraRef.current,
@@ -175,6 +181,7 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
       storage: storage0 ?? undefined,
       widget: widgetRef.current,
       env: {
+        ...size,
         ...e.env,
         theme: e.shownTheme,
         windowClass: e.windowClass ?? (width >= WIDE_AT ? 'wide' : 'compact'),
@@ -194,20 +201,35 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
     }
   }, [text, identity])
 
-  // The width decides the window class (unless forced).
+  // The box says its size, and its width decides the window class; what the caller gives wins.
   useEffect(() => {
     const el = box.current
     if (!host || !el) return
-    if (windowClass) {
-      host.setEnv({ windowClass })
-      return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let said = 0
+    const say = () => {
+      said = Date.now()
+      const { width, height } = envRef.current.env ?? {}
+      const size = boxOf(el)
+      host.setEnv({
+        width: width ?? size.width,
+        height: height ?? size.height,
+        windowClass: windowClass ?? (el.clientWidth >= WIDE_AT ? 'wide' : 'compact'),
+      })
     }
-    const update = () => host.setEnv({ windowClass: el.clientWidth >= WIDE_AT ? 'wide' : 'compact' })
-    update()
+    // At most ten times a second while it is dragged (catalog.json › env.width), and always where it stops.
+    const update = () => {
+      clearTimeout(timer)
+      timer = setTimeout(say, Math.max(0, said + 100 - Date.now()))
+    }
+    say()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(update)
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      clearTimeout(timer)
+      ro.disconnect()
+    }
   }, [host, windowClass])
 
   useEffect(() => {

@@ -10,6 +10,8 @@ use super::{
     DEFAULT_SPEAK_MODEL, DEFAULT_VOICE_ID, Resolved, SPEAK_TIMEOUT_SECS, SpeakRequest,
     SpeakResponse, Voices, fits, resolve, speak_format, wav_from_pcm16,
 };
+use crate::accents::tag_of;
+use crate::alignment::reads_audio_tags;
 use crate::answers::{MOST_SOUND_BYTES, body, is_text, refused};
 
 mod timestamps;
@@ -25,6 +27,8 @@ pub(super) struct SpeakPlan {
     mime: &'static str,
     wrap_wav: bool,
     words: bool,
+    /// The country asked for, and the tag that asks for it.
+    accent: Option<(String, String)>,
     body: serde_json::Value,
 }
 
@@ -44,9 +48,20 @@ impl SpeakPlan {
         let mut settings = req.voice_settings.unwrap_or_default();
         settings.speed = settings.speed.or(req.speed);
         settings.validate()?;
+        let accent = settings.accent.take();
         let output_format = fits(text, output_format, settings.speed)?;
         let mut body = serde_json::json!({ "text": text, "model_id": model });
-        if let Some(language) = super::language_code(req.language.as_deref())
+        // A text in English is not read as a Brazilian would.
+        let language = super::language_code(req.language.as_deref());
+        let accent = accent
+            .filter(|accent| {
+                let spoken = super::language_code(Some(accent));
+                language.is_none() || language == spoken
+            })
+            .filter(|_| reads_audio_tags(&model))
+            .and_then(|accent| Some((tag_of(&accent)?, accent)))
+            .map(|(tag, accent)| (accent, tag));
+        if let Some(language) = language
             && model != "eleven_multilingual_v2"
         {
             body["language_code"] = serde_json::json!(language);
@@ -65,8 +80,19 @@ impl SpeakPlan {
             mime,
             wrap_wav,
             words: req.words.unwrap_or(false),
+            accent,
             body,
         })
+    }
+
+    /// What goes out: the text, and the accent before it. The caller's words
+    /// and their timings are of `text` alone.
+    fn body(&self, with_accent: bool) -> serde_json::Value {
+        let mut body = self.body.clone();
+        if let Some((_, tag)) = self.accent.as_ref().filter(|_| with_accent) {
+            body["text"] = serde_json::json!(format!("{tag} {}", self.text));
+        }
+        body
     }
 }
 
@@ -109,6 +135,14 @@ pub(super) async fn synthesize(
         Some(voice) => voices.resolve(http, api_url, credential, voice).await?,
         None => DEFAULT_VOICE_ID.to_string(),
     };
+    let has_it = match &plan.accent {
+        Some((accent, _)) => {
+            voices
+                .is_from(http, api_url, credential, &voice_id, accent)
+                .await
+        }
+        None => true,
+    };
     let endpoint = if plan.words { "/with-timestamps" } else { "" };
     let response = http
         .post(format!(
@@ -117,7 +151,7 @@ pub(super) async fn synthesize(
         ))
         .header("xi-api-key", credential)
         .timeout(std::time::Duration::from_secs(SPEAK_TIMEOUT_SECS))
-        .json(&plan.body)
+        .json(&plan.body(!has_it))
         .send()
         .await
         .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;

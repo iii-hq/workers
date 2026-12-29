@@ -106,7 +106,9 @@ export function useSeen(item: Reading<Item>, over: { list?: Part; from?: string;
   const moved = () => (!!newest() && newest() !== sha()) || base().name !== into()
   const old = (p: Part, head: string) =>
     p.head() !== head || (p !== own && (p.of.order() < base().order || (p.of.value()?.readAt ?? base().at) < base().at))
-  const missing = createMemo(() => [...(over.whole?.() ? [own] : []), ...shown()].find((p) => old(p, sha())))
+  /** The list, while it is the one this device kept: it says nothing that a decision can stand on. */
+  const lent = () => (!over.whole?.() && over.list?.of.value()?.kept ? over.list : undefined)
+  const missing = createMemo(() => [...(over.whole?.() ? [own] : []), ...shown()].find((p) => old(p, sha())) ?? lent())
   // What is of another commit than the newest one is read again, each time that comes about.
   const asked = new Set<string>()
   createEffect(() => {
@@ -233,6 +235,10 @@ export function stillIn<T extends Ref>(p: Pending | null, c: T): T | GitHubCard 
   const r = p?.repos.find((r) => same(r.repo, c.repo))
   return !r || r.problem ? c : r.items.find((x) => x.number === c.number)
 }
+
+/** The list was read with it: that it is there is no longer only this device's word. */
+export const isRead = (p: Pending, c: Ref): boolean =>
+  !p.kept && !!p.repos.find((r) => same(r.repo, c.repo))?.items.some((x) => x.number === c.number)
 
 /**
  * The one a person is at, taken out of a list. It stays, with what it waited
