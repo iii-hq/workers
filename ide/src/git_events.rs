@@ -25,6 +25,9 @@
 //! The function's match hook files each observer under its canonical path,
 //! the event's `path`, so a call reaches the observers of its own watch.
 //! Calls mirror [`crate::events`]: `Void` routing, each on its own task.
+//!
+//! `shell::on-worktree-changed` ([`crate::worktree_events`]) takes the same
+//! args and is called from the same watches.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,6 +50,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use crate::code::path::PathResolver;
 use crate::code::state::ResolverCell;
 use crate::events::{INVALID_PATH, WATCH_FAILED, is_noise_kind};
+use crate::worktree_events::{self, ON_WORKTREE_CHANGED_FN, Worktrees};
 
 /// The function a surface observes to follow a repository's state.
 pub const ON_GIT_CHANGED_FN: &str = "shell::on-git-changed";
@@ -366,7 +370,7 @@ pub(crate) fn fold(
 /// The observers one watch serves, by id.
 type Members = Arc<Mutex<HashSet<String>>>;
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -377,12 +381,37 @@ fn call_path(call: &Call) -> Option<&str> {
     call.input.get("path").and_then(Value::as_str)
 }
 
-/// Batch raw events, classify, and call the function once per batch. Owns
-/// the watch: aborting this task tears it down.
+/// Call `function_id` with each event, in order, on a task of its own.
+fn announce<T: Serialize>(iii: &IIIClient, function_id: &'static str, events: &[T]) {
+    let payloads: Vec<Value> = events
+        .iter()
+        .filter_map(|event| serde_json::to_value(event).ok())
+        .collect();
+    let iii = iii.clone();
+    tokio::spawn(async move {
+        for payload in payloads {
+            tracing::debug!(%payload, "calling {function_id}");
+            let request = CallRequest {
+                function_id: function_id.to_string(),
+                payload,
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(e) = iii.call(request).await {
+                tracing::warn!(error = %e, "{function_id} call failed");
+            }
+        }
+    });
+}
+
+/// Batch raw events, classify, and call each function its watch serves: once
+/// per batch, or once per worktree that changed. Owns the watch: aborting
+/// this task tears it down.
 async fn pump(
     iii: IIIClient,
     path: PathBuf,
     mut watch: GitWatch,
+    worktrees: Arc<Mutex<Worktrees>>,
     tx: Sender<notify::Event>,
     mut rx: tokio::sync::mpsc::Receiver<notify::Event>,
     missed: Arc<AtomicBool>,
@@ -431,28 +460,16 @@ async fn pump(
                 changes.remove(REPOSITORY);
             }
         }
-        if changes.is_empty() || !iii.is_observed_for(ON_GIT_CHANGED_FN, &probe) {
-            continue;
+        if !changes.is_empty() && iii.is_observed_for(ON_GIT_CHANGED_FN, &probe) {
+            announce(&iii, ON_GIT_CHANGED_FN, &[watch.event(&path, &changes)]);
         }
-        let event = watch.event(&path, &changes);
-        let Ok(payload) = serde_json::to_value(&event) else {
-            continue;
-        };
-        let iii = iii.clone();
-        let request = CallRequest {
-            function_id: ON_GIT_CHANGED_FN.to_string(),
-            payload,
-            action: Some(CallAction::Void),
-            timeout_ms: None,
-        };
-        let changes = event.changes.join(",");
-        tokio::spawn(async move {
-            if let Err(e) = iii.call(request).await {
-                tracing::warn!(error = %e, "{ON_GIT_CHANGED_FN} call failed");
-            } else {
-                tracing::debug!(changes = %changes, "{ON_GIT_CHANGED_FN} called");
-            }
-        });
+        // Also while nobody observes it: the list must be current when
+        // somebody does.
+        let events =
+            worktree_events::changes(&worktrees, &batch, watch.layout.as_ref(), rebuild).await;
+        if !events.is_empty() && iii.is_observed_for(ON_WORKTREE_CHANGED_FN, &probe) {
+            announce(&iii, ON_WORKTREE_CHANGED_FN, &events);
+        }
     }
 }
 
@@ -476,15 +493,19 @@ fn start_watch(iii: IIIClient, path: PathBuf, observers: Members) -> WatchEntry 
         let (tx, rx) = tokio::sync::mpsc::channel::<notify::Event>(1024);
         let missed = Arc::new(AtomicBool::new(false));
         let (open_path, open_tx, open_missed) = (path.clone(), tx.clone(), missed.clone());
-        let Ok(Some(watch)) =
-            tokio::task::spawn_blocking(move || GitWatch::open(&open_path, open_tx, open_missed))
-                .await
+        let Ok(Some((watch, worktrees))) = tokio::task::spawn_blocking(move || {
+            let watch = GitWatch::open(&open_path, open_tx, open_missed)?;
+            let shown = open_path.to_string_lossy().into_owned();
+            let worktrees = Worktrees::open(shown, watch.layout.as_ref());
+            Some((watch, Arc::new(Mutex::new(worktrees))))
+        })
+        .await
         else {
             started.send_replace(Some(false));
             return;
         };
         started.send_replace(Some(true));
-        pump(iii, path, watch, tx, rx, missed).await;
+        pump(iii, path, watch, worktrees, tx, rx, missed).await;
     });
     WatchEntry {
         observers,
@@ -494,18 +515,22 @@ fn start_watch(iii: IIIClient, path: PathBuf, observers: Members) -> WatchEntry 
 }
 
 /// The directory an observer follows, through the coder surface's path policy.
-fn watch_path(path: &str, resolver: &PathResolver) -> Result<PathBuf, ObserveRejection> {
+fn watch_path(
+    function_id: &str,
+    path: &str,
+    resolver: &PathResolver,
+) -> Result<PathBuf, ObserveRejection> {
     let canon = resolver.resolve(path).map_err(|e| {
         ObserveRejection::new(
             INVALID_PATH,
-            format!("{ON_GIT_CHANGED_FN} cannot watch {path}: {e}"),
+            format!("{function_id} cannot watch {path}: {e}"),
         )
     })?;
     if !canon.is_dir() {
         return Err(ObserveRejection::new(
             INVALID_PATH,
             format!(
-                "{ON_GIT_CHANGED_FN} args.path is not a directory: {}",
+                "{function_id} args.path is not a directory: {}",
                 canon.display()
             ),
         ));
@@ -513,10 +538,13 @@ fn watch_path(path: &str, resolver: &PathResolver) -> Result<PathBuf, ObserveRej
     Ok(canon)
 }
 
-/// `shell::on-git-changed`'s hooks: one watch per canonical path, started
-/// by its first observer and stopped with its last.
+/// The hooks of `shell::on-git-changed` and of `shell::on-worktree-changed`:
+/// one watch per canonical path for the observers of both, started by the
+/// first and stopped with the last.
 #[derive(Clone)]
 struct GitChangedSource {
+    /// The function these hooks are set for; the rest is shared.
+    function_id: &'static str,
     iii: IIIClient,
     watches: Arc<Mutex<HashMap<PathBuf, WatchEntry>>>,
     /// The canonical path of each accepted observer, by observer id: what
@@ -541,7 +569,7 @@ impl GitChangedSource {
 
     async fn add(&self, id: &str, args: &GitChangedArgs) -> Result<(), ObserveRejection> {
         let resolver = self.resolver.read().await.clone();
-        let path = watch_path(&args.path, &resolver)?;
+        let path = watch_path(self.function_id, &args.path, &resolver)?;
         let shown = path.display().to_string();
         // An observer added again (its args changed) may name another path.
         self.release(id);
@@ -568,17 +596,34 @@ impl GitChangedSource {
             self.release(id);
             return Err(ObserveRejection::new(
                 WATCH_FAILED,
-                format!("{ON_GIT_CHANGED_FN} cannot watch {shown}: the watcher did not start"),
+                format!(
+                    "{} cannot watch {shown}: the watcher did not start",
+                    self.function_id
+                ),
             ));
         }
         lock(&self.keys).insert(id.to_string(), path.to_string_lossy().into_owned());
         tracing::info!(
-            function_id = ON_GIT_CHANGED_FN,
+            function_id = self.function_id,
             observer_id = %id,
             path = %shown,
             "git watch observed"
         );
         Ok(())
+    }
+
+    fn set_hooks(self) {
+        let (iii, function_id) = (self.iii.clone(), self.function_id);
+        let keys = self.clone();
+        iii.on_observer_added_for(function_id, self.clone())
+            .on_observer_removed_for(function_id, self)
+            .on_observation_match_for(
+                function_id,
+                Match::keys(
+                    move |obs| Keys::from(keys.key_of(obs.id())),
+                    |call| Keys::from(call_path(call)),
+                ),
+            );
     }
 }
 
@@ -591,30 +636,28 @@ impl AddedHook for GitChangedSource {
 
 impl RemovedHook for GitChangedSource {
     async fn on_removed(&self, obs: Observer) {
-        tracing::info!(function_id = ON_GIT_CHANGED_FN, observer_id = %obs.id(), "git watch released");
+        tracing::info!(function_id = self.function_id, observer_id = %obs.id(), "git watch released");
         self.release(obs.id());
     }
 }
 
-/// Register `shell::on-git-changed` and its hooks, set by id before the
-/// function so they run for every observer.
+/// Register `shell::on-git-changed` and `shell::on-worktree-changed` with
+/// their hooks, set by id before the functions so they run for every observer.
 pub fn register_git_changed(iii: &IIIClient, resolver: ResolverCell) {
     let source = GitChangedSource {
+        function_id: ON_GIT_CHANGED_FN,
         iii: iii.clone(),
         watches: Arc::new(Mutex::new(HashMap::new())),
         keys: Arc::new(Mutex::new(HashMap::new())),
         resolver,
     };
-    let keys = source.clone();
-    iii.on_observer_added_for(ON_GIT_CHANGED_FN, source.clone())
-        .on_observer_removed_for(ON_GIT_CHANGED_FN, source)
-        .on_observation_match_for(
-            ON_GIT_CHANGED_FN,
-            Match::keys(
-                move |obs| Keys::from(keys.key_of(obs.id())),
-                |call| Keys::from(call_path(call)),
-            ),
-        );
+    let worktrees = GitChangedSource {
+        function_id: ON_WORKTREE_CHANGED_FN,
+        ..source.clone()
+    };
+    source.set_hooks();
+    worktrees.set_hooks();
+    worktree_events::register(iii);
     iii.register_function(
         ON_GIT_CHANGED_FN,
         RegisterFunction::new(|event: GitChangedEvent| Ok::<_, Error>(event))
@@ -643,10 +686,17 @@ pub fn register_git_changed(iii: &IIIClient, resolver: ResolverCell) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree_events::{WorktreeChange, WorktreeChangedEvent};
     use serde_json::json;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = git_command(dir, args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn git_command(dir: &Path, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new("git");
+        command
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -658,10 +708,8 @@ mod tests {
             ])
             .args(args)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
+            .stderr(std::process::Stdio::null());
+        command
     }
 
     /// A repository with one commit on `main`.
@@ -914,6 +962,255 @@ mod tests {
         assert_eq!(event["git_dir"], json!(root.join(".git").to_string_lossy()));
     }
 
+    /// What an observer of `shell::on-worktree-changed` gets: the pump's own
+    /// steps, without the engine.
+    struct Feed {
+        path: PathBuf,
+        watch: GitWatch,
+        rx: tokio::sync::mpsc::Receiver<notify::Event>,
+        worktrees: Arc<Mutex<Worktrees>>,
+    }
+
+    impl Feed {
+        async fn open(path: &Path) -> Self {
+            let (watch, rx) = open(path);
+            let shown = path.to_string_lossy().into_owned();
+            let worktrees = Worktrees::open(shown, watch.layout.as_ref());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Self {
+                path: path.to_path_buf(),
+                watch,
+                rx,
+                worktrees: Arc::new(Mutex::new(worktrees)),
+            }
+        }
+
+        /// The next batch: what `shell::on-git-changed` says and the events.
+        async fn next(&mut self) -> (BTreeSet<&'static str>, Vec<WorktreeChangedEvent>) {
+            let batch = drain(&mut self.rx, 500).await;
+            let (changes, rebuild) = fold(&batch, &self.path, self.watch.layout.as_ref());
+            if rebuild {
+                (self.watch, self.rx) = open(&self.path);
+            }
+            let layout = self.watch.layout.as_ref();
+            let events = worktree_events::changes(&self.worktrees, &batch, layout, rebuild).await;
+            (changes, events)
+        }
+
+        async fn events(&mut self) -> Vec<WorktreeChangedEvent> {
+            self.next().await.1
+        }
+    }
+
+    /// A worktree on branch `name`, beside the repository; its folder.
+    fn add_worktree(root: &Path, name: &str) -> PathBuf {
+        let folder = root.with_file_name(name);
+        let shown = folder.to_str().unwrap();
+        git(root, &["worktree", "add", "-q", "-B", name, shown]);
+        folder
+    }
+
+    fn told(events: &[WorktreeChangedEvent]) -> Vec<(WorktreeChange, &str)> {
+        events.iter().map(|e| (e.change, e.name.as_str())).collect()
+    }
+
+    /// A setup that runs before the files are there fails, and one that is
+    /// told twice runs twice. With `--lock` the lock names another reason, as
+    /// it does in a translated git, and must not count as complete either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worktree_is_created_once_its_checkout_is_complete() {
+        for lock_it in [false, true] {
+            let (_tmp, root) = repo();
+            let go = root.with_file_name("go");
+            // The checkout of a.txt waits for `go`, for 20 s at most.
+            std::fs::write(root.join(".git/info/attributes"), "a.txt filter=slow\n").unwrap();
+            let smudge = format!(
+                "filter.slow.smudge=n=0; while [ ! -e '{}' ] && [ $n -lt 400 ]; \
+                 do sleep 0.05; n=$((n+1)); done; cat",
+                go.display()
+            );
+            let mut feed = Feed::open(&root).await;
+            let folder = root.with_file_name("w1");
+            let mut args = vec!["-c", smudge.as_str(), "worktree", "add", "-b", "topic"];
+            if lock_it {
+                args.push("--lock");
+            }
+            args.push(folder.to_str().unwrap());
+            let mut adding = git_command(&root, &args).spawn().unwrap();
+
+            let (changes, events) = feed.next().await;
+            assert!(changes.contains(WORKTREES), "{changes:?}");
+            assert_eq!(events, [], "still checking out");
+            assert_eq!(feed.events().await, [], "still checking out");
+
+            std::fs::write(&go, "").unwrap();
+            assert!(adding.wait().unwrap().success());
+            let events = feed.events().await;
+            assert_eq!(told(&events), [(WorktreeChange::Created, "w1")]);
+            assert_eq!(events[0].path, root.to_string_lossy());
+            assert_eq!(events[0].folder, folder.to_string_lossy());
+            assert_eq!(events[0].branch.as_deref(), Some("topic"));
+            assert_eq!(events[0].head, None);
+            assert_eq!(events[0].repository, root.join(".git").to_string_lossy());
+            assert!(folder.join("a.txt").exists());
+
+            git(&folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
+            assert_eq!(feed.events().await, [], "told already");
+        }
+    }
+
+    /// The first worktree of a repository makes `worktrees/` too: with only
+    /// the old watch, it and every later one would be missed.
+    #[tokio::test]
+    async fn the_first_worktree_and_the_next_are_told() {
+        let (_tmp, root) = repo();
+        assert!(!root.join(".git/worktrees").exists());
+        let mut feed = Feed::open(&root.join("src")).await;
+        for name in ["w1", "w2"] {
+            add_worktree(&root, name);
+            assert_eq!(
+                told(&feed.events().await),
+                [(WorktreeChange::Created, name)]
+            );
+        }
+    }
+
+    /// A lock is no change of the worktree, whatever its reason says: taken
+    /// for git's own, it would look like a removal and a new worktree.
+    #[tokio::test]
+    async fn locking_a_worktree_tells_nothing() {
+        let (_tmp, root) = repo();
+        let folder = add_worktree(&root, "w1");
+        let shown = folder.to_str().unwrap();
+        let mut feed = Feed::open(&root).await;
+        for reason in ["on a stick", "initializing"] {
+            git(&root, &["worktree", "lock", "--reason", reason, shown]);
+            assert_eq!(feed.events().await, []);
+            git(&root, &["worktree", "unlock", shown]);
+            assert_eq!(feed.events().await, []);
+        }
+    }
+
+    /// A move is no removal and no new worktree: a cleanup would delete what
+    /// is still in use. Moving there and back again is a change each time.
+    #[tokio::test]
+    async fn a_moved_worktree_says_where_it_was() {
+        let (_tmp, root) = repo();
+        let mut from = add_worktree(&root, "w1");
+        let mut to = root.with_file_name("w2");
+        let mut feed = Feed::open(&root).await;
+        let mut ids = HashSet::new();
+        for _ in 0..3 {
+            let (old, new) = (from.to_str().unwrap(), to.to_str().unwrap());
+            git(&root, &["worktree", "move", old, new]);
+            let events = feed.events().await;
+            assert_eq!(told(&events), [(WorktreeChange::Moved, "w1")]);
+            assert_eq!(events[0].previous_folder.as_deref(), Some(old));
+            assert_eq!(events[0].folder, new);
+            assert!(ids.insert(events[0].event_id.clone()), "{ids:?}");
+            std::mem::swap(&mut from, &mut to);
+        }
+    }
+
+    /// A cleanup needs the folder and the branch after git's entry is gone,
+    /// and the last worktree takes `worktrees/` with it.
+    #[tokio::test]
+    async fn a_removed_worktree_says_what_it_was() {
+        let (_tmp, root) = repo();
+        let folder = add_worktree(&root, "w1");
+        let mut feed = Feed::open(&root).await;
+        git(&root, &["worktree", "remove", folder.to_str().unwrap()]);
+        let events = feed.events().await;
+        assert_eq!(told(&events), [(WorktreeChange::Removed, "w1")]);
+        assert_eq!(events[0].folder, folder.to_string_lossy());
+        assert_eq!(events[0].branch.as_deref(), Some("w1"));
+        assert!(!root.join(".git/worktrees").exists());
+        assert_eq!(feed.events().await, [], "told already");
+    }
+
+    /// A folder deleted by hand is still git's until `prune`: telling it
+    /// before, or as a move because its path no longer resolves, is wrong.
+    #[tokio::test]
+    async fn a_worktree_deleted_by_hand_is_removed_with_the_prune() {
+        let (_tmp, root) = repo();
+        let folder = add_worktree(&root, "w1");
+        let entry = root.join(".git/worktrees/w1");
+        // As `worktree.useRelativePaths` writes it, which older gits can't.
+        std::fs::write(entry.join("gitdir"), "../../../../w1/.git\n").unwrap();
+        let mut feed = Feed::open(&root).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(entry.join("ORIG_HEAD"), "").unwrap();
+        assert_eq!(feed.events().await, []);
+        git(&root, &["worktree", "prune", "--expire", "now"]);
+        let events = feed.events().await;
+        assert_eq!(told(&events), [(WorktreeChange::Removed, "w1")]);
+        assert_eq!(events[0].folder, folder.to_string_lossy());
+    }
+
+    /// Agents make several at once: each needs its own setup, and what is in
+    /// one batch must not hide another. A second watch of the repository
+    /// gives the same ids, so an observer of both acts once.
+    #[tokio::test]
+    async fn worktrees_made_in_one_batch_are_told_one_by_one() {
+        let (_tmp, root) = repo();
+        let mut feed = Feed::open(&root).await;
+        let mut other = Feed::open(&root.join("src")).await;
+        add_worktree(&root, "w1");
+        add_worktree(&root, "w2");
+        let events = feed.events().await;
+        assert_eq!(
+            told(&events),
+            [
+                (WorktreeChange::Created, "w1"),
+                (WorktreeChange::Created, "w2")
+            ]
+        );
+        assert_ne!(events[0].event_id, events[1].event_id);
+        let ids = |events: &[WorktreeChangedEvent]| -> Vec<String> {
+            events.iter().map(|e| e.event_id.clone()).collect()
+        };
+        assert_eq!(ids(&other.events().await), ids(&events));
+    }
+
+    /// Removed and made again under the same name, all in one batch, the list
+    /// looks as before: without a look at when it was made the new one would
+    /// get no setup, and with the old id an observer would skip it.
+    #[tokio::test]
+    async fn a_worktree_made_again_under_its_name_is_a_new_one() {
+        let (_tmp, root) = repo();
+        let mut feed = Feed::open(&root).await;
+        let folder = add_worktree(&root, "w1");
+        let first = feed.events().await;
+        assert_eq!(told(&first), [(WorktreeChange::Created, "w1")]);
+        git(&root, &["worktree", "remove", folder.to_str().unwrap()]);
+        add_worktree(&root, "w1");
+        let events = feed.events().await;
+        assert_eq!(
+            told(&events),
+            [
+                (WorktreeChange::Removed, "w1"),
+                (WorktreeChange::Created, "w1")
+            ]
+        );
+        assert_ne!(events[1].event_id, first[0].event_id);
+    }
+
+    /// Another worktree's HEAD is `shell::on-git-changed`'s: a setup must not
+    /// run on every switch. The branch is still followed, for the removal.
+    #[tokio::test]
+    async fn a_branch_switch_in_another_worktree_is_no_worktree_change() {
+        let (_tmp, root) = repo();
+        let folder = add_worktree(&root, "w1");
+        let mut feed = Feed::open(&root).await;
+        git(&folder, &["switch", "-q", "-c", "other"]);
+        let (changes, events) = feed.next().await;
+        assert!(changes.contains(WORKTREES), "{changes:?}");
+        assert_eq!(events, []);
+        git(&root, &["worktree", "remove", folder.to_str().unwrap()]);
+        assert_eq!(feed.events().await[0].branch.as_deref(), Some("other"));
+    }
+
     fn resolver_rooted_at(root: &Path) -> PathResolver {
         let cfg = crate::code::config::CoderConfig {
             base_paths: vec![root.to_path_buf()],
@@ -924,6 +1221,7 @@ mod tests {
 
     fn source_at(root: &Path) -> GitChangedSource {
         GitChangedSource {
+            function_id: ON_GIT_CHANGED_FN,
             iii: IIIClient::new("ws://127.0.0.1:1"),
             watches: Default::default(),
             keys: Default::default(),
@@ -957,10 +1255,19 @@ mod tests {
             ..Call::default()
         };
         assert_eq!(call_path(&call), Some(key.as_str()));
+        // An observer of the worktrees shares it too, and keeps it open.
+        let worktrees = GitChangedSource {
+            function_id: ON_WORKTREE_CHANGED_FN,
+            ..source.clone()
+        };
+        worktrees.add("o3", &args(&root)).await.unwrap();
+        assert_eq!(lock(&source.watches).len(), 1);
         source.release("o1");
         assert_eq!(lock(&source.watches).len(), 1);
         assert_eq!(source.key_of("o1"), None);
         source.release("o2");
+        assert_eq!(lock(&source.watches).len(), 1);
+        worktrees.release("o3");
         assert!(lock(&source.watches).is_empty());
     }
 

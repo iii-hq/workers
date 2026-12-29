@@ -1,0 +1,360 @@
+//! `shell::on-worktree-changed`: a git worktree was made, moved or removed,
+//! by whatever way (a terminal, an editor, an agent, a worker), so that
+//! somebody can run their own setup or cleanup.
+//!
+//! It shares the watches of [`crate::git_events`]. Git lists a repository's
+//! linked worktrees in `<common_dir>/worktrees/<name>/`; the pump keeps a copy
+//! of that list from when its watch opened and compares it after every batch
+//! that touched it. No git process, only file reads.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::git_events::{GitChangedArgs, Layout, lock};
+
+/// The function to observe for a setup or a cleanup per worktree.
+pub const ON_WORKTREE_CHANGED_FN: &str = "shell::on-worktree-changed";
+
+/// What happened to a worktree.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeChange {
+    /// It is there and its checkout is complete.
+    Created,
+    /// It is in another folder now.
+    Moved,
+    /// Git no longer lists it.
+    Removed,
+}
+
+/// One worktree that was made, moved or removed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct WorktreeChangedEvent {
+    /// This change; the same for every observer of the repository.
+    pub event_id: String,
+    /// The watched directory: the observer's `path`, canonical.
+    pub path: String,
+    pub change: WorktreeChange,
+    /// Git's name for the worktree, its directory in `<repository>/worktrees`.
+    pub name: String,
+    /// The worktree's folder; gone already when it was removed.
+    pub folder: String,
+    /// Where it was before it moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_folder: Option<String>,
+    /// The branch it is on, without `refs/heads/`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The commit it is on when its HEAD is detached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// The repository's common dir (`common_dir` of `shell::on-git-changed`).
+    pub repository: String,
+}
+
+/// One worktree as git lists it.
+#[derive(Debug)]
+struct Entry {
+    folder: PathBuf,
+    branch: Option<String>,
+    head: Option<String>,
+    /// When `commondir` was written. Git writes it once, so it tells a
+    /// worktree from a later one of the same name.
+    made: u64,
+    /// When `gitdir` was written, which every move does.
+    placed: u64,
+    /// Its checkout is complete.
+    ready: bool,
+}
+
+/// More linked worktrees than this are not followed.
+const MOST: usize = 500;
+
+/// Names and paths come from the repository, so whoever shows one must not be
+/// tricked by it: characters that show nothing or turn the text around them are
+/// written out (`\u{202e}`).
+fn written_out(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    text.chars()
+        .flat_map(|c| {
+            let out = hidden(c).then(|| c.escape_unicode());
+            let plain = out.is_none().then_some(c);
+            out.into_iter().flatten().chain(plain)
+        })
+        .collect()
+}
+
+/// When `file` was last written, in nanoseconds since the epoch.
+fn written(file: &Path) -> Option<u64> {
+    let at = std::fs::metadata(file).ok()?.modified().ok()?;
+    Some(at.duration_since(UNIX_EPOCH).ok()?.as_nanos() as u64)
+}
+
+/// The worktree's folder from its `gitdir` file, which names the worktree's
+/// `.git`, absolute or relative to `entry`. Resolved as text: a folder deleted
+/// by hand must keep its name, or it would look moved.
+fn folder_of(entry: &Path, gitdir: &str) -> Option<PathBuf> {
+    if gitdir.is_empty() {
+        return None;
+    }
+    let mut dot = PathBuf::new();
+    for part in entry.join(gitdir).components() {
+        match part {
+            Component::ParentDir => {
+                dot.pop();
+            }
+            part => dot.push(part),
+        }
+    }
+    dot.parent().map(Path::to_path_buf)
+}
+
+/// Read one entry; `None` while a file of it is missing or half written.
+fn read_entry(dir: &Path) -> Option<Entry> {
+    let text = |file: &str| std::fs::read_to_string(dir.join(file)).ok();
+    let folder = folder_of(dir, text("gitdir")?.trim_end())?;
+    let head = text("HEAD")?;
+    let (branch, head) = match head.trim() {
+        "" => return None,
+        head => match head.strip_prefix("ref:") {
+            // With reftable refs the file always names `.invalid`.
+            Some(name) => (
+                name.trim()
+                    .strip_prefix("refs/heads/")
+                    .filter(|branch| *branch != ".invalid")
+                    .map(str::to_string),
+                None,
+            ),
+            None => (None, Some(head.to_string())),
+        },
+    };
+    // `git worktree add` locks what it is still making. It translates that
+    // word, and `--lock` puts another reason there, so the first checkout is
+    // also known by its `index.lock` while there is no `index` yet.
+    let making = text("locked").is_some_and(|reason| reason.trim() == "initializing")
+        || (dir.join("index.lock").exists() && !dir.join("index").exists());
+    Some(Entry {
+        folder,
+        branch,
+        head,
+        made: written(&dir.join("commondir"))?,
+        placed: written(&dir.join("gitdir"))?,
+        ready: !making,
+    })
+}
+
+/// Git's list of a repository's linked worktrees by name, `None` for one that
+/// can't be read right now. `None` when the list itself can't be read, or is
+/// longer than [`MOST`].
+fn list(common_dir: &Path) -> Option<BTreeMap<String, Option<Entry>>> {
+    let dirs = match std::fs::read_dir(common_dir.join("worktrees")) {
+        Ok(dirs) => dirs,
+        // Git removes `worktrees/` with the last one.
+        Err(e) if e.kind() == ErrorKind::NotFound && common_dir.is_dir() => {
+            return Some(BTreeMap::new());
+        }
+        Err(_) => return None,
+    };
+    let mut out = BTreeMap::new();
+    for dir in dirs {
+        let dir = dir.ok()?;
+        if dir.path().is_dir() {
+            let name = dir.file_name().to_string_lossy().into_owned();
+            out.insert(name, read_entry(&dir.path()));
+        }
+        if out.len() > MOST {
+            tracing::warn!(repository = %common_dir.display(), most = MOST, "too many worktrees to follow");
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The worktrees one watch knows of.
+pub(crate) struct Worktrees {
+    /// The watched directory, as events name it.
+    path: String,
+    common_dir: Option<PathBuf>,
+    known: BTreeMap<String, Entry>,
+}
+
+impl Worktrees {
+    /// Blocking: what is there now, which nobody is told about. Read it after
+    /// the watch opened, so that whatever comes later raises an event. One
+    /// still being made is left out and told once it is complete. A list that
+    /// can't be read leaves `common_dir` empty, so the next look starts anew
+    /// instead of telling every worktree as created.
+    pub(crate) fn open(path: String, layout: Option<&Layout>) -> Self {
+        let (common_dir, known) = layout
+            .and_then(|layout| Some((layout.common_dir.clone(), list(&layout.common_dir)?)))
+            .unzip();
+        Self {
+            path,
+            common_dir,
+            known: known
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(name, entry)| Some((name, entry.filter(|entry| entry.ready)?)))
+                .collect(),
+        }
+    }
+
+    /// Blocking: what changed since the last look. When the watch now follows
+    /// another repository, its worktrees become the new start.
+    fn update(&mut self, layout: Option<&Layout>) -> Vec<WorktreeChangedEvent> {
+        let events = self.compare();
+        if self.common_dir.as_deref() != layout.map(|layout| layout.common_dir.as_path()) {
+            *self = Self::open(std::mem::take(&mut self.path), layout);
+        }
+        events
+    }
+
+    fn compare(&mut self) -> Vec<WorktreeChangedEvent> {
+        let Some(common_dir) = self.common_dir.as_deref() else {
+            return Vec::new();
+        };
+        let Some(seen) = list(common_dir) else {
+            return Vec::new();
+        };
+        let path = &self.path;
+        let shown = |p: &Path| written_out(&p.to_string_lossy());
+        let event = |change: WorktreeChange, name: &str, entry: &Entry, from: Option<&Path>| {
+            let place = from.map(|_| (shown(&entry.folder), entry.placed));
+            let id = json!([shown(common_dir), name, change, entry.made, place]).to_string();
+            WorktreeChangedEvent {
+                event_id: format!("{:x}", Sha256::digest(id.as_bytes())),
+                path: path.clone(),
+                change,
+                name: written_out(name),
+                folder: shown(&entry.folder),
+                previous_folder: from.map(shown),
+                branch: entry.branch.as_deref().map(written_out),
+                head: entry.head.as_deref().map(written_out),
+                repository: shown(common_dir),
+            }
+        };
+        let mut events = Vec::new();
+        self.known.retain(|name, was| {
+            let there = match seen.get(name) {
+                Some(Some(now)) => now.made == was.made,
+                // Being rewritten or removed: what follows raises an event.
+                Some(None) => true,
+                None => false,
+            };
+            if !there {
+                events.push(event(WorktreeChange::Removed, name, was, None));
+            }
+            there
+        });
+        for (name, now) in seen {
+            let Some(now) = now else { continue };
+            match self.known.get_mut(&name) {
+                Some(was) => {
+                    if was.folder != now.folder {
+                        let from = Some(was.folder.as_path());
+                        events.push(event(WorktreeChange::Moved, &name, &now, from));
+                    }
+                    *was = now;
+                }
+                None if now.ready => {
+                    events.push(event(WorktreeChange::Created, &name, &now, None));
+                    self.known.insert(name, now);
+                }
+                None => {}
+            }
+        }
+        events
+    }
+}
+
+/// What one batch did to the worktrees. `rebuilt` says that the watch was set
+/// up again: what happened meanwhile may be in no batch, so it always looks.
+pub(crate) async fn changes(
+    worktrees: &Arc<Mutex<Worktrees>>,
+    batch: &[notify::Event],
+    layout: Option<&Layout>,
+    rebuilt: bool,
+) -> Vec<WorktreeChangedEvent> {
+    let dir = layout.map(|layout| layout.common_dir.join("worktrees"));
+    let touched = dir.is_some_and(|dir| {
+        let mut paths = batch.iter().flat_map(|event| &event.paths);
+        paths.any(|path| path.starts_with(&dir))
+    });
+    if !touched && !rebuilt {
+        return Vec::new();
+    }
+    let (worktrees, layout) = (worktrees.clone(), layout.cloned());
+    tokio::task::spawn_blocking(move || lock(&worktrees).update(layout.as_ref()))
+        .await
+        .unwrap_or_default()
+}
+
+/// Register the function; its hooks are set with `shell::on-git-changed`'s.
+pub(crate) fn register(iii: &IIIClient) {
+    iii.register_function(
+        ON_WORKTREE_CHANGED_FN,
+        RegisterFunction::new(|event: WorktreeChangedEvent| Ok::<_, Error>(event))
+            .description(
+                "Called when a linked worktree of a git repository was made, moved or removed, by \
+                 whatever way (a terminal, an editor, an agent); observers receive { event_id, \
+                 path, change, name, folder, previous_folder?, branch?, head?, repository }, one \
+                 call per worktree. Observe with args { path } naming any directory in the \
+                 repository (jail-checked like every coder::* path; INVALID_PATH otherwise, \
+                 WATCH_FAILED when the watcher does not start). `change` is created (its checkout \
+                 is complete, so a setup finds the files), moved or removed (git no longer lists \
+                 it: a folder deleted by hand counts once git worktree prune ran). Worktrees made \
+                 before the watch opened and changes while the worker is away are not told: git \
+                 worktree list has what is there now. It runs nothing itself.",
+            )
+            .args_format::<GitChangedArgs>()
+            .private(),
+    );
+    tracing::info!(
+        function_id = ON_WORKTREE_CHANGED_FN,
+        "registered the worktree feed"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prevents: a branch or folder name that turns the text around it, or
+    /// starts a new line, where somebody shows it.
+    #[test]
+    fn hidden_characters_are_written_out() {
+        assert_eq!(written_out("/repo/fix ü 修"), "/repo/fix ü 修");
+        assert_eq!(
+            written_out("a\nb\u{202e}c\u{200b}"),
+            "a\\u{a}b\\u{202e}c\\u{200b}"
+        );
+    }
+
+    /// Prevents: a repository with thousands of entries read after each change,
+    /// or half of its list told as changes.
+    #[test]
+    fn a_list_that_is_too_long_is_not_followed() {
+        let common = tempfile::tempdir().unwrap();
+        for n in 0..=MOST {
+            std::fs::create_dir_all(common.path().join(format!("worktrees/w{n}"))).unwrap();
+        }
+        assert!(list(common.path()).is_none());
+        std::fs::remove_dir(common.path().join("worktrees/w0")).unwrap();
+        assert_eq!(list(common.path()).unwrap().len(), MOST);
+    }
+}
