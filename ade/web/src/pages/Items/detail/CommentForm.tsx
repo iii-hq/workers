@@ -3,7 +3,7 @@ import { type RefObject, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { ActionField } from './ActionField'
-import { findAction } from './allowed-actions'
+import { answersOf, findAction } from './allowed-actions'
 import { COMMENT, clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
 import { readDrafts } from './files/review-drafts'
@@ -23,6 +23,13 @@ export function CommentForm({
   const { answer, drafts, busy, run, ask } = useItemActions()
   const [text, setText] = useDraft(drafts, COMMENT)
   const [values, setValues] = useState<Extra>({})
+  // The next one may be for somebody else, also when this one was sent or
+  // cleared in another window.
+  const [begun, setBegun] = useState(text !== '')
+  if (begun !== (text !== '')) {
+    setBegun(text !== '')
+    if (begun) setValues({})
+  }
   const comment = findAction(answer.can, 'comment')
   if (!comment) return null
   const why = comment.blocked?.why
@@ -35,11 +42,32 @@ export function CommentForm({
   const turn = (['close', 'reopen'] as const)
     .map((name) => findAction(answer.can, name))
     .find((action) => action?.needs?.some((need) => need.field === NOTE))
+  // With the comment inside it, it has to know who reads it as well.
+  const canTurn =
+    !!turn &&
+    !turn.blocked &&
+    others.every(
+      (need) =>
+        !answersOf(need) ||
+        turn.needs?.some(({ field: other }) => other === need.field),
+    )
   const ready =
     !!text.trim() &&
     !busy &&
     !why &&
-    others.every((need) => !need.required || !!values[need.field])
+    // To a question a no is an answer; a box that has to be ticked wants a yes.
+    others.every(
+      (need) =>
+        !need.required ||
+        (answersOf(need)
+          ? values[need.field] !== undefined
+          : !!values[need.field]),
+    )
+  // Who reads it stands on the button that sends it.
+  const answered = others.flatMap(
+    (need) =>
+      answersOf(need)?.filter(({ id }) => id === values[need.field]) ?? [],
+  )
 
   /** Not sent or changed in another window since. */
   const isStill = () => readDrafts(drafts).answers[COMMENT] === text
@@ -95,8 +123,13 @@ export function CommentForm({
           onChange={(value) => setValues({ ...values, [need.field]: value })}
         />
       ))}
+      {comment.also?.map((sentence) => (
+        <p key={sentence} className="text-xs text-ink-faint">
+          {sentence}
+        </p>
+      ))}
       <div className="flex flex-wrap justify-end gap-2">
-        {turn && !turn.blocked ? (
+        {turn && canTurn ? (
           <Button
             size="sm"
             variant={turn.action === 'close' ? 'destructive' : 'secondary'}
@@ -114,7 +147,9 @@ export function CommentForm({
           </Button>
         ) : null}
         <Button type="submit" size="sm" disabled={!ready}>
-          {busy ? 'Working…' : 'Comment'}
+          {busy
+            ? 'Working…'
+            : answered.map(({ name }) => name).join(', ') || 'Comment'}
         </Button>
       </div>
     </form>

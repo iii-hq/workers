@@ -24,18 +24,19 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
-     repositories: { merge_method: \"merge\" | \"squash\" | \"rebase\" | null } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     repositories: { remove_agent_credits: true | false, merge_method: \"merge\" | \"squash\" | \"rebase\" | null } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. `repositories.merge_method` is what a merge \
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. `repositories.remove_agent_credits` (true by default) takes the lines agents \
+     put about themselves out of merge messages, `repositories.merge_method` is what a merge \
      in the console starts with, null for the one last chosen on the device; a project's own overrides it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null }, repositories: { merge_method: \"merge\" | \
+     | null, claude_code: { skip_permissions: true | false | null }, repositories: { remove_agent_credits: true | false, merge_method: \"merge\" | \
      \"squash\" | \"rebase\" | null } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
@@ -474,7 +475,7 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false }, "repositories": { "merge_method": null } })
+                    "claude_code": { "skip_permissions": false }, "repositories": { "remove_agent_credits": true, "merge_method": null } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -1019,7 +1020,7 @@ mod tests {
         let settings = ChatSettings::of(&with_chat(&set));
         assert_eq!(
             serde_json::to_value(&settings).unwrap()["repositories"],
-            squash["repositories"]
+            json!({ "remove_agent_credits": true, "merge_method": "squash" })
         );
         assert!(ChatSettings::changed(&WorkerConfig::default(), &with_chat(&set)).is_some());
         let clear = json!({ "repositories": { "merge_method": null } });

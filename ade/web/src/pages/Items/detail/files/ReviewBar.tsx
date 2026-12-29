@@ -121,7 +121,7 @@ function SendForm({
   const choice = together
     ? action.needs?.find(({ values }) => values?.length)
     : undefined
-  const values = choice?.values ?? []
+  const values = choice?.values?.filter((one) => typeof one === 'string') ?? []
   const [picked, setPicked] = useState(values[0])
   const why =
     action.blocked?.why ?? (busy && !sending ? STILL_SENDING : undefined)

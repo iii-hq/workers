@@ -4,11 +4,14 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
-import type { Problem } from '../types'
+import { useReports } from '../api/reports'
+import type { Check, Problem } from '../types'
+import { CheckLogDialog } from './CheckLog'
 import { ChecksList, ChecksPopover } from './ChecksList'
 import { Composer, type ComposerMode } from './Composer'
-import { Conversation, type Order, OrderButton } from './Conversation'
+import { Conversation, OrderButton } from './Conversation'
 import { Crumbs } from './Crumbs'
+import { findCheck, groupChecks } from './checks'
 import { Description } from './Description'
 import { useEarlierTalk } from './earlier-talk'
 import { Facts, Ties } from './Facts'
@@ -18,6 +21,7 @@ import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
 import { MergeNote, useMethod } from './merging'
 import { News, Notices } from './Notices'
+import { ReportsTab } from './ReportsTab'
 import { Section } from './Section'
 import { TimelineTab } from './TimelineTab'
 import { TitleEditor } from './TitleEditor'
@@ -28,7 +32,7 @@ const FilesTab = lazy(() =>
   import('./files/FilesTab').then((module) => ({ default: module.FilesTab })),
 )
 
-type Tab = 'summary' | 'timeline' | 'code'
+type Tab = 'summary' | 'timeline' | 'code' | 'reports'
 
 export interface DetailProps {
   failed: Problem | null
@@ -50,19 +54,31 @@ export function PullRequestDetail({
   onLoad,
   onClose,
 }: DetailProps) {
-  const { worker, answer, drafts } = useItemActions()
+  const { worker, answer, drafts, hasReports } = useItemActions()
   const { comments } = useDrafts(drafts)
   const { item, checks } = answer
   const [tab, setTab] = useState<Tab>('summary')
   // A tab that was open keeps its place.
   const [opened, setOpened] = useState<readonly Tab[]>(['summary'])
   const [composer, setComposer] = useState<ComposerMode | null>(null)
-  const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
   const { folded, facts, onScroll, fold } = useFoldingHeader()
   const method = useMethod()
   const [frame, narrow] = useContainerNarrow(NARROW)
   const files = item.size?.files
+  const { reports, trouble } = useReports(
+    worker,
+    item.id,
+    item.branch?.head_sha,
+    visible && hasReports,
+  )
+  const hasTab = reports.length > 0 || trouble !== null || tab === 'reports'
+  // Out here: the list it is opened from closes with it.
+  const [log, setLog] = useState<{ of: Check; among: Check[] } | null>(null)
+  const logNow = log && findCheck(checks ?? [], log.of, log.among)
+  const openLog = (of: Check) => setLog({ of, among: checks ?? [] })
+  // What runs would push the conversation down each time; what failed may.
+  const { attention } = groupChecks(checks ?? [])
 
   return (
     <Tabs
@@ -126,11 +142,22 @@ export function PullRequestDetail({
               <TabsTrigger value="code" icon={false}>
                 {files === undefined ? 'Code' : `Code (${files})`}
               </TabsTrigger>
+              {hasTab ? (
+                <TabsTrigger value="reports" icon={false}>
+                  {reports.length > 0
+                    ? `Artifacts (${reports.length})`
+                    : 'Artifacts'}
+                </TabsTrigger>
+              ) : null}
             </TabsList>
             {tab === 'timeline' ? (
-              <OrderButton order={order} onChange={setOrder} />
+              <OrderButton />
             ) : tab === 'summary' && checks?.length ? (
-              <ChecksPopover checks={checks} unread={answer.unread} />
+              <ChecksPopover
+                checks={checks}
+                unread={answer.unread}
+                onLog={openLog}
+              />
             ) : null}
           </div>
         </header>
@@ -150,10 +177,10 @@ export function PullRequestDetail({
               <Ties />
               <Section
                 title={`Checks (${checks?.length ?? 0})`}
-                defaultOpen={false}
+                defaultOpen={attention.length > 0}
               >
                 {checks?.length ? (
-                  <ChecksList checks={checks} />
+                  <ChecksList checks={checks} onLog={openLog} />
                 ) : (
                   <p className="text-xs text-ink-faint">
                     {answer.unread.includes('checks')
@@ -172,7 +199,7 @@ export function PullRequestDetail({
             className="min-h-0 flex-1 overflow-y-auto"
           >
             <div className="pb-16">
-              <TimelineTab talk={talk} order={order} />
+              <TimelineTab talk={talk} />
             </div>
           </TabsContent>
           <TabsContent
@@ -196,7 +223,28 @@ export function PullRequestDetail({
               </Suspense>
             </ErrorBoundary>
           </TabsContent>
+          <TabsContent
+            value="reports"
+            data-item-scroll=""
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="pb-16">
+              <ReportsTab
+                reports={reports}
+                trouble={trouble}
+                visible={visible && tab === 'reports'}
+              />
+            </div>
+          </TabsContent>
         </div>
+        {log ? (
+          <CheckLogDialog
+            check={logNow ?? log.of}
+            isGone={!logNow && !answer.unread.includes('checks')}
+            onRefresh={onRefresh}
+            onClose={() => setLog(null)}
+          />
+        ) : null}
         {/* The code has a bar of its own there for comments that wait. */}
         {tab === 'code' && comments.length > 0 ? null : (
           <Composer mode={composer} onChange={setComposer} />

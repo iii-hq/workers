@@ -28,6 +28,28 @@ export function checkWords(check: Check): string {
 const needsSomebody = (check: Check) =>
   stateOf(check) === 'waiting' || (check.state === 'failed' && !check.optional)
 
+/** Two workflows can have a check of the same name. */
+export const nameOf = ({ group, name }: Check) =>
+  group ? `${group} / ${name}` : name
+
+const namesake = (checks: readonly Check[], check: Check) => {
+  const all = checks.filter((one) => nameOf(one) === nameOf(check))
+  return all.length === 1 ? all[0] : undefined
+}
+
+/**
+ * The same check in a newer reading. After another run it has a new id; then
+ * it goes by its name, but only where no other has or had the same one: what
+ * is done from here has to be about the check somebody looks at.
+ */
+export const findCheck = (
+  checks: readonly Check[],
+  check: Check,
+  before: readonly Check[],
+): Check | undefined =>
+  checks.find(({ id }) => id === check.id) ??
+  (namesake(before, check) && namesake(checks, check))
+
 export function groupChecks(checks: readonly Check[]) {
   return {
     attention: checks.filter(needsSomebody),
@@ -48,7 +70,8 @@ export function summarizeChecks(
   tone: ChecksTone
   text: string
 } {
-  const { attention, running } = groupChecks(checks)
+  const { attention, running, done } = groupChecks(checks)
+  const mayFail = done.filter(({ state }) => state === 'failed').length
   const isPart = unread.includes('checks')
   const failed = attention.filter(({ state }) => state === 'failed').length
   const waiting = attention.length - failed
@@ -71,6 +94,8 @@ export function summarizeChecks(
       ? `${parts.join(' · ')} of ${checks.length}${isPart ? ' read' : ''}`
       : isPart
         ? 'Not all checks could be read'
-        : 'All checks passed',
+        : mayFail
+          ? `Passed, ${mayFail} failed that may`
+          : 'All checks passed',
   }
 }

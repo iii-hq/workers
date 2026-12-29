@@ -12,6 +12,8 @@ export type MergeMethod = (typeof MERGE_METHODS)[number]
 export interface RepositorySettings {
   /** `null`: the one last chosen on this device. */
   merge_method: MergeMethod | null
+  /** The lines agents put into a message about themselves. */
+  remove_agent_credits: boolean
 }
 export type OwnRepositorySettings = Partial<RepositorySettings>
 
@@ -26,16 +28,26 @@ export function repositorySettings(
   settings: ChatSettings | null,
 ): RepositorySettings | null {
   if (!settings || !('repositories' in settings)) return null
-  const { merge_method } = fieldsOf(settings.repositories)
-  return { merge_method: methodFrom(merge_method) ?? null }
+  const { merge_method, remove_agent_credits } = fieldsOf(settings.repositories)
+  return {
+    merge_method: methodFrom(merge_method) ?? null,
+    remove_agent_credits: remove_agent_credits !== false,
+  }
 }
 
 /** Only what the project says itself. */
 export function ownSettings({
   repositories,
 }: Pick<ChatProject, 'repositories'>): OwnRepositorySettings {
-  const merge_method = methodFrom(fieldsOf(repositories).merge_method)
-  return merge_method ? { merge_method } : {}
+  const fields = fieldsOf(repositories)
+  const merge_method = methodFrom(fields.merge_method)
+  const { remove_agent_credits } = fields
+  return {
+    ...(merge_method ? { merge_method } : {}),
+    ...(typeof remove_agent_credits === 'boolean'
+      ? { remove_agent_credits }
+      : {}),
+  }
 }
 
 /** Where a remote leads. */

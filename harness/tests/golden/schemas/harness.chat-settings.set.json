@@ -113,7 +113,8 @@
               }
             ],
             "default": {
-              "merge_method": null
+              "merge_method": null,
+              "remove_agent_credits": true
             },
             "description": "What a merge from the console starts with (`crate::repositories`), for every project that says nothing else. Always in the answer: clients hide its controls on a harness without it."
           },
@@ -201,6 +202,11 @@
             ],
             "default": null,
             "description": "The method a merge starts with. `null`: the one last chosen on the device."
+          },
+          "remove_agent_credits": {
+            "default": true,
+            "description": "The lines agents put about themselves into a merge or squash message are taken out.",
+            "type": "boolean"
           }
         },
         "type": "object"

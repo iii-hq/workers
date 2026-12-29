@@ -48,6 +48,8 @@ vi.mock('./files/FilesTab', () => ({ FilesTab: () => null }))
 let root: Root
 let queries: QueryClient
 let answer: ItemAnswer | Error
+/** What a worker answers beside it: its accounts, its reports. */
+let others: Record<string, object>
 
 const text = () => document.body.textContent ?? ''
 const button = (name: string | RegExp) => {
@@ -101,9 +103,10 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
   Object.assign(usual, { settings: null, isReading: false, isUnsure: false })
+  others = { sources: { sources: [] } }
   calls.runAction.mockReset().mockResolvedValue({})
   calls.callWorker.mockReset().mockImplementation(async (_, name: string) => {
-    if (name === 'sources') return { sources: [] }
+    if (others[name]) return others[name]
     if (answer instanceof Error) throw answer
     return answer
   })
@@ -771,6 +774,26 @@ it('starts with the method that is set, and merges nothing before it is known', 
   button('Squash and merge')
 })
 
+it('keeps the order of the comments, also for the next item', async () => {
+  const talk = [said('one'), said('two')]
+  const isTurned = () =>
+    text().indexOf('Words of two') < text().indexOf('Words of one')
+  await open(answerWith({ talk }))
+  expect(isTurned()).toBe(false)
+  await press('Show the newest first')
+  expect(isTurned()).toBe(true)
+
+  await settle(async () => root.render(null))
+  await open(
+    answerWith(
+      { talk },
+      { id: 'issue:code.example/harbor/ferry#13', kind: 'issue' },
+    ),
+  )
+  expect(isTurned()).toBe(true)
+  button('Show the oldest first')
+})
+
 it('shows a check in a state it doesn’t know, and doesn’t call it passed', async () => {
   const odd = { id: '3', name: 'tide', state: 'cancelled' as 'failed' }
   await open(answerWith({ checks: [odd] }))
@@ -843,6 +866,104 @@ it('starts from the host where nothing is said of uploads', async () => {
   )
 })
 
+it('asks who reads a comment, and sends none before that', async () => {
+  const comment = act('comment', {
+    needs: [
+      { field: 'body', name: 'Comment', required: true },
+      {
+        field: 'internal',
+        name: 'Who reads it',
+        required: true,
+        of: 'boolean',
+        values: [
+          { id: true, name: 'Internal note' },
+          { id: false, name: 'Reply to the customer' },
+        ],
+      },
+    ],
+  })
+  await open(answerWith({ can: [comment] }))
+  await press('Comment or review')
+  const box = document.querySelector('textarea') as HTMLTextAreaElement
+  await settle(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(box, 'It works again.')
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const choices = () => [
+    ...document.querySelectorAll<HTMLElement>('[role=radio]'),
+  ]
+  expect(choices().map((one) => one.getAttribute('aria-checked'))).toEqual([
+    'false',
+    'false',
+  ])
+  const send = () =>
+    document.querySelector<HTMLButtonElement>('form button[type=submit]')
+  expect(send()?.disabled).toBe(true)
+  await settle(async () => choices()[1].click())
+  // The button says who will read it.
+  expect(send()?.textContent).toBe('Reply to the customer')
+  await settle(async () => send()?.click())
+  await wait()
+  expect(calls.runAction).toHaveBeenCalledWith(comment, {
+    body: 'It works again.',
+    internal: false,
+  })
+})
+
+it('takes no choice over to the next comment, and no answer without one', async () => {
+  const internal = {
+    field: 'internal',
+    name: 'Who reads it',
+    required: true,
+    of: 'boolean' as const,
+    values: [
+      { id: true, name: 'Internal note' },
+      { id: false, name: 'Reply to the customer' },
+    ],
+  }
+  const comment = act('comment', {
+    needs: [{ field: 'body', name: 'Comment', required: true }, internal],
+  })
+  const close = act('close', {
+    needs: [{ field: 'comment', name: 'Comment', required: false }],
+  })
+  await open(
+    answerWith({
+      can: [comment, close],
+      talk: [said('t1', { kind: 'thread', can: [comment] })],
+    }),
+  )
+  // In a thread there is no place to choose, so nothing goes out from there.
+  expect(button('Answer').getAttribute('aria-disabled')).toBe('true')
+  await press('Comment or review')
+  const type = (words: string) =>
+    settle(async () => {
+      const box = document.querySelector('textarea') as HTMLTextAreaElement
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(box, words)
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  await type('For the customer.')
+  expect(() => button('Close with comment…')).toThrow()
+  const chosen = () =>
+    [...document.querySelectorAll('[role=radio]')].filter(
+      (one) => one.getAttribute('aria-checked') === 'true',
+    )
+  await settle(async () =>
+    document.querySelectorAll<HTMLElement>('[role=radio]')[1].click(),
+  )
+  expect(chosen()).toHaveLength(1)
+  // Sent or cleared, here or in another window: the box is empty.
+  await type('')
+  await type('Only for us.')
+  expect(chosen()).toHaveLength(0)
+})
+
 it('marks a comment that not everybody can read, and doesn’t hide it', async () => {
   const internal = said('for us', { hidden: 'internal' })
   await open(answerWith({ talk: [internal, said('junk', { hidden: 'spam' })] }))
@@ -859,6 +980,26 @@ it('says so when a document is there but says nothing', async () => {
   })
   await open(answerWith({ body: { markup: 'adf', value } }))
   expect(text()).toContain('There is no description.')
+})
+
+it('leads to the website from a link to what can’t be read here', async () => {
+  answer = new Error('not_found: Nothing there.')
+  const url = 'https://code.example/hidden/ferry/pull/9'
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id="pull_request:code.example/hidden/ferry#9"
+          url={url}
+          visible
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await wait()
+  expect(button('Open it there').getAttribute('href')).toBe(url)
 })
 
 it('goes on under the new name of an issue that was moved', async () => {
@@ -888,6 +1029,51 @@ it('goes on under the new name of an issue that was moved', async () => {
   expect(
     queries.getQueryData(['items', 'item', 'made-up', moved.item.id]),
   ).toMatchObject({ item: { key: '7' } })
+})
+
+it('observes an item by its id once its worker says that it watches it', async () => {
+  observed.length = 0
+  answer = answerWith()
+  const { item } = answer
+  const was = { ...item, id: 'pull_request:code.example/old#12' }
+  let say = () => {}
+  let sources: () => Promise<object> = () =>
+    new Promise((resolve) => {
+      say = () => resolve({ sources: [], watches: ['item'] })
+    })
+  calls.callWorker.mockImplementation(async (_, name: string) =>
+    name === 'sources' ? sources() : answer,
+  )
+  const show = (row: typeof item) =>
+    settle(async () =>
+      root.render(
+        <QueryClientProvider client={queries}>
+          <ItemDetail
+            worker="made-up"
+            id={row.id}
+            row={{ ...row, worker: 'made-up' }}
+            visible
+            onClose={() => {}}
+          />
+        </QueryClientProvider>,
+      ),
+    )
+  await show(was)
+  await vi.waitFor(() => expect(text()).toContain(item.title))
+  // Nobody has said yet how: the worker isn't asked to look twice.
+  expect(observed).toEqual([])
+  await settle(async () => say())
+  await wait()
+  // It goes on under its new name, and its accounts can't be read for once.
+  await show(item)
+  sources = async () => {
+    throw new Error('unavailable: Away.')
+  }
+  await settle(() =>
+    queries.invalidateQueries({ queryKey: ['items', 'sources'] }),
+  )
+  await wait()
+  expect(observed.map(({ args }) => args)).toEqual([{ ids: [item.id] }])
 })
 
 it('hears of a change where the item is now, whatever it was opened as', async () => {
@@ -928,4 +1114,261 @@ it('opens an issue as an issue, whatever it was asked as', async () => {
   await open(answerWith({ can }, { kind: 'issue', branch: null }))
   expect(document.querySelector('[role=tablist]')).toBeNull()
   expect(document.querySelector('textarea')).not.toBeNull()
+})
+
+const CREDIT = 'Co-authored-by: Claude <noreply@anthropic.com>'
+const PERSON = 'Co-authored-by: Bo <bo@code.example>'
+const writes = (value: string) => ({
+  head_sha: HEAD,
+  messages: [{ field: 'body', name: 'Merge message', value }],
+})
+const KNOWN = { merge_method: null, remove_agent_credits: true }
+const withMessage = () =>
+  answerWith(
+    {
+      can: [
+        act('merge', {
+          ...seenNow,
+          choices: [{ id: 'merge', name: 'Merge' }],
+          message: true,
+        }),
+      ],
+    },
+    { merge: { state: 'ready' } },
+  )
+const asked = (name: string) =>
+  calls.callWorker.mock.calls.filter(([, one]) => one === name)
+const merged = () => calls.runAction.mock.lastCall?.[1]
+
+it('shows the message a merge writes, and sends it without agent credits', async () => {
+  usual.settings = KNOWN
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message'
+      ? writes(`Wider quay.\n\n${PERSON}\n${CREDIT}`)
+      : answer
+  })
+  await open(withMessage())
+  await press('Merge message, without agent credits')
+  const shown = document.querySelector('[aria-label="Merge message"]')
+  expect(shown?.textContent).toBe(`Wider quay.\n\n${PERSON}`)
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({
+    method: 'merge',
+    body: `Wider quay.\n\n${PERSON}`,
+  })
+})
+
+it('sends the title where nothing but credits is left, and nothing where none are', async () => {
+  usual.settings = KNOWN
+  let value = CREDIT
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message' ? writes(value) : answer
+  })
+  await open(withMessage())
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toMatchObject({ body: 'Read the winter plan' })
+
+  value = `Wider quay.\n\n${PERSON}`
+  await settle(() => queries.resetQueries())
+  await wait()
+  button('Merge message')
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({ method: 'merge' })
+
+  // Somebody wants to keep them.
+  usual.settings = { merge_method: null, remove_agent_credits: false }
+  value = CREDIT
+  await settle(() => queries.resetQueries())
+  calls.runAction.mockClear()
+  await open(withMessage())
+  await press('Merge')
+  await confirm('Merge aaaaaaa into main?')
+  expect(merged()).toEqual({ method: 'merge' })
+
+  // A harness without these settings: as it always was.
+  usual.settings = null
+  await open(withMessage())
+  calls.callWorker.mockClear()
+  await settle(() => queries.resetQueries())
+  await wait()
+  expect(asked('merge-message')).toEqual([])
+  button('Merge')
+})
+
+it('merges nothing before the message is known, and says when it can’t be', async () => {
+  usual.settings = KNOWN
+  let fail = (_: Error) => {}
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'sources') return { sources: [] }
+    return name === 'merge-message'
+      ? new Promise((_, reject) => {
+          fail = reject
+        })
+      : answer
+  })
+  answer = withMessage()
+  await settle(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <ItemDetail
+          worker="made-up"
+          id={answer instanceof Error ? '' : answer.item.id}
+          visible
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    ),
+  )
+  await vi.waitFor(async () => {
+    await settle(async () => {})
+    button('Merge')
+  })
+  await settle(async () => button('Merge').click())
+  expect(() => button('Merge aaaaaaa into main?')).toThrow()
+  await settle(async () => fail(new Error('It took too long.')))
+  await wait()
+  expect(text()).toContain('so the service writes its own: It took too long.')
+})
+
+const WITH_REPORTS = {
+  id: '1',
+  provider: 'made-up',
+  name: 'Harbor',
+  host: 'code.example',
+  kinds: ['pull_request'],
+  states: [],
+  filters: [],
+  sorts: [],
+  reports: true,
+}
+const attached = (more: object = {}) => ({
+  available: true,
+  reports: [
+    {
+      report: '3',
+      name: 'Before and after',
+      kind: 'report',
+      url: 'https://code.example/harbor/ferry/pull/12/artifacts/3',
+      by: { id: 'mira', name: 'Mira Holt' },
+      updated_at: '2026-12-01T10:00:00Z',
+      behind: 2,
+      pictures: 1,
+      excerpt: 'The quay is wider now',
+    },
+  ],
+  problems: [],
+  read_at: '2026-12-01T10:00:00Z',
+  ...more,
+})
+it('shows what is attached to a pull request, and reads the text of one that is opened', async () => {
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached(),
+    report: {
+      report: '3',
+      text: { markup: 'markdown', value: 'All **six** boats.' },
+      read_at: '2026-12-01T10:00:00Z',
+    },
+  }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  expect(text()).toContain('2 commits since')
+  expect(text()).toContain('1 picture')
+  expect(asked('report')).toEqual([])
+  await press(/^Before and after/)
+  expect(text()).toContain('All six boats.')
+  expect(asked('report')).toEqual([
+    [
+      'made-up',
+      'report',
+      { id: 'pull_request:code.example/harbor/ferry#12', report: '3' },
+    ],
+  ])
+  expect(button('Open on Harbor').getAttribute('href')).toBe(
+    'https://code.example/harbor/ferry/pull/12/artifacts/3',
+  )
+})
+
+it('says that the text of a report is old, and asks again for it', async () => {
+  const report = (value: string, more: object = {}) => ({
+    report: '3',
+    text: { markup: 'markdown', value },
+    read_at: '2026-12-01T10:00:00Z',
+    ...more,
+  })
+  const problem = { code: 'unavailable', message: 'The service is away.' }
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached(),
+    report: report('Five boats.', {
+      late: { since: '2026-12-01T09:00:00Z', problem },
+    }),
+  }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  await press(/^Before and after/)
+  expect(text()).toContain('Five boats.')
+  expect(text()).toContain('This may be old: The service is away.')
+  // Folded and opened again it isn't taken for the newest.
+  others.report = report('Six boats.')
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(text()).toContain('Six boats.')
+  expect(text()).not.toContain('This may be old')
+  // Now it is, and stays.
+  const before = asked('report').length
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(asked('report')).toHaveLength(before)
+})
+
+it('has no tab for them where the service has none, and says when they can’t be read', async () => {
+  await open(answerWith())
+  // A worker that doesn't know them is never asked.
+  expect(asked('reports')).toEqual([])
+  expect(() => button(/^Artifacts/)).toThrow()
+
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached({ available: false, why: 'Not here.', reports: [] }),
+  }
+  await settle(() => queries.resetQueries())
+  await wait()
+  expect(asked('reports')).toHaveLength(1)
+  expect(() => button(/^Artifacts/)).toThrow()
+
+  others.reports = attached({
+    reports: [],
+    problems: [{ code: 'timeout', message: 'It took too long.' }],
+  })
+  await settle(() =>
+    queries.invalidateQueries({ queryKey: ['items', 'reports'] }),
+  )
+  await wait()
+  await press('Artifacts')
+  expect(text()).toContain('It took too long.')
+})
+
+it('keeps the list of what is attached until the one for a new commit is there', async () => {
+  others = { sources: { sources: [WITH_REPORTS] }, reports: attached() }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'reports') throw new Error('It is away.')
+    return others[name] ?? answer
+  })
+  answer = answerWith(
+    {},
+    { branch: { head: 'w', base: 'main', head_sha: NEWER } },
+  )
+  await readAgain()
+  await press('Load new commits')
+  expect(asked('reports')).toHaveLength(2)
+  expect(text()).toContain('Before and after')
+  expect(text()).toContain('This may be old: It is away.')
 })

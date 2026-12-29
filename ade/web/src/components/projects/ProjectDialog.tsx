@@ -42,6 +42,7 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
   type MergeMethod,
   ownSettings,
+  type RepositorySettings,
   repositorySettings,
 } from '@/lib/repository-settings'
 import {
@@ -52,6 +53,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ProjectAccountSection } from './ProjectAccountSection'
+import { ProjectAgentCreditsSection } from './ProjectAgentCreditsSection'
 import {
   type ProjectAutocompactMode,
   ProjectAutocompactSection,
@@ -106,8 +108,13 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
-  /** The merge method; left out where the harness has no such setting. */
-  mergeMethod?: MergeMethod | null
+  /**
+   * What a merge starts with, only the fields that changed; left out where the
+   * harness has no such settings.
+   */
+  repositories?: {
+    [Name in keyof RepositorySettings]?: RepositorySettings[Name] | null
+  }
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -116,7 +123,6 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
-    mergeMethod?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -136,9 +142,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
-        ...(input.mergeMethod !== undefined && input.changed?.mergeMethod
-          ? { repositories: { merge_method: input.mergeMethod } }
-          : {}),
+        ...(input.repositories ? { repositories: input.repositories } : {}),
       })
     : await createProject({
         name: input.name,
@@ -153,9 +157,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
-        ...(input.mergeMethod
-          ? { repositories: { merge_method: input.mergeMethod } }
-          : {}),
+        ...(input.repositories ? { repositories: input.repositories } : {}),
       })
   void refreshChatProjects()
   return result
@@ -224,6 +226,7 @@ export function ProjectDialog({
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
   const repositories = repositorySettings(chatSettings.settings)
   const [mergeMethod, setMergeMethod] = useState<MergeMethod | null>(null)
+  const [removesCredits, setRemovesCredits] = useState<boolean | null>(null)
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -251,7 +254,9 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
-    setMergeMethod(ownSettings(project ?? {}).merge_method ?? null)
+    const own = ownSettings(project ?? {})
+    setMergeMethod(own.merge_method ?? null)
+    setRemovesCredits(own.remove_agent_credits ?? null)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -355,6 +360,15 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const own = ownSettings(project ?? {})
+    const ofMerging = {
+      ...(mergeMethod !== (own.merge_method ?? null)
+        ? { merge_method: mergeMethod }
+        : {}),
+      ...(removesCredits !== (own.remove_agent_credits ?? null)
+        ? { remove_agent_credits: removesCredits }
+        : {}),
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -367,7 +381,9 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
-        ...(repositories ? { mergeMethod } : {}),
+        ...(repositories && Object.keys(ofMerging).length > 0
+          ? { repositories: ofMerging }
+          : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -396,13 +412,6 @@ export function ProjectDialog({
                       skipMode !==
                       parseProjectSkipPermissions(project.skip_permissions)
                         .mode,
-                  }
-                : {}),
-              ...(repositories
-                ? {
-                    mergeMethod:
-                      mergeMethod !==
-                      (ownSettings(project).merge_method ?? null),
                   }
                 : {}),
             }
@@ -659,11 +668,18 @@ export function ProjectDialog({
           ) : null}
 
           {repositories ? (
-            <ProjectMergeMethodSection
-              method={mergeMethod}
-              global={repositories.merge_method}
-              onChange={setMergeMethod}
-            />
+            <>
+              <ProjectAgentCreditsSection
+                removes={removesCredits}
+                global={repositories.remove_agent_credits}
+                onChange={setRemovesCredits}
+              />
+              <ProjectMergeMethodSection
+                method={mergeMethod}
+                global={repositories.merge_method}
+                onChange={setMergeMethod}
+              />
+            </>
           ) : null}
 
           {errors.form ? (

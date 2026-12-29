@@ -28,10 +28,20 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **The pull requests and issues pages hear of changes instead of asking.** A worker that watches its
+  service says so, and the pages have no timer for it: a comment, a check or a merge shows by itself.
+  Nobody looks while you are in another tab; coming back shows what you missed.
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -42,12 +52,15 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
+- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
+  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
+  message before you merge. On by default, in Settings under "Repositories", or per project.
 - **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
   the keyboard; they wait until you send them. After a push they stay, say that they were written on
   an earlier commit, and go to the same lines again while those say the same. Answer and resolve
   conversations where they stand, and tick files as viewed, on the service as well.
+- **`#123`, `@name` and a commit are links** in what people write on a pull request or an issue, as
+  on GitHub's and GitLab's own pages.
 - **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
   assigned to you, on every connected service, in one list: grouped, searchable, in the order you
   choose, with one word for what holds a pull request up. A service that can't be read says why above
@@ -63,11 +76,6 @@
 - **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
   selected last on this device. A project can have its own, in its dialog; the row names the projects
   that differ. A method the repository doesn't allow is never offered.
-- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
-  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
-  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
-  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
-  deleted file.
 - **Doing what a pull request or an issue needs, on its page.** Comment, answer, review, approve,
   close, change title, text, labels and people, turn auto-merge on or off, and merge: with a second
   click that names the commit, the branch and the method. Only that commit goes in; when somebody has
@@ -103,6 +111,32 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
+  search, one with a word in the title and another in its branch or author comes before what was only
+  found in the text.
+- **Pull requests and issues open beside the chat**, from a link in a reply and from the side panel,
+  where a connected service has them. Cmd or Ctrl and a click opens the website; "Open pull requests
+  and issues here" in Settings turns it off.
+- **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
+  Settings, with the other diff settings.
+- **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
+  tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in
+  the order of a review: source, then tests, then lock files and what else is generated.
+- **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
+  out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
+- Newest or oldest comment first: what you choose on one pull request or issue holds for all.
+- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
+  came since, and the text of a report. It is there where the service has some.
+- **The code of a pull request comes back where you left it**: all commits together and each one
+  alone have a line of their own, also after another pull request was open.
+- **Why a check failed, beside the pull request.** "Log" opens the end of what it printed, with its
+  errors in red, and "Run again" runs this check alone, after a click that names it. The checks are
+  unfolded when one needs somebody. Where a service offers neither, the link stays.
+- **A comment asks who reads it, where that matters.** On a request of a service desk you choose
+  between an internal note and a reply to the customer, and the button says which one it sends.
+- **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
+  address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
+  send it.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

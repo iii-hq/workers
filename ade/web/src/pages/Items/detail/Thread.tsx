@@ -4,7 +4,7 @@ import { Button } from '@/components/shadcn/button'
 import { Textarea } from '@/components/shadcn/textarea'
 import { Hint } from '../list/hint'
 import type { Talk } from '../types'
-import { findAction } from './allowed-actions'
+import { findAction, whyNotHere } from './allowed-actions'
 import { clearDraft, useDraft } from './drafts'
 import { textField } from './files/actions'
 import { dropAnswer, readDrafts, useDrafts } from './files/review-drafts'
@@ -43,7 +43,7 @@ function AnswerForm({ thread }: { thread: Talk }) {
   const [opened, setOpened] = useState(false)
   const answer = findAction(thread.can, 'comment')
   if (!answer) return null
-  const why = answer.blocked?.why
+  const why = whyNotHere(answer)
   if (!opened && !text) {
     const button = (
       <Button

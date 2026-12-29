@@ -49,7 +49,7 @@ pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { n
      folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
-     repositories: { merge_method: \"merge\" | \"squash\" | \"rebase\" | null } is what a merge in the console \
+     repositories: { remove_agent_credits: true | false | null, merge_method: \"merge\" | \"squash\" | \"rebase\" | null } is what a merge in the console \
      starts with (null: the Chat setting; bad_setting otherwise); \
      accounts: { <family>: { mode, account_id? } } pins it to accounts of other families than \
      Claude Code (codex, ...), and a family left out keeps its own; \
@@ -134,7 +134,8 @@ pub struct ProjectCreateRequest {
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
     /// What a merge from the console starts with in this project:
-    /// `{merge_method: "merge" | "squash" | "rebase" | null}`. Only the fields
+    /// `{remove_agent_credits: bool | null, merge_method: "merge" | "squash" |
+    /// "rebase" | null}`. Only the fields
     /// sent change; `null` follows the Chat setting. Anything else is
     /// `bad_setting`.
     #[serde(default)]
@@ -174,7 +175,8 @@ pub struct ProjectUpdateRequest {
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
     /// What a merge from the console starts with in this project:
-    /// `{merge_method: "merge" | "squash" | "rebase" | null}`. Only the fields
+    /// `{remove_agent_credits: bool | null, merge_method: "merge" | "squash" |
+    /// "rebase" | null}`. Only the fields
     /// sent change; `null` follows the Chat setting. Anything else is
     /// `bad_setting`.
     #[serde(default)]

@@ -33,6 +33,7 @@ import { isLong } from './folds'
 import { LineNotes } from './LineNotes'
 import type { Notes } from './threads'
 import { useLineChoice } from './use-line-choice'
+import { useCodeViewScrollRestore } from './use-scroll-restore'
 
 /** As in FileDiff.tsx: two halves need about 40 characters each. */
 const SPLIT_MIN_WIDTH = 640
@@ -46,6 +47,8 @@ const MAX_COLOURED = 10_000
 
 export interface DiffViewHandle {
   goTo: (path: string) => void
+  /** Its files are folded or unfolded as a whole: no earlier line counts. */
+  forgetPlace: () => void
   choose: (path: string) => void
 }
 
@@ -92,6 +95,7 @@ function reachExpanders(container: HTMLElement) {
 
 export function DiffView({
   ref,
+  place,
   items,
   wrap,
   canComment,
@@ -100,6 +104,8 @@ export function DiffView({
   loadLines,
 }: {
   ref: Ref<DiffViewHandle>
+  /** What is shown, whatever its files: it comes back at the line it was left. */
+  place: string
   items: CodeItem[]
   wrap: boolean
   /** Lines can be chosen now. */
@@ -114,6 +120,28 @@ export function DiffView({
   const [prefs] = useDiffPrefs()
   const [widthRef, narrow] = useContainerNarrow(SPLIT_MIN_WIDTH)
   const viewer = useRef<CodeViewHandle<Notes>>(null)
+  const { next } = useCode()
+  const restore = useCodeViewScrollRestore(
+    place,
+    !next.more,
+    next.more && !next.loading && next.failed === null ? next.load : null,
+    ({ id, lineNumber, side }) => {
+      const item = items.find((one) => one.id === id)
+      const last = item?.fileDiff.hunks.at(-1)
+      if (!item || item.collapsed || !last) return false
+      // Lines opened below the last change aren't open any more.
+      return side === 'additions'
+        ? lineNumber < last.additionStart + last.additionCount
+        : lineNumber < last.deletionStart + last.deletionCount
+    },
+  )
+  const attach = useCallback(
+    (handle: CodeViewHandle<Notes> | null) => {
+      viewer.current = handle
+      restore.attach(handle)
+    },
+    [restore],
+  )
   const scroller = useRef<HTMLDivElement>(null)
   const [dragged, setDragged] = useState<{
     id: string
@@ -173,14 +201,20 @@ export function DiffView({
         setDragged(null)
         if (range) latest.current.onComment(context.item.id, range)
       },
-      onPostRender: (container: HTMLElement) => reachExpanders(container),
+      onPostRender: (container: HTMLElement) => {
+        restore.flushAfterRender()
+        reachExpanders(container)
+      },
     }),
-    [split, wrap, marksWords, theme, canComment, canLoad],
+    [split, wrap, marksWords, theme, canComment, canLoad, restore],
   )
 
   useImperativeHandle(ref, () => ({
-    goTo: (id) =>
-      viewer.current?.scrollTo({ type: 'item', id, align: 'start' }),
+    goTo: (id) => {
+      restore.discard()
+      viewer.current?.scrollTo({ type: 'item', id, align: 'start' })
+    },
+    forgetPlace: restore.discard,
     choose: (id) => {
       const item = items.find((one) => one.id === id)
       if (!item) return
@@ -206,7 +240,7 @@ export function DiffView({
       onPointerDown={end}
     >
       <CodeView<Notes>
-        ref={viewer}
+        ref={attach}
         containerRef={keepScroller}
         className="@container h-full overflow-auto outline-none [--diffs-font-family:var(--font-code)] [scrollbar-gutter:stable]"
         items={items}
@@ -214,6 +248,7 @@ export function DiffView({
         selectedLines={choice ?? dragged}
         onSelectedLinesChange={setDragged}
         onScroll={(top, view) => {
+          restore.onScroll(top, view)
           // The last file that begins above the first line in sight.
           const there = view
             .getRenderedItems()

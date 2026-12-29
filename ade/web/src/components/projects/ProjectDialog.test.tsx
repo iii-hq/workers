@@ -836,6 +836,13 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     engine.calls.length = 0
     act(() => choice('inherit')?.click())
     expect(document.body.textContent).toContain('Now: Squash and merge.')
+    const credits = [...document.querySelectorAll('fieldset')].find((one) =>
+      one.textContent?.includes('Agent credits when merging'),
+    )
+    expect(credits?.textContent).toContain('Global setting (Removed)')
+    act(() =>
+      credits?.querySelector<HTMLInputElement>('input[id$="-off"]')?.click(),
+    )
     await act(async () => {
       button('Save')?.click()
     })
@@ -844,7 +851,10 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     ).toEqual([
       [
         'harness::projects::update',
-        { id: 'prj_billing', repositories: { merge_method: null } },
+        {
+          id: 'prj_billing',
+          repositories: { merge_method: null, remove_agent_credits: false },
+        },
       ],
     ])
   })

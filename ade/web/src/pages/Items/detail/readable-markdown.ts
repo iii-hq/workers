@@ -16,10 +16,50 @@ const attribute = (tag: string, name: string) => {
 }
 
 const COMMENT = /<!--[\s\S]*?-->/g
+const NAMED: Record<string, string> = {
+  lt: '<',
+  gt: '>',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+}
+/** In code Markdown leaves them as they are typed. */
+const decoded = (text: string) =>
+  text.replace(
+    /&(?:#(\d{1,6})|#x([\da-f]{1,5})|([a-z]+));/gi,
+    (all, ten, hex, name) =>
+      name
+        ? (NAMED[name.toLowerCase()] ?? all)
+        : String.fromCodePoint(Number.parseInt(ten ?? hex, ten ? 10 : 16)),
+  )
+
+/** The words of a link in one line of Markdown; a picture in it stays one. */
+const linkWords = (inner: string) => {
+  const words = inner.replace(TAGS, '').trim()
+  return words.includes('![') ? null : words.replace(/[[\]]/g, '\\$&')
+}
 
 function withoutTags(text: string): string {
+  // Code is taken out first and put back last: nothing in it is a tag.
+  const code: string[] = []
+  const kept = (words: string, fence: string) => {
+    code.push(`${fence}${words}${fence}`)
+    return `\uE000${code.length - 1}\uE001`
+  }
   return text
     .replace(COMMENT, '')
+    .replace(/<pre(?:\s[^<>]*)?>([\s\S]*?)<\/pre>/gi, (all, inner) => {
+      const words = decoded(inner.replace(TAGS, '')).replace(/^\n|\n$/g, '')
+      return words.trim() && !words.includes('```')
+        ? `\n\n${kept(`\n${words}\n`, '```')}\n\n`
+        : all
+    })
+    .replace(/<code(?:\s[^<>]*)?>([^`\n]*?)<\/code>/gi, (all, inner) => {
+      const words = decoded(inner.replace(TAGS, '')).trim()
+      // A pipe would end the cell of a table, also in code.
+      return words && !/[`|]/.test(words) ? kept(words, '``') : all
+    })
     .replace(/<img\s[^<>]*>/gi, (tag) => {
       const src = attribute(tag, 'src').replace(/[<>\s]/g, encodeURIComponent)
       const alt = attribute(tag, 'alt').replace(/[[\]\\]/g, '\\$&')
@@ -29,11 +69,25 @@ function withoutTags(text: string): string {
       const plain = String(words).replace(TAGS, '').trim()
       return plain ? `\n\n**${plain}**\n\n` : ''
     })
+    .replace(
+      /(!?)(<a\s[^<>]*>)((?:(?!<\/?a[\s>])[\s\S])*)<\/a>/gi,
+      (all, mark, tag, inner) => {
+        const words = linkWords(inner)
+        const to = attribute(tag, 'href')
+          .replace(/[<>\s|]/g, encodeURIComponent)
+          .replace(/[()]/g, (one) => (one === '(' ? '%28' : '%29'))
+        return words && to && !/\n\s*\n/.test(words)
+          ? `${mark && '\\!'}[${words}](${to})`
+          : all
+      },
+    )
     .replace(/<br\s*\/?>/gi, (_, at, all: string) => {
       const line = all.slice(all.lastIndexOf('\n', at) + 1, at)
       return line.trimStart().startsWith('|') ? ' ' : '  \n'
     })
     .replace(TAGS, '')
+    .replace(/\uE001(?=\uE000)/g, '\uE001 ')
+    .replace(/\uE000(\d+)\uE001/g, (all, index) => code[index] ?? all)
 }
 
 /**
@@ -43,7 +97,10 @@ function withoutTags(text: string): string {
  */
 export function readableMarkdown(source: string): string {
   if (!source.includes('<')) return source
-  return inProse(source, withoutTags)
+  return inProse(source, withoutTags).reduce((all, part) =>
+    // Two pieces of code side by side would be one.
+    all.endsWith('`') && part.startsWith('`') ? `${all} ${part}` : all + part,
+  )
 }
 
 /** Outside of code; each piece of it comes with its fence as a part of its own. */
@@ -52,10 +109,9 @@ const inProse = (source: string, change: (part: string) => string) =>
     .split(CODE)
     .filter((_, index) => index % 3 !== 2)
     .map((part, index) => (index % 2 === 1 ? part : change(part)))
-    .join('')
 
 export const withoutComments = (source: string): string =>
-  inProse(source, (part) => part.replace(COMMENT, ''))
+  inProse(source, (part) => part.replace(COMMENT, '')).join('')
 
 const BLOCKS = new Set([
   'paragraph',

@@ -15,12 +15,21 @@ export interface DiffPrefs {
   diffColorScheme: DiffColorScheme
   /** What a diff starts with. Its own menu can differ until it is closed. */
   diffIgnoreWhitespace: boolean
+  /** Where several files stand below each other, they start folded. */
+  diffFilesCollapsed: boolean
+  /** Leaves tests, and what they need, out of the files of a change. */
+  diffHideTestFiles: boolean
+  /** Leaves out the files that somebody has ticked as viewed. */
+  diffHideViewedFiles: boolean
 }
 
 export const DEFAULT_DIFF_PREFS: DiffPrefs = {
   diffLayout: 'stacked',
   diffColorScheme: 'red-green',
   diffIgnoreWhitespace: false,
+  diffFilesCollapsed: false,
+  diffHideTestFiles: false,
+  diffHideViewedFiles: false,
 }
 
 const store = createPrefStore<DiffPrefs>({
@@ -28,9 +37,14 @@ const store = createPrefStore<DiffPrefs>({
   event: 'iii:diff-prefs',
   defaults: DEFAULT_DIFF_PREFS,
   parse: (value) => ({
+    // Each worker page has a copy of this: an older one keeps what it doesn't know.
+    ...value,
     diffLayout: value.diffLayout === 'split' ? 'split' : 'stacked',
     diffColorScheme: value.diffColorScheme === 'blue-orange' ? 'blue-orange' : 'red-green',
     diffIgnoreWhitespace: value.diffIgnoreWhitespace === true,
+    diffFilesCollapsed: value.diffFilesCollapsed === true,
+    diffHideTestFiles: value.diffHideTestFiles === true,
+    diffHideViewedFiles: value.diffHideViewedFiles === true,
   }),
 })
 

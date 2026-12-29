@@ -439,6 +439,17 @@ describe('what became of a write', () => {
     )
   })
 
+  it('says it when one failed that nothing depends on', () => {
+    const checks: Check[] = [
+      { id: '1', name: 'Build', state: 'passed' },
+      { id: '2', name: 'Preview', state: 'failed', optional: true },
+    ]
+    expect(summarizeChecks(checks, [])).toEqual({
+      tone: 'passed',
+      text: 'Passed, 1 failed that may',
+    })
+  })
+
   it('merges at once only when the checks are known', () => {
     const does = (more: Parameters<typeof answerWith>[0]) => {
       const can = [act('merge', METHOD), act('auto_merge', METHOD)]
@@ -932,6 +943,33 @@ describe('text of others', () => {
     expect(text).toContain('`<details>` and Array<string>')
     expect(text).toContain('![Quay](<https://pics.example/q.png>)')
     expect(text).toContain('```html\n<!-- kept -->\n```')
+  })
+
+  it.each([
+    [
+      'Fix (<a href="https://o.example/a|b"><b>#4</b></a>) <code>&lt;b&gt; b1234567</code>',
+      'Fix ([#4](https://o.example/a%7Cb)) ``<b> b1234567``',
+    ],
+    [
+      'Look!<a href="https://o.example">[docs]</a>',
+      'Look\\![\\[docs\\]](https://o.example)',
+    ],
+    ['<code><a href="https://o.example">it&#39;s</a></code>', "``it's``"],
+    ['<code>a</code><code>b</code>`c`', '``a`` ``b`` `c`'],
+    ['<summary><code>#12</code> log</summary>', '\n\n**``#12`` log**\n\n'],
+    [
+      '<pre><code>one\n&lt;b&gt; #12\n</code></pre>',
+      '\n\n```\none\n<b> #12\n```\n\n',
+    ],
+    // Only its words: a picture in a link, no address, a pipe in a cell.
+    [
+      '<a href="https://o.example"><img alt="Quay" src="q.png"></a>',
+      '![Quay](<q.png>)',
+    ],
+    ['<a name="x">href="https://o.example"</a>', 'href="https://o.example"'],
+    ['<code>a &#124; b</code>', 'a &#124; b'],
+  ])('keeps links and code that were written as HTML: %s', (html, markdown) => {
+    expect(readableMarkdown(html)).toBe(markdown)
   })
 
   it('shows the words of Atlassian’s format', () => {

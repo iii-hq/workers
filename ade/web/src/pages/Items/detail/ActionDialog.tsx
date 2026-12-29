@@ -37,7 +37,7 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
  * counts for this commit and this base only.
  */
 export function ActionDialog({
-  question: { action, filled, still, about, onDone, comments, settled },
+  question: { action, filled, still, about, check, onDone, comments, settled },
   onClose,
 }: {
   question: Question
@@ -58,7 +58,9 @@ export function ActionDialog({
     ? `a comment on ${item.label}`
     : action.action === 'delete_branch'
       ? `the branch ${item.branch?.head} of ${item.label}`
-      : item.label
+      : check
+        ? `the check ${check} of ${item.label}`
+        : item.label
   const confirms =
     danger || action.asks || action.action === 'approve'
       ? `${label.split(' ')[0]} ${what} in ${item.scope}`
@@ -169,6 +171,7 @@ export function ActionDialog({
                 </Fact>
               </>
             ) : null}
+            {check ? <Fact name="Check">{check}</Fact> : null}
             {checks?.length ? (
               <Fact name="Checks">{summarizeChecks(checks, unread).text}</Fact>
             ) : null}

@@ -39,6 +39,8 @@ export interface Question {
    */
   still?: () => Extra | null
   about?: string
+  /** The name of the check it is about. */
+  check?: string
   onDone?: () => void
   /** The ids of the comments on lines that go along, once it is sent. */
   comments?: () => string[]
@@ -52,6 +54,8 @@ export interface ItemActions {
   answer: ItemAnswer
   /** What people call the service. */
   service: string
+  /** Its worker reads the reports attached to a pull request. */
+  hasReports: boolean
   /** Where what was begun on this item is kept. */
   drafts: string
   /** The commit or the base has changed since; it isn't loaded yet. */
@@ -91,11 +95,13 @@ export function ItemActionsProvider({
   answer,
   latest,
   service,
+  hasReports = false,
   moved,
   me,
   readAgain,
   children,
 }: Pick<ItemActions, 'worker' | 'answer' | 'service' | 'moved'> & {
+  hasReports?: boolean
   /** As it is now, also when newer commits wait. */
   latest: ItemAnswer
   /** The person's `id` at the service, where it is known. */
@@ -254,6 +260,7 @@ export function ItemActionsProvider({
     worker,
     answer,
     service,
+    hasReports,
     drafts: key,
     moved,
     busy,

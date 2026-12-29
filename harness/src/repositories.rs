@@ -23,13 +23,30 @@ pub enum MergeMethod {
 }
 
 /// The Chat setting, with every field.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepositoriesConfig {
+    /// The lines agents put about themselves into a merge or squash message
+    /// are taken out.
+    #[serde(default = "yes")]
+    pub remove_agent_credits: bool,
     /// The method a merge starts with. `null`: the one last chosen on the
     /// device.
     #[serde(default)]
     #[schemars(required, schema_with = "Option::<MergeMethod>::json_schema")]
     pub merge_method: Option<MergeMethod>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for RepositoriesConfig {
+    fn default() -> Self {
+        Self {
+            remove_agent_credits: true,
+            merge_method: None,
+        }
+    }
 }
 
 impl RepositoriesConfig {
@@ -40,6 +57,7 @@ impl RepositoriesConfig {
     /// Read field by field: one this harness cannot read is as usual.
     pub fn from_stored(stored: &Value) -> Self {
         Self {
+            remove_agent_credits: stored["remove_agent_credits"].as_bool().unwrap_or(true),
             merge_method: serde_json::from_value(stored["merge_method"].clone())
                 .unwrap_or_default(),
         }
@@ -60,7 +78,7 @@ pub fn merged(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
     let changes = patch.as_object().ok_or_else(|| {
         refused(
             "repositories",
-            "The repository settings are an object, { merge_method }.",
+            "The repository settings are an object, { remove_agent_credits, merge_method }.",
             patch,
         )
     })?;
@@ -68,6 +86,7 @@ pub fn merged(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
     for (field, value) in changes {
         let is_known = match field.as_str() {
             "merge_method" => serde_json::from_value::<Option<MergeMethod>>(value.clone()).is_ok(),
+            "remove_agent_credits" => value.is_boolean() || value.is_null(),
             _ => {
                 return Err(refused(
                     &format!("repositories.{field}"),
@@ -79,7 +98,7 @@ pub fn merged(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
         if !is_known {
             return Err(refused(
                 &format!("repositories.{field}"),
-                "The merge method is merge, squash, rebase or null.",
+                "The merge method is merge, squash or rebase, removing agent credits true or false, and either null.",
                 value,
             ));
         }
@@ -128,6 +147,10 @@ mod tests {
                 "repositories.merge_method",
             ),
             (json!({ "merge_method": true }), "repositories.merge_method"),
+            (
+                json!({ "remove_agent_credits": "yes" }),
+                "repositories.remove_agent_credits",
+            ),
             (json!({ "colour": "red" }), "repositories.colour"),
         ] {
             let error = merged(&Value::Null, &patch).unwrap_err().to_string();
@@ -148,5 +171,15 @@ mod tests {
         assert_eq!(read(json!({ "merge_method": "octopus" })), None);
         assert_eq!(read(json!("odd")), None);
         assert_eq!(read(Value::Null), None);
+    }
+
+    #[test]
+    fn agent_credits_go_until_somebody_keeps_them() {
+        let read = |stored| RepositoriesConfig::from_stored(&stored).remove_agent_credits;
+        assert!(read(Value::Null) && read(json!({ "remove_agent_credits": 0 })));
+        let kept = merged(&Value::Null, &json!({ "remove_agent_credits": false })).unwrap();
+        assert!(!read(kept.clone()));
+        let again = merged(&kept, &json!({ "remove_agent_credits": null })).unwrap();
+        assert_eq!(again, Value::Null);
     }
 }

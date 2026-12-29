@@ -35,6 +35,7 @@ import {
   wordsOf,
 } from './allowed-actions'
 import { useItemActions } from './item-actions'
+import { MergeMessageNote, useMergeMessage } from './merge-message'
 
 /** A draft, or one with conflicts, goes in no way. */
 const canGoIn = ({ item }: ItemAnswer) =>
@@ -42,7 +43,7 @@ const canGoIn = ({ item }: ItemAnswer) =>
 
 /** How it is merged: chosen for this one, else as set, else as last time. */
 export function useMethod() {
-  const { answer } = useItemActions()
+  const { answer, worker } = useItemActions()
   const { item, can } = answer
   const [picked, setPicked] = useState<{ id: string; method: string }>()
   const [last, setLast] = useState(readLastMethod)
@@ -60,11 +61,21 @@ export function useMethod() {
   const usual = useRepositorySettings(item.host, item.scope)
   // Auto-merge has its own already.
   const set = item.merge?.auto?.method
+  const method = chooseMethod(all, own, set, usual.settings?.merge_method, last)
+  // It can still become another one.
+  const isUnknown = usual.isReading && !own
+  const message = useMergeMessage(
+    worker,
+    answer,
+    isUnknown ? null : method,
+    usual,
+  )
   return {
     all,
-    method: chooseMethod(all, own, set, usual.settings?.merge_method, last),
-    /** It can still become another one. */
-    isPending: usual.isReading && !own,
+    method,
+    message,
+    /** Nothing goes in before the method and the message can be seen. */
+    isPending: isUnknown || message.isPending,
     isUnsure: usual.isUnsure && !own,
     choose: (method: string) => {
       setPicked({ id: item.id, method })
@@ -104,7 +115,7 @@ const alsoOf = (
  * always seen, since it can be ticked already when the item comes.
  */
 export function MergeNote({
-  method: { switches, preset, on, isUnsure },
+  method: { switches, preset, on, isUnsure, message },
 }: {
   method: Method
 }) {
@@ -129,6 +140,8 @@ export function MergeNote({
           Merging it also does this: {also}
         </p>
       ) : null}
+      <MergeMessageNote message={message} isForNow={waits} />
+
       {isUnsure && canMerge ? (
         <p role="status" className="px-4 pb-1 text-xs text-ink-faint">
           It couldn’t be read what is set for merging in this project. Check the
@@ -176,9 +189,13 @@ export function MainMergeButton({
         queues={!!action.queues}
         why={action.blocked?.why}
         busy={!!busy || method.isPending}
+        message={JSON.stringify(method.message.input)}
         sending={busy?.action === action.action}
         onConfirm={() =>
-          void run(action, mergeInput(action, method.method, method.on))
+          void run(action, {
+            ...mergeInput(action, method.method, method.on),
+            ...method.message.input,
+          })
         }
       />
     </span>
@@ -187,7 +204,17 @@ export function MainMergeButton({
 
 /** What of merging isn't the main button: now, later, not at all, and how. */
 export function MergeMenu({
-  method: { all, method, choose, nameOf, switches, on, turn, isPending },
+  method: {
+    all,
+    method,
+    choose,
+    nameOf,
+    switches,
+    on,
+    turn,
+    message,
+    isPending,
+  },
 }: {
   method: Method
 }) {
@@ -209,6 +236,7 @@ export function MergeMenu({
       now?.queues,
       later?.queues,
       alsoOf([now, later], { switches, on }),
+      JSON.stringify(message.input),
     ].join(' '),
   )
   const isOpen = canGoIn(answer)
@@ -266,7 +294,11 @@ export function MergeMenu({
             aria-description={`${what}: ${item.label} in ${item.scope}, commit ${commit.slice(0, 7)} into ${base}.${also ? ` It also does this: ${also}.` : ''}`}
             {...second.props(
               action.action,
-              () => void run(action, mergeInput(action, method, on)),
+              () =>
+                void run(action, {
+                  ...mergeInput(action, method, on),
+                  ...message.input,
+                }),
             )}
           >
             <GitMerge aria-hidden />

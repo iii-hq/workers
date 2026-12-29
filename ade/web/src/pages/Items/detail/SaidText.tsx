@@ -1,10 +1,11 @@
 import { cloneElement, isValidElement, type ReactNode, useMemo } from 'react'
-import { drawTree, markdownTree } from '@/lib/markdown'
+import { drawTree, markdownTree, OpensItems } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 import type { ItemText } from '../types'
 import { adfTree } from './adf'
 import { useItemActions } from './item-actions'
 import { adfText, readableMarkdown } from './readable-markdown'
+import { referencesIn } from './references/references'
 import { ServiceLink } from './ServiceLink'
 
 interface Linked {
@@ -73,18 +74,26 @@ export const isBlank = ({ markup, value }: ItemText): boolean =>
  */
 export function SaidText({
   text,
+  url,
   className,
 }: {
   text: ItemText
+  /** Where all of it stands, if not on the item's own page. */
+  url?: string
   className?: string
 }) {
   const { answer } = useItemActions()
   const { markup, value, base_url, uploads_url, cut } = text
+  const { provider, scope, url: itemUrl } = answer.item
   const drawn = useMemo(() => {
     if (markup === 'markdown')
-      return markdownTree(readableMarkdown(value), true)
+      return markdownTree(
+        readableMarkdown(value),
+        true,
+        referencesIn({ provider, scope, url: itemUrl }),
+      )
     return markup === 'adf' ? drawnAdf(value) : null
-  }, [markup, value])
+  }, [markup, value, provider, scope, itemUrl])
   return (
     <div
       dir="auto"
@@ -94,10 +103,12 @@ export function SaidText({
       )}
     >
       {drawn ? (
-        onBase(drawn, {
-          base: base_url || answer.item.url,
-          uploads: uploads_url,
-        })
+        <OpensItems value={false}>
+          {onBase(drawn, {
+            base: base_url || answer.item.url,
+            uploads: uploads_url,
+          })}
+        </OpensItems>
       ) : (
         <p className="text-sm whitespace-pre-wrap">
           {markup === 'adf' ? adfText(value) : value}
@@ -106,7 +117,7 @@ export function SaidText({
       {cut ? (
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-ink-faint">
           This is only the start of a long text.
-          <ServiceLink variant="link" size="xs">
+          <ServiceLink url={url} variant="link" size="xs">
             Read all of it
           </ServiceLink>
         </p>
