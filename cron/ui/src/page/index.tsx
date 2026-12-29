@@ -181,7 +181,7 @@ export function CronSchedulesPage({
   const [query, setQuery] = useState('')
   const [composer, setComposer] = useState('')
   const [sending, setSending] = useState(false)
-  const [following, setFollowing] = useState(false)
+  const [following, setFollowing] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [inspector, setInspector] = useState<Inspector>(null)
   const [replacementTask, setReplacementTask] =
@@ -345,39 +345,57 @@ export function CronSchedulesPage({
 
   /** "Sent" is not "scheduled": follow the schedule session's turn and say
       what came of it — the new row, or the agent's reason for not making it. */
-  const followSchedule = async (sessionId: string, request: number) => {
+  const followSchedule = (sessionId: string) => {
     setFeedback({
       tone: 'info',
       message: 'Creating the schedule in its own chat. It appears here once the agent has added it.',
       sessionId,
     })
-    setFollowing(true)
-    const outcome = await waitForSchedule(host, sessionId, {
-      cancelled: () => request !== sendRequest.current,
-    })
-    if (request !== sendRequest.current) return
-    setFollowing(false)
-    if (outcome.status === 'created') {
-      setFeedback({
-        tone: 'success',
-        message: `Scheduled ${outcome.task.label ?? 'the task'}: ${cadenceLabel(outcome.task.expression).toLowerCase()}.`,
-      })
-      void refreshTasks()
-    } else if (outcome.status === 'failed') {
-      setFeedback({
-        tone: 'alert',
-        message: 'The schedule was not created.',
-        detail: outcome.reply,
-        sessionId,
-      })
-    } else {
-      setFeedback({
-        tone: 'warn',
-        message: 'The agent has not added the schedule yet. Open its chat to follow it.',
-        sessionId,
-      })
-    }
+    setFollowing(sessionId)
   }
+
+  useEffect(() => {
+    if (!following) return
+    const sessionId = following
+    const request = sendRequest.current
+    let active = true
+    let timer: number | undefined
+    const cancelled = () => !active || request !== sendRequest.current
+    void waitForSchedule(host, sessionId, {
+      cancelled,
+      sleep: (ms) => new Promise((resolve) => {
+        if (cancelled()) return resolve()
+        timer = window.setTimeout(resolve, ms)
+      }),
+    }).then((outcome) => {
+      if (cancelled()) return
+      setFollowing(null)
+      if (outcome.status === 'created') {
+        setFeedback({
+          tone: 'success',
+          message: `Scheduled ${outcome.task.label ?? 'the task'}: ${cadenceLabel(outcome.task.expression).toLowerCase()}.`,
+        })
+        void refreshTasks()
+      } else if (outcome.status === 'failed') {
+        setFeedback({
+          tone: 'alert',
+          message: 'The schedule was not created.',
+          detail: outcome.reply,
+          sessionId,
+        })
+      } else {
+        setFeedback({
+          tone: 'warn',
+          message: 'The agent has not added the schedule yet. Open its chat to follow it.',
+          sessionId,
+        })
+      }
+    })
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [host, following, refreshTasks])
 
   const canReplace = !replacementTask || (tasksFresh && tasks.some((task) =>
     task.sessionId === replacementTask.sessionId && task.observerId === replacementTask.observerId,
@@ -385,7 +403,7 @@ export function CronSchedulesPage({
   const submitNaturalTask = async () => {
     const taskRequest = composer.trim()
     if (!taskRequest || sending || !canReplace) return
-    setFollowing(false)
+    setFollowing(null)
     const request = ++sendRequest.current
     const replacing = replacementTask
     setSending(true)
@@ -417,7 +435,7 @@ export function CronSchedulesPage({
         setComposer('')
         setReplacementTask(null)
         setSending(false)
-        await followSchedule(sessionId, request)
+        followSchedule(sessionId)
         return
       }
       if (request !== sendRequest.current) return
@@ -438,7 +456,7 @@ export function CronSchedulesPage({
   }
 
   const sendManualTask = async (spec: ManualTaskSpec) => {
-    setFollowing(false)
+    setFollowing(null)
     const request = ++sendRequest.current
     setSending(true)
     setFeedback(null)
@@ -471,7 +489,7 @@ export function CronSchedulesPage({
       openConversation(sessionId)
       closeInspector()
       setSending(false)
-      await followSchedule(sessionId, request)
+      followSchedule(sessionId)
     } catch (error) {
       if (request !== sendRequest.current) return
       setFeedback({ tone: 'alert', message: errorMessage(error) })
@@ -711,7 +729,7 @@ export function CronSchedulesPage({
         title="Cron"
         description="Schedules and system observers"
         actions={
-          <div className="cron-ui-header-actions" data-unmount-when-left={sending || following ? '' : undefined}>
+          <div className="cron-ui-header-actions" data-unmount-when-left={sending ? '' : undefined}>
             {((!tasksFresh && taskList.data) || (!observersFresh && observerList.data)) ? (
               <span className="cron-ui-count">{tasksLoading || observersLoading ? 'Updating…' : 'Update failed'}</span>
             ) : null}

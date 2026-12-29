@@ -484,11 +484,14 @@ export async function waitForSchedule(
   for (let waited = 0; ; waited += intervalMs) {
     if (cancelled()) return { status: 'pending' }
     const task = newest(await listSessionCronTasks(host, sessionId).catch(() => []))
+    if (cancelled()) return { status: 'pending' }
     if (task) return { status: 'created', task }
     const status = await sessionStatus(host, sessionId)
+    if (cancelled()) return { status: 'pending' }
     if (status === 'done' || status === 'error') {
       // The observer may have landed between the two reads.
       const late = newest(await listSessionCronTasks(host, sessionId).catch(() => []))
+      if (cancelled()) return { status: 'pending' }
       if (late) return { status: 'created', task: late }
       return { status: 'failed', reply: await lastReply(host, sessionId) }
     }
