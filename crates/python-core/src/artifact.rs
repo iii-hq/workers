@@ -11,7 +11,7 @@ pub const PYTHON_WASI_ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pyt
 /// sidecar file it wrote — so this can never drift from what was actually
 /// checked at build time (see build.rs's `SHA256` pin).
 pub const ZIP_SHA256: &str = include_str!(concat!(env!("OUT_DIR"), "/python-wasi.sha256"));
-pub const WASMTIME_VERSION: &str = "48.0.11";
+pub const WASMTIME_VERSION: &str = "48.0.12";
 
 /// How often the epoch ticker fires; deadlines are expressed in these ticks.
 pub const EPOCH_TICK_MS: u64 = 10;
@@ -106,6 +106,15 @@ pub fn load_module(engine: &Engine, root: &Path) -> Result<Module> {
     let module = Module::new(engine, &wasm)
         .map_err(anyhow::Error::from)
         .context("compiling python.wasm")?;
+    // Best-effort: a full or read-only cache directory costs the next boot a
+    // compile, never this one its engine.
+    if let Err(e) = store_cwasm(&module, root, &cwasm) {
+        tracing::warn!(error = %e, "could not cache the cwasm; the next boot recompiles");
+    }
+    Ok(module)
+}
+
+fn store_cwasm(module: &Module, root: &Path, cwasm: &Path) -> Result<()> {
     // Same collision this function's sibling (`ensure_extracted`) had: a
     // pid-only tmp name is shared by every thread of one process, so two
     // concurrent cold compiles could tear each other's `fs::write` to the
@@ -119,6 +128,6 @@ pub fn load_module(engine: &Engine, root: &Path) -> Result<Module> {
         .tempfile_in(root)
         .context("creating cwasm tempfile")?;
     tmp.write_all(&module.serialize()?)?;
-    let _ = tmp.persist(&cwasm); // best-effort cache; a losing persist is harmless
-    Ok(module)
+    tmp.persist(cwasm).context("publishing cwasm")?;
+    Ok(())
 }

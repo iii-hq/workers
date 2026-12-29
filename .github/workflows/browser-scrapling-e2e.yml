@@ -3,6 +3,7 @@ run-name: Test · browser_scrapling_e2e · ${{ github.event_name }}
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'browser/**'
       - '.github/workflows/browser-scrapling-e2e.yml'
@@ -21,7 +22,7 @@ env:
 jobs:
   e2e:
     name: Harness
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -88,7 +89,7 @@ jobs:
 
   tier1-compat:
     name: Compat certification · ${{ matrix.target }}
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -211,7 +212,7 @@ jobs:
   # failure to block the Tier-1 parity gate.
   non-tier1-safe-compile:
     name: Safe compile · ${{ matrix.target }}
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     continue-on-error: true
     runs-on: ${{ matrix.os }}
     strategy:

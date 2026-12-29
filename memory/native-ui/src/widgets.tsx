@@ -28,7 +28,7 @@ import {
 } from '@iii-dev/native-ui'
 import { type Answer, takeBack, useTurn } from './answers'
 import { questions, useAsking } from './asking'
-import { useKept } from './hand'
+import { useKeptAll } from './hand'
 import type { Memory } from './model/api'
 import { pieces } from './model/find'
 import { descending } from './model/order'
@@ -209,7 +209,8 @@ function StillView() {
   createEffect(() => {
     if (ready() && !looking() && (!turn.q() || turn.answered())) turn.go(next())
   })
-  const m = useKept(() => turn.q()?.keys[0] ?? '')
+  const kept = useKeptAll(() => turn.q()?.keys ?? [])
+  const m = () => kept()[0] ?? null
   const stillTrue = async () => {
     const [q, to] = [turn.q(), next()]
     const answer = await turn.give(true, 0)

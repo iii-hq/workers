@@ -160,7 +160,7 @@ pub struct FunctionSpec {
     pub response_schema: schemars::schema::RootSchema,
 }
 
-fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
+pub(crate) fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
     schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>()
@@ -179,7 +179,8 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 }
 
 /// The public wire surface, in registration order. The internal
-/// `iii-cloud::on-config-change` and `iii-cloud::ui-content` are not listed.
+/// `iii-cloud::on-config-change`, `iii-cloud::ui-content` and
+/// `iii-cloud::native-ui` are not listed.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<ConnectRequest, Connection>(CONNECT_ID, CONNECT_DESC),
@@ -367,6 +368,7 @@ fn register<Req, Resp, F, Fut>(
 /// Register every `iii-cloud::*` function. Keep in lockstep with [`catalog`].
 pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     crate::observed::guard(iii, ctx);
+    crate::identity::register(iii, ctx);
     iii.register_function(
         ON_CHANGE_FN,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
