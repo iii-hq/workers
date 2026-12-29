@@ -1,8 +1,8 @@
 /**
  * What a chat costs on the line, part of `pnpm test:cold-start`.
  *
- * Every byte between the page and the engine is counted, with a real engine,
- * the real `ade` and session-manager and a browser, while a person opens a
+ * What the page receives from the engine is counted, with a real engine, the
+ * real `ade` and session-manager and a browser, while a person opens a
  * long chat, scrolls back once, looks into another one and returns, loses the
  * connection, and while an answer arrives in a chat that is not open.
  *
@@ -24,7 +24,19 @@ const REPORT_DIR = path.resolve(
 const BASELINE = process.env.STRESS_BASELINE === '1'
 /** Nothing has come for this long: the step is over. */
 const QUIET_MS = 1_500
+/** A step that is not over by then hangs. */
+const STEP_MS = 30_000
 const EXCHANGES = 150
+/** How often the answer in the other chat grows. */
+const STREAMED = 40
+const LAST = 'The late answer is complete.'
+/**
+ * How long the engine is away. After a second the page loads anew when it is
+ * back; a shorter drop heals by itself, or not, depending on the SDK's timing.
+ */
+const GONE_MS = 2_500
+/** A port where nobody answers. */
+const NOBODY = 1
 
 /**
  * The most each step may receive, in kB, and how often it may read a piece of
@@ -41,9 +53,9 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
   switch: { kilobytes: 265, pages: 1 },
   /** To a chat that was left a moment ago. */
   back: { kilobytes: 300, pages: 1 },
-  /** Mostly the console once more: a lost connection loads the page anew. */
+  /** Mostly the console once more: the page loads anew. */
   reconnect: { kilobytes: 1_100, pages: 1 },
-  /** An answer in a chat that is not open. */
+  /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
 }
 
@@ -108,41 +120,61 @@ interface Cost {
 /** The Traces pane beside the chat reads at its own pace, and not for the chat. */
 const NOT_THE_CHATS = /^engine::traces::/
 
-/** Counts what the page and the engine say to each other. */
+/** What the page receives from the engine, before compression. */
 function meter(page: Page) {
   let received = 0
   let last = Date.now()
   let calls = new Map<string, { times: number; bytes: number }>()
+  /** Every question so far, and the ones without an answer. */
   const asked = new Map<string, string>()
+  const waiting = new Map<string, string>()
+  const count = (name: string, times: number, bytes: number) => {
+    const call = calls.get(name) ?? { times: 0, bytes: 0 }
+    calls.set(name, { times: call.times + times, bytes: call.bytes + bytes })
+  }
   page.on('websocket', (socket) => {
     if (!/\/ws(\?|$)/.test(socket.url())) return
+    // Nobody answers what was asked on a connection that is gone.
+    socket.on('close', () => waiting.clear())
     socket.on('framesent', ({ payload }) => {
-      const message = parsed(payload)
-      const { invocation_id, function_id } = message
-      if (!invocation_id || !function_id) return
-      asked.set(invocation_id, function_id)
+      const { type, action, invocation_id: id, function_id } = parsed(payload)
+      if (type !== 'invokefunction' || !id || !function_id) return
+      asked.set(id, function_id)
       if (NOT_THE_CHATS.test(function_id)) return
-      const call = calls.get(function_id) ?? { times: 0, bytes: 0 }
-      calls.set(function_id, { ...call, times: call.times + 1 })
+      if (!action) waiting.set(id, function_id)
+      count(function_id, 1, 0)
     })
     socket.on('framereceived', ({ payload }) => {
-      const name = asked.get(parsed(payload).invocation_id ?? '')
-      if (name && NOT_THE_CHATS.test(name)) return
+      const { type, invocation_id: id, function_id } = parsed(payload)
+      const question = asked.get(id ?? '')
+      waiting.delete(id ?? '')
+      if (question && NOT_THE_CHATS.test(question)) return
       const bytes = Buffer.byteLength(payload)
       received += bytes
       last = Date.now()
-      const call = name ? calls.get(name) : undefined
-      if (call) call.bytes += bytes
+      if (question) count(question, 0, bytes)
+      else {
+        // Sent by the engine on its own: an event, or a word about the line.
+        const event = function_id?.replace(/::console-[0-9a-f-]+$/, '')
+        count(`(event) ${event ?? type ?? 'unknown'}`, 1, bytes)
+      }
     })
   })
   return {
-    /** What `act` costs, until nothing more comes. */
-    async cost(act: () => Promise<unknown>): Promise<Cost> {
+    /** What `act` costs, until every question is answered and nothing comes. */
+    async cost(step: string, act: () => Promise<unknown>): Promise<Cost> {
       received = 0
       calls = new Map()
       last = Date.now()
       await act()
-      while (Date.now() - last < QUIET_MS) await sleep(100)
+      const deadline = Date.now() + STEP_MS
+      while (waiting.size > 0 || Date.now() - last < QUIET_MS) {
+        if (Date.now() > deadline) {
+          const open = [...new Set(waiting.values())].join(', ')
+          throw new Error(`${step} does not end; unanswered: ${open || 'none'}`)
+        }
+        await sleep(100)
+      }
       const kilobytes = (bytes: number) => Math.round(bytes / 102.4) / 10
       return {
         kilobytes: kilobytes(received),
@@ -160,6 +192,8 @@ function meter(page: Page) {
 }
 
 function parsed(payload: string | Buffer): {
+  type?: string
+  action?: unknown
   invocation_id?: string
   function_id?: string
 } {
@@ -167,6 +201,27 @@ function parsed(payload: string | Buffer): {
     return JSON.parse(payload.toString()) ?? {}
   } catch {
     return {}
+  }
+}
+
+/** Reads of a transcript, whichever way. */
+const pagesOf = ({ calls }: Cost) =>
+  Object.entries(calls).reduce(
+    (sum, [name, { times }]) =>
+      /^session::messages/.test(name) ? sum + times : sum,
+    0,
+  )
+
+function report(costs: Record<string, Cost>) {
+  mkdirSync(REPORT_DIR, { recursive: true })
+  writeFileSync(
+    path.join(REPORT_DIR, 'chat-traffic.json'),
+    JSON.stringify(costs, null, 2),
+  )
+  for (const [step, { kilobytes, calls }] of Object.entries(costs)) {
+    console.log(`${step}: ${kilobytes} kB`)
+    for (const [name, call] of Object.entries(calls))
+      console.log(`    ${call.times} × ${name}, ${call.kilobytes} kB`)
   }
 }
 
@@ -196,69 +251,84 @@ test('a chat sends no more than it has to', async ({ browser }) => {
     const page = await context.newPage()
     const line = meter(page)
     const newest = `Answer ${EXCHANGES - 1}.`
-    costs.console = await line.cost(async () => {
+    costs.console = await line.cost('console', async () => {
       await page.goto(door.url)
       await expect(
         page.getByRole('button', { name: 'open Garden', exact: true }),
       ).toBeVisible()
     })
-    costs.open = await line.cost(async () => {
+    costs.open = await line.cost('open', async () => {
       await open(page, 'Garden')
       await shown(page, newest)
     })
-    costs.scrollBack = await line.cost(async () => {
+    costs.scrollBack = await line.cost('scrollBack', async () => {
       await page.locator('[data-tail-scroll]:visible').first().hover()
       await page.mouse.wheel(0, -20_000)
       await sleep(500)
     })
-    costs.switch = await line.cost(async () => {
+    costs.switch = await line.cost('switch', async () => {
       await open(page, 'Kitchen')
       await shown(page, `about Kitchen`)
     })
-    costs.back = await line.cost(async () => {
+    costs.back = await line.cost('back', async () => {
       await open(page, 'Garden')
       await shown(page, `about Garden`)
     })
-    costs.reconnect = await line.cost(async () => {
+    costs.reconnect = await line.cost('reconnect', async () => {
+      const loaded = page.waitForEvent('load')
+      door.state.engineTo = NOBODY
       door.takeOver(stack.adePort)
-      await sleep(4_000)
+      await sleep(GONE_MS)
+      door.state.engineTo = null
+      await loaded
+      await shown(page, 'about Garden')
     })
-    costs.elsewhere = await line.cost(async () => {
-      await worker.call({
+    costs.elsewhere = await line.cost('elsewhere', async () => {
+      const session_id = 'cellar'
+      const { entry_ids } = await worker.call<
+        { session_id: string; messages: unknown[] },
+        { entry_ids: string[] }
+      >({
         function_id: 'session::append-many',
-        payload: {
-          session_id: 'cellar',
-          messages: longChat('Cellar').slice(-4),
-        },
+        payload: { session_id, messages: longChat('Cellar').slice(-4) },
       })
+      for (let words = 1; words <= STREAMED; words++) {
+        await worker.call({
+          function_id: 'session::update-message',
+          payload: {
+            session_id,
+            entry_id: entry_ids.at(-1),
+            content: [
+              { type: 'text', text: `${'word '.repeat(words)}${LAST}` },
+            ],
+            ...(words < STREAMED
+              ? { streaming: true }
+              : { stop_reason: 'end' }),
+          },
+        })
+      }
     })
+    // The page was connected meanwhile, and the answer is there to be read.
+    await open(page, 'Cellar')
+    await shown(page, LAST)
   } finally {
+    report(costs)
     await context.close()
     door.close()
     await worker.shutdown()
     await stack.stop()
   }
-  mkdirSync(REPORT_DIR, { recursive: true })
-  writeFileSync(
-    path.join(REPORT_DIR, 'chat-traffic.json'),
-    JSON.stringify(costs, null, 2),
-  )
-  for (const [step, { kilobytes, calls }] of Object.entries(costs)) {
-    console.log(`${step}: ${kilobytes} kB`)
-    for (const [name, call] of Object.entries(calls))
-      console.log(`    ${call.times} × ${name}, ${call.kilobytes} kB`)
-  }
   if (BASELINE) return
-  for (const [step, { kilobytes, calls }] of Object.entries(costs)) {
-    const limit = LIMITS[step]
+  for (const [step, limit] of Object.entries(LIMITS)) {
+    const cost = costs[step]
     expect
-      .soft(kilobytes, `${step}: kB received`)
+      .soft(cost.kilobytes, `${step}: kB received`)
       .toBeLessThanOrEqual(limit.kilobytes)
     expect
-      .soft(
-        calls['session::messages-tail']?.times ?? 0,
-        `${step}: pages of a transcript`,
-      )
+      .soft(pagesOf(cost), `${step}: pages of a transcript`)
       .toBeLessThanOrEqual(limit.pages)
   }
+  // These read a page the browser does not have: none means nothing happened.
+  for (const step of ['open', 'scrollBack', 'switch'])
+    expect.soft(pagesOf(costs[step]), `${step}: read something`).toBe(1)
 })
