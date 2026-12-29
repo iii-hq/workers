@@ -168,7 +168,30 @@ fn found(folder: &Path, names: &[String]) -> Vec<Cache> {
         let bytes = usage.frees_bytes;
         Cache { path, bytes }
     };
+    all.retain(|path| !holds_repository(&folder.join(path)));
     all.into_iter().map(sized).collect()
+}
+
+/// A clone somebody keeps in there, or a package they work on. A folder that
+/// cannot be read says neither, and stays as well.
+fn holds_repository(folder: &Path) -> bool {
+    let mut open = vec![folder.to_path_buf()];
+    while let Some(folder) = open.pop() {
+        let Ok(entries) = folder.read_dir() else {
+            return true;
+        };
+        for entry in entries {
+            // Of a link only the link is in there.
+            let kind = entry.and_then(|entry| Ok((entry.file_type()?, entry)));
+            match kind {
+                Ok((_, entry)) if entry.file_name() == ".git" => return true,
+                Ok((kind, entry)) if kind.is_dir() => open.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => return true,
+            }
+        }
+    }
+    false
 }
 
 fn look(folder: &Path, path: PathBuf, left: &mut usize, all: &mut Vec<PathBuf>) {

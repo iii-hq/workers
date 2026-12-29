@@ -76,6 +76,21 @@ async fn only_what_a_build_makes_again_goes() {
     assert!(again.folders.is_empty());
 }
 
+// Prevents: commits deleted that are only in a clone inside `node_modules`.
+#[tokio::test]
+async fn a_folder_with_a_repository_in_it_stays() {
+    let r = repos();
+    let folder = lived_in(&r).await;
+    let package = folder.join("web/node_modules/@acme/ui");
+    fs::create_dir_all(&package).unwrap();
+    sh(&package, &["init", "-q"]);
+    let went = free(ask(&folder, false), cfg(), None).await.unwrap();
+    let mut folders = went.folders;
+    folders.sort();
+    assert_eq!(folders, ["node_modules", "target"]);
+    assert!(package.join(".git").exists() && folder.join("web/node_modules/right.js").exists());
+}
+
 // Prevents: files of somebody else's going because their folder has such a name.
 #[tokio::test]
 async fn nothing_goes_through_a_link_or_out_of_another_repository() {
