@@ -1770,3 +1770,59 @@ async fn a_viewers_fingers_touch_the_page_over_the_video() {
     .await;
     client.shutdown_async().await;
 }
+
+/// The pages a harness's Chromium has open, by its own debugging port.
+async fn open_pages(h: &Harness) -> Vec<String> {
+    let port_file = h.data_dir.join("data/browser/profile/DevToolsActivePort");
+    let port = std::fs::read_to_string(&port_file).expect("DevToolsActivePort");
+    let port = port.lines().next().expect("a port").to_string();
+    let targets = reqwest::get(format!("http://127.0.0.1:{port}/json/list"))
+        .await
+        .expect("the targets")
+        .text()
+        .await
+        .expect("a body");
+    let targets: Vec<Value> = serde_json::from_str(&targets).expect("a list");
+    targets
+        .iter()
+        .filter(|target| target["type"] == "page")
+        .map(|target| target["url"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// A Chromium that closed with a window open (the live view's host is always
+/// one) does not open it again at its next launch, next to the worker's own.
+#[tokio::test]
+async fn a_browser_does_not_reopen_the_windows_of_its_last_run() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let mut counts = Vec::new();
+    for launch in 0..3 {
+        let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+        let viewer = json!({ "session_id": id, "viewer_id": "windows" });
+        call(&client, "browser::stream::start", viewer).await;
+        sleep(Duration::from_millis(1500)).await;
+        let pages = open_pages(&h).await;
+        assert!(
+            pages.iter().any(|url| url.ends_with("/host.html")),
+            "launch {launch}: {pages:?}"
+        );
+        counts.push(pages.len());
+        // The last tab: the browser closes with it.
+        call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": id }),
+        )
+        .await;
+        sleep(Duration::from_millis(1500)).await;
+    }
+    assert!(
+        counts.iter().all(|count| *count == counts[0]),
+        "windows of earlier runs came back: {counts:?}"
+    );
+    client.shutdown_async().await;
+}

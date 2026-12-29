@@ -4606,6 +4606,20 @@ impl LaunchFailure {
     }
 }
 
+/// Drop the list of windows the last Chromium on `profile` left open: it
+/// closed with some (the live view's host always is one) and would open them
+/// again next to the ones the worker asks for, one more at every launch, the
+/// pages in them alive and drawn by nobody. The tabs are the worker's to
+/// remember (`tabs.json`); cookies, storage and history live elsewhere.
+fn forget_windows(profile: &std::path::Path) {
+    let windows = profile.join("Default").join("Sessions");
+    if let Err(error) = std::fs::remove_dir_all(&windows)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %windows.display(), %error, "cannot drop the last windows of the browser");
+    }
+}
+
 /// Launch `resolved` (with a provider's switches and environment when
 /// `provided`), retrying once after reaping an orphan on the profile, or
 /// without the sandbox when a cache copy aborted for want of one.
@@ -4642,9 +4656,11 @@ async fn launch_resolved(
         )
         .map_err(config_failure)
     };
+    forget_windows(profile);
     match Browser::launch(config(no_sandbox)?).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
+            forget_windows(profile);
             // A provided build's error is not logged whole: its stderr may
             // echo what its provider passed it.
             if provided.is_some() {
