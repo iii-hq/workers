@@ -45,7 +45,7 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
      fresh_session keeps the schedule's own chat and starts each run without its earlier conversation. \
      Omit session_id. Replies continue the latest run. Use a prompt without a slash command. The harness must support harness::schedules::start_fresh. \
-     A refused queued reset holds the prompt. Removing the reset keeps the earlier conversation. \
+     Cron waits for the chat to be free within the run's time limit. A schedule cannot call that function as its target. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \

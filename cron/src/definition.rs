@@ -20,13 +20,13 @@ const MAX_NAME: usize = 120;
 /// State writes every schedule each time one changes.
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The functions that decide what a schedule calls. None of them is a target:
-/// what a fire calls is what was checked, when it was saved and as it fires.
-const NOT_TARGETS: [&str; 4] = [
+/// A schedule cannot change what runs or reset a chat as its target.
+const NOT_TARGETS: [&str; 5] = [
     "cron::schedules::create",
     "cron::schedules::update",
     "cron::schedules::resume",
     "cron::schedules::run",
+    "harness::schedules::start_fresh",
 ];
 
 pub mod codes {
@@ -811,9 +811,14 @@ mod tests {
                 ..wanted()
             })
         };
-        for name in ["create", "update", "resume", "run"] {
-            let id = format!("cron::schedules::{name}");
-            assert_eq!(code(calling(id.clone())), "INVALID_TARGET");
+        for id in [
+            "cron::schedules::create",
+            "cron::schedules::update",
+            "cron::schedules::resume",
+            "cron::schedules::run",
+            "harness::schedules::start_fresh",
+        ] {
+            assert_eq!(code(calling(id.into())), "INVALID_TARGET");
             assert_eq!(code(calling(format!("laptop::{id}"))), "INVALID_TARGET");
             assert!(
                 calling(format!("my{id}")).is_ok(),

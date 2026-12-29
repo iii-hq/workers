@@ -193,7 +193,7 @@ iii call cron::schedules::create --json '{
 | `ALREADY_RUNNING` | `run`, while a run is in progress that does not [wait for its model](#a-model-that-cannot-work); for an agent, during any. |
 | `INVALID_SKIP` | `scheduled_at` is not the next fire, another one is skipped already, or the schedule is paused. |
 | `TOO_LATE` | The time to skip, or to run after all, has come. |
-| `INVALID_TARGET` | No function or prompt, or one of `cron::schedules::create`, `update`, `resume` and `run`, which a schedule may not call. Also a chosen chat or a slash command with `fresh_session`. |
+| `INVALID_TARGET` | No function or prompt, or a target that is `cron::schedules::create`, `update`, `resume`, `run` or `harness::schedules::start_fresh`. Also a chosen chat or a slash command with `fresh_session`. |
 | `INVALID_SCHEDULE` | Another field is missing, unknown, of the wrong type, too large (64 KB in all) or out of range, or the request is not an object. The message says which. |
 | `TOO_MANY_SCHEDULES` | There are 500. |
 | `BROKEN_SCHEDULE` | What State has for it is not a schedule this worker can run. `get` and `list` say why, and it can only be deleted. |
@@ -390,17 +390,18 @@ sending the prompt, within the same time limit. This has the same effect as
 `/clear`. If the harness refuses right away, the run fails without sending
 the prompt. If the prompt fails after the reset, the chat stays fresh.
 
-In a busy chat the reset and the prompt wait in order. If the harness
-refuses the queued reset, it says why in the chat and holds both entries.
-Resume tries the reset again. **If the reset is removed and the prompt goes
-ahead, that run still knows the earlier conversation.** When cron takes
-back a prompt that timed out, it tries to remove its waiting reset too.
+Cron waits until the chat is free, checking every five seconds. A running
+turn or a message in the queue, even one on hold, keeps it busy. If time
+runs out while it waits, the run fails without a reset or a prompt. The
+reset and prompt are separate, so a person can write in between.
 
 Each run needs a harness with `harness::schedules::start_fresh`. Cron checks
-before sending anything. The chat's current harness must support `/clear`,
-including after a move. If support is missing, update the harness or choose
-`new_chat`. An older cron worker that does not know `fresh_session` marks
-the schedule `broken` and does not run it.
+before sending anything. Another harness must support `/clear`, even for
+the first run. For an existing chat the check follows it to its current
+harness. If support is missing, update the harness or choose `new_chat`.
+An older cron worker that does not know `fresh_session` marks the schedule
+`broken` and does not run it. Saving changes on an older schedules page
+can drop the setting.
 
 ### A new chat for each run
 

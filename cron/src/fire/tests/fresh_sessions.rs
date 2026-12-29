@@ -60,30 +60,87 @@ async fn only_an_existing_chat_starts_fresh_before_its_prompt() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn missing_or_uncertain_support_sends_nothing_even_on_the_first_run() {
-    let failed = Outcome::Failed("this harness can't start a fresh session in a chat yet; update it, or have each run start a new chat".into());
+async fn an_uncertain_answer_is_not_advice_to_update() {
     let mut wrong = done().info.unwrap();
     wrong["namespace"] = json!("default");
     let mut old = done().info.unwrap();
     old["function_id"] = json!("harness::send");
-    for info in [None, Some(wrong), Some(old)] {
-        let harness = Harness {
-            info,
-            chat: Some(Value::Null),
+    for harness in [
+        Harness {
+            info: Some(wrong),
             ..done()
-        };
-        assert_eq!(run(&harness, &own()).await, failed);
-        assert!(messages(&harness).is_empty());
-    }
-    for chat in [
-        None,
-        Some(json!({})),
-        Some(json!({ "meta": { "session_id": "other" } })),
+        },
+        Harness {
+            info: Some(old),
+            ..done()
+        },
+        Harness {
+            chat: Some(json!({})),
+            ..done()
+        },
+        Harness {
+            chat: Some(json!({ "meta": { "session_id": "other" } })),
+            ..done()
+        },
     ] {
-        let harness = Harness { chat, ..done() };
-        assert_eq!(run(&harness, &own()).await, failed);
+        let Outcome::Failed(why) = run(&harness, &own()).await else {
+            panic!("expected failure")
+        };
+        assert!(!why.contains("update"), "{why}");
         assert!(messages(&harness).is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_answer_or_connection_keeps_its_reason() {
+    for harness in [
+        Harness {
+            info: None,
+            ..done()
+        },
+        Harness {
+            chat: None,
+            ..done()
+        },
+    ] {
+        assert_eq!(
+            run(&harness, &own()).await,
+            Outcome::Failed("no answer after 10 s".into())
+        );
+        assert!(messages(&harness).is_empty());
+    }
+    let offline = Harness {
+        offline: true,
+        ..done()
+    };
+    assert_eq!(
+        run(&offline, &own()).await,
+        Outcome::Interrupted("the engine is not there".into())
+    );
+    assert!(messages(&offline).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_run_in_another_harness_checks_clear_before_sending() {
+    let mut definition = starting_fresh(in_claude_code(None));
+    let first = || Harness {
+        chat: Some(Value::Null),
+        ..done()
+    };
+    let harness = first();
+    assert_eq!(run(&harness, &definition).await, Outcome::Ok);
+    assert_eq!(messages(&harness), [harness.sent()]);
+    assert_eq!(harness.sent()["harness"], "claude-code");
+
+    let Work::Agent { agent } = &mut definition.target else {
+        unreachable!()
+    };
+    agent.harness = Some("acp-codex".into());
+    let harness = first();
+    assert_eq!(run(&harness, &definition).await, Outcome::Failed(
+        "this harness can't start a fresh session in a chat yet; update it, or have each run start a new chat".into()
+    ));
+    assert!(messages(&harness).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -145,12 +202,18 @@ async fn a_refusal_stops_at_the_message_that_failed() {
         Outcome::Failed("This chat is read-only.".into())
     );
     assert_eq!(messages(&read_only).len(), 1);
-    let unclear = Harness {
-        clear: Ok(json!({ "accepted": true })),
-        ..done()
-    };
-    assert!(matches!(run(&unclear, &own()).await, Outcome::Failed(_)));
-    assert_eq!(messages(&unclear).len(), 1);
+    for answer in [
+        json!({ "accepted": true }),
+        json!({ "cleared": false, "queued": true }),
+        json!({ "cleared": true, "busy": true }),
+    ] {
+        let unclear = Harness {
+            clear: Ok(answer),
+            ..done()
+        };
+        assert!(matches!(run(&unclear, &own()).await, Outcome::Failed(_)));
+        assert_eq!(messages(&unclear).len(), 1);
+    }
     let refused = Harness {
         sends: Err("no model"),
         ..done()
@@ -163,43 +226,70 @@ async fn a_refusal_stops_at_the_message_that_failed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_taking_back_the_prompt_also_asks_for_the_waiting_reset() {
-    for (removed, id, count) in [
-        (true, Some("clear"), 2),
-        (false, Some("clear"), 1),
-        (true, None, 1),
-    ] {
+async fn a_busy_chat_is_asked_again_before_sending_one_prompt() {
+    let harness = Harness {
+        busy: Mutex::new(2),
+        ..done()
+    };
+    let started = Instant::now();
+    assert_eq!(run(&harness, &own()).await, Outcome::Ok);
+    // Two waits for the chat, then one look at the turn.
+    assert!((FOLLOW_EVERY * 3..FOLLOW_EVERY * 4).contains(&started.elapsed()));
+    let sent = messages(&harness);
+    let request = json!({ "session_id": "cron-s1", "schedule_id": "s1" });
+    assert_eq!(
+        sent,
+        [request.clone(), request.clone(), request, harness.sent()]
+    );
+    assert!(harness.taken_back().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_that_stays_busy_gets_no_prompt_or_queue_changes() {
+    for seconds in [10, 12] {
         let mut definition = own();
-        definition.timeout_ms = 10_000;
+        definition.timeout_ms = seconds * 1000;
         let harness = Harness {
-            clear: Ok(json!({ "cleared": false, "queued": true, "entry_id": id })),
-            ..Harness::queueing(Some(removed), &[json!({ "status": "running" })])
+            busy: Mutex::new(usize::MAX),
+            ..done()
         };
-        let outcome = run(&harness, &definition).await;
-        let taken = harness.taken_back();
-        assert_eq!(taken.len(), count);
-        assert_eq!(taken[0]["entry_id"], "e_q_1");
-        if count == 2 {
-            // The reset's withdrawal fails. The prompt's result stands.
-            assert_eq!(taken[1]["entry_id"], "clear");
-            assert_eq!(
-                outcome,
-                Outcome::Failed(
-                    "the prompt was not started: its chat was still busy after 10 s".into()
-                )
-            );
-        }
+        let started = Instant::now();
+        assert_eq!(
+            run(&harness, &definition).await,
+            Outcome::Failed(format!(
+                "the prompt was not started: its chat was still busy after {seconds} s"
+            ))
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(seconds));
+        let calls = harness.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.function_id == fresh::START)
+                .count(),
+            if seconds == 10 { 2 } else { 3 }
+        );
+        assert!(calls.iter().all(|call| matches!(
+            call.function_id.as_str(),
+            FUNCTION_INFO_FN | "session::get" | fresh::START
+        )));
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_queued_reset_does_not_make_the_prompt_a_waiting_one() {
-    let harness = Harness {
-        clear: Ok(json!({ "cleared": false, "queued": true, "entry_id": "clear" })),
-        ..done()
-    };
-    assert_eq!(run(&harness, &own()).await, Outcome::Ok);
-    assert!(harness.taken_back().is_empty());
+async fn a_prompt_queued_after_the_reset_can_still_be_taken_back() {
+    let mut definition = own();
+    definition.timeout_ms = 10_000;
+    let harness = Harness::queueing(Some(true), &[json!({ "status": "running" })]);
+    assert!(matches!(
+        run(&harness, &definition).await,
+        Outcome::Failed(_)
+    ));
+    assert_eq!(
+        harness.taken_back(),
+        [json!({ "session_id": "cron-s1", "entry_id": "e_q_1" })]
+    );
+    assert_eq!(messages(&harness).len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

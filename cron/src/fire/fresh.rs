@@ -1,8 +1,8 @@
 //! A schedule's own chat, with a fresh session each run.
 
 use super::{
-    Bus, FUNCTION_INFO_FN, Instant, Outcome, Outgoing, SEND_TIMEOUT, STATUS_TIMEOUT, Value, failed,
-    json, no_answer,
+    AgentWork, Bus, Error, FOLLOW_EVERY, FUNCTION_INFO_FN, Firing, HARNESSES_FN, Instant, Outcome,
+    Outgoing, SEND_TIMEOUT, STATUS_TIMEOUT, Value, failed, json, no_answer, spoken,
 };
 
 pub(super) const START: &str = "harness::schedules::start_fresh";
@@ -13,70 +13,97 @@ fn unsupported() -> Outcome {
     )
 }
 
-/// Check every run, even the first. Only a waiting reset has an entry to ask back.
+/// A new chat needs no reset yet. For an existing chat the harness checks
+/// where it runs now. Only a busy answer asks us to try again.
 pub(super) async fn start(
     bus: &dyn Bus,
     session_id: &str,
-    firing: &super::Firing<'_>,
+    agent: &AgentWork,
+    firing: &Firing<'_>,
     up: Instant,
-) -> Result<Option<String>, Outcome> {
-    let ask = |function, payload| async move {
-        let left = up.duration_since(Instant::now()).min(STATUS_TIMEOUT);
+) -> Result<(), Outcome> {
+    let ask = |function: &'static str, payload| async move {
+        let most = if function == START {
+            SEND_TIMEOUT
+        } else {
+            STATUS_TIMEOUT
+        };
+        let left = up.duration_since(Instant::now()).min(most);
         if left.as_millis() == 0 {
-            return Err(unsupported());
+            return Err(Outcome::Failed(no_answer(firing.timeout())));
         }
-        bus.call(Outgoing::new(function, payload, left))
-            .await
-            .map_err(|_| unsupported())
+        let mut call = Outgoing::new(function, payload, left);
+        if function == START {
+            call = call.traced(firing.run_id);
+        }
+        bus.call(call).await.map_err(|error| {
+            if let Error::Remote { code, message, .. } = &error {
+                if matches!(function, FUNCTION_INFO_FN | START | HARNESSES_FN)
+                    && matches!(code.as_str(), "NOT_FOUND" | "function_not_found")
+                {
+                    return unsupported();
+                }
+                if function == START
+                    && let Some(at) = message.find('{')
+                    && let Ok(refusal) = serde_json::from_str::<Value>(&message[at..])
+                    && let Some(words) = refusal["message"].as_str()
+                {
+                    return Outcome::Failed(words.into());
+                }
+            }
+            failed(&error, if left < most { firing.timeout() } else { left })
+        })
     };
     let namespace = bus.namespace();
     let request = json!({ "function_id": START, "namespace": namespace });
     let info = ask(FUNCTION_INFO_FN, request).await?;
     if info["namespace"] != namespace || info["function_id"] != START {
-        return Err(unsupported());
+        return Err(Outcome::Failed(format!(
+            "could not confirm {START} in namespace {namespace}"
+        )));
     }
 
     let chat = ask("session::get", json!({ "session_id": session_id })).await?;
     if chat.is_null() {
-        return Ok(None);
+        if let Some(id) = agent.other_harness() {
+            let list = ask(HARNESSES_FN, json!({})).await?;
+            let row = list["harnesses"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == id));
+            match row.and_then(|row| row["capabilities"]["clear"].as_bool()) {
+                Some(true) => {}
+                Some(false) => return Err(unsupported()),
+                None => {
+                    return Err(Outcome::Failed(format!(
+                        "could not check whether {id} can start a fresh session"
+                    )));
+                }
+            }
+        }
+        return Ok(());
     }
     if chat["meta"]["session_id"] != session_id {
-        return Err(unsupported());
+        return Err(Outcome::Failed(format!(
+            "session::get did not identify chat {session_id}"
+        )));
     }
 
-    let left = up.duration_since(Instant::now()).min(SEND_TIMEOUT);
-    if left.as_millis() == 0 {
-        return Err(Outcome::Failed(no_answer(firing.timeout())));
-    }
     let request = json!({ "session_id": session_id, "schedule_id": firing.definition.id });
-    let call = Outgoing::new(START, request, left).traced(firing.run_id);
-    let sent = bus.call(call).await.map_err(|error| {
-        if let super::Error::Remote { code, .. } = &error
-            && matches!(code.as_str(), "NOT_FOUND" | "function_not_found")
-        {
-            return unsupported();
-        }
-        if let super::Error::Remote { message, .. } = &error
-            && let Some(at) = message.find('{')
-            && let Ok(refusal) = serde_json::from_str::<Value>(&message[at..])
-        {
-            if refusal["code"] == "unsupported_harness" {
-                return unsupported();
+    loop {
+        let answer = ask(START, request.clone()).await?;
+        match (answer["cleared"].as_bool(), &answer["busy"]) {
+            (Some(false), Value::Bool(true)) => {}
+            (Some(_), Value::Null | Value::Bool(false)) if answer["queued"].is_null() => {
+                return Ok(());
             }
-            if let Some(words) = refusal["message"].as_str() {
-                return Outcome::Failed(words.into());
-            }
+            _ => return Err(Outcome::Failed(format!("unexpected answer from {START}"))),
         }
-        let waited = if left < SEND_TIMEOUT {
-            firing.timeout()
-        } else {
-            left
-        };
-        failed(&error, waited)
-    })?;
-    match (sent["cleared"].as_bool(), &sent["queued"]) {
-        (Some(false), Value::Bool(true)) => Ok(sent["entry_id"].as_str().map(str::to_owned)),
-        (Some(_), Value::Null | Value::Bool(false)) => Ok(None),
-        _ => Err(unsupported()),
+        tokio::time::sleep_until((Instant::now() + FOLLOW_EVERY).min(up)).await;
+        if up.duration_since(Instant::now()).as_millis() == 0 {
+            return Err(Outcome::Failed(format!(
+                "the prompt was not started: its chat was still busy after {}",
+                spoken(firing.timeout())
+            )));
+        }
     }
 }

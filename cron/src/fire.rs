@@ -334,14 +334,11 @@ impl Firing<'_> {
         let Some(session_id) = chat_of(self.definition, Some(self.run_id)) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
-        let queued_clear = if agent.each_run == EachRun::FreshSession {
-            match fresh::start(bus, &session_id, self, time.up).await {
-                Ok(entry) => entry,
-                Err(outcome) => return outcome,
-            }
-        } else {
-            None
-        };
+        if agent.each_run == EachRun::FreshSession
+            && let Err(outcome) = fresh::start(bus, &session_id, agent, self, time.up).await
+        {
+            return outcome;
+        }
         let asked_at = Utc::now().timestamp_millis();
         // One that waited for its model says nothing of that.
         let planned = if self.waited {
@@ -507,11 +504,6 @@ impl Firing<'_> {
                 },
                 None => Some(false),
             };
-            if taken_back == Some(true)
-                && let Some(entry) = queued_clear.as_deref()
-            {
-                let _ = take_back(bus, &session_id, entry).await;
-            }
             return Outcome::Failed(match (taken_back, why) {
                 (Some(true), Some(why)) => format!("the prompt was not started: {why}"),
                 (Some(true), None) => {
@@ -933,6 +925,8 @@ mod tests {
         info: Option<Value>,
         chat: Option<Value>,
         clear: Result<Value, &'static str>,
+        busy: Mutex<usize>,
+        offline: bool,
         before: Vec<Value>,
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
@@ -978,6 +972,8 @@ mod tests {
                 })),
                 chat: Some(json!({ "meta": { "session_id": "cron-s1", "harness": "iii" } })),
                 clear: Ok(json!({ "cleared": true })),
+                busy: Mutex::default(),
+                offline: false,
                 before: Vec::new(),
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
@@ -1039,7 +1035,9 @@ mod tests {
         }
 
         fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
-            let answer = if call.function_id == FUNCTION_INFO_FN {
+            let answer = if self.offline {
+                Err(Error::NotConnected)
+            } else if call.function_id == FUNCTION_INFO_FN {
                 self.info.clone().ok_or(Error::Timeout)
             } else if call.function_id == "session::get" {
                 self.chat.clone().ok_or(Error::Timeout)
@@ -1057,7 +1055,8 @@ mod tests {
                 let state = if there { "ready" } else { "install" };
                 Ok(json!({ "harnesses": [
                     { "id": "iii", "state": "ready" },
-                    { "id": "claude-code", "state": state },
+                    { "id": "claude-code", "state": state, "capabilities": { "clear": true } },
+                    { "id": "acp-codex", "state": "ready", "capabilities": { "clear": false } },
                 ] }))
             } else if call.function_id == PENDING_FN {
                 Ok(json!({ "pending": self.pending }))
@@ -1078,10 +1077,7 @@ mod tests {
                 let below = below.map(|chats| json!({ "sessions": chats }));
                 below.ok_or(Error::Timeout)
             } else if call.function_id == HARNESS_UNQUEUE_FN {
-                let removed = self
-                    .removed
-                    .filter(|_| call.payload["entry_id"] != "clear")
-                    .map(|removed| json!({ "removed": removed }));
+                let removed = self.removed.map(|removed| json!({ "removed": removed }));
                 removed.ok_or(Error::Timeout)
             } else if call.function_id == GET_MESSAGE_FN {
                 let mut in_chat = self.in_chat.lock().unwrap();
@@ -1100,11 +1096,17 @@ mod tests {
                 })
             } else {
                 let send = if call.function_id == fresh::START {
-                    &self.clear
+                    let mut busy = self.busy.lock().unwrap();
+                    if *busy > 0 {
+                        *busy -= 1;
+                        Ok(json!({ "cleared": false, "busy": true }))
+                    } else {
+                        self.clear.clone()
+                    }
                 } else {
-                    &self.sends
+                    self.sends.clone()
                 };
-                send.clone().map_err(|message| Error::Remote {
+                send.map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
                     message: message.to_string(),
                     stacktrace: None,
