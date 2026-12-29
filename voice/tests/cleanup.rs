@@ -16,7 +16,7 @@ use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
 use serde_json::json;
-use voice::cleanup::{Leave, polish};
+use voice::cleanup::{Leave, polish, polish_with};
 use voice::config::WorkerConfig;
 
 #[derive(Deserialize)]
@@ -101,6 +101,39 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
         );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The model sees the person's names after the caller's hints, and may put one
+/// where a word was misheard, nowhere else.
+#[tokio::test]
+async fn a_name_of_the_person_is_shown_to_the_model_and_never_added_to_the_text() {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = register_worker(&url, InitOptions::default());
+    let cfg = cfg("demo::scripted");
+    let (hints, names) = (["Mira".to_string()], ["Tadpole".to_string()]);
+    let said = "please look at the build of that pole before noon";
+    for (said, reply, good) in [
+        (
+            said,
+            "Please look at the build of Tadpole before noon.",
+            true,
+        ),
+        (
+            "please look at the login page today",
+            "Please look at the Tadpole login page today.",
+            false,
+        ),
+    ] {
+        bus.answer(
+            "router::complete",
+            json!({ "message": { "stop_reason": "end", "content": [{ "type": "text", "text": reply }] } }),
+        );
+        let text = polish_with(&iii, &cfg, said, &hints, &names, &Leave::default()).await;
+        assert_eq!(text.is_ok(), good, "{text:?}");
+        let asked = bus.asked("router::complete").pop().unwrap();
+        let system = asked["system_prompt"].as_str().unwrap();
+        assert!(system.contains("\n- Mira\n- Tadpole"), "{system}");
+    }
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list

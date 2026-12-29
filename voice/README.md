@@ -766,14 +766,16 @@ and respellings over 512 bytes are skipped.
 - **Hints.** For whole recordings and the second pass of dictated sentences,
   `openai` sends a `prompt` directly to the configured endpoint. The `router`
   backend passes it through llm-router. Hints only help when the provider
-  uses them. The ElevenLabs and Sarvam workers currently ignore the prompt.
+  uses them. The ElevenLabs and Sarvam workers ignore the prompt; they can
+  [listen for the words](#names-to-listen-for) instead.
   Voice still applies replacements to their transcripts.
   The prompt includes words in the requested language and words with no
   language. Without a known language, only the latter qualify. Voice picks
   the most used and most recently added words, each once, up to 50 words
   and 600 characters. The most important come last because Whisper keeps
   the end of a long prompt.
-  Streaming `router::transcribe_live` gets no prompt. Replacements still
+  Streaming `router::transcribe_live` gets no prompt, only the names to
+  listen for. Replacements still
   apply to its final words.
 - **Replacements.** Each `replaces` form becomes its word in
   `voice::transcribe`'s text and segments, and in each dictated sentence as
@@ -818,6 +820,35 @@ sent to the router. It also receives synthetic audio. The test checks
 pronunciation, prompts, transcripts and final events with both the trusted
 worker and another owner.
 No model or speech account is needed.
+
+## Names to listen for
+
+A recogniser writes the name of your project the way it sounds. With **Listen
+for my names** on (`stt.listen_for_names`), Voice sends the names it may hear:
+
+- the names of your projects, from `harness::projects::list`,
+- the words of the [dictionary](#vocabulary-from-a-dictionary), when one is set,
+- the phrases of your skills, from `directory::skills::list`, once iii-directory
+  answers them.
+
+They are up to 100, in this order, each once. They go as `terms` with each
+recording and sentence, and with the live words, to `router::transcribe` and
+`router::transcribe_live`. Of the providers here, ElevenLabs and Sarvam's
+`saaras:v4` listen for them. A recogniser that only reads a text as context, as
+Whisper does, never gets project names or phrases: it may write a name that
+nobody said. With a local model or Whisper they help in the clean-up. Its model
+sees the projects and the dictionary's words (up to 40 with the caller's `hints`),
+never the phrases, and may put one only where a misheard word was.
+
+It is off by default, because names leave the machine that did not before, and
+ElevenLabs charges 20 % more for a recording with terms. The lists are read in
+the background once a minute while you dictate; nothing waits for them.
+A voice call listens for them too. `voice::cleanup` and a
+[talk](#talks-a-side-chat-in-real-time) don't get them.
+
+Before going back to a version of Voice without this setting, turn it off in the
+form and save, and take `listen_for_names` out of a seed file: an older one
+refuses the key, also with `false`.
 
 ## Dictation over the bus
 
@@ -1144,6 +1175,9 @@ What it sends is below, and what the engine's traces keep of it is in
 - **Dictionary words** can go to a transcription provider as hints for
   whole recordings or sentences. [Replacements](#vocabulary-from-a-dictionary)
   can change what a voice call sends to the agent.
+- **Names of your projects and phrases of your skills** go to the service that
+  listens, and the names to the model of the clean-up too, only with
+  `stt.listen_for_names` on ([names to listen for](#names-to-listen-for)).
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
@@ -1193,6 +1227,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
+| `stt.listen_for_names` | `false` | Send project names, dictionary words and skill phrases to a service that [listens for them](#names-to-listen-for), and all but the phrases to the model of the clean-up. ElevenLabs charges 20 % more for it. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |
@@ -1380,7 +1415,7 @@ word of its input is in it; the error then names the setting it ran with
 (`voice`, the model) and the command to run by hand on this machine.
 
 Other workers can record what this one sends them, including dictionary
-hints in an llm-router transcription prompt. `voice::doctor` says what
+hints in an llm-router transcription prompt and names to listen for. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:
 
 ```json

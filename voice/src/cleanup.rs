@@ -30,7 +30,7 @@ use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
-use crate::rewrite::{MOST_WORDS, accept, compared_words};
+use crate::rewrite::{MOST_WORDS, accept, compared_words, put_right};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
 
@@ -540,6 +540,19 @@ pub async fn polish(
     hints: &[String],
     leave: &Leave,
 ) -> Result<Polished, String> {
+    polish_with(iii, cfg, raw, hints, &[], leave).await
+}
+
+/// The same with `names` that nobody gave for this text: the model sees them
+/// after the hints, and they may only stand for what was misheard.
+pub async fn polish_with(
+    iii: &IIIClient,
+    cfg: &WorkerConfig,
+    raw: &str,
+    hints: &[String],
+    names: &[String],
+    leave: &Leave,
+) -> Result<Polished, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("nothing to clean up".into());
@@ -550,14 +563,16 @@ pub async fn polish(
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
+    let shown = self::hints(&[hints, names].concat());
     let question = Question {
-        system: with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
+        system: with_hints(system_prompt(&cfg.stt.cleanup.instructions), &shown),
         text: raw,
         max_output_tokens: max_output_tokens(raw),
     };
     let answered = answer(iii, &asked, question, remaining).await;
     let (text, model) = answered.map_err(|none| none.why)?;
-    let text = accept(raw, &text, hints).ok_or_else(|| {
+    let allowed = [hints, &put_right(raw, &text, names)].concat();
+    let text = accept(raw, &text, &allowed).ok_or_else(|| {
         "the model's reply does not look like a clean-up of the transcript".to_string()
     })?;
     Ok(Polished { text, model })

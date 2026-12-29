@@ -177,11 +177,18 @@ impl Dictionary {
         self.entries.is_empty()
     }
 
-    /// Recogniser hints for `language`: the most used words, then the most
-    /// recently added, each once, at most [`MAX_HINT_WORDS`] words and
-    /// [`MAX_HINT_CHARS`] characters, the most important last (Whisper keeps
-    /// the end of a prompt that runs long).
+    /// Recogniser hints for `language`: its [`Self::terms`] on one line, the
+    /// most important last (Whisper keeps the end of a prompt that runs long).
     pub fn hints(&self, language: Option<&str>) -> Option<String> {
+        let mut words = self.terms(language);
+        words.reverse();
+        (!words.is_empty()).then(|| words.join(", "))
+    }
+
+    /// The words of `language` that matter most: the most used, then the most
+    /// recently added, each once, at most [`MAX_HINT_WORDS`] words and, on one
+    /// line, [`MAX_HINT_CHARS`] characters.
+    pub fn terms(&self, language: Option<&str>) -> Vec<&str> {
         let mut words: Vec<&Entry> = self
             .entries
             .iter()
@@ -208,8 +215,7 @@ impl Dictionary {
             chars += extra;
             out.push(word);
         }
-        out.reverse();
-        (!out.is_empty()).then(|| out.join(", "))
+        out
     }
 
     /// Fix what a recogniser misheard: every `replaces` form becomes its

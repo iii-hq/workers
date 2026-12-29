@@ -178,10 +178,24 @@ dictionary: {worker: words}
     serve(worker, "router::speak", ({ text }) => ({
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
     }));
+    let namesAsked = 0;
+    serve(worker, "harness::projects::list", ({ version }) => {
+      namesAsked++;
+      assert.equal(version, 2);
+      return { version: 2, revision: 1, projects: [{ id: "prj_1", name: "Acme Web" }] };
+    });
+    serve(worker, "directory::skills::list", (asked) => {
+      namesAsked++;
+      // The phrases come only with the whole rows.
+      assert.notEqual(asked?.include_description, false);
+      return { skills: [{ id: "ship", title: "Ship", phrases: ["ship it"] }, { id: "voice", title: "Voice" }] };
+    });
     const prompts = [];
+    const terms = [];
     const models = [];
     const providers = [];
-    serve(worker, "router::transcribe", ({ prompt, model, provider }) => {
+    serve(worker, "router::transcribe", ({ prompt, model, provider, terms: words }) => {
+      terms.push(words ?? null);
       providers.push(provider);
       models.push(model ?? null);
       prompts.push(prompt ?? null);
@@ -266,8 +280,22 @@ dictionary: {worker: words}
       assert.equal(models.at(-1), "test::next");
       assert.ok(prompts.at(-1).split(", ").includes("future"));
       assert.equal(next.text, "iii");
+
+      // Names go only while the setting is on, and nobody is asked for them before.
+      assert.equal(namesAsked, 0);
+      assert.ok(terms.every((words) => words === null));
+      for (const [on, expected] of [[true, ["Acme Web", "iii", "future", "ship it"]], [false, null]]) {
+        const { value } = await call(caller, "configuration::get", { id: "voice", raw: true });
+        value.stt.listen_for_names = on;
+        await call(caller, "configuration::set", { id: "voice", value });
+        await until("names " + (on ? "sent" : "kept"), async () => {
+          await call(caller, "voice::transcribe", { ...recording, agreed: ["test"] });
+          return JSON.stringify(terms.at(-1)) === JSON.stringify(expected);
+        });
+      }
     } else {
       assert.equal(lists, 0);
+      assert.equal(namesAsked, 0);
     }
     console.log("Verified dictionary owner:", owner);
   } catch (error) {

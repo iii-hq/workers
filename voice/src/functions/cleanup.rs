@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::cleanup::{Leave, by_a_step, too_long};
+use crate::cleanup::{Leave, by_a_step, polish_with, too_long};
 use crate::config::WorkerConfig;
 use crate::problem::Problem;
 use crate::rewrite::{FEW_WORDS, compared_words, words};
@@ -89,10 +89,11 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         agreed: req.agreed.into(),
         ..Leave::default()
     };
-    Ok(tidied(state, &cfg, req.text, &req.hints, leave, None).await)
+    Ok(tidied(state, &cfg, req.text, &req.hints, &[], leave, None).await)
 }
 
-/// `text` cleaned up, or as it was when nothing good comes of it. `leave` has
+/// `text` cleaned up, or as it was when nothing good comes of it. `names` are
+/// the person's own ([`crate::names`]), `hints` the caller's. `leave` has
 /// the yeses and the calls before the one that is being answered, which is
 /// looked at here. `session_id` is the dictation it is of, for the log.
 pub(super) async fn tidied(
@@ -100,6 +101,7 @@ pub(super) async fn tidied(
     cfg: &WorkerConfig,
     text: String,
     hints: &[String],
+    names: &[String],
     mut leave: Leave,
     session_id: Option<&str>,
 ) -> Response {
@@ -118,7 +120,8 @@ pub(super) async fn tidied(
     let hints = crate::cleanup::hints(hints);
     leave.by_a_step.push(by_a_step(&state.steps));
     let started = std::time::Instant::now();
-    match crate::cleanup::polish(&state.iii, cfg, &done.text, &hints, &leave).await {
+    let polished = polish_with(&state.iii, cfg, &done.text, &hints, names, &leave);
+    match polished.await {
         Ok(polished) => {
             tracing::info!(
                 session_id,

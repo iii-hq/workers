@@ -88,6 +88,7 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         .await?;
     let agreed = Agreed::from(req.agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
+    crate::names::get_ready().await;
     let step = by_a_step(&state.steps);
     let output = req.output_function_id;
     let opened = state
@@ -200,6 +201,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         transcript,
         error,
         problem,
+        language,
         mut leave,
     } = state
         .sessions
@@ -211,7 +213,9 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         if req.agreed.is_some() {
             leave.agreed = req.agreed.into();
         }
-        cleanup::tidied(state, &cfg, text, &req.hints, leave, Some(&req.session_id)).await
+        let names = crate::names::for_clean_up(&cfg, language.as_deref()).await;
+        let id = Some(req.session_id.as_str());
+        cleanup::tidied(state, &cfg, text, &req.hints, &names, leave, id).await
     } else {
         cleanup::Response::as_it_was(text)
     };

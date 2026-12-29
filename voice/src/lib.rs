@@ -22,6 +22,7 @@ pub mod live;
 pub mod manifest;
 pub mod memory;
 pub mod models;
+pub mod names;
 mod piper_catalog;
 pub mod problem;
 pub mod refusal;

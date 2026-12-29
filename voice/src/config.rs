@@ -202,6 +202,13 @@ pub struct SttConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub live_words_from: String,
 
+    /// Send the names of the harness's projects, the dictionary's words and the
+    /// phrases of the skills with the sound, to a service that listens for words,
+    /// and all but the phrases with the text to the model of the clean-up. Some services charge more
+    /// for a recording with them: ElevenLabs 20 %.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listen_for_names: bool,
+
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
     #[serde(default = "default_model")]
@@ -791,6 +798,7 @@ impl Default for SttConfig {
             chosen: false,
             live_words: default_live_words(),
             live_words_from: String::new(),
+            listen_for_names: false,
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),

@@ -444,6 +444,19 @@ export function createVoiceConfigForm(host: Host) {
                 />
               </>
             ) : null}
+            <SettingsField
+              label="Listen for my names"
+              description="Sends project names, dictionary words and skill phrases with the sound to a service that listens for them (ElevenLabs, Sarvam), and names and words with the text to the clean-up model. ElevenLabs charges 20% more for it."
+              controlSize="compact"
+              renderControl={(c) => (
+                <Switch
+                  id={c.id}
+                  checked={booleanAt(value, ['stt', 'listen_for_names'], false)}
+                  // Off is stored as nothing: a Voice from before this setting refuses the key.
+                  onChange={(event) => set(['stt', 'listen_for_names'], event.target.checked || undefined)}
+                />
+              )}
+            />
           </SettingsList>
         </SettingsSection>
 
