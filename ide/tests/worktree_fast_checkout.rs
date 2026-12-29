@@ -142,7 +142,7 @@ impl Fixture {
     /// A filled worktree that is what plain git makes.
     async fn assert_fills(&self, name: &str) -> PathBuf {
         let (path, filled) = self.fill(name).await;
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         self.assert_like_plain(&path, name);
         path
     }
@@ -268,6 +268,9 @@ async fn an_older_checkout_is_moved_to_the_new_tree() {
         // Close enough to the kept one: no second checkout.
         f.cache.remember(&f.top.join("fast"), &cfg()).await;
         assert_eq!(f.entries().len(), 1);
+        // One file is new and one has other content: they share nothing.
+        let (_, filled) = f.fill("again").await;
+        assert_eq!(filled, Filled::Yes { own: 2 * 4096 });
     }
 }
 
@@ -421,7 +424,7 @@ async fn names_that_differ_only_in_case_never_mix() {
         let mut kept = buckets.flat_map(|name| names(&other.join(name)));
         assert!(!kept.any(|name| !name.starts_with('.')));
     } else {
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         f.assert_like_plain(&path, "fast");
     }
 }
@@ -454,7 +457,7 @@ async fn no_hook_of_the_repository_runs() {
         // `git worktree add` itself runs that one.
         fs::remove_file(f.repo.join(".git/hooks/reference-transaction")).unwrap();
         let (_, filled) = f.fill("fast").await;
-        assert_eq!(filled, Filled::Yes);
+        assert!(matches!(filled, Filled::Yes { .. }));
         assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
     }
 }

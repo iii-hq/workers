@@ -19,7 +19,8 @@ const GB: u64 = 1 << 30;
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct DiskUse {
-    /// What the worktree's files take on the disk now. 0 when they are shared.
+    /// What the worktree's files take on the disk now. When they are shared, only
+    /// those that differ from the kept checkout.
     pub bytes: u64,
     /// Whether they share their space with another copy until they change.
     pub shared: bool,
@@ -66,8 +67,13 @@ pub async fn checkout_bytes(at: At<'_>) -> Option<u64> {
         let size = line.strip_prefix("  size: ")?.split('\t').next()?;
         size.parse::<u64>().ok()
     });
-    let blocks: Vec<u64> = sizes.map(|size| size.div_ceil(BLOCK)).collect();
-    (!blocks.is_empty()).then(|| blocks.iter().sum::<u64>() * BLOCK)
+    let sizes: Vec<u64> = sizes.map(on_disk).collect();
+    (!sizes.is_empty()).then(|| sizes.iter().sum())
+}
+
+/// What a file of that length takes.
+pub fn on_disk(length: u64) -> u64 {
+    length.div_ceil(BLOCK) * BLOCK
 }
 
 /// S227 when `need` more bytes in `beside` would leave less free than

@@ -248,7 +248,10 @@ async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
     let Some(name) = default_branch(repo).await? else {
         return Ok(Vec::new());
     };
-    let name = name.strip_prefix("origin/").unwrap_or(&name);
+    // Not of a local branch that is called so itself.
+    let local = exists(repo, &format!("refs/heads/{name}")).await?;
+    let remote = name.strip_prefix("origin/").filter(|_| !local);
+    let name = remote.unwrap_or(&name);
     let (here, remote) = (
         format!("refs/heads/{name}"),
         format!("refs/remotes/*/{name}"),
@@ -282,6 +285,12 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
         return Ok(false);
     }
     let files: Vec<&str> = changed.split_terminator('\0').collect();
+    // What git says of an attribute without a value, a driver can be called too.
+    let called_so = "^merge\\.(set|unspecified)\\.";
+    let ask = ["config", "--name-only", "--get-regexp", called_so];
+    if git(repo, &ask, QUICK).await?.yes()? {
+        return Ok(false);
+    }
     // As many as fit on any system's command line.
     for files in files.chunks(100) {
         let ask = ["check-attr", "-z", "merge", "--"];

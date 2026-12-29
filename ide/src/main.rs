@@ -480,8 +480,9 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
-    // Nobody waits for it: a disk that is not there can take long to say so.
-    tokio::task::spawn_blocking(worktree::bring_all_back);
+    // Nobody waits for it, not at the worker's end either: a disk that is not
+    // there can take long to say so.
+    std::thread::spawn(worktree::bring_all_back);
     register_worktree(&iii, &state, &pty_manager);
     let clones = repository::register(&iii, &state);
 

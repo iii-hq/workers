@@ -209,18 +209,25 @@ pub async fn create(
     } else {
         Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
     };
-    let Added { shared, hook_note } =
-        add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
+    let made = add(
+        at(&cwd),
+        repo,
+        &folder,
+        &branch,
+        start.as_ref(),
+        cache.as_deref(),
+    );
+    let Added { shared, hook_note } = made.await?;
     let made_at = start.as_ref().map(|start| start.commit.clone());
     // Without them no remote is asked later, and the worktree stays.
     let remotes = elsewhere::digests(repo).await.unwrap_or_default();
     let made = Mark::new(branch.clone(), made_at, remotes);
     mark::write(at(&folder), &made).await;
-    let bytes = if shared {
-        Some(0)
-    } else {
-        disk::checkout_bytes(at(&folder)).await
+    let bytes = match shared {
+        Some(own) => Some(own),
+        None => disk::checkout_bytes(at(&folder)).await,
     };
+    let shared = shared.is_some();
     if let Some(cache) = cache
         && disk::check(beside, bytes, &cfg).is_ok()
     {
@@ -312,15 +319,44 @@ async fn made_at(repo: At<'_>, branch: &str, base: &str) -> Result<Option<String
 
 #[derive(Debug)]
 struct Added {
-    /// The files came from a kept checkout.
-    shared: bool,
+    /// The files came from a kept checkout, but for so many bytes.
+    shared: Option<u64>,
     hook_note: Option<String>,
+}
+
+/// Takes back a branch that was just made, while nothing moved it.
+async fn take_branch_back(repo: At<'_>, branch: &str, start: &Start) -> Result<(), FsError> {
+    // A start given by name can have moved on until git read it.
+    let moved = match start.rev == start.commit {
+        true => None,
+        false => match made_at(repo, branch, &start.rev).await? {
+            Some(commit) => Some(commit),
+            None => base::commit_of(repo, &start.rev).await?,
+        },
+    };
+    if !drop_branch(repo, branch, &start.commit).await?
+        && let Some(moved) = moved
+    {
+        drop_branch(repo, branch, &moved).await?;
+    }
+    Ok(())
+}
+
+/// Whether an ordinary checkout beside the others leaves enough free, by the
+/// size of the one `cwd` is in.
+async fn room_for_all(cwd: At<'_>, folder: &Path) -> Result<(), FsError> {
+    if cwd.cfg.worktrees.keep_free_mb > 0 {
+        let beside = folder.parent().unwrap_or(folder);
+        disk::check(beside, disk::checkout_bytes(cwd).await, cwd.cfg)?;
+    }
+    Ok(())
 }
 
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
 /// in git's list, no new branch. A `post-checkout` hook that failed is not a
 /// failure, since every file is there by then; it comes back as a note.
 async fn add(
+    cwd: At<'_>,
     repo: At<'_>,
     folder: &Path,
     branch: &str,
@@ -340,13 +376,13 @@ async fn add(
         let empty = [&add[..], &["--no-checkout"][..], &what[..]].concat();
         let made = git(repo, &empty, QUICK).await?;
         if made.ok() {
-            if cache.fill(folder, repo.cfg).await == Filled::Yes {
+            if let Filled::Yes { own } = cache.fill(folder, repo.cfg).await {
                 let worktree = At {
                     dir: folder,
                     ..repo
                 };
                 return Ok(Added {
-                    shared: true,
+                    shared: Some(own),
                     hook_note: post_checkout(worktree, &hooks).await?,
                 });
             }
@@ -362,6 +398,13 @@ async fn add(
                     ),
                 ));
             }
+            // It was to take nothing, and now it takes all of it.
+            if let Err(full) = room_for_all(cwd, folder).await {
+                if let Some(start) = start {
+                    take_branch_back(repo, branch, start).await?;
+                }
+                return Err(full);
+            }
             plain = [&add[..], &["--", &path, branch][..]].concat();
         } else {
             // A plain one is refused for the same reason, but would find the
@@ -374,7 +417,7 @@ async fn add(
         None => git(repo, &plain, CHECKOUT_LIMIT).await?,
     };
     let ordinary = |hook_note| Added {
-        shared: false,
+        shared: None,
         hook_note,
     };
     if out.ok() {
@@ -439,19 +482,7 @@ async fn add(
     if let Some(start) = start
         && !branch_taken
     {
-        // A start given by name can have moved on until git read it.
-        let moved = match start.rev == start.commit {
-            true => None,
-            false => match made_at(repo, branch, &start.rev).await? {
-                Some(commit) => Some(commit),
-                None => base::commit_of(repo, &start.rev).await?,
-            },
-        };
-        if !drop_branch(repo, branch, &start.commit).await?
-            && let Some(moved) = moved
-        {
-            drop_branch(repo, branch, &moved).await?;
-        }
+        take_branch_back(repo, branch, start).await?;
     }
     let detail = out.stderr.trim();
     Err(FsError::new(
