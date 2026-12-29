@@ -744,6 +744,15 @@ async fn a_shell_that_restarted_leaves_a_lost_job_with_nothing_to_read() {
     let fake = fake(Some(vec![job("a", ROOT, "running", 4)])).await;
     listed(&fake, ROOT).await;
     fake.data.lock().unwrap().shell = Some(Vec::new());
+    // It is back so lately that the functions list does not have it.
+    let other = crate::clients::engine::FunctionDescriptor {
+        function_id: "acme::ping".into(),
+        namespace: "default".into(),
+        description: None,
+        parameters: None,
+    };
+    crate::discovery::apply(&fake.deps.functions, vec![other]).await;
+    assert!(fake.deps.function_known_absent(SHELL_LIST).await);
     let request = ReadRequest {
         session_id: ROOT.into(),
         id: "a".into(),
@@ -1095,7 +1104,7 @@ async fn a_deleted_sub_agent_takes_only_its_jobs() {
         let since = Instant::now();
         forget(&fake.deps, CHILD).await;
         // Nor does who asked the shells before bring them back.
-        refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since).await;
+        refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since, false).await;
         let kept = kept(&fake).await;
         assert!(kept["jobs"]["a"].is_object() && kept["jobs"]["b"].is_null());
     }
@@ -1118,7 +1127,7 @@ async fn a_deleted_conversation_stays_deleted() {
     // answer brings a sub-agent's that nobody deleted yet.
     fake.data.lock().unwrap().shell = Some(vec![end, job("b", CHILD, "running", 1)]);
     assert!(ids(&listed(&fake, ROOT).await).is_empty());
-    refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since).await;
+    refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since, false).await;
     assert_eq!(kept(&fake).await, Value::Null);
     assert!(fake.deps.background.world().conversations.is_empty());
 }

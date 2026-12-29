@@ -830,7 +830,16 @@ async fn jobs_in(deps: &Deps, namespace: &str, sessions: &BTreeSet<String>) -> O
 
 /// Compares `root`'s jobs with what the shells have of `sessions` and of the
 /// jobs known. The conversation was there at `since`.
-async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>, since: Instant) {
+///
+/// `heard`: one of them just answered. The functions list may not have it yet, a
+/// moment after it came back.
+async fn refresh(
+    deps: &Deps,
+    root: &str,
+    mut sessions: BTreeSet<String>,
+    since: Instant,
+    heard: bool,
+) {
     let mut namespaces = shells(deps).await;
     if let Some(c) = deps.background.world().conversations.get(root) {
         for known in c.jobs.values() {
@@ -841,7 +850,7 @@ async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>, since:
     let asked = Instant::now();
     // Calling a function nobody registered is an error in the engine's log
     // each time, and an older shell has none of these.
-    let absent = deps.function_known_absent(SHELL_LIST).await;
+    let absent = !heard && deps.function_known_absent(SHELL_LIST).await;
     let sessions_ref = &sessions;
     let answers = namespaces.into_iter().map(|namespace| async move {
         observe(deps, &namespace);
@@ -1059,7 +1068,7 @@ async fn look(deps: &Deps, asked: &Asked) -> Result<(), HarnessError> {
         Some(session) => BTreeSet::from([session.clone()]),
         None => conversation_sessions(deps, asked).await?,
     };
-    refresh(deps, &asked.root, sessions, asked.since).await;
+    refresh(deps, &asked.root, sessions, asked.since, false).await;
     Ok(())
 }
 
@@ -1092,11 +1101,19 @@ async fn known(deps: &Deps, session_id: &str, id: &str) -> Result<(Asked, Known)
     known.map(|known| (asked, known)).ok_or_else(|| no_item(id))
 }
 
-/// What the item `id` is once its shell refused a call about it: asked again,
-/// since it may have ended or gone meanwhile.
-async fn again(deps: &Deps, asked: &Asked, id: &str, known: &Known) -> Option<Known> {
+/// What the item `id` is once its shell refused a call about it with `error`:
+/// asked again, since it may have ended or gone meanwhile.
+async fn again(
+    deps: &Deps,
+    asked: &Asked,
+    id: &str,
+    known: &Known,
+    error: &Error,
+) -> Option<Known> {
     let sessions = BTreeSet::from([known.job.session_id.clone()]);
-    refresh(deps, &asked.root, sessions, asked.since).await;
+    // The shell's own word that it has no such job.
+    let heard = matches!(error, Error::Remote { code, .. } if code == "S211");
+    refresh(deps, &asked.root, sessions, asked.since, heard).await;
     deps.background.find(asked, id)
 }
 
@@ -1137,7 +1154,7 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
                     truncated: output.truncated,
                 });
             }
-            Err(error) => match again(deps, &asked, &req.id, &known).await {
+            Err(error) => match again(deps, &asked, &req.id, &known, &error).await {
                 Some(now) if !now.has_output() => known = now,
                 Some(_) => return Err(shell_error(error)),
                 None => return Err(no_item(&req.id)),
@@ -1179,7 +1196,7 @@ pub async fn stop(deps: &Deps, req: StopRequest) -> Result<StopAnswer, HarnessEr
                 via,
             })
         }
-        Err(error) => match again(deps, &asked, &req.id, &known).await {
+        Err(error) => match again(deps, &asked, &req.id, &known, &error).await {
             Some(now) if !now.state().is_live() => Err(already_ended(&req.id, now.state())),
             Some(_) => Err(shell_error(error)),
             None => Err(no_item(&req.id)),
@@ -1311,7 +1328,7 @@ async fn sweep(deps: &Deps) {
     }
     let since = Instant::now();
     for root in deps.background.due(now_ms()) {
-        refresh(deps, &root, BTreeSet::new(), since).await;
+        refresh(deps, &root, BTreeSet::new(), since, false).await;
     }
 }
 
