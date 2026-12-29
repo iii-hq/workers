@@ -954,6 +954,39 @@ it('shows what is attached to a pull request, and reads the text of one that is 
   )
 })
 
+it('says that the text of a report is old, and asks again for it', async () => {
+  const report = (value: string, more: object = {}) => ({
+    report: '3',
+    text: { markup: 'markdown', value },
+    read_at: '2026-12-01T10:00:00Z',
+    ...more,
+  })
+  const problem = { code: 'unavailable', message: 'The service is away.' }
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached(),
+    report: report('Five boats.', {
+      late: { since: '2026-12-01T09:00:00Z', problem },
+    }),
+  }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  await press(/^Before and after/)
+  expect(text()).toContain('Five boats.')
+  expect(text()).toContain('This may be old: The service is away.')
+  // Folded and opened again it isn't taken for the newest.
+  others.report = report('Six boats.')
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(text()).toContain('Six boats.')
+  expect(text()).not.toContain('This may be old')
+  // Now it is, and stays.
+  const before = asked('report').length
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(asked('report')).toHaveLength(before)
+})
+
 it('has no tab for them where the service has none, and says when they can’t be read', async () => {
   await open(answerWith())
   // A worker that doesn't know them is never asked.

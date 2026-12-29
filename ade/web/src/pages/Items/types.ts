@@ -195,6 +195,8 @@ export interface ReportAnswer {
   report: string
   text?: ItemText | null
   read_at: string
+  /** It is what the worker still had, since the service didn't answer. */
+  late?: Late | null
 }
 
 export interface ListRequest {

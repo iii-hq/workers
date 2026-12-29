@@ -61,7 +61,9 @@ export function useReport(
     queryKey: ['items', 'report', worker, id, report, updated_at],
     queryFn: () => callWorker<ReportAnswer>(worker, 'report', { id, report }),
     enabled,
-    staleTime: Number.POSITIVE_INFINITY,
+    // The service was away and this is what its worker still had: it is asked
+    // for again the next time somebody looks.
+    staleTime: ({ state }) => (state.data?.late ? 0 : Number.POSITIVE_INFINITY),
     retry: false,
   })
 }

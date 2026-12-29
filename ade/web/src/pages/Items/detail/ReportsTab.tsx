@@ -23,8 +23,32 @@ function ReportText({ card, visible }: { card: ReportCard; visible: boolean }) {
     card,
     visible,
   )
-  if (data?.text) return <SaidText text={data.text} url={card.url} />
-  if (data) return <p className="text-xs text-ink-faint">It has no text.</p>
+  const again = (
+    <Pressable
+      className="underline"
+      disabled={isFetching}
+      onClick={() => void refetch()}
+    >
+      Try again
+    </Pressable>
+  )
+  if (data) {
+    const old = error ? problemOf(error) : data.late?.problem
+    return (
+      <>
+        {old ? (
+          <p role="alert" className="text-xs text-warn-strong">
+            This may be old: {old.message} {again}
+          </p>
+        ) : null}
+        {data.text ? (
+          <SaidText text={data.text} url={card.url} />
+        ) : (
+          <p className="text-xs text-ink-faint">It has no text.</p>
+        )}
+      </>
+    )
+  }
   if (!error || isFetching)
     return (
       <p role="status" className="text-xs text-ink-faint">
@@ -33,10 +57,7 @@ function ReportText({ card, visible }: { card: ReportCard; visible: boolean }) {
     )
   return (
     <p role="alert" className="text-xs text-alert">
-      It couldn't be loaded. {problemOf(error).message}{' '}
-      <Pressable className="underline" onClick={() => void refetch()}>
-        Try again
-      </Pressable>
+      It couldn't be loaded. {problemOf(error).message} {again}
     </p>
   )
 }
