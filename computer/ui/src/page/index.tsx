@@ -55,7 +55,6 @@ import {
   LIFECYCLE_FUNCTION_IDS,
   listDisplays,
   listSessions,
-  SESSIONS_LIST_FUNCTION_ID,
   type StartSessionInput,
   startSession,
   stopSession,
@@ -119,7 +118,6 @@ export function ComputerPage({
     sources: LIFECYCLE_FUNCTION_IDS,
     fetch: async () => (await listSessions(host.iii)).map(sessionRow),
     handlerId: `iii::computer-ui::lifecycle::${instance}`,
-    remember: [SESSIONS_LIST_FUNCTION_ID],
   })
   const displays = useWorkerLive({
     iii: host.iii,
@@ -677,7 +675,7 @@ export function ComputerPage({
                     ref={launcherRef}
                     host={host}
                     displays={displays.data ?? []}
-                    displaysFresh={displays.fresh}
+                    displaysFresh={displays.fresh && !displays.error}
                     displaysLoading={displays.loading}
                     onEdit={openLauncher}
                     starting={starting}

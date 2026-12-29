@@ -110,8 +110,8 @@ export function SessionRail({
               >
                 <span className="cp-ui-rail-head">
                   <StatusDot
-                    tone={session.screencast_active ? 'accent' : 'ink'}
-                    pulse={session.screencast_active}
+                    tone={fresh && session.screencast_active ? 'accent' : 'ink'}
+                    pulse={fresh && session.screencast_active}
                     aria-hidden
                   />
                   <span className="cp-ui-rail-id">{session.session_id}</span>

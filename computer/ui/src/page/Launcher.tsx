@@ -88,14 +88,22 @@ function remember(value: Remembered) {
   }
 }
 
-/** The remembered image when iii-sandbox still lists it, else `desktop`, else the first. */
-function pickImage(
-  images: readonly SandboxImage[],
-  wanted: string | undefined,
-): string | undefined {
-  const names = images.map((image) => image.name)
-  if (wanted && names.includes(wanted)) return wanted
-  return names.includes('desktop') ? 'desktop' : names[0]
+// Indices belong to one enumeration. Only carry a unique match across reads.
+type MonitorChoice = { display: ComputerDisplay; unique: boolean }
+
+function sameDisplay(a: ComputerDisplay, b: ComputerDisplay) {
+  return a.name === b.name && a.width === b.width && a.height === b.height && a.builtin === b.builtin
+}
+
+function uniqueDisplay(displays: ComputerDisplay[], selected: ComputerDisplay) {
+  return displays.filter((d) => sameDisplay(d, selected)).length === 1
+}
+
+function stillListed(displays: ComputerDisplay[], { display, unique }: MonitorChoice) {
+  const atIndex = displays.find((d) => d.index === display.index)
+  if (atIndex === display) return true
+  if (!unique || !atIndex || atIndex.primary !== display.primary) return false
+  return sameDisplay(atIndex, display) && uniqueDisplay(displays, display)
 }
 
 interface LauncherProps {
@@ -206,9 +214,10 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
   ) {
     const [initial] = useState(recall)
     const [mode, setMode] = useState<Mode>(initial.mode)
-    const [image, setImage] = useState<string | undefined>(initial.image)
+    const [chosenImage, setImage] = useState(initial.image)
     const [endpoint, setEndpoint] = useState('')
-    const [monitor, setMonitor] = useState<string | undefined>(undefined)
+    // undefined follows the cursor, null asks the person to pick again.
+    const [monitor, setMonitor] = useState<MonitorChoice | null>()
     // null while loading; read each time Sandbox is picked, so an iii-sandbox
     // added meanwhile shows up without a reload.
     const [images, setImages] = useState<SandboxImage[] | null>(null)
@@ -223,7 +232,6 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
         (found) => {
           if (cancelled) return
           setImages(found)
-          setImage((current) => pickImage(found, current))
         },
         (error: unknown) => {
           if (cancelled) return
@@ -236,23 +244,24 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
       }
     }, [host, mode])
 
-    const monitorMissing = monitor !== undefined && !displays.some((d) => String(d.index) === monitor)
+    if (monitor && displaysFresh && !stillListed(displays, monitor)) setMonitor(null)
+    const image = chosenImage ?? images?.find((entry) => entry.name === 'desktop')?.name ?? images?.[0]?.name
+    const imageListed = images?.some((entry) => entry.name === image) === true
     const ready =
       !starting &&
-      ((mode === 'native' && (monitor === undefined || (displaysFresh && !monitorMissing))) ||
-        (mode === 'sandbox' &&
-          images?.some((entry) => entry.name === image) === true) ||
+      ((mode === 'native' && (monitor === undefined || (displaysFresh && monitor !== null))) ||
+        (mode === 'sandbox' && imageListed) ||
         (mode === 'remote' && endpoint.trim() !== ''))
 
     const submit = () => {
       if (!ready) return
-      remember({ mode, image })
+      remember({ mode, image: mode === 'sandbox' ? image : chosenImage })
       if (mode === 'sandbox' && image) onStart({ image })
       else if (mode === 'remote') onStart({ endpoint: endpoint.trim() })
       else
         onStart(
           monitor != null
-            ? { native: true, monitor: Number(monitor) }
+            ? { native: true, monitor: monitor.display.index }
             : { native: true },
         )
     }
@@ -263,20 +272,22 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
     if (mode === 'native' && (displays.length > 1 || monitor !== undefined)) {
       field = (
         <Select
-          value={monitor}
+          value={monitor ? String(monitor.display.index) : undefined}
           options={displays.map((d) => ({
             value: String(d.index),
             label: `${d.name || `Display ${d.index}`}${d.primary ? ' (primary)' : ''}`,
             description: `${d.width}x${d.height}`,
           }))}
           onChange={(next) => {
+            const display = displays.find((d) => String(d.index) === next)
+            if (!display) return
             onEdit()
-            setMonitor(next)
+            setMonitor({ display, unique: uniqueDisplay(displays, display) })
           }}
           allowEmpty
           emptyLabel="Display under the cursor"
           onClear={() => setMonitor(undefined)}
-          placeholder="Display under the cursor"
+          placeholder={monitor === null ? 'Choose a display' : 'Display under the cursor'}
           aria-label="Display"
           className="cp-ui-launch-field"
         />
@@ -354,8 +365,11 @@ export const Launcher = forwardRef<LauncherHandle, LauncherProps>(
           {mode === 'native' && !displaysFresh && (displays.length > 1 || monitor !== undefined) ? (
             <small>{displaysLoading ? 'Updating displays…' : 'Could not update displays'}</small>
           ) : null}
-          {mode === 'native' && displaysFresh && monitorMissing ? (
-            <small>This display is no longer available. Choose another display or clear the selection.</small>
+          {mode === 'native' && displaysFresh && monitor === null ? (
+            <small>The display list changed. Choose a display again or use the one under the cursor.</small>
+          ) : null}
+          {mode === 'sandbox' && images?.length && chosenImage && !imageListed ? (
+            <small>{chosenImage} is no longer listed. Choose another image.</small>
           ) : null}
           <Button
             type="submit"
