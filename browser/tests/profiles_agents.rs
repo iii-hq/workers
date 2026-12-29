@@ -159,10 +159,14 @@ async fn a_profile_closed_to_agents_refuses_them() {
                 let stop = json!({ "session_id": tab });
                 ask(false, "browser::sessions::stop", stop).await.unwrap();
             }
-            for function in ["get", "read", "keep", "delete"] {
-                let function = format!("browser::recording::{function}");
-                let answer = ask(true, &function, json!({ "recording_id": filmed })).await;
-                let refused = format!("{:?}", answer.expect_err(&function));
+            for function in [
+                "browser::recording::get",
+                "browser::recording::read",
+                "browser::recording::keep",
+                "browser::recording::delete",
+            ] {
+                let answer = ask(true, function, json!({ "recording_id": filmed })).await;
+                let refused = format!("{:?}", answer.expect_err(function));
                 assert!(refused.contains("no recording"), "{function}: {refused}");
             }
             for of_one_tab in [json!({}), json!({ "session_id": tab })] {
