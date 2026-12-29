@@ -1026,12 +1026,12 @@ export function WorkspacePanes({
   useLayoutEffect(() => {
     if (!broughtBackRef.current) return
     const { chatId, page } = broughtBackRef.current
+    broughtBackRef.current = null
     for (const [column, paneId] of tabPaneIds(activeTab).entries()) {
       const entry = paneTabsOf(activeTab, paneId).find(
         ({ screen }) => screen === page,
       )
       if (!entry || chatOfPanel(activeTab, paneId)?.chatId !== chatId) continue
-      broughtBackRef.current = null
       if (activeTab.screens[column] !== page)
         workspaceRef.current.activatePaneTab(activeTab.id, paneId, entry.id)
       focusMobilePanel(column)

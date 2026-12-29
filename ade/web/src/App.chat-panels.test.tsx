@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 
+import type { PageRenderProps } from '@iii-dev/console-ui'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, type ComponentProps, useState } from 'react'
+import {
+  act,
+  type ComponentProps,
+  useContext,
+  useLayoutEffect,
+  useState,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { WorkspacePanes } from '@/App'
@@ -14,6 +21,9 @@ import {
   resetChatsOnScreenForTest,
   setPaneChatShown,
 } from '@/lib/chats-on-screen'
+import { ClosedPagesContext } from '@/lib/closed-pages'
+import { publishSessionParents } from '@/lib/session-parents'
+import { registerExtPage } from '@/lib/ui-slots'
 import {
   fetchWorkspaceLayout,
   setWorkspaceLayout,
@@ -28,7 +38,12 @@ vi.mock('@/lib/workspace-layout', async (original) => ({
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: [] }),
 }))
-vi.mock('@/components/chat/ChatPanel', () => ({ ChatPanel: () => null }))
+vi.mock('@/components/chat/ChatPanel', () => ({
+  ChatPanel: () => {
+    closedPages = useContext(ClosedPagesContext)
+    return null
+  },
+}))
 vi.mock('@/components/chat/decision/DecisionSideChat', () => ({}))
 vi.mock('@/components/PaletteHost', () => ({}))
 vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
@@ -49,8 +64,18 @@ const commandsRef: ComponentProps<typeof WorkspacePanes>['commandsRef'] = {
 }
 let workspace: UseWorkspaceTabsReturn
 let mobilePanel: number
+let closedPages: ComponentProps<typeof ClosedPagesContext.Provider>['value']
 let server: WorkspaceLayoutValue
 let root: Root
+let closeIde: (() => void) | undefined
+let unregister: () => void
+
+function Ide({ onRequestClose }: PageRenderProps) {
+  useLayoutEffect(() => {
+    closeIde = onRequestClose
+  }, [onRequestClose])
+  return null
+}
 
 function Panes() {
   workspace = useWorkspaceTabs({ isSharedScreen })
@@ -76,12 +101,18 @@ async function run(action: () => void) {
   })
 }
 
-/** Show the workspace on a phone or a desktop, without motion. */
-async function render(phone: boolean) {
+async function wait(ms: number) {
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, ms))
+  })
+}
+
+/** Show the workspace on a phone or a desktop, without motion by default. */
+async function render(phone: boolean, motion = false) {
   vi.stubGlobal('matchMedia', (query: string) =>
     Object.assign(new EventTarget(), {
       matches: query.includes('reduced-motion')
-        ? true
+        ? !motion
         : query === '(width < 40rem)'
           ? phone
           : !phone,
@@ -116,11 +147,20 @@ beforeEach(() => {
   vi.mocked(setWorkspaceLayout).mockImplementation(async (value) => {
     server = structuredClone(value)
   })
+  unregister = registerExtPage({
+    id: 'ide',
+    title: 'IDE',
+    scope: 'ide',
+    path: 'ide',
+    render: Ide,
+  })
   root = createRoot(document.createElement('div'))
 })
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  publishSessionParents([])
+  unregister()
   HTMLElement.prototype.scrollTo = scrollTo
   vi.unstubAllGlobals()
 })
@@ -146,4 +186,32 @@ it('a page opened for a chat off screen does not hold up the next one', async ()
   expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
   await run(() => commandsRef.current?.openScreen('ext:browser'))
   expect(workspace.activeTab.screens).toEqual(['chat:c', 'ext:browser'])
+})
+
+it('a page brought back is in front on a phone', async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  await render(true)
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
+  await run(() => closeIde?.())
+  expect(workspace.activeTab.screens).toEqual(['chat'])
+  expect(closedPages.elsewhere('a')).toEqual([{ page: 'ext:ide', owner: 'b' }])
+  expect(mobilePanel).toBe(0)
+  await run(() => closedPages.bringBack('a', 'ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  expect(mobilePanel).toBe(1)
+})
+
+it('a sub-agent keeps its page when its own chat comes while the panel closes', async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  await render(false, true)
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
+  // The panel has arrived, then it leaves, and the chat changes under it.
+  await wait(500)
+  await run(() => closeIde?.())
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  await run(() => setPaneChatShown('home:pane-chat', 'b'))
+  await wait(500)
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  await run(() => setPaneChatShown('home:pane-chat', 'a'))
+  expect(workspace.activeTab.screens).toEqual(['chat'])
 })
