@@ -2940,6 +2940,11 @@ impl Worker {
                 {
                     break;
                 }
+                // The look at the terminal, once a second, was faster.
+                let taken = |s: &mut Sess| s.turn.as_ref().is_some_and(|turn| turn.taken_back);
+                if me.with(&id, taken) == Some(true) {
+                    break;
+                }
             }
             if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
