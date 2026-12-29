@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,12 +72,9 @@
 
 ### Fixed
 
-- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
-  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
-  message also waits for a mode you just picked, and the last one picked is the one that holds. When
-  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
-  text goes back into the composer and the chat says why; the next message asks again. Without the
-  approval gate nothing changes.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -120,6 +119,12 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
+  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
+  message also waits for a mode you just picked, and the last one picked is the one that holds. When
+  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
+  text goes back into the composer and the chat says why; the next message asks again. Without the
+  approval gate nothing changes.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
