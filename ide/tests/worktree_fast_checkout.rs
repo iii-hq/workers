@@ -290,7 +290,7 @@ async fn a_far_newer_tree_is_kept_too() {
 #[tokio::test]
 async fn what_no_longer_fits_is_left_to_git() {
     type Change = (&'static str, fn(&Fixture));
-    let changes: [Change; 9] = [
+    let changes: [Change; 10] = [
         ("settings", |f| {
             git(&f.repo, &["config", "core.autocrlf", "true"]);
         }),
@@ -323,6 +323,11 @@ async fn what_no_longer_fits_is_left_to_git() {
             let hook = f.repo.join("hooks/post-index-change");
             write(&hook, "#!/bin/sh\n", 0o755);
             f.commit();
+        }),
+        ("a-hook-only-in-the-main-checkout", |f| {
+            git(&f.repo, &["config", "core.hooksPath", "hooks"]);
+            let hook = f.repo.join("hooks/post-index-change");
+            write(&hook, "#!/bin/sh\n", 0o755);
         }),
         ("attributes-of-a-branch", |f| {
             git(&f.repo, &["config", "attr.tree", "main"]);

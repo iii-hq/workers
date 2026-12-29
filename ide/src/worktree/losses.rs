@@ -133,6 +133,7 @@ pub async fn last_look(
     }
     // Or had one meanwhile, that only its log knows now.
     lost.extend(left_behind(repo, admin, remotes).await?);
+    lost.extend(stash(repo, wt.branch.as_deref(), remotes).await?);
     Ok(lost)
 }
 
@@ -182,6 +183,14 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
     let own = git(worktree, &["rev-parse", "--absolute-git-dir"], QUICK).await?;
     if own.line().map(|dir| real(Path::new(dir))) != Some(real(admin)) {
         return other();
+    }
+    // With a `core.worktree` of its own git looks at another folder, and says
+    // nothing of what is in this one.
+    let looks_at = git(worktree, &["rev-parse", "--show-toplevel"], QUICK).await?;
+    let looks_at = looks_at.stdout.trim_end_matches(['\r', '\n']);
+    if looks_at.is_empty() || real(Path::new(looks_at)) != real(worktree.dir) {
+        let why = "has a core.worktree setting, so git does not look at its files";
+        return Ok(vec![why.to_string()]);
     }
 
     let mut lost = Vec::new();

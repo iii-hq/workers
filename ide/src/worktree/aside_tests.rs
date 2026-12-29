@@ -66,6 +66,16 @@ async fn what_appears_after_the_first_look_keeps_it() {
     is_back(&r, &folder);
     assert!(folder.join("late.txt").exists());
 
+    let other = made(&r, "b").await;
+    let on_b = || {
+        write(&other.join("base.txt"), "stashed");
+        sh(&other, &["stash", "-q"]);
+    };
+    let found = delete_after(&r, &other, on_b).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("stash"), "{found:?}");
+    is_back(&r, &other);
+
     let locked = || {
         let path = folder.to_string_lossy();
         sh(&r.repo, &["worktree", "lock", &path]);
@@ -218,6 +228,31 @@ async fn nobody_brings_back_what_is_being_removed() {
     tokio::time::timeout(limit, ended).await.unwrap();
     assert!(gone(&folder) && gone(&place_of(&folder)));
     goes(&folder).await;
+}
+
+/// A filter git runs for the last look leaves a program behind.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_program_that_starts_during_the_last_look_keeps_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let pid = r.repo.with_file_name("pid");
+    let attributes = r.repo.join(".git/info/attributes");
+    write(&attributes, "base.txt filter=leaves\n");
+    let clean = format!(
+        "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '{}'; cat",
+        pid.display()
+    );
+    sh(&r.repo, &["config", "filter.leaves.clean", &clean]);
+    // The same content with another time: git has to read it.
+    write(&folder.join("base.txt"), "base");
+    let found = delete_after(&r, &folder, || {}).await;
+    let left = fs::read_to_string(&pid).unwrap();
+    let ended = std::process::Command::new("kill").arg(left.trim()).status();
+    assert!(ended.unwrap().success());
+    let seen = |why: &String| why.starts_with("has a process running in it, sleep");
+    assert!(found.iter().any(seen), "{found:?}");
+    is_back(&r, &folder);
 }
 
 /// A program changes a file git has just looked at, and ends: git's status

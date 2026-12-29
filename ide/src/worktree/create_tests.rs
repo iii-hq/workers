@@ -832,6 +832,94 @@ async fn a_failed_checkout_leaves_no_branch_when_its_base_moves_twice() {
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
 }
 
+// Prevents: a branch somebody made anew during the checkout going with its commit.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_checkout_leaves_a_branch_with_a_commit_of_its_own() {
+    let r = repos();
+    let first = sh(&r.repo, &["rev-parse", "main"]);
+    sh(&r.repo, &["switch", "-q", "-c", "side"]);
+    let theirs = commit(&r.repo, "theirs.txt", "theirs");
+    sh(&r.repo, &["switch", "-q", "main"]);
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    commit(&r.repo, "file.no", "cannot be checked out");
+    let anew = format!(
+        "git update-ref -d refs/heads/a; git update-ref --create-reflog refs/heads/a {theirs}; false"
+    );
+    sh(&r.repo, &["config", "filter.no.smudge", &anew]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let start = Start {
+        rev: "main".into(),
+        name: "main".into(),
+        commit: first,
+        note: None,
+    };
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let folder = folder_for(&r.repo, "a");
+    assert!(add(at, &folder, "a", Some(&start), None).await.is_err());
+    assert_eq!(sh(&r.repo, &["rev-parse", "a"]), theirs);
+}
+
+// Prevents: another branch going because the new one's name leads to it by now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_checkout_leaves_the_branch_a_name_leads_to() {
+    let r = repos();
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    let start = commit(&r.repo, "file.no", "cannot be checked out");
+    sh(&r.repo, &["branch", "keep"]);
+    let leads = "git symbolic-ref refs/heads/a refs/heads/keep; false";
+    sh(&r.repo, &["config", "filter.no.smudge", leads]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let mut req = ask(&r.repo, Some("a"));
+    req.from_remote = false;
+    assert_eq!(create(req, cfg(), None).await.unwrap_err().code, "S216");
+    assert_eq!(sh(&r.repo, &["rev-parse", "keep"]), start);
+    let all = sh(&r.repo, &["for-each-ref", "--format=%(refname:short)"]);
+    assert!(!all.lines().any(|name| name == "a"), "{all}");
+}
+
+/// Git does not call a locked worktree without a folder gone.
+#[tokio::test]
+async fn a_locked_worktree_without_its_folder_is_not_handed_out() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    sh(&r.repo, &["worktree", "lock", &made.path]);
+    std::fs::remove_dir_all(&made.path).unwrap();
+    let error = create(ask(&r.repo, Some("a")), cfg(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "S210");
+    assert!(
+        error.message.contains("unlock and prune"),
+        "{}",
+        error.message
+    );
+}
+
+/// A folder's name can end in a space, also the one with the hooks.
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_in_a_folder_that_ends_in_a_space_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repos();
+    let hooks = r.dir.path().join("my hooks ");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\ntouch ran.txt\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sh(
+        &r.repo,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    assert!(Path::new(&made.path).join("ran.txt").exists());
+}
+
 /// Two branches can want the same folder.
 #[tokio::test]
 async fn only_a_worktree_with_the_very_branch_is_ours() {
