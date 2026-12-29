@@ -14,7 +14,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::cache::{AgentCache, ProbeStatus};
-use crate::codex::route::Route;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
