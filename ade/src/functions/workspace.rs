@@ -35,13 +35,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::chat_panels::{self, ChatPanelSummary};
+use super::traces_filter::TracesFilter;
 use crate::for_observer;
 use crate::workspace_store::{self, WorkspaceStore};
 
 pub const CHAT_SCREEN: &str = "chat";
 pub const CHAT_SESSION_SCREEN_PREFIX: &str = "chat:";
 pub const EXT_SCREEN_PREFIX: &str = "ext:";
-pub const ROUTED_SCREENS: [&str; 2] = ["traces", "workers"];
+const TRACES_SCREEN: &str = chat_panels::TRACES;
+pub const ROUTED_SCREENS: [&str; 2] = [TRACES_SCREEN, "workers"];
 pub const MAX_COLUMNS: usize = 64;
 
 const CODE_INVALID_SCREEN: &str = "WORKSPACE_INVALID_SCREEN";
@@ -49,6 +51,7 @@ const CODE_INVALID_SIZES: &str = "WORKSPACE_INVALID_SIZES";
 const CODE_INVALID_LAYOUT: &str = "WORKSPACE_INVALID_LAYOUT";
 const CODE_INVALID_PLACEMENT: &str = "WORKSPACE_INVALID_PLACEMENT";
 const CODE_NO_CHAT: &str = "WORKSPACE_NO_CHAT";
+const CODE_INVALID_FILTER: &str = "WORKSPACE_INVALID_FILTER";
 const CODE_UNAVAILABLE: &str = "WORKSPACE_UNAVAILABLE";
 const CODE_CONFLICT: &str = "WORKSPACE_CONFLICT";
 
@@ -815,11 +818,20 @@ pub struct OpenInput {
     /// itself: `ext:browser` and `ext:ide` are the chat's, and so is any page
     /// registered as such once a browser has loaded it; every other screen is
     /// shared. A page a tab already shares is reused there, and `traces` and
-    /// `workers` are always shared. An explicit `chat` is refused with `placement:
-    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
-    /// off.
+    /// `workers` are always shared (but see `traces` below). An explicit
+    /// `chat` is refused with `placement: new-tab`, without a known
+    /// conversation, and while `tabs.follow_chat` is off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
+    /// Only with `screen: "traces"`: open Traces as the calling
+    /// conversation's own panel, with this filter. The person sees that it is
+    /// yours and can go back to their own. While they use the panel, or after
+    /// they changed or turned down one of yours, it is only offered to them:
+    /// say what to look for, too. With another page in front in your panel,
+    /// Traces waits behind it as a tab. Not for an agent in a shell: the
+    /// conversation has to come from the turn that makes the call.
+    #[serde(default)]
+    pub traces: Option<TracesFilter>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -999,6 +1011,42 @@ async fn chat_to_open_for(
     )
 }
 
+/// The conversation whose own Traces gets the filter in `input`. `turn` is the
+/// one the harness made the call for; the `conversation_id` input doesn't
+/// count here. Never the Traces every conversation shows: that one's filter is
+/// the person's.
+fn chat_to_filter_for(input: &OpenInput, turn: Option<String>) -> Result<String, Error> {
+    if input.screen.trim() != TRACES_SCREEN {
+        return Err(remote(
+            CODE_INVALID_SCREEN,
+            "`traces` is a filter for `screen: \"traces\"`",
+        ));
+    }
+    if input.belongs_to == Some(BelongsTo::Workspace)
+        || input.placement == Some(PlacementRequest::NewTab)
+    {
+        return Err(remote(
+            CODE_INVALID_PLACEMENT,
+            "`traces` opens the conversation's own panel; leave out `placement` and \
+             `belongs_to`. The Traces every conversation shows keeps the person's filter.",
+        ));
+    }
+    let named = input.conversation_id.as_deref().map(str::trim);
+    match turn {
+        Some(turn) if named.is_none_or(|id| id.is_empty() || id == turn) => Ok(turn),
+        Some(_) => Err(remote(
+            CODE_NO_CHAT,
+            "`traces` filters the calling conversation's own panel, and `conversation_id` names \
+             another one. Leave it out.",
+        )),
+        None => Err(remote(
+            CODE_NO_CHAT,
+            "`traces` needs a call from a conversation's own turn, and this one is from outside \
+             (a shell, say). Open Traces without it and tell the person what to look for.",
+        )),
+    }
+}
+
 /// Refuse an explicit `belongs_to: "chat"` that something else rules out.
 fn check_chat_wish(asked: Option<BelongsTo>, new_tab: bool, follows: bool) -> Result<(), Error> {
     if asked != Some(BelongsTo::Chat) || follows {
@@ -1069,7 +1117,8 @@ async fn open_for_chat(
     let _guard = store.lock().await;
     let mut layout = load_layout(store).await?;
     let own = chat_panels::has(&layout.value, chat, screen);
-    if !own && layout.tabs.iter().any(|tab| tab.has_screen(screen)) {
+    // A filter never goes to the Traces every conversation shows.
+    if !own && input.traces.is_none() && layout.tabs.iter().any(|tab| tab.has_screen(screen)) {
         return Ok(None);
     }
     let direction = input.direction.unwrap_or_default();
@@ -1083,6 +1132,7 @@ async fn open_for_chat(
         new_pane_id,
     );
     let size = panel_size(input.sizes.as_deref(), direction, &placed)?;
+    let before = chat_panels::snapshot(&layout.value, chat);
     chat_panels::open(
         &mut layout.value,
         chat,
@@ -1092,6 +1142,9 @@ async fn open_for_chat(
         new_pane_id,
         now_ms(),
     );
+    if let Some(filter) = &input.traces {
+        chat_panels::ask(&mut layout.value, chat, &before, new_pane_id(), filter);
+    }
     let panels = chat_panels::list(&layout.value, chat);
     let (tabs, active_tab_id) = (layout.tabs.clone(), layout.active_tab_id.clone());
     layout.store(store, &tabs, &active_tab_id, false).await?;
@@ -1305,7 +1358,28 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             let store = workspace.clone();
             let iii = client.clone();
             async move {
-                let chat = chat_to_open_for(&iii, &store, &input).await?;
+                let mut input = input;
+                let chat = match input.traces.take() {
+                    None => chat_to_open_for(&iii, &store, &input).await?,
+                    Some(filter) => {
+                        input.traces = Some(
+                            filter
+                                .checked()
+                                .map_err(|why| remote(CODE_INVALID_FILTER, why))?,
+                        );
+                        let chat = chat_to_filter_for(&input, calling_chat(None))?;
+                        if !chat_panels::follow_chat(&iii).await {
+                            return Err(remote(
+                                CODE_INVALID_PLACEMENT,
+                                "`traces` needs a panel of the conversation's own, and \
+                                 conversations share their panels: `tabs.follow_chat` is off in \
+                                 the `console` configuration. Open Traces without it and tell \
+                                 the person what to look for.",
+                            ));
+                        }
+                        Some(chat)
+                    }
+                };
                 open(&store, chat.as_deref(), input).await
             }
         })
@@ -1318,7 +1392,9 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
              The browser, the IDE and other pages that belong to a conversation open as \
              yours alone, seen beside it (a \
-             sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
+             sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that. \
+             With a `traces` filter, Traces opens as your conversation's own and says that the \
+             filter is yours; while the person uses it, the filter is only offered.",
         ),
     );
 
@@ -2057,6 +2133,88 @@ mod tests {
         assert_eq!(out.sizes, vec![2.0 / (columns + 2) as f64]);
         let wrong = json!({ "screen": "ext:browser", "sizes": vec![1; columns + 5] });
         assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
+        let _ = std::fs::remove_dir_all(store.dir().await);
+    }
+
+    #[test]
+    fn a_filter_is_for_the_conversation_whose_turn_asks() {
+        let chat = |extra: Value, turn: Option<&str>| {
+            let mut input = json!({ "screen": "traces", "traces": { "status": "error" } });
+            for (key, value) in extra.as_object().unwrap() {
+                input[key] = value.clone();
+            }
+            chat_to_filter_for(
+                &serde_json::from_value(input).unwrap(),
+                turn.map(str::to_string),
+            )
+            .ok()
+        };
+        let own = Some("c1".to_string());
+        assert_eq!(chat(json!({}), Some("c1")), own);
+        assert_eq!(chat(json!({ "conversation_id": "c1" }), Some("c1")), own);
+        // An input alone names nobody, and never somebody else.
+        assert_eq!(chat(json!({ "conversation_id": "c2" }), Some("c1")), None);
+        assert_eq!(chat(json!({ "conversation_id": "c1" }), None), None);
+        assert_eq!(chat(json!({}), None), None);
+        // Not into what every conversation shows, and only for Traces.
+        assert_eq!(chat(json!({ "belongs_to": "workspace" }), Some("c1")), None);
+        assert_eq!(chat(json!({ "placement": "new-tab" }), Some("c1")), None);
+        assert_eq!(chat(json!({ "screen": "ext:ide" }), Some("c1")), None);
+    }
+
+    #[tokio::test]
+    async fn a_filter_opens_the_conversations_own_traces_and_leaves_the_shared_one() {
+        let store = scratch_store("traces-filter");
+        let filtered = |status: &str| {
+            serde_json::from_value::<OpenInput>(
+                json!({ "screen": "traces", "traces": { "status": status } }),
+            )
+            .unwrap()
+        };
+        let out = open(&store, Some("c1"), filtered("error")).await.unwrap();
+        // The default tab shows Traces to everybody already; that one stays as it is.
+        assert_eq!(out.placement, Placement::ChatPanel);
+        assert!(!out.activated);
+        let layout = store.load().await.unwrap().unwrap();
+        assert_ne!(layout["activatedBy"], "function");
+        assert!(!layout["tabs"].to_string().contains("asks"));
+        let panels = |layout: &Value, chat: &str| layout["chatPanels"][chat]["panels"].clone();
+        let first = panels(&layout, "c1")[0]["asks"].clone();
+        assert_eq!(first["traces"], json!({ "status": "error" }));
+        assert!(layout["chatPanels"]["c2"].is_null());
+
+        // The next one takes its place, in the same panel, with an id of its own.
+        open(&store, Some("c1"), filtered("ok")).await.unwrap();
+        let layout = store.load().await.unwrap().unwrap();
+        let list = panels(&layout, "c1");
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["asks"]["traces"], json!({ "status": "ok" }));
+        assert_ne!(list[0]["asks"]["id"], first["id"]);
+        let _ = std::fs::remove_dir_all(store.dir().await);
+    }
+
+    #[tokio::test]
+    async fn a_filter_leaves_the_page_in_front_where_it_is() {
+        let store = scratch_store("traces-filter-behind");
+        let input = |value: Value| serde_json::from_value::<OpenInput>(value).unwrap();
+        let ide = input(json!({ "screen": "ext:ide", "sizes": [0.7, 0.3] }));
+        open(&store, Some("c1"), ide).await.unwrap();
+        let before = store.load().await.unwrap().unwrap()["chatPanels"]["c1"]["panels"][0].clone();
+        let filter = json!({ "screen": "traces", "traces": { "status": "error" },
+            "sizes": [0.5, 0.5] });
+        open(&store, Some("c1"), input(filter)).await.unwrap();
+        let layout = store.load().await.unwrap().unwrap();
+        let panels = &layout["chatPanels"]["c1"]["panels"];
+        assert_eq!(panels.as_array().unwrap().len(), 1);
+        assert_eq!(panels[0]["screen"], "ext:ide");
+        assert_eq!(panels[0]["size"], before["size"]);
+        assert_eq!(panels[0]["tabs"][1]["screen"], "traces");
+        assert_eq!(panels[0]["asks"]["traces"], json!({ "status": "error" }));
+
+        // It goes with the page it is for.
+        let mut value = layout.clone();
+        assert!(chat_panels::close(&mut value, "c1", "traces", 1));
+        assert!(!value.to_string().contains("asks"));
         let _ = std::fs::remove_dir_all(store.dir().await);
     }
 

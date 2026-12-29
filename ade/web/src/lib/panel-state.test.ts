@@ -49,7 +49,7 @@ describe('how a page stood', () => {
     window.localStorage.setItem(key, 'null')
     expect(read('a')).toBeUndefined()
     writePanelState('traces', 'a', 'short')
-    writePanelState('traces', 'a', 'x'.repeat(9_000))
+    writePanelState('traces', 'a', 'x'.repeat(17_000))
     expect(read('a')).toBeUndefined()
   })
 

@@ -55,6 +55,8 @@ export interface ChatPanel {
   after?: string
   /** Tabs kept in the pane, as `WorkspaceTab.paneTabs` holds them. */
   tabs?: PaneTab[]
+  /** The filter an agent opened Traces here with (`lib/traces-ask.ts`). */
+  asks?: unknown
 }
 
 /** Every chat's panels, by chat id. */
@@ -129,9 +131,15 @@ export function withChatPanels(
 export function withPanelsOf(
   all: ChatPanels,
   chatId: string,
-  panels: ChatPanel[],
+  next: ChatPanel[],
   now: () => number = Date.now,
 ): ChatPanels {
+  // An agent's filter goes with the page it is for.
+  const panels = next.map((panel) => {
+    if (panel.asks === undefined || holdsTraces(panel)) return panel
+    const { asks: _asks, ...rest } = panel
+    return rest
+  })
   const { [chatId]: previous, ...rest } = all
   if (JSON.stringify(previous?.panels ?? []) === JSON.stringify(panels))
     return all
@@ -145,6 +153,9 @@ export function withPanelsOf(
 function screensOf(panel: ChatPanel): TabScreen[] {
   return [panel.screen, ...(panel.tabs ?? []).map((entry) => entry.screen)]
 }
+
+export const holdsTraces = (panel: ChatPanel): boolean =>
+  screensOf(panel).includes('traces')
 
 export function chatHasScreen(
   all: ChatPanels,

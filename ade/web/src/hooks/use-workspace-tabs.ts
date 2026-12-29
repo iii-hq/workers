@@ -63,6 +63,11 @@ import { forgetDeliveredContexts } from '@/lib/panel-context'
 import { moveItem } from '@/lib/reorder'
 import { useSessionPartOf } from '@/lib/session-parents'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
+import {
+  type TracesAsks,
+  tracesAsksOf,
+  withoutTracesAsk,
+} from '@/lib/traces-ask'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,
@@ -390,6 +395,8 @@ export interface UseWorkspaceTabsReturn {
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
   /** Close a chat's pane whichever chat is on screen. */
   closeChatPane: (paneId: string, tabIds?: readonly string[]) => void
+  /** The filters agents have for their conversations' own Traces. */
+  tracesAsks: TracesAsks
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -524,6 +531,11 @@ export function useWorkspaceTabs({
   )
   const chatPanels = stored.chatPanels ?? NO_PANELS
   const chatPaneIds = useMemo(() => chatPanelIds(chatPanels), [chatPanels])
+  // Not from this browser's own copy: it may still have one that was answered.
+  const tracesByChat = useMemo(
+    () => (layoutSource === 'server' ? tracesAsksOf(chatPanels) : {}),
+    [chatPanels, layoutSource],
+  )
   const chatsVersion = useChatsOnScreenVersion()
   const partOf = useSessionPartOf()
   // biome-ignore lint/correctness/useExhaustiveDependencies: the version says a chat column shows another chat.
@@ -1090,6 +1102,19 @@ export function useWorkspaceTabs({
     [write],
   )
 
+  const dropTracesAsk = useCallback(
+    (chatId: string, id: string) =>
+      write(() => (state) => ({
+        ...state,
+        chatPanels: withoutTracesAsk(state.chatPanels ?? {}, chatId, id),
+      })),
+    [write],
+  )
+  const tracesAsks = useMemo(
+    () => ({ byChat: tracesByChat, drop: dropTracesAsk }),
+    [tracesByChat, dropTracesAsk],
+  )
+
   const givePaneToChat = useCallback(
     (id: string, paneId: string, chatId: string | null) =>
       editTab(id, (tab) => withPaneChat(tab, paneId, chatId)),
@@ -1125,5 +1150,6 @@ export function useWorkspaceTabs({
     movePaneTab,
     givePaneToChat,
     closeChatPane,
+    tracesAsks,
   }
 }

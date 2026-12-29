@@ -67,8 +67,9 @@ describe('how the page stood', () => {
       ].map((filters) => ({ ...state, list: { ...state.list, filters } })),
     ])
       expect(parseTracesViewState(value)).toBeUndefined()
-    expect(parseTracesViewState({ list: state.list })).toMatchObject({
-      viewId: null,
+    // No view named: the one the settings name.
+    expect(parseTracesViewState({ list: state.list })).toEqual({
+      list: state.list,
       search: '',
       detail: 'timeline',
     })

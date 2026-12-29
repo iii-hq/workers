@@ -107,6 +107,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { TracesAsksContext } from '@/lib/traces-ask'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -1913,37 +1914,39 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
-                    <PaneScreens
-                      tab={activeTab}
-                      paneVisible={
-                        !isExiting && (!singleColumn || selectedOnMobile)
-                      }
-                      paneId={paneId}
-                      screen={screen}
-                      panelSide={panelSide}
-                      screenOptions={screenOptions}
-                      extPageTitles={extPageTitles}
-                      onClosePane={closePane}
-                      onActivate={(paneTabId) =>
-                        workspace.activatePaneTab(
-                          activeTab.id,
-                          paneId,
-                          paneTabId,
-                        )
-                      }
-                      onCloseTab={(paneTabId) =>
-                        onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                          workspace.closePaneTab(
+                    <TracesAsksContext.Provider value={workspace.tracesAsks}>
+                      <PaneScreens
+                        tab={activeTab}
+                        paneVisible={
+                          !isExiting && (!singleColumn || selectedOnMobile)
+                        }
+                        paneId={paneId}
+                        screen={screen}
+                        panelSide={panelSide}
+                        screenOptions={screenOptions}
+                        extPageTitles={extPageTitles}
+                        onClosePane={closePane}
+                        onActivate={(paneTabId) =>
+                          workspace.activatePaneTab(
                             activeTab.id,
                             paneId,
                             paneTabId,
-                          ),
-                        )
-                      }
-                      onMove={(from, to) =>
-                        workspace.movePaneTab(activeTab.id, paneId, from, to)
-                      }
-                    />
+                          )
+                        }
+                        onCloseTab={(paneTabId) =>
+                          onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                            workspace.closePaneTab(
+                              activeTab.id,
+                              paneId,
+                              paneTabId,
+                            ),
+                          )
+                        }
+                        onMove={(from, to) =>
+                          workspace.movePaneTab(activeTab.id, paneId, from, to)
+                        }
+                      />
+                    </TracesAsksContext.Provider>
                   </PaneActionsProvider>
                 )}
               </div>
@@ -2101,7 +2104,12 @@ function ScreenBody({
       />
     )
   return (
-    <TracesV2 chatId={chatId} onRequestClose={onClose} commands={commands} />
+    <TracesV2
+      chatId={chatId}
+      visible={visible}
+      onRequestClose={onClose}
+      commands={commands}
+    />
   )
 }
 

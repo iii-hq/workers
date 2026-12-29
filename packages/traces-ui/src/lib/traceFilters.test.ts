@@ -248,6 +248,17 @@ describe('buildFilterParams durations', () => {
   })
 })
 
+it('keeps listing new traces in a range that ended when it was picked', () => {
+  const { params, warnings } = buildFilterParams({
+    page: 1,
+    pageSize: 50,
+    startTime: 1_000,
+    endTime: 2_000,
+  })
+  expect(params).toEqual({ start_time: 1_000 })
+  expect(warnings).toEqual({})
+})
+
 describe('countActiveFilters', () => {
   it('does not count the sort as a filter', () => {
     expect(

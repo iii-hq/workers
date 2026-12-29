@@ -8,8 +8,9 @@ import type { TracesViewConfig } from './tracesViews'
  */
 export interface TracesViewState {
   list: TracesViewConfig
-  /** The saved view that is picked; null for all traces. */
-  viewId: string | null
+  /** The saved view that is picked; null for all traces. Absent: the one the
+   *  settings name, as when the page opens for the first time. */
+  viewId?: string | null
   /** The list differs from that view. Without it the view as it is saved
    *  now counts, which may have changed since. */
   modified?: true
@@ -68,7 +69,7 @@ export function parseTracesViewState(
     value
   return {
     list,
-    viewId: isText(viewId) ? viewId : null,
+    ...(viewId === undefined ? {} : { viewId: isText(viewId) ? viewId : null }),
     ...(modified === true ? { modified } : {}),
     search: isText(search) ? search : '',
     detail: detail === 'waterfall' ? 'waterfall' : 'timeline',

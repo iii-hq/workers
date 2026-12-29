@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::traces_filter::TracesFilter;
 use super::workspace::{BelongsTo, Direction};
 
 /// Whose a page is, by screen, as the page itself says (`belongsTo`). This
@@ -119,7 +120,15 @@ pub fn list(layout: &Value, chat: &str) -> Vec<ChatPanelSummary> {
 
 /// Write `list` back for `chat`, stamped so that the longest unchanged chats
 /// are the ones let go; a chat without panels is forgotten.
-fn store(layout: &mut Value, chat: &str, list: Vec<Value>, now: i64) {
+fn store(layout: &mut Value, chat: &str, mut list: Vec<Value>, now: i64) {
+    for panel in &mut list {
+        // A filter goes with the page it is for.
+        if !holds(panel, TRACES)
+            && let Some(panel) = panel.as_object_mut()
+        {
+            panel.remove(ASKS);
+        }
+    }
     let Some(document) = layout.as_object_mut() else {
         return;
     };
@@ -143,6 +152,45 @@ fn store(layout: &mut Value, chat: &str, list: Vec<Value>, now: i64) {
         chats.remove(&oldest);
     }
     chats.insert(chat.to_string(), json!({ "at": now, "panels": list }));
+}
+
+/// The screen an agent may open with a filter.
+pub const TRACES: &str = "traces";
+/// What that filter is kept under, in the panel that shows the page.
+const ASKS: &str = "asks";
+
+/// The panels `chat` has, for `ask` to compare with.
+pub fn snapshot(layout: &Value, chat: &str) -> Vec<Value> {
+    panels_of(layout, chat).to_vec()
+}
+
+/// Leave `filter` with the panel in which `chat` has just opened Traces, in
+/// place of an earlier one. The console shows whose it is, and a person may
+/// turn it down; `id` tells one from the next.
+///
+/// The person may be using a panel that was there `before`, and nobody here
+/// knows: it keeps its width and the page in front, Traces waits behind that.
+pub fn ask(layout: &mut Value, chat: &str, before: &[Value], id: String, filter: &TracesFilter) {
+    let panels = layout
+        .get_mut(KEY)
+        .and_then(|chats| chats.get_mut(chat))
+        .and_then(|set| set.get_mut("panels"))
+        .and_then(Value::as_array_mut);
+    for panel in panels.into_iter().flatten() {
+        if let Some(was) = before.iter().find(|was| was["id"] == panel["id"]) {
+            panel["screen"] = was["screen"].clone();
+            panel["size"] = was["size"].clone();
+        }
+        let here = holds(panel, TRACES);
+        let Some(panel) = panel.as_object_mut() else {
+            continue;
+        };
+        if here {
+            panel.insert(ASKS.to_string(), json!({ "id": id, "traces": filter }));
+        } else {
+            panel.remove(ASKS);
+        }
+    }
 }
 
 /// Show `screen` beside `chat`: bring it to the front where the chat already

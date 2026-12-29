@@ -203,6 +203,8 @@ export interface TracesViewProps extends TracesHost {
   initialState?: TracesViewState
   /** Hears how the page stands once a person has changed something. */
   onStateChange?: (state: TracesViewState) => void
+  /** False while the filters aren't the person's own: they can't be saved. */
+  canSaveViews?: boolean
   /** Rendered above the activity strip (a pane header, a title bar). */
   header?: ReactNode
   /** On the page's root element. */
@@ -238,6 +240,7 @@ function TracesPage({
   initialTraceId,
   initialState,
   onStateChange,
+  canSaveViews,
   header,
   className,
   sessions,
@@ -1647,6 +1650,7 @@ function TracesPage({
                     views={views}
                     activeViewId={activeViewId}
                     activeModified={activeViewModified}
+                    canSave={canSaveViews}
                     onSelectView={handleSelectView}
                     onSaveNew={(name) => {
                       void saveView(name, captureViewConfig(filterState)).then(

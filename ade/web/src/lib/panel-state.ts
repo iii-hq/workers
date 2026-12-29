@@ -12,8 +12,9 @@
  */
 
 const PREFIX = 'iii-panel-state:'
-/** More than a page's choices ever take; past it nothing is kept. */
-const MAX_LENGTH = 8_000
+/** More than a page's choices ever take, twice over (`pages/TracesV2` keeps two
+    sets); past it nothing is kept. */
+const MAX_LENGTH = 16_000
 /** Chats remembered per page; the longest unchanged go first. */
 export const MAX_CHATS = 50
 

@@ -32,15 +32,16 @@
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
   stands beside the chat it is part of too.
-  chats and it leaves with it, switch back and the same panel is there, at its width. The browser
-  page still lists every open browser tab. Two chats side by side each have their own. "Show in
-  every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
-  in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
-  `tabs.follow_chat: false` in the `console` configuration switches it off.
 - **Traces comes back the way you left it, per chat.** Turn "Show in every chat" off for a Traces
   panel and it is that chat's: its filters, search, time range, saved view, tab and the trace you
   opened are there again when you return to the chat, also after a reload, and it lists that chat's
   traces while another chat beside it is in use. Two chats can each have their own.
+- **An agent opens its chat's Traces with a filter.** `ade::workspace::open { screen: "traces",
+  traces: { status: "error", last_minutes: 60 } }` opens Traces beside the chat that calls, with
+  what the agent wants to point at: `search` or `operation`, `status`, `worker`, `last_minutes`,
+  `trace_id`. The page says "Filtered by the agent" and what is filtered for as long as any of it is
+  on, and "Back to yours" brings your own filters back. In a panel you are using, or after you
+  changed or turned down an earlier one, it only offers the filter. A page in front stays there. The Traces every chat shows never changes.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -120,6 +121,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **"Last hour" in Traces goes on listing new traces.** A time range stopped at the moment it was
+  picked, so under a "Live" badge nothing that started later was ever listed until you picked it
+  again.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
