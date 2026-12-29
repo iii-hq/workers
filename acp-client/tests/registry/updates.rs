@@ -34,6 +34,15 @@ async fn installed(desk: &Desk) -> Arc<Manager> {
     worker
 }
 
+/// A worker that starts looks at the agent by itself, and an agent that is
+/// being looked at isn't idle. The first look here can come before that one,
+/// the second only after it.
+async fn looked_at(worker: &Arc<Manager>) {
+    for _ in 0..2 {
+        worker.probe("reg-made-up").await.unwrap();
+    }
+}
+
 /// A conversation, a stale page and a request for all agents have no say.
 #[tokio::test]
 async fn only_the_person_can_opt_in_one_installed_agent() {
@@ -83,7 +92,7 @@ async fn three_days_for_the_same_checksum_then_back_stays_off() {
     worker.check_updates_at(DAY).await;
     assert!(row(&worker).await.update_note.unwrap().contains("checksum"));
     let worker = desk.restart(worker).await;
-    worker.probe("reg-made-up").await.unwrap();
+    looked_at(&worker).await;
     worker.check_updates_at(4 * DAY - 1).await;
     assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
     desk.publisher.offline.store(true, Ordering::SeqCst);
