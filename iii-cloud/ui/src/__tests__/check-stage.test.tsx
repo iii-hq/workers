@@ -2973,12 +2973,17 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
 
     it('a second press while the skip is on its way sends nothing', async () => {
       let done = (_: unknown) => {}
+      const items = [valueItem('GH_TOKEN', { need: 'required', default: null, in_cloud: 'set', here: 'unset' })]
       const h = await stage(waiting(unset('GH_TOKEN')), {
+        'iii-cloud::values': { ...rcValues, environment_id: passed.environment_id, items },
         'iii-cloud::values::skip': () => new Promise((r) => (done = r)),
       })
       await click(btn('Run without GH_TOKEN'))
       expect(btn('Run without GH_TOKEN')?.hasAttribute('disabled')).toBe(true)
       await click(btn('Run without GH_TOKEN'))
+      // The values card's own button waits for the same skip.
+      expect(btn('Run without them here')?.hasAttribute('disabled')).toBe(true)
+      await click(btn('Run without them here'))
       expect(h.calls.filter((c) => c.id === 'iii-cloud::values::skip')).toHaveLength(1)
       await act(async () => done({ names: ['GH_TOKEN'] }))
       await flush()
@@ -3073,17 +3078,61 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       ).toContain('The local run stopped at')
     })
 
+    it('live with only a finding about the local run: still live', async () => {
+      const engine = {
+        ...problems[0],
+        id: 'p-engine',
+        code: 'LOCAL_ENGINE_VERSION',
+        source: 'check_here' as const,
+        owner: 'agent' as const,
+        severity: 'block' as const,
+        title: 'The engine here is another version',
+      }
+      await stage(at({ ready: false, deployable: true, run: null, problems: [engine] }), list())
+      expect(title()).toContain('is live in dev')
+      expect(
+        foundRows()
+          .map((r) => r.textContent)
+          .join(),
+      ).toContain('The engine here is another version')
+    })
+
+    it('the same commit sent again and not served: something of it did not go live', async () => {
+      const read = list()['iii-cloud::api'] as (p: unknown) => { body: { deployments: object[] } }
+      const after = (over: object) => ({
+        'iii-cloud::api': (p: unknown) => {
+          const out = read(p)
+          const now = out.body?.deployments?.[0]
+          if (!now) return out
+          const next = { ...now, id: 'dep-next', number: live6.number + 1, current: false, ...over }
+          return { ...out, body: { ...out.body, deployments: [next, now] } }
+        },
+      })
+      await stage(at(), after({ status: 'failed' }))
+      expect(title()).not.toContain('is live')
+      // Another commit's failure says nothing of this one.
+      await stage(at(), after({ status: 'failed', commit: { sha: 'f'.repeat(40) } }))
+      expect(title()).toContain('is live in dev')
+    })
+
     it('a list whose last read failed is old: it says nothing is live', async () => {
       let down = false
       const read = list()['iii-cloud::api'] as (p: unknown) => unknown
-      const h = await stageLive(at(), {
+      const ahead = { commits: [{ sha: passed.commit, message: 'one' }] }
+      const h = await stageLive(at(ahead), {
         'iii-cloud::api': (p: unknown) =>
           down ? { status: 503, body: { code: 'CLOUD_ERROR', message: 'down' } } : read(p),
       })
       expect(title()).toContain('is live in dev')
+      await click(btn('Deploy again'))
+      await flush()
+      const dialog = () => el.querySelector('[role=dialog]')?.textContent
+      expect(dialog()).toMatch(/nothing dev doesn't have/i)
       down = true
-      await h.show({ ...at(), refreshed_at: new Date().toISOString() } as Status)
+      await h.show({ ...at(ahead), refreshed_at: new Date().toISOString() } as Status)
       expect(title()).not.toContain('is live')
+      // Nor does the confirmation go by it: the check's own count of commits is back.
+      expect(dialog()).toContain("1 commit dev doesn't have")
     })
 
     it("a deployment this machine has no record of opens the environment's list", async () => {

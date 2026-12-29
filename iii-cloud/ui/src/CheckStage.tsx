@@ -83,6 +83,7 @@ import {
   isPersonValue,
   lastWentLive,
   listMayHideServing,
+  locksDeploy,
   looksLikeTest,
   mergedAndLive,
   minutesLabel,
@@ -1242,7 +1243,8 @@ function DeployFacts({
   const typical = totals.length ? totals[Math.floor(totals.length / 2)] : typicalDeployMs(s, env.id)
   const range = totalsRange(past) ?? recentDeployRange(s, env.id)
   const branch = p.workspace?.source ?? p.checkout.branch
-  const words = commitsWords(s, c, env.name, !!serving && sameCommit(serving.sha, c.commit))
+  // (a list whose last read failed is old: the check's own count stays)
+  const words = commitsWords(s, c, env.name, !feed.error && !!serving && sameCommit(serving.sha, c.commit))
   const release = c.run?.stages.find((x) => x.name === 'release' && x.status === 'passed' && x.detail)
   const since = [...(s.checks ?? [])]
     .reverse()
@@ -2044,10 +2046,23 @@ export function CheckStage(props: CheckStageProps) {
   const sha = c ? sha7(c.commit) : ''
   // Not production, so no pull request says "merged and live": the checked commit is live when it is the one iii cloud
   // serves, by its own list (this machine's record can be old, and so can a list whose last read failed), with the
-  // same compose file. It can still be deployed again (a value may have changed). A failed local run changes nothing of
-  // what is served: its line stays in the list.
+  // same compose file. It can still be deployed again (a value may have changed). What is only about the local run
+  // changes nothing of what is served: its line stays in the list.
+  // ponytail: iii cloud's list names no compose file, so it is the environment's; the commit sent again and not served
+  // (the file was switched, then the deployment failed) says nothing is live. Compare the deployment's own once it is there.
   const file = composeFile(p?.environment?.manifest)
-  const cloudLines = lines.filter((l) => l.id !== 'local_run').length
+  const cloudLines = lines.filter(
+    (l) => l.id !== 'local_run' && !(l.item?.problem && !locksDeploy(l.item.problem)),
+  ).length
+  const sentAgain = (number: number) =>
+    !!feed.data?.deployments.some(
+      (d) =>
+        d.number > number &&
+        (d.status === 'failed' || d.status === 'canceled') &&
+        !!d.commit &&
+        !!c &&
+        sameCommit(d.commit.sha, c.commit),
+    )
   const liveNow =
     assisted &&
     deployable &&
@@ -2061,6 +2076,7 @@ export function CheckStage(props: CheckStageProps) {
     !!serving &&
     serving.id === servingId(s, envId, feed.data.deployments) &&
     sameCommit(serving.sha, c.commit) &&
+    !sentAgain(serving.number) &&
     (!c.manifest || c.manifest === file)
       ? serving
       : null
@@ -3152,6 +3168,7 @@ export function CheckStage(props: CheckStageProps) {
                   : null
               }
               linesShown={tail.length > 0 && run?.status === 'failed'}
+              skipping={busy === 'skip'}
               read={values}
               count={needsYou(s, read).cloud.length}
               onSet={(names) => setEditing(names)}
