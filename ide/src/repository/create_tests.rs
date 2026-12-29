@@ -147,7 +147,7 @@ async fn without_room_nothing_is_made() {
     let mut req = ask(&w, "web");
     // One that is not there has no disk to ask.
     req.parent = w.projects.join("new").to_string_lossy().into_owned();
-    assert_eq!(refused_with(&w, req, &full).await, "S225");
+    assert_eq!(refused_with(&w, req, &full).await, "S227");
     assert_eq!(w.in_projects(), Vec::<String>::new());
 }
 

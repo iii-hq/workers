@@ -69,7 +69,7 @@ async fn without_room_nothing_is_fetched_or_written() {
     let err = create(ask(&r.repo, Some("a")), full.clone(), None)
         .await
         .unwrap_err();
-    assert_eq!(err.code, "S225", "{}", err.message);
+    assert_eq!(err.code, "S227", "{}", err.message);
     assert!(err.message.contains("about 1 MB"), "{}", err.message);
     assert!(!r.repo.with_file_name("repo.a").exists());
     assert_eq!(branches(&r.repo), "main\nthere");
@@ -86,7 +86,7 @@ async fn without_room_nothing_is_fetched_or_written() {
     let to = bare.to_string_lossy();
     sh(&r.remote, &["clone", "-q", "--bare", ".", &to]);
     let err = create(ask(&bare, Some("a")), full, None).await.unwrap_err();
-    assert_eq!(err.code, "S225", "{}", err.message);
+    assert_eq!(err.code, "S227", "{}", err.message);
     assert!(err.message.contains("nobody can tell"), "{}", err.message);
 
     // With room it goes on.

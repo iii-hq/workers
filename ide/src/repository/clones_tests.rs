@@ -231,7 +231,7 @@ async fn a_folder_that_is_taken_is_refused_before_anything_is_fetched() {
     // It is this repository already, however its address is written.
     let mut same = w.ask("web");
     same.url = "git@git.test:Acme/web.git".into();
-    assert_eq!(refused(same, cfg()).await, "S226");
+    assert_eq!(refused(same, cfg()).await, "S228");
     let mut other = w.ask("web");
     other.url = "https://git.test/acme/other".into();
     assert_eq!(refused(other, cfg()).await, "S213");

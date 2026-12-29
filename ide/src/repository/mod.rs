@@ -87,7 +87,7 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
              commit_failure? }: without a commit the repository is there all the same, and \
              `commit_failure.reason` is no_identity, timed_out or refused. A second call with \
              the same `key` gives the same answer. Can take a minute. S210: not such a name or \
-             folder. S223: git is missing or too old. S225: too little disk space.",
+             folder. S223: git is missing or too old. S227: too little disk space.",
         )
         .metadata(internal.clone()),
     );
@@ -108,7 +108,7 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
              shell::repository::on-changed tells when it moves on. A second call with the same \
              `key` gives the same clone. Nothing of the repository runs, submodules and Git LFS \
              files are not fetched, and a login in `url` is not used. S210: not such an address. \
-             S213: the folder is not empty. S226: it is this repository already. S225: too \
+             S213: the folder is not empty. S228: it is this repository already. S227: too \
              little disk space.",
         )
         .metadata(internal.clone()),
