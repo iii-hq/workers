@@ -370,7 +370,9 @@ between resolve and delete — which is why no delete path needs to be transacti
   **zero** state rows. On the first mutation (`set_mode`, `add_always_allow`, `approve_always`, …)
   the record is initialized from the current defaults — seed entries carry
   `granted_by: "seed"` — and the mutation is applied; from then on the stored record wins (a later
-  seed change does not retroactively edit it).
+  seed change does not retroactively edit it, except that a `seed` entry does not count while the
+  rules have an auto-mode `allow` with `args` for exactly its pattern, or an unreadable rule for it,
+  and none without `args`).
 - **Deleted** on `session::deleted` (the trigger binding replaces the prior deployment's unwired
   console-side cleanup), or explicitly via `approval::clear-settings`.
 
@@ -399,8 +401,9 @@ self-describing (ids live inside the value) so the scan needs no key material.
 ## Configuration
 
 `always_allow_seed` and `pending_timeout_ms`, named elsewhere in this document, are not fields of
-the shipped worker: its auto-mode trust list comes from `rules` scoped to `auto`, and a pending
-approval does not time out (turn and session cleanup remove it). The fields are the ones below.
+the shipped worker: its auto-mode trust list comes from the `rules` scoped to `auto` that have no
+`args`, and a pending approval does not time out (turn and session cleanup remove it). The fields
+are the ones below.
 
 The worker owns one entry — id **`approval-gate`** — in the engine's built-in `configuration`
 worker, following the same pattern as [llm-router § Configuration](llm-router.md#configuration). At
@@ -431,7 +434,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | Field | Type | Purpose |
 |---|---|---|
 | `default_mode` | `"manual" \| "auto" \| "full"` | Effective mode for sessions with no stored `approval_settings` record. Default `"manual"`. |
-| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` seeds the auto-mode `always_allow` list of a session with no stored record. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
+| `rules` | `(string \| object)[]` | Inline permission rules, first match wins: a bare id or glob allows, `!` denies; objects add `modes` and argument constraints. An allow rule scoped to `"modes": ["auto"]` and without `args` seeds the auto-mode `always_allow` list of a session with no stored record; one with `args` is checked on every call. A call no rule matched goes to `policy`, else holds. Default `["!approval::*"]`. |
 | `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |

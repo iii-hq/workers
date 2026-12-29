@@ -224,13 +224,19 @@ turn/session cleanup collects it; a decision is never lost.
 ## Settings: lazy seeding
 
 `effective(stored, cfg)`: a stored record wins; otherwise the settings
-are computed in memory from the live `WorkerConfig` (`default_mode` +
-`always_allow_seed`; seed entries carry
-`granted_by: "seed"`). Reads — including the gate's hot path and
+are computed in memory from the live `WorkerConfig` (`default_mode` + the
+`allow` rules scoped to `auto` that have no `args`; their entries carry
+`granted_by: "seed"`). Of a stored record, a `seed` entry does not count
+while the configuration has an auto-mode `allow` with `args` for exactly its
+pattern, or an unreadable rule for it, and no auto-mode `allow` without `args`
+(`WorkerConfig::auto_allow_limited`): the rule is checked on every call
+instead. `user_click` entries always count. Reads — including the gate's hot path and
 `get_settings` — never write. The first mutation materializes the record
 from the **current** defaults, applies the change, and writes the whole
 record once (`materialize_and`); from then on the stored record wins and
-later seed changes don't retroactively edit it. Mutations use a **strict**
+later seed changes don't retroactively edit it, except that a mutation starts
+from `effective`, so it drops the seeds that no longer count (one left in
+would swallow a person's `add-always-allow` for the same function). Mutations use a **strict**
 read (a state outage errors rather than re-seeding over an unreadable
 record); the gate uses a **tolerant** read (outage degrades to defaults —
 manual mode allows nothing extra, so degradation can't widen access).

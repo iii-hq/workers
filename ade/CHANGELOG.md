@@ -87,6 +87,9 @@
 
 ### Fixed
 
+- **The auto-mode allowlist in Settings lists only functions allowed whatever their arguments.** An
+  approval rule with argument limits stays a rule: it isn't ticked there or added to new chats as
+  trust, and saving the default mode or the allowlist leaves it as it was written.
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
