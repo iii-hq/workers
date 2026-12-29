@@ -200,3 +200,13 @@ it('what is written at once hears of each step, and goes with its chat', async (
   kept.inDraft()
   expect(quick.size).toBe(0)
 })
+
+it('brings a message to where it was when the page went away', async () => {
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  rows.set('e_1', left({ attachments: [plan], newChat: true }))
+  const quickly = left({ state: 'out', newChat: false })
+  quick.set('iii-console-outbox:e_1', JSON.stringify(quickly))
+  const [message] = await takeOverMessages('s-1')
+  expect(message).toMatchObject({ state: 'out', attachments: [plan] })
+  expect(quick.size).toBe(0)
+})

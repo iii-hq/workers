@@ -220,7 +220,16 @@ async function catchUp(at: OutboxStore): Promise<void> {
     const living = testStore ? new Set<string>() : await livingTabs()
     for (const message of firstWords.all()) {
       if (message.tab === tab || living.has(message.tab)) continue
-      if (!there.has(message.id)) await at.put(message)
+      const { id, state, newChat, wordsSaved } = message
+      if (!there.has(id)) await at.put(message)
+      // The database can lag behind what was written at once.
+      else {
+        await at.patch(id, {
+          state,
+          ...(newChat === undefined ? {} : { newChat }),
+          ...(wordsSaved ? { wordsSaved } : {}),
+        })
+      }
       firstWords.forget(message.id)
     }
   }

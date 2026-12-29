@@ -354,13 +354,13 @@ export function emptyConversation(
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
-    only way back to it. */
+    only way back to it. A notice, of a send that failed say, makes it no other chat. */
 export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
   const unsent = (c: Conversation) =>
-    c.draft === true && c.messages.length === 0
+    c.draft === true && c.messages.every((m) => m.role === 'system')
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)

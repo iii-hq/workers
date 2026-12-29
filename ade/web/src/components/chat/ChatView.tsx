@@ -5387,7 +5387,9 @@ export function ChatView({
     (!importedAwaitingSetup &&
       (sessionHydrating ||
         conversation.started === true ||
-        conversation.messages.length > 0))
+        (conversation.draft === true
+          ? conversation.messages.some((m) => m.role !== 'system')
+          : conversation.messages.length > 0)))
   const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (
