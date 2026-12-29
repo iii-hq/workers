@@ -12,6 +12,8 @@ export interface TextDialogProps {
   placeholder?: string
   initial?: string
   confirmLabel: string
+  /** The line is a sentence: the phone's keyboard may capitalise and correct. */
+  sentence?: boolean
   /** An empty value is allowed (it clears, or means "none"). */
   allowEmpty?: boolean
   /** Extra controls under the field, e.g. an "include unversioned files" box. */
@@ -28,6 +30,7 @@ export function TextDialog({
   placeholder,
   initial = '',
   confirmLabel,
+  sentence = false,
   allowEmpty = false,
   children,
   onConfirm,
@@ -55,7 +58,15 @@ export function TextDialog({
           <label className="shui-text-dialog-label" htmlFor={fieldId}>
             {label}
           </label>
-          <Input id={fieldId} value={value} onChange={setValue} placeholder={placeholder} autoFocus />
+          <Input
+            id={fieldId}
+            value={value}
+            onChange={setValue}
+            placeholder={placeholder}
+            autoCapitalize={sentence ? 'sentences' : undefined}
+            autoCorrect={sentence ? 'on' : undefined}
+            autoFocus
+          />
           {children}
           <div className="shui-text-dialog-actions">
             <Button type="button" variant="secondary" size="md" onClick={onCancel}>

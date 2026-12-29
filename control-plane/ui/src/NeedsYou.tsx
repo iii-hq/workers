@@ -878,6 +878,8 @@ export function NeedDetail({
                         <Input
                           id={`${inputId}-${index}`}
                           value={selections[index]?.text ?? ''}
+                          autoCapitalize="sentences"
+                          autoCorrect="on"
                           onChange={(text) => onSelection(index, typeAnswer(question, text))}
                           placeholder={question.options.length === 0 ? 'Your answer' : 'Type a different answer'}
                         />

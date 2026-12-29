@@ -382,6 +382,8 @@ export function AnnotationLayer({
                   onSelect?.(null)
                 }
               }}
+              autoCapitalize="sentences"
+              autoCorrect="on"
               placeholder="What about this?"
               aria-label={`note for annotation ${selectedIndex + 1}`}
               preserveCase
@@ -484,6 +486,8 @@ export function AnnotationList({
               onChange={(next) => onNote(annotation.id, next)}
               onFocus={() => onSelect?.(annotation.id)}
               onKeyDown={onKeyDown(index)}
+              autoCapitalize="sentences"
+              autoCorrect="on"
               placeholder="Add a note…"
               aria-label={`note for annotation ${index + 1}`}
               preserveCase

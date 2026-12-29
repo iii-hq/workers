@@ -16,6 +16,9 @@
 - **On a phone, Return starts a new line, and the send button sends.** With the default
   send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
   still follows the send key chosen in Settings.
+- **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
+  the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
+  became `Npx`, and the command failed. Answers, notes and other sentences keep both.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
