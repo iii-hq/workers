@@ -63,6 +63,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+[data-iii-ui='usage'] .usage-ui-totals > .usage-ui-parts,
+[data-iii-ui='usage'] .usage-ui-model > .usage-ui-chart {
+  margin-top: 10px;
+}
+
 /* ── parts of a whole ───────────────────────────────────────────────── */
 
 [data-iii-ui='usage'] .usage-ui-parts {
