@@ -816,10 +816,11 @@ dependencies = [
 
 [[package]]
 name = "iii-cloud"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "aho-corasick",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures-util",
@@ -831,6 +832,7 @@ dependencies = [
  "memchr",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "schemars",
  "serde",
  "serde_json",

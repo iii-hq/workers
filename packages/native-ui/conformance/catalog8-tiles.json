@@ -1,0 +1,307 @@
+{
+  "name": "catalog8-tiles",
+  "description": "Catalogue 8, Tiles (35) with a layout per width, Spine (36), Lanes (31) with marks and a folded lane, and a Sentence (82) that counts. The layouts name an id that no child has (lost) and, at first, one that comes later (new): nothing is wrong with either. The plus of the Sentence is change [agents, 1] (4), the minus change [agents, -1]; at 5 the script sets max and the plus is off. A tap on the strip of the folded lane is select [3], and the script unfolds it. A new project adds a child and its id in one commit.",
+  "catalog": 8,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog8-tiles.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":8,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,11,3,[\"agents\",1]]]",
+    "[[2,11,3,[\"agents\",1]]]",
+    "[[2,11,3,[\"agents\",-1]]]",
+    "[[2,12,5,[3]]]",
+    "[[2,17,1,[]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":8,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Pulse\"],[1,2,35],[2,2,16,[\"web\",\"docs\",\"next\",\"say\"]],[2,2,17,[{\"rows\":[{\"each\":[\"web\",\"docs\",\"new\"],\"min\":150},{\"cells\":[{\"tiles\":[\"next\",\"say\"]}]}]},{\"from\":900,\"rows\":[{\"cells\":[{\"w\":2,\"tiles\":[\"next\"]},{\"width\":352,\"tiles\":[\"say\",\"lost\"],\"grow\":\"say\"}],\"height\":200},{\"grow\":true,\"each\":[\"web\",\"docs\",\"new\"],\"min\":200}]}]],[2,2,18,10],[2,2,3,\"pulse\"],[1,3,32],[2,3,3,\"web\"],[1,4,10],[2,4,16,\"Webhooks v2\"],[3,3,0,0,4],[3,2,0,0,3],[1,5,32],[2,5,3,\"docs\"],[1,6,10],[2,6,16,\"Docs site\"],[3,5,0,0,6],[3,2,0,1,5],[1,7,36],[2,7,16,[{\"label\":\"Now\",\"mark\":\"now\"},{\"label\":\"Dec 20\",\"detail\":\"2 days\",\"mark\":\"due\",\"tone\":\"attention\"},{\"label\":\"Dec 22\",\"mark\":\"ask\"}]],[2,7,17,72],[2,7,3,\"next\"],[1,8,10],[2,8,16,\"Friday\"],[3,7,0,0,8],[1,9,10],[2,9,16,\"Signed payloads\"],[3,7,0,1,9],[1,10,10],[2,10,16,\"Choose the audit firm\"],[3,7,0,2,10],[3,2,0,2,7],[1,11,29],[2,11,16,[\"With\",{\"id\":\"agents\",\"text\":\"3 agents\",\"label\":\"agents at work\",\"step\":true,\"min\":false,\"max\":false},\"it lands on\",{\"text\":\"Jan 9\",\"tone\":\"attention\"},\".\"]],[2,11,2,8],[2,11,3,\"say\"],[2,11,4,\"How fast it goes\"],[3,2,0,3,11],[3,1,0,0,2],[1,12,33],[2,12,16,[\"Backlog\",\"Doing\",\"Review\",\"Done\"]],[2,12,17,[\"6\",\"4\",\"3\",\"24\"]],[2,12,20,[{\"state\":\"todo\",\"hue\":\"teal\"},{\"state\":\"doing\",\"hue\":\"teal\"},{\"state\":\"review\",\"hue\":\"teal\"},{\"icon\":\"circle-check\",\"tone\":\"success\"}]],[2,12,21,[false,false,false,true]],[2,12,2,32],[2,12,3,\"board\"],[1,13,10],[2,13,16,\"todo\"],[3,12,0,0,13],[1,14,10],[2,14,16,\"doing\"],[3,12,0,1,14],[1,15,10],[2,15,16,\"review\"],[3,12,0,2,15],[1,16,10],[2,16,16,\"done\"],[3,12,0,3,16],[3,1,0,1,12],[1,17,20],[2,17,16,\"A new project\"],[2,17,2,2],[2,17,3,\"more\"],[3,1,0,2,17],[7,1,1]]",
+    "[[2,11,16,[\"With\",{\"id\":\"agents\",\"text\":\"4 agents\",\"label\":\"agents at work\",\"step\":true,\"min\":false,\"max\":false},\"it lands on\",{\"text\":\"Jan 5\",\"tone\":\"success\"},\".\"]]]",
+    "[[2,11,16,[\"With\",{\"id\":\"agents\",\"text\":\"5 agents\",\"label\":\"agents at work\",\"step\":true,\"min\":false,\"max\":true},\"it lands on\",{\"text\":\"Jan 5\",\"tone\":\"success\"},\".\"]]]",
+    "[[2,11,16,[\"With\",{\"id\":\"agents\",\"text\":\"4 agents\",\"label\":\"agents at work\",\"step\":true,\"min\":false,\"max\":false},\"it lands on\",{\"text\":\"Jan 5\",\"tone\":\"success\"},\".\"]]]",
+    "[[2,12,18,3],[2,12,21,[false,false,false,false]]]",
+    "[[2,2,16,[\"web\",\"docs\",\"next\",\"say\",\"new\"]],[1,18,32],[2,18,3,\"new\"],[1,19,10],[2,19,16,\"Search v2\"],[3,18,0,0,19],[3,2,0,4,18]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Pulse"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Tiles",
+            "id": 2,
+            "props": {
+              "testTag": "pulse",
+              "ids": ["web", "docs", "next", "say", "new"],
+              "layouts": [
+                {
+                  "rows": [
+                    {
+                      "each": ["web", "docs", "new"],
+                      "min": 150
+                    },
+                    {
+                      "cells": [
+                        {
+                          "tiles": ["next", "say"]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "from": 900,
+                  "rows": [
+                    {
+                      "cells": [
+                        {
+                          "w": 2,
+                          "tiles": ["next"]
+                        },
+                        {
+                          "width": 352,
+                          "tiles": ["say", "lost"],
+                          "grow": "say"
+                        }
+                      ],
+                      "height": 200
+                    },
+                    {
+                      "grow": true,
+                      "each": ["web", "docs", "new"],
+                      "min": 200
+                    }
+                  ]
+                }
+              ],
+              "gap": 10
+            },
+            "slots": {
+              "tiles": [
+                {
+                  "type": "Card",
+                  "id": 3,
+                  "props": {
+                    "testTag": "web"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 4,
+                        "props": {
+                          "text": "Webhooks v2"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Card",
+                  "id": 5,
+                  "props": {
+                    "testTag": "docs"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 6,
+                        "props": {
+                          "text": "Docs site"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Spine",
+                  "id": 7,
+                  "props": {
+                    "testTag": "next",
+                    "items": [
+                      {
+                        "label": "Now",
+                        "mark": "now"
+                      },
+                      {
+                        "label": "Dec 20",
+                        "detail": "2 days",
+                        "mark": "due",
+                        "tone": "attention"
+                      },
+                      {
+                        "label": "Dec 22",
+                        "mark": "ask"
+                      }
+                    ],
+                    "labelWidth": 72
+                  },
+                  "slots": {
+                    "rows": [
+                      {
+                        "type": "Text",
+                        "id": 8,
+                        "props": {
+                          "text": "Friday"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 9,
+                        "props": {
+                          "text": "Signed payloads"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 10,
+                        "props": {
+                          "text": "Choose the audit firm"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Sentence",
+                  "id": 11,
+                  "props": {
+                    "events": ["change"],
+                    "testTag": "say",
+                    "a11yLabel": "How fast it goes",
+                    "parts": [
+                      "With",
+                      {
+                        "id": "agents",
+                        "text": "4 agents",
+                        "label": "agents at work",
+                        "step": true,
+                        "min": false,
+                        "max": false
+                      },
+                      "it lands on",
+                      {
+                        "text": "Jan 5",
+                        "tone": "success"
+                      },
+                      "."
+                    ]
+                  }
+                },
+                {
+                  "type": "Card",
+                  "id": 18,
+                  "props": {
+                    "testTag": "new"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 19,
+                        "props": {
+                          "text": "Search v2"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "Lanes",
+            "id": 12,
+            "props": {
+              "events": ["select"],
+              "testTag": "board",
+              "titles": ["Backlog", "Doing", "Review", "Done"],
+              "counts": ["6", "4", "3", "24"],
+              "selected": 3,
+              "marks": [
+                {
+                  "state": "todo",
+                  "hue": "teal"
+                },
+                {
+                  "state": "doing",
+                  "hue": "teal"
+                },
+                {
+                  "state": "review",
+                  "hue": "teal"
+                },
+                {
+                  "icon": "circle-check",
+                  "tone": "success"
+                }
+              ],
+              "folded": [false, false, false, false]
+            },
+            "slots": {
+              "lanes": [
+                {
+                  "type": "Text",
+                  "id": 13,
+                  "props": {
+                    "text": "todo"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 14,
+                  "props": {
+                    "text": "doing"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 15,
+                  "props": {
+                    "text": "review"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 16,
+                  "props": {
+                    "text": "done"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "Button",
+            "id": 17,
+            "props": {
+              "events": ["press"],
+              "testTag": "more",
+              "text": "A new project"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

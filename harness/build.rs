@@ -25,11 +25,13 @@ fn main() {
 }
 
 /// Compiled into the binary from outside `harness/`: the path dependencies of
-/// Cargo.toml, and the UI package bundled into `ui/dist`.
-const OUTSIDE_SOURCES: [&str; 4] = [
+/// Cargo.toml and theirs, and the UI package bundled into `ui/dist`.
+const OUTSIDE_SOURCES: [&str; 6] = [
     "../crates/judge-contract",
     "../crates/console-ui",
     "../crates/worker-paths",
+    "../crates/attachment-names",
+    "../crates/mention-contract",
     "../packages/console-ui",
 ];
 
@@ -53,7 +55,7 @@ fn git_sha(crate_dir: &Path) -> String {
     }
     // `packages/console-ui` is not listed (cargo would walk its node_modules):
     // `ui_build` watches its sources, so its edits rerun this script too.
-    for source in &OUTSIDE_SOURCES[..3] {
+    for source in &OUTSIDE_SOURCES[..5] {
         println!("cargo:rerun-if-changed={source}");
     }
     let Some(head) = git(crate_dir, &["rev-parse", "HEAD"]) else {

@@ -74,7 +74,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
-import { MemoryChip } from './MemoryChip'
+import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
@@ -604,6 +604,8 @@ function useComposerHandoff(
       bubble.setAttribute('data-landing', '')
     })
     const done = () => {
+      // Torn down before its first frame, the bubble would stay without a fill.
+      bubble.removeAttribute('data-forming')
       bubble.removeAttribute('data-landing')
       bubble.style.removeProperty('--chat-handoff-x')
       bubble.style.removeProperty('--chat-handoff-y')
@@ -864,7 +866,7 @@ function AssistantMessage({
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
     >
-      {showHeader || message.memory || quoted ? (
+      {showHeader || hasMemoryChip(message.memory) || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
