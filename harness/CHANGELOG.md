@@ -130,6 +130,14 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **A call that a worker's hook holds is settled by that worker.** `harness::function::resolve`,
+  with `execute` or `deliver`, goes by the connection that registers the holding function, in
+  the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
+  keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
+  settled by that card. A pending call that no hook holds takes its result from any worker.
+- **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **A message that comes out of a queue answers no question card.** A queued `harness::send`
+  doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
 
 ### Changed
 
