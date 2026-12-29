@@ -237,6 +237,16 @@ describe('findChatFile', () => {
     await expect(few).rejects.toMatchObject({ more: 'here' })
   })
 
+  it('names the path just as it was written before the others', async () => {
+    const deeper = Array.from({ length: 9 }, (_, i) => `/repo/a/${i}/src/x.ts`)
+    const disk = worker([...deeper, '/repo/src/x.ts'])
+    const found = findChatFile('src/x.ts', '/repo/a', disk, all('/repo'))
+    await expect(found).rejects.toMatchObject({
+      files: ['/repo/src/x.ts', ...deeper.slice(0, 7)],
+      more: 'here',
+    })
+  })
+
   it('says when the others are only elsewhere', async () => {
     const there = Array.from({ length: 9 }, (_, i) => `/new/${i}/x.ts`)
     const files = ['/new/.git', ...there]

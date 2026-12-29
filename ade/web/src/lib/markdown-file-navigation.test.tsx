@@ -562,27 +562,34 @@ describe('chat file navigation', () => {
     })
 
     it.each([
-      ['who writes by now', false],
-      ['who wrote and came back', true],
-    ])('opens no menu under the hands of somebody %s', async (_, back) => {
-      const box = document.body.appendChild(document.createElement('textarea'))
-      const link = () => container.querySelector('button')
-      findChatFile.mockImplementationOnce(async () => {
-        box.focus()
-        if (back) link()?.focus()
-        throw new SeveralFilesError(files, '/repo', false, 'x.ts')
-      })
-      await render(
-        <ChatFileNavigation workingDir="/repo" enabled>
-          <Markdown>{'See [the x](x.ts)'}</Markdown>
-        </ChatFileNavigation>,
-      )
-      link()?.focus()
-      await click()
-      expect(document.activeElement).toBe(back ? link() : box)
-      expect(rows()).toHaveLength(0)
-      box.remove()
-    })
+      ['who writes by now', '<textarea></textarea>', false],
+      ['who wrote and came back', '<textarea></textarea>', true],
+      ['in the message box', '<p contenteditable tabindex="0"></p>', false],
+      ['in the IDE', '<div role="textbox" tabindex="0"></div>', false],
+      ['in a page of its own', '<iframe tabindex="0"></iframe>', false],
+    ])(
+      'opens no menu under the hands of somebody %s',
+      async (_, html, back) => {
+        document.body.insertAdjacentHTML('beforeend', html)
+        const box = document.body.lastElementChild as HTMLElement
+        const link = () => container.querySelector('button')
+        findChatFile.mockImplementationOnce(async () => {
+          box.focus()
+          if (back) link()?.focus()
+          throw new SeveralFilesError(files, '/repo', false, 'x.ts')
+        })
+        await render(
+          <ChatFileNavigation workingDir="/repo" enabled>
+            <Markdown>{'See [the x](x.ts)'}</Markdown>
+          </ChatFileNavigation>,
+        )
+        link()?.focus()
+        await click()
+        expect(document.activeElement).toBe(back ? link() : box)
+        expect(rows()).toHaveLength(0)
+        box.remove()
+      },
+    )
 
     it('shows the menu when the last one gives the focus back to its own link', async () => {
       const last = document.body.appendChild(document.createElement('button'))

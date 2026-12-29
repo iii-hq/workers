@@ -226,6 +226,11 @@ function splitMention(value: string): Array<Text | Element> {
 const linkClassName =
   'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
+/** Where somebody can write: a field, the message box, the IDE's editor, which is
+    neither in Chrome, or a page in a frame, which doesn't say. */
+const WRITING =
+  'input, textarea, iframe, [role="textbox"], [contenteditable]:not([contenteditable="false"])'
+
 /**
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
@@ -260,8 +265,7 @@ function FileReferenceButton({
     // longer waits for a menu. The focus also moves by itself: a menu that closes
     // gives it back to its own link.
     const isWriting = (at: EventTarget | null) =>
-      at instanceof Element &&
-      at.closest('input, textarea, [contenteditable="true"]') !== null
+      at instanceof Element && at.closest(WRITING) !== null
     const focused = document.activeElement
     let left = false
     const onFocus = ({ target }: FocusEvent) => {

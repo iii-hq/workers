@@ -196,7 +196,8 @@ export async function findChatFile(
       !complete || cut || chats.unclear || looked.some((at) => at.unclear)
     // One in the chat's folder is enough, unless even that isn't searched whole.
     doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
-    // Where it stood, then the rest of those checkouts, then the chat's folder.
+    // Where it stood, then the rest of those checkouts, then the chat's folder. In
+    // each, the path just as it was written comes first.
     const order = [
       ...looked.flatMap(({ where }) => (inside(home, where) ? [] : where)),
       ...looked.flatMap(({ top }) =>
@@ -209,7 +210,9 @@ export async function findChatFile(
     }
     found.sort(
       (a, b) =>
-        place(a) - place(b) || a.localeCompare(b, 'en', { numeric: true }),
+        place(a) - place(b) ||
+        Number(hits.includes(b)) - Number(hits.includes(a)) ||
+        a.localeCompare(b, 'en', { numeric: true }),
     )
   } catch {
     // An IDE from before one of the two, or a worker that is away.
