@@ -250,7 +250,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         }
       : null,
     // "Temporary" already says it for network and provider hiccups.
-    failure?.retryable && presentation.owner !== 'environment'
+    failure?.retryable && presentation.owner !== 'environment' && !calm
       ? {
           key: 'retryable',
           Icon: RotateCcw,

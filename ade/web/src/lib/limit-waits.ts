@@ -38,7 +38,7 @@ const REASONS: ReadonlySet<unknown> = new Set<LimitWaitReason>([
 export interface LimitWait {
   sessionId: string
   reason: LimitWaitReason
-  /** The turn that failed at the limit last. */
+  /** The turn that failed last. */
   turnId: string
   state: LimitWaitState
   /** When the limit is back, as the provider said last. */
@@ -47,7 +47,7 @@ export interface LimitWait {
   dueAtMs: number | null
   /** It waits for one of its own tries, not for a time the provider named. */
   ownTry: boolean
-  /** A turn runs that tries the limit again. */
+  /** A turn runs that tries it again. */
   trying: boolean
   lastTriedAtMs: number | null
   /** The chat's harness can run a failed answer again. */

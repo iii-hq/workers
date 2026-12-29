@@ -1,6 +1,7 @@
 /**
- * What a chat at its usage limit says, and what the person can do about it,
- * without any looks: for the row or card that shows it.
+ * What a chat that waits (at its usage limit, or for its provider) says, and
+ * what the person can do about it, without any looks: for the row or card that
+ * shows it.
  *
  * A press changes nothing by itself: `busy` holds until the harness has said
  * how the chat stands now, so a view never says "stopped" while the chat

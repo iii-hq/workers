@@ -56,10 +56,13 @@ export function limitStands(
   now: number,
 ): LimitStands {
   if (!record) return 'holds'
+  // Also while it tries: that failure is still the last one in the transcript.
+  if (record.reason !== 'limit')
+    return record.reason === 'provider_away' && record.state === 'waiting'
+      ? 'tries'
+      : 'holds'
   if (record.trying) return 'past'
-  if (record.reason === 'signed_out') return 'holds'
-  if (record.state === 'waiting')
-    return record.reason === 'limit' ? 'waits' : 'tries'
+  if (record.state === 'waiting') return 'waits'
   const { resetsAtMs } = record
   return resetsAtMs !== null && resetsAtMs <= now ? 'back' : 'holds'
 }
@@ -111,10 +114,11 @@ export function limitCardModel(input: {
   account: (id: string | null | undefined) => ClaudeAccount | null
   /** The clock the reset is read against. */
   now: number
-  /** What the harness says of the chat's limit; null without a record. */
-  record?: Pick<LimitWait, 'trying' | 'resetsAtMs'> | null
+  /** What the harness says the chat stands at; null without a record. */
+  record?: Pick<LimitWait, 'reason' | 'trying' | 'resetsAtMs'> | null
 }): LimitCardModel | null {
-  const { sessionId, failure, record } = input
+  const { sessionId, failure } = input
+  const record = input.record?.reason === 'limit' ? input.record : null
   // A turn on its way (the retry "Continue in" started) puts it away.
   if (!input.idle) return null
   // Another provider's limit (the turn before a switch to Claude Code) is no

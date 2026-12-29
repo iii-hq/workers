@@ -176,9 +176,14 @@ it('stays a failure where the chat does not carry on by itself', async () => {
 
 it('waits for its provider: nothing to do but where a sign-in is needed', async () => {
   await open(true, { ...waiting, reason: 'provider_away' })
-  expect(line()).toContain('The provider gave no answer')
+  expect(line()).toContain('No answer came through')
   expect(header()).toContain('waiting')
   expect(told()).toEqual({ id: 'f1', stands: 'tries' })
+
+  // The try has failed too, and the harness hasn't said yet when the next one is.
+  await open(true, { ...waiting, reason: 'provider_away', trying: true })
+  expect(line()).toBe('')
+  expect(header()).toContain('waiting')
 
   await open(true, { ...waiting, reason: 'signed_out' })
   expect(line()).toContain('A new sign-in is needed')

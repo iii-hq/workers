@@ -117,7 +117,7 @@ describe('limitCardModel', () => {
   it('asks the harness record, where there is one, whether the limit is back', () => {
     const at = (
       failedUntil: number,
-      record: { trying: boolean; resetsAtMs: number | null } | null,
+      record: Parameters<typeof limitCardModel>[0]['record'],
     ) =>
       limitCardModel({
         ...base,
@@ -130,7 +130,11 @@ describe('limitCardModel', () => {
           },
         }),
       })
-    const stands = { trying: false, resetsAtMs: NOW + HOUR }
+    const stands = {
+      reason: 'limit',
+      trying: false,
+      resetsAtMs: NOW + HOUR,
+    } as const
     expect(at(NOW + HOUR, stands)).toMatchObject({ kind: 'failed', told: true })
     expect(at(NOW + HOUR, { ...stands, resetsAtMs: NOW })).toBeNull()
     // The answer starts: no card for the moment before the chat says so.
@@ -142,6 +146,9 @@ describe('limitCardModel', () => {
       reset: false,
     })
     expect(at(NOW, null)).toMatchObject({ told: false, reset: true })
+    // It waits for its provider: that says nothing of a limit.
+    const away = { ...stands, reason: 'provider_away' } as const
+    expect(at(NOW, away)).toEqual(at(NOW, null))
     // The chat has no time, the account's reading has one: the card says it.
     expect(at(NOW + HOUR, { ...stands, resetsAtMs: null })).toMatchObject({
       told: false,
@@ -269,7 +276,9 @@ describe('limitStands', () => {
     expect(record({ state: 'waiting', resetsAtMs: now - 1 })).toBe('waits')
     expect(record({ state: 'waiting', trying: true })).toBe('past')
     // Its provider is away, which passes; or a sign-in, which is the person's.
-    expect(record({ reason: 'provider_away', state: 'waiting' })).toBe('tries')
+    const away = { reason: 'provider_away', state: 'waiting' } as const
+    expect(record(away)).toBe('tries')
+    expect(record({ ...away, trying: true })).toBe('tries')
     expect(record({ reason: 'provider_away' })).toBe('holds')
     expect(record({ reason: 'signed_out', state: 'waiting' })).toBe('holds')
   })

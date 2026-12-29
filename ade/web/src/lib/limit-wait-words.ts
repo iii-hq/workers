@@ -69,9 +69,8 @@ function providerWaitWords(
 ): LimitWaitWords | null {
   if (state !== 'waiting') return null
   const signedOut = reason === 'signed_out'
-  const why = signedOut
-    ? 'A new sign-in is needed'
-    : 'The provider gave no answer'
+  // Maybe nobody asked the provider: the router or an agent can be away too.
+  const why = signedOut ? 'A new sign-in is needed' : 'No answer came through'
   const at = dueAtMs ?? 0
   const when = at <= style.now ? 'as soon as it can' : until(at, style)
   return {

@@ -424,14 +424,26 @@ describe('SystemNotice · a Claude Code usage limit', () => {
     const away: SystemMessage = {
       ...limit,
       id: 'away',
+      content: 'The provider is down',
       failure: { summary: 'The provider is down' },
       technicalDetails: { code: 'router/provider_unavailable' },
     }
     const calm = inChat('away', 'tries', away)
     expect(calm).toContain('iii tries again by itself.')
-    expect(calm).not.toContain('text-alert')
+    expect(calm).not.toContain('text-warn')
+    expect(calm).not.toContain('Temporary')
     // An earlier one says what it always did.
     expect(inChat('later', 'tries', away)).toBe(html(away))
+    expect(html(away)).toContain('Temporary')
+    // iii's own part was away: nobody has to fix that first.
+    const own: SystemMessage = {
+      ...away,
+      content: 'No queue',
+      failure: { summary: 'No queue', retryable: true },
+      technicalDetails: { code: 'harness.enqueue_failed' },
+    }
+    expect(html(own)).toContain('Safe to try again once')
+    expect(inChat('away', 'tries', own)).not.toContain('Safe to try again')
   })
 
   const inChat = (

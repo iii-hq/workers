@@ -1856,13 +1856,19 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
-        record: waitRecord?.reason === 'limit' ? waitRecord : null,
+        record: waitRecord,
       })
     : null
-  // At its limit, but it carries on by itself: no failure, and no error.
+  // It carries on by itself: no failure, and no error. Another harness's turn ends a
+  // moment before the harness says when the next try is.
+  const goesOn =
+    limitWait?.waits ||
+    (waitRecord?.trying &&
+      waitRecord.reason === 'provider_away' &&
+      waitRecord.state === 'waiting')
   const shownStatus = streamingIndicator
     ? 'working'
-    : limitWait?.waits
+    : goesOn
       ? 'waiting'
       : conversation.status === 'error'
         ? 'error'

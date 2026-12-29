@@ -64,11 +64,11 @@ describe('limitWaitWords', () => {
     const away = { reason: 'provider_away', dueAtMs: tonight } as const
     const buttons = ["Don't wait", 'Try now']
     expect(says(away)).toEqual([
-      'The provider gave no answer. Tries again at 23:00',
+      'No answer came through. Tries again at 23:00',
       ...buttons,
     ])
     expect(says({ ...away, dueAtMs: now })?.[0]).toBe(
-      'The provider gave no answer. Tries again as soon as it can',
+      'No answer came through. Tries again as soon as it can',
     )
     const signIn = { ...away, reason: 'signed_out' } as const
     expect(says(signIn)).toEqual([

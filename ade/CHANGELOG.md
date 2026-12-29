@@ -30,7 +30,7 @@
   limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
   `harness::usage-limits::list`.
 - **A schedule's chat says that it waits for its provider.** Where the harness runs a message again by
-  itself because the provider gave no answer, the chat's end says so and when, with "Don't wait" and
+  itself because no answer came through, the chat's end says so and when, with "Don't wait" and
   "Try now", and the failure's card asks for nothing. Where a new sign-in is needed it says that. Needs
   a harness with `options.carry_on`, and a message sent with it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first

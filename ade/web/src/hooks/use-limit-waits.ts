@@ -1,5 +1,6 @@
 /**
- * The chats at a usage limit, for the whole tab: listed once when the engine
+ * The chats at a usage limit, and those the harness tries again because their
+ * provider was away, for the whole tab: listed once when the engine
  * has them and again after a lost connection, kept current by
  * `harness::usage-limits::on-changed`. What a press did shows only through that
  * record, so two devices never say different things.
