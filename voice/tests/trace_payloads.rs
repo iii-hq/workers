@@ -248,8 +248,9 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     let voice: Vec<u8> = (0..4_800u32).map(|i| (i * 11 % 241) as u8).collect();
     let service = speech_service(voice.clone()).await;
     let engine = Engine::start(json!({
-        // It would send the words of a dictation to another worker.
-        "stt": { "cleanup": { "enabled": false } },
+        // It would send the words of a dictation to another worker. A call that
+        // wants it all the same finds this model.
+        "stt": { "cleanup": { "enabled": false, "model": "demo::scripted" } },
         "tts": {
             "backend": "openai",
             "openai": { "base_url": format!("http://127.0.0.1:{service}/v1") },
@@ -361,6 +362,42 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "session_id": WORDS, "output_function_id": "app::voice-call" }),
             "harness_missing",
         ),
+        (
+            "voice::cleanup",
+            json!({ "text": WORDS, "cleanup": WORDS }),
+            "`cleanup` is not valid",
+        ),
+        // The model gets the words, and its answer is no clean-up of them.
+        (
+            "voice::cleanup",
+            json!({ "text": format!("{WORDS} goes out today"), "hints": [WORDS], "cleanup": true }),
+            "does not look like a clean-up",
+        ),
+        (
+            "voice::talk::push",
+            json!({ "talk_id": "k_0", "talk_token": WORDS, "seq": 1, "pcm16_base64": sound }),
+            "talk_not_found",
+        ),
+        (
+            "voice::talk::push",
+            json!({ "talk_id": "k_0", "talk_token": WORDS, "seq": sound, "pcm16_base64": "" }),
+            "`seq` is not valid",
+        ),
+        (
+            "voice::talk::hush",
+            json!({ "talk_id": WORDS, "talk_token": WORDS }),
+            "talk_id",
+        ),
+        (
+            "voice::talk::stop",
+            json!({ "talk_id": WORDS, "talk_token": WORDS }),
+            "talk_id",
+        ),
+        (
+            "voice::talk::start",
+            json!({ "session_id": WORDS, "output_function_id": "app::talk" }),
+            "harness_missing",
+        ),
         ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
         ("voice::doctor", json!({}), "keeps"),
     ];
@@ -378,7 +415,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     {
         // Ten spans a second would bury the rest of a trace page.
         let registered = engine.registered.lock().unwrap();
-        for push in ["voice::call::push", "voice::dictation::push"] {
+        for push in [
+            "voice::call::push",
+            "voice::talk::push",
+            "voice::dictation::push",
+        ] {
             assert_eq!(registered[push]["metadata"]["trace_hidden"], true, "{push}");
         }
         assert_ne!(registered["voice::speak"]["metadata"]["trace_hidden"], true);
@@ -387,6 +428,7 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         for id in [
             "dictation::push",
             "transcribe",
+            "cleanup",
             "speak",
             "choices::check",
             "voices::sample",
@@ -395,6 +437,9 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         }
         for id in ["start", "push", "cut", "stop"] {
             assert!(sealed(&format!("voice::call::{id}")), "{id}");
+        }
+        for id in ["start", "push", "hush", "stop"] {
+            assert!(sealed(&format!("voice::talk::{id}")), "{id}");
         }
         for id in ["voice::on-transcript", "voice::on-call", "voice::doctor"] {
             assert!(!sealed(id), "{id}");
@@ -405,7 +450,8 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     for (number, (function_id, data, says)) in (1..).zip(&calls) {
         let answer = engine.call(number, function_id, data.clone()).await;
         assert!(answer.to_string().contains(says), "{function_id}: {answer}");
-        let refused = !["audio_base64", "keeps"].contains(says);
+        let answered = ["audio_base64", "keeps", "does not look like a clean-up"];
+        let refused = !answered.contains(says);
         assert_eq!(
             answer["error"].is_object(),
             refused,
@@ -439,6 +485,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         (
             "voice::call::start",
             json!({ "session_id": "s_0", "output_function_id": "app::voice-call" }),
+            true,
+        ),
+        (
+            "voice::talk::start",
+            json!({ "session_id": "s_0", "output_function_id": "app::talk" }),
             true,
         ),
         // The text would go to the speech service; the sound stays here.

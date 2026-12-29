@@ -13,6 +13,26 @@
           "null"
         ]
       },
+      "length": {
+        "default": null,
+        "description": "Bytes in the piece: at most 8388608 (8 MiB), the default when `offset` is given. The piece is shorter at the end of the file, and empty past it.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "offset": {
+        "default": null,
+        "description": "Read a piece that starts at this byte. Default 0 when `length` is given; without either, `data` is the whole file, refused above 47 MiB.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }
@@ -90,6 +110,15 @@
             "description": "Standard base64 of the bytes; `null` when `include_data` was false.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "offset": {
+            "description": "Where `data` starts in the file; absent when `data` is not a piece.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
               "null"
             ]
           }

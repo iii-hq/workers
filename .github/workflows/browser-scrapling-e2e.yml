@@ -3,6 +3,7 @@ run-name: Test · browser_scrapling_e2e · ${{ github.event_name }}
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'browser/**'
       - '.github/workflows/browser-scrapling-e2e.yml'
@@ -21,7 +22,7 @@ env:
 jobs:
   e2e:
     name: Harness
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -88,7 +89,7 @@ jobs:
 
   tier1-compat:
     name: Compat certification · ${{ matrix.target }}
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -148,7 +149,8 @@ jobs:
       # image ships Google Chrome: from this step on a missing one fails them.
       # That Chrome moves with the image (the version is printed here): when
       # they turn red with no change in browser/, look at it first. The
-      # aarch64 runner has no Chrome and still skips them.
+      # aarch64 runner has no Chrome and still skips them. The recording
+      # tests need ffmpeg too, which the image does not have.
       - name: Install iii engine for the engine tests
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
@@ -159,6 +161,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/iii" --version
           google-chrome --version
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          ffmpeg -version
           echo "BROWSER_TEST_REQUIRE_ENGINE=1" >> "$GITHUB_ENV"
 
       - name: Rust formatting
@@ -211,7 +216,7 @@ jobs:
   # failure to block the Tier-1 parity gate.
   non-tier1-safe-compile:
     name: Safe compile · ${{ matrix.target }}
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
     continue-on-error: true
     runs-on: ${{ matrix.os }}
     strategy:

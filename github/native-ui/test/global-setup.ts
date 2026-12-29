@@ -21,7 +21,7 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'github',
-      failBytes: own.nativeUi.failBytes,
+      ...own.nativeUi,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))
