@@ -5055,8 +5055,9 @@ async fn a_tab_is_recorded_in_real_time_and_kept() {
     client.shutdown_async().await;
 }
 
-/// A recording that ended by itself is still to be asked about, and does not
-/// keep its tab from making room for another one.
+/// A tab being recorded stays open and another one opens beside it. A recording
+/// that ended by itself is still to be asked about, and does not keep its tab
+/// from making room.
 #[tokio::test]
 async fn a_tab_whose_recording_broke_makes_room() {
     if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
@@ -5091,8 +5092,19 @@ async fn a_tab_whose_recording_broke_makes_room() {
     call("browser::recording::start", json!({ "session_id": first }))
         .await
         .expect("a recording");
-    let error = open().await.expect_err("the only tab is being recorded");
-    assert!(error.to_string().contains("tab limit"), "{error}");
+    let first_is_open = || async {
+        let listed = call("browser::sessions::list", json!({})).await;
+        let listed = listed.expect("a list");
+        let tabs = listed["sessions"].as_array().expect("tabs");
+        let tab = tabs.iter().find(|tab| tab["session_id"] == first);
+        tab.expect("it stays listed")["active"] == true
+    };
+    let beside = open().await.expect("a tab beside the one being recorded");
+    assert!(first_is_open().await, "a tab being recorded makes no room");
+    let beside = json!({ "session_id": beside["session_id"] });
+    call("browser::sessions::stop", beside)
+        .await
+        .expect("closed again");
     // The recording once it is `done`, or as it is after 30 s.
     let recorded = |done: fn(&serde_json::Value) -> bool| async move {
         let began = std::time::Instant::now();
@@ -5122,6 +5134,7 @@ async fn a_tab_whose_recording_broke_makes_room() {
     assert_eq!(recording["state"], "recovered", "{recording}");
 
     open().await.expect("room for another tab");
+    assert!(!first_is_open().await, "nothing keeps it open any more");
     let told = call("browser::recording::stop", json!({ "session_id": first })).await;
     let error = told.expect_err("it was cut").to_string();
     assert!(error.contains("signal: 9"), "{error}");
