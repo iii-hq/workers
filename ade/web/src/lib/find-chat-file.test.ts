@@ -245,6 +245,28 @@ describe('findChatFile', () => {
     })
   })
 
+  it('names where the agent was last, also when the search is cut off before it', async () => {
+    const files = [
+      ...Array.from({ length: 60 }, (_, i) => `/repo/a${i}/x.ts`),
+      '/repo/z/deep/x.ts',
+    ]
+    const disk = worker(files)
+    const call: typeof disk = vi.fn(async (id, payload) => {
+      const answer = (await disk(id, payload)) as {
+        path_matches?: unknown[]
+      }
+      const { path_matches: all } = answer
+      if (!all) return answer as Awaited<ReturnType<typeof disk>>
+      return {
+        path_matches: all.slice(0, payload.max_matches as number),
+        truncated: all.length > (payload.max_matches as number),
+      } as Awaited<ReturnType<typeof disk>>
+    })
+    const found = findChatFile('x.ts', '/repo', call, all('/repo/z'))
+    const { files: named, more } = await found.catch((error) => error)
+    expect([named[0], more]).toEqual(['/repo/z/deep/x.ts', 'here'])
+  })
+
   it('leaves the choice open when the search is cut off after one', async () => {
     const disk = worker(['/other/a.ts', '/repo/src/a.ts'], { truncated: true })
     const found = findChatFile('a.ts', '/repo', disk, all('/other'))

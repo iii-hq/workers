@@ -560,10 +560,15 @@ describe('chat file navigation', () => {
       )
     })
 
-    it('opens no menu under the hands of somebody who writes by now', async () => {
+    it.each([
+      ['who writes by now', false],
+      ['who wrote and came back', true],
+    ])('opens no menu under the hands of somebody %s', async (_, back) => {
       const box = document.body.appendChild(document.createElement('textarea'))
+      const link = () => container.querySelector('button')
       findChatFile.mockImplementationOnce(async () => {
         box.focus()
+        if (back) link()?.focus()
         throw new SeveralFilesError(files, '/repo', false, 'x.ts')
       })
       await render(
@@ -571,8 +576,9 @@ describe('chat file navigation', () => {
           <Markdown>{'See [the x](x.ts)'}</Markdown>
         </ChatFileNavigation>,
       )
+      link()?.focus()
       await click()
-      expect(document.activeElement).toBe(box)
+      expect(document.activeElement).toBe(back ? link() : box)
       expect(rows()).toHaveLength(0)
       box.remove()
     })

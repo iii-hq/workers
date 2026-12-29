@@ -256,14 +256,20 @@ function FileReferenceButton({
   const id = useId()
   const open = async (path?: string) => {
     setError(null)
+    // Somebody who was elsewhere meanwhile, also when they are back by then, no
+    // longer waits for a menu.
     const focused = document.activeElement
+    let left = false
+    const onFocus = ({ target }: FocusEvent) => {
+      if (target !== button.current) left = true
+    }
+    document.addEventListener('focusin', onFocus)
     try {
       if (problem) throw new Error(problem)
       if (reference) await openFile?.(path ? { ...reference, path } : reference)
     } catch (cause) {
       if (cause instanceof SeveralFilesError) {
-        // Not under the hands of somebody who writes elsewhere by now.
-        if (document.activeElement === focused)
+        if (!left && document.activeElement === focused)
           setChoice({ of: cause, open: true })
         return
       }
@@ -272,6 +278,8 @@ function FileReferenceButton({
           ? cause.message
           : 'Could not open this file. Try again.',
       )
+    } finally {
+      document.removeEventListener('focusin', onFocus)
     }
   }
   return (

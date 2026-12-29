@@ -158,9 +158,11 @@ export async function findChatFile(
     const inside = (folder: string, of: string) =>
       `${folder}/`.startsWith(`${of}/`)
     const outside = looked.flatMap(({ where, top }) => {
+      if (top !== undefined && !inside(home, top)) return top
+      // A search that was cut off can leave out where the agent was last.
+      if (inside(where, home))
+        return inFolder.cut && where !== home ? where : []
       if (top === undefined) return []
-      if (!inside(home, top)) return top
-      if (inside(where, home)) return []
       return inFolder.files.length === 0 || !inside(home, where) ? where : []
     })
     // Before a file from elsewhere opens alone: the chat's own checkout may have
