@@ -16,7 +16,8 @@ import { join } from 'node:path'
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadDiffContents } from '../src/page/diff-load'
-import { gitApplyCommitChanges, gitCommitPatch, gitRestoreFrom } from '../src/page/git-actions'
+import { gitApplyCommitChanges, gitCommitPatch, gitLocalPatch, gitRestoreFrom } from '../src/page/git-actions'
+import { gitDescribeChanges } from '../src/page/git-log'
 import {
   findCommit,
   type LogCommit,
@@ -53,6 +54,34 @@ beforeEach(() => {
 })
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+describe('files a filter rewrites on commit', () => {
+  beforeEach(() => {
+    writeFileSync(join(repo, '.gitattributes'), '*.env filter=strip\nplain.env -filter\n')
+    for (const file of ['a.env', 'plain.env']) commit(repo, file, 'one\n', file)
+    for (const file of ['a.env', 'plain.env', 'new.env', 'new.md']) writeFileSync(join(repo, file), `on disk: ${file}\n`)
+  })
+
+  it('are named to the model that writes the message, without what is in them', async () => {
+    const text = await gitDescribeChanges(host, repo, [
+      { path: 'a.env', status: 'modified' },
+      { path: 'plain.env', status: 'modified' },
+      { path: 'new.env', status: 'untracked' },
+      { path: 'new.md', status: 'untracked' },
+    ])
+    expect(text).toContain('[not shown, a git filter changes them on commit: a.env, new.env]')
+    expect(text.match(/on disk: .*/g)).toEqual(['on disk: plain.env', 'on disk: new.md'])
+  })
+
+  it('are not put in a patch of local changes', async () => {
+    await expect(gitLocalPatch(host, repo, ['a.env', 'plain.env'], ['new.env'])).rejects.toThrow(
+      /^leave out a\.env and 1 more: /,
+    )
+    await expect(gitLocalPatch(host, repo, ['plain.env'], ['new.env'])).rejects.toThrow(/^leave out new\.env: /)
+    const patch = await gitLocalPatch(host, repo, ['plain.env'], ['new.md'])
+    expect(patch.match(/on disk: .*/g)).toEqual(['on disk: plain.env', 'on disk: new.md'])
+  })
+})
 
 /** Every commit `filter` leaves, read `size` at a time. */
 async function readAll(h: Host, filter: LogFilter = {}, size = 1000): Promise<LogCommit[]> {

@@ -146,12 +146,15 @@ All three fields are **host-only**. The `sandbox::exec` protocol does not forwar
 
 ### Git reads (host target)
 
-A `git --no-optional-locks <subcommand>` call that reads (`status`, `diff`, `log`, `show` and the like) runs git by itself: without the file watcher, hooks, filters, merge drivers, diff tools and signature programs set up in the repository, and without fetching anything. The IDE page and the console's side panel send their reads this way. Any other git runs as given. What to expect from such a read:
+A `git --no-optional-locks <subcommand>` call that reads (`status`, `diff`, `log`, `show`, `blame`, `stash list` and the like) runs git by itself: without the file watcher, hooks, filters, merge drivers, diff tools and signature programs set up in the repository, and without fetching anything. The IDE page and the console's side panel send their reads this way. Any other git runs as given, and so do `archive`, `difftool`, `range-diff` and `stash show`. What to expect from such a read:
 
 - A file that only a filter makes equal to the last commit, as with Git LFS, can show as changed until an ordinary `git status` has run in the folder.
-- Changes inside a submodule do not mark it as changed; a new commit there does.
+- A diff has such a file as it is on disk, not as it would be committed. So the page's Generate gives the model only its name, and Copy as patch and Create patch ask to leave it out.
+- Changes inside a submodule do not mark it as changed; a new commit there does, unless its `ignore` setting is `all`. Such a submodule is left out, staged or not.
 - In a partial clone, what needs an object the clone does not have fails with git's own message.
 - A filter, merge driver or hook whose name has a `=` in it, or is not UTF-8, cannot be switched off, so the read fails and names it.
+- The names of filters, merge drivers and hooks are looked up right before the read, so one that is added in between is not switched off.
+- `reflog -p`, and an explicit `--textconv` or `--ext-diff`, still use the diff tools set up.
 
 ### Harness session scope (`fs_scope`)
 

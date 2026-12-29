@@ -65,6 +65,30 @@ export async function git(
   )
 }
 
+/** The value of git attribute `name` for each of `paths`; null when git did
+    not answer for every one. */
+export async function gitAttribute(
+  host: Host,
+  cwd: string,
+  name: string,
+  paths: readonly string[],
+): Promise<string[] | null> {
+  const out = await git(host, cwd, ['check-attr', '-z', '--stdin', name], undefined, { stdin: paths.join('\0') })
+  // `<path> NUL <name> NUL <value> NUL` for each path, or it was not all read.
+  const fields = out.stdout.split('\0')
+  if (out.exit_code !== 0 || fields.length !== paths.length * 3 + 1) return null
+  return paths.map((_, i) => fields[i * 3 + 2])
+}
+
+/** Those of `paths` a filter rewrites on their way into a commit. A read runs
+    no filter, so its diff has such a file as it is on disk, with whatever the
+    filter keeps out of commits: nothing to hand on. */
+export async function gitFiltered(host: Host, root: string, paths: readonly string[]): Promise<string[]> {
+  const values = await gitAttribute(host, root, 'filter', paths)
+  if (values === null) throw new Error('git did not say which files have a filter')
+  return paths.filter((_, i) => !['unspecified', 'unset', 'set'].includes(values[i]))
+}
+
 /** Another git process (an agent's, another editor's) holding `index.lock`. */
 export function isIndexLocked(stderr: string): boolean {
   return /index\.lock|could not write index/i.test(stderr)
@@ -386,6 +410,11 @@ export async function gitLocalPatch(
 ): Promise<string> {
   if (untracked.length > PATCH_UNVERSIONED_LIMIT) {
     throw new Error(`${untracked.length} unversioned files are too many for one patch`)
+  }
+  const [filtered, ...more] = await gitFiltered(host, root, [...tracked, ...untracked])
+  if (filtered !== undefined) {
+    const what = more.length === 0 ? filtered : `${filtered} and ${more.length} more`
+    throw new Error(`leave out ${what}: a git filter changes such a file on commit, and a patch would have it as on disk`)
   }
   const parts: string[] = []
   const take = (out: ExecResponse) => {

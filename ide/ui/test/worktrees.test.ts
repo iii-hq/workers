@@ -271,6 +271,13 @@ describe('worktrees', () => {
       dirty: true,
       message: expect.stringMatching(/has submodule repositories$/),
     })
+    // As the worker runs it, a status says nothing of edits in a submodule.
+    sh(sub.path, 'config', 'submodule.vendor/lib.ignore', 'dirty')
+    writeFileSync(join(sub.path, 'vendor', 'lib', 'lib.txt'), 'edit\n')
+    await expect(checkRemovable(host, sub.list, subWt, false)).rejects.toThrow(
+      /has uncommitted changes and submodule repositories$/,
+    )
+    sh(sub.path, 'config', '--unset', 'submodule.vendor/lib.ignore')
     // A deinit leaves the submodule's repository in the worktree's git dir,
     // which git still refuses to delete without force.
     sh(sub.path, 'submodule', 'deinit', '-q', '-f', 'vendor/lib')

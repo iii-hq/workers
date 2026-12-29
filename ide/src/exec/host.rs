@@ -232,6 +232,8 @@ pub async fn run_to_completion(
     };
     let mut overrides = overrides.clone();
     let stdin = overrides.stdin.take();
+    let env = overrides.env.get_or_insert_default();
+    env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     let list = quiet_git::listing(argv, at);
     let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
     // It fails where the read itself would: settings git cannot parse, a stop
@@ -242,11 +244,15 @@ pub async fn run_to_completion(
     if listed.stdout_truncated {
         return Err("git was not run: this repository has too many settings to list".into());
     }
-    let argv = quiet_git::quieted(argv, at, &listed.stdout)?;
+    // shortcut: a filter, merge driver or hook added since the listing still
+    // runs, until git has a setting that switches all of them off at once.
+    let mut quiet = quiet_git::quieted(argv, at, &listed.stdout)?;
+    if let Some(list) = quiet_git::submodules(argv, at, &listed.stdout) {
+        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+        quiet.extend(quiet_git::left_out(&listed.stdout, &modules.stdout));
+    }
     overrides.stdin = stdin;
-    let env = overrides.env.get_or_insert_default();
-    env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
-    run_with_idle(&argv, cfg, timeout_ms, &overrides, idle).await
+    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle).await
 }
 
 /// Run `argv` as it is, with the idle time as an argument, so a test picks

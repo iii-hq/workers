@@ -43,11 +43,13 @@ pub(crate) const QUIET_ENV: [(&str, &str); 2] =
 
 /// Subcommands that change files, commits or refs, or talk to a remote. They
 /// need the repository's filters, hooks and transport, so they run as they are
-/// whatever flags they carry. Any other counts as a read.
-const WRITES: [&str; 35] = [
+/// whatever flags they carry; so do the few that are there to start a program,
+/// or take no flag that keeps them from it. Any other counts as a read.
+const AS_GIVEN: [&str; 39] = [
     "add",
     "am",
     "apply",
+    "archive",
     "bisect",
     "branch",
     "checkout",
@@ -57,14 +59,17 @@ const WRITES: [&str; 35] = [
     "clone",
     "commit",
     "commit-tree",
+    "difftool",
     "fetch",
     "filter-branch",
     "ls-remote",
     "merge",
+    "mergetool",
     "mv",
     "notes",
     "pull",
     "push",
+    "range-diff",
     "read-tree",
     "rebase",
     "replay",
@@ -97,17 +102,17 @@ pub(crate) fn look(argv: &[String]) -> Option<usize> {
         };
     }
     let next = argv.get(at + 1).map(String::as_str);
-    let writes = match argv[at].as_str() {
-        "stash" => !matches!(next, Some("list" | "show")),
+    let as_given = match argv[at].as_str() {
+        "stash" => next != Some("list"),
         "worktree" => next != Some("list"),
         // `-w` can stand among other letters, as in `-wt blob`.
         "hash-object" => argv[at..]
             .iter()
             .take_while(|arg| *arg != "--")
             .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains('w')),
-        name => WRITES.contains(&name),
+        name => AS_GIVEN.contains(&name),
     };
-    (!writes).then_some(at)
+    (!as_given).then_some(at)
 }
 
 /// `argv` up to its subcommand at `at`, quiet.
@@ -120,12 +125,48 @@ fn before(argv: &[String], at: usize) -> Vec<String> {
 }
 
 /// The git that lists the settings [`quieted`] goes by, asked about the same
-/// folder as `argv`. It exits 1 when there are none.
+/// folder as `argv`, each as `<name> LF <value> NUL`. It exits 1 when there
+/// are none.
 pub(crate) fn listing(argv: &[String], at: usize) -> Vec<String> {
-    let names = r"^(filter|merge|hook)\.";
+    let names = r"^((filter|merge|hook)\.|submodule\..*\.(url|ignore)$|diff\.ignoresubmodules$)";
     let mut list = before(argv, at);
-    list.extend(["config", "--name-only", "-z", "--get-regexp", names].map(str::to_string));
+    list.extend(["config", "-z", "--get-regexp", names].map(str::to_string));
     list
+}
+
+/// The git that lists the submodules `.gitmodules` has, when `argv` looks at
+/// the files on disk and [`listing`] printed one in use.
+pub(crate) fn submodules(argv: &[String], at: usize, listed: &str) -> Option<Vec<String>> {
+    let on_disk = matches!(&*argv[at], "status" | "diff" | "diff-index" | "diff-files")
+        && !argv.iter().any(|arg| arg == "--no-index");
+    if !on_disk || !listed.split('\0').any(|e| e.starts_with("submodule.")) {
+        return None;
+    }
+    let names = r"^submodule\..*\.(path|ignore)$";
+    let mut list = before(argv, at);
+    list.extend(["config", "--blob=:.gitmodules", "-z", "--get-regexp", names].map(str::to_string));
+    Some(list)
+}
+
+/// Pathspecs that leave out the submodules set to be ignored altogether, given
+/// what [`listing`] and [`submodules`] printed: the flag that keeps git from
+/// looking inside a submodule goes over that setting. git takes it from the
+/// repository's own settings before `.gitmodules`, and
+/// `diff.ignoreSubmodules` where neither has one.
+pub(crate) fn left_out(listed: &str, modules: &str) -> Vec<String> {
+    let value = |text: &str, key: &str| {
+        let mut entries = text.split('\0').rev().filter_map(|e| e.split_once('\n'));
+        entries.find_map(|(k, value)| (k == key).then(|| value.to_string()))
+    };
+    let ignored = |entry: &str| {
+        let (key, path) = entry.split_once('\n')?;
+        let ignore = format!("{}.ignore", key.strip_suffix(".path")?);
+        let ignore = value(listed, &ignore)
+            .or_else(|| value(modules, &ignore))
+            .or_else(|| value(listed, "diff.ignoresubmodules"));
+        (ignore? == "all").then(|| format!(":(exclude,top,literal){path}"))
+    };
+    modules.split('\0').filter_map(ignored).collect()
 }
 
 /// `argv` as a quiet read, given what [`listing`] printed. A merge driver that
@@ -133,7 +174,8 @@ pub(crate) fn listing(argv: &[String], at: usize) -> Vec<String> {
 pub(crate) fn quieted(argv: &[String], at: usize, listed: &str) -> Result<Vec<String>, String> {
     let mut quiet = before(argv, at);
     let mut seen = BTreeSet::new();
-    for key in listed.split('\0') {
+    for entry in listed.split('\0') {
+        let key = entry.split('\n').next().unwrap_or_default();
         // `filter.<name>.clean`, where the name can hold dots too;
         // `merge.conflictStyle` has none.
         let Some((named, setting)) = key.rsplit_once('.').filter(|(n, _)| n.contains('.')) else {
@@ -171,10 +213,12 @@ pub(crate) fn quieted(argv: &[String], at: usize, listed: &str) -> Result<Vec<St
     ];
     let (to, flags): (usize, &[&str]) = match argv[at].as_str() {
         "status" => (at + 1, &DIFF[2..]),
-        "diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files" => (at + 1, &DIFF),
-        // Behind its own `list` or `show`.
-        "stash" => (at + 2, &DIFF),
-        "blame" => (at + 1, &DIFF[1..2]),
+        "diff" | "diff-index" | "diff-files" => (at + 1, &DIFF),
+        // Between commits git has no need to look inside a submodule.
+        "diff-tree" | "log" | "show" | "whatchanged" => (at + 1, &DIFF[..2]),
+        // Behind its own `list`.
+        "stash" => (at + 2, &DIFF[..2]),
+        "annotate" | "blame" => (at + 1, &DIFF[1..2]),
         _ => (at, &[]),
     };
     quiet.extend_from_slice(&argv[at..to]);
@@ -411,7 +455,7 @@ mod tests {
         let flag = "--no-optional-locks";
         let watch_off = "core.fsmonitor=false";
         #[rustfmt::skip]
-        let reads: [&[&str]; 14] = [
+        let reads: [&[&str]; 16] = [
             &[flag, "status", "--porcelain=v1", "-z", "--branch", "--no-ahead-behind",
               "--untracked-files=all", "--renames", "--", "."],
             &[flag, "status", "--porcelain", "--untracked-files=no"],
@@ -431,6 +475,9 @@ mod tests {
             // The console's side panel.
             &[flag, "-c", watch_off, "status", "--porcelain=v1", "--branch", "--untracked-files=all"],
             &[flag, "-c", watch_off, "diff", "HEAD", "--numstat"],
+            &[flag, "annotate", "a.conv"],
+            // The commit that added the repository inside.
+            &[flag, "log", "-p", "--", "inner", "a.conv"],
         ];
         // A file with another date and the same body: git notes that down in
         // the index, and tells a hook.
@@ -508,6 +555,76 @@ mod tests {
         let out = exec(&clone, &log, &tips).await.unwrap();
         assert_eq!(programs.ran(), Vec::<String>::new());
         assert_ne!(out.exit_code, Some(0), "git says what is missing: {out:?}");
+
+        // Nor to learn which submodules are ignored.
+        let missing = format!("100644,{},.gitmodules", "1".repeat(40));
+        git(&clone, &["update-index", "--add", "--cacheinfo", &missing]);
+        git(&clone, &["config", "submodule.sub.url", "x"]);
+        exec(&clone, &["--no-optional-locks", "status"], "")
+            .await
+            .unwrap();
+        assert_eq!(programs.ran(), Vec::<String>::new());
+    }
+
+    /// With no edits inside the submodules, a read says what plain git does.
+    #[tokio::test]
+    async fn a_read_goes_by_what_a_submodule_is_set_to_ignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lib, root) = (dir.path().join("lib"), dir.path().join("work"));
+        repository(&lib, &[("l.txt", "body\n")]);
+        repository(&root, &[("a.txt", "body\n")]);
+        let file = "protocol.file.allow=always";
+        let url = lib.to_str().unwrap();
+        for name in ["floats", "other"] {
+            git(
+                &root,
+                &["-c", file, "submodule", "--quiet", "add", url, name],
+            );
+        }
+        let ignore = "submodule.floats.ignore";
+        git(&root, &["config", "-f", ".gitmodules", ignore, "all"]);
+        git(&root, &["add", ".gitmodules"]);
+        git(&root, &["commit", "-q", "-m", "submodules"]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", "new"];
+        git(&root.join("floats"), &commit);
+        // A commit that records it, for the log.
+        git(&root, &["add", "-f", "floats"]);
+        git(&root, &["commit", "-q", "-m", "floats"]);
+        git(&root.join("floats"), &commit);
+        git(&root.join("other"), &commit);
+        std::fs::write(root.join("a.txt"), "edit\n").unwrap();
+        let folder = root.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+
+        let flag = "--no-optional-locks";
+        let status = [flag, "status", "--porcelain"];
+        let reads: [&[&str]; 6] = [
+            &status,
+            &[flag, "status", "--porcelain", "--", "."],
+            &[flag, "diff", "HEAD", "--numstat"],
+            &[flag, "diff", "HEAD", "--name-status", "--", ":/"],
+            &[flag, "diff", "--name-only", "HEAD~1", "HEAD"],
+            &[flag, "log", "--format=%s", "--name-only"],
+        ];
+        for (key, value, shown) in [
+            // Only what `.gitmodules` says.
+            ("test.none", "x", " M a.txt\n M other\n"),
+            (ignore, "none", " M a.txt\n M floats\n M other\n"),
+            ("diff.ignoreSubmodules", "all", " M a.txt\n"),
+        ] {
+            git(&root, &["config", key, value]);
+            for cwd in [&root, &folder] {
+                for args in reads {
+                    let plain = plain(cwd, args, "").stdout;
+                    let out = exec(cwd, args, "").await.unwrap();
+                    let what = format!("{key}={value} {args:?}");
+                    assert_eq!(out.stdout, String::from_utf8(plain).unwrap(), "{what}");
+                }
+            }
+            let out = exec(&root, &status, "").await.unwrap();
+            assert_eq!(out.stdout, shown, "{key}={value}");
+            git(&root, &["config", "--unset", key]);
+        }
     }
 
     fn argv(args: &[&str]) -> Vec<String> {
@@ -547,6 +664,8 @@ mod tests {
             (&["git", "--no-optional-locks", "commit", "-m", "x"], None),
             (&["git", "--no-optional-locks", "reset", "--hard"], None),
             (&["git", "--no-optional-locks", "stash", "push"], None),
+            (&["git", "--no-optional-locks", "stash", "show"], None),
+            (&["git", "--no-optional-locks", "archive", "HEAD"], None),
             (
                 &["git", "--no-optional-locks", "worktree", "add", "x"],
                 None,
@@ -570,7 +689,7 @@ mod tests {
 
     #[test]
     fn every_name_is_switched_off_once() {
-        let read = argv(&["git", "--no-optional-locks", "stash", "show", "-p"]);
+        let read = argv(&["git", "--no-optional-locks", "stash", "list", "-p"]);
         let listed = "filter.a.b.clean\0filter.a.b.smudge\0merge.conflictstyle\0merge.m.name\0\
                       merge.m.driver\0hook.h.command\0hook.h.event\0";
         let quiet = quieted(&read, 2, listed).unwrap();
@@ -581,9 +700,12 @@ mod tests {
             "-c", "filter.a.b.clean=", "-c", "filter.a.b.smudge=",
             "-c", "filter.a.b.process=", "-c", "filter.a.b.required=false",
             "-c", "merge.m.driver=false", "-c", "hook.h.enabled=false",
-            "stash", "show", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "-p",
+            "stash", "list", "--no-ext-diff", "--no-textconv", "-p",
         ];
         assert_eq!(quiet[own..], expected);
+        let read = argv(&["git", "--no-optional-locks", "whatchanged", "-p"]);
+        let quiet = quieted(&read, 2, "").unwrap();
+        assert_eq!(quiet[own + 2..], ["--no-ext-diff", "--no-textconv", "-p"]);
         for listed in ["filter.a=b.clean\0", "hook.a\u{FFFD}.command\0"] {
             assert!(quieted(&read, 2, listed).is_err(), "{listed}");
         }

@@ -405,25 +405,35 @@ describe('unstash', () => {
 })
 
 describe('a patch of local changes', () => {
+  /** What `git check-attr -z filter` prints for `paths` when none has one. */
+  const noFilter = (...paths: string[]) =>
+    reply({ stdout: paths.map((path) => `${path}\0filter\0unspecified\0`).join('') })
+
   it('joins the tracked diff against HEAD and each unversioned file whole, root-relative', async () => {
     const tracked = 'diff --git a/a.ts b/a.ts\n-old\n+new\n'
     const added = 'diff --git a/new.md b/new.md\nnew file mode 100644\n+hi\n'
     // `git diff --no-index` exits 1 when the files differ.
-    const { host, calls } = hostWith(reply({ stdout: tracked }), reply({ exit_code: 1, stdout: added }))
+    const { host, calls } = hostWith(
+      noFilter('a.ts', 'new.md'),
+      reply({ stdout: tracked }),
+      reply({ exit_code: 1, stdout: added }),
+    )
     await expect(gitLocalPatch(host, '/r', ['a.ts'], ['new.md'])).resolves.toBe(tracked + added)
     const args = calls.map((call) => (call as { args: string[] }).args)
-    expect(args[0]).toEqual(expect.arrayContaining(['diff', 'HEAD', '--relative', '--binary', '--', 'a.ts']))
-    expect(args[1]).toEqual(expect.arrayContaining(['diff', '--no-index', '--binary', '--', '/dev/null', 'new.md']))
+    expect(args[1]).toEqual(expect.arrayContaining(['diff', 'HEAD', '--relative', '--binary', '--', 'a.ts']))
+    expect(args[2]).toEqual(expect.arrayContaining(['diff', '--no-index', '--binary', '--', '/dev/null', 'new.md']))
   })
 
   it("says why it can't, rather than handing back an empty or cut patch", async () => {
-    await expect(gitLocalPatch(hostWith(reply()).host, '/r', ['a.ts'], [])).rejects.toThrow('no changes')
+    const patch = (answer: ReturnType<typeof reply>, tracked: string[], untracked: string[]) =>
+      gitLocalPatch(hostWith(noFilter(...tracked, ...untracked), answer).host, '/r', tracked, untracked)
+    await expect(patch(reply(), ['a.ts'], [])).rejects.toThrow('no changes')
     await expect(
-      gitLocalPatch(hostWith(reply({ exit_code: 1, stdout: 'x', stdout_truncated: true })).host, '/r', [], ['big.bin']),
+      patch(reply({ exit_code: 1, stdout: 'x', stdout_truncated: true }), [], ['big.bin']),
     ).rejects.toThrow('too large')
-    await expect(
-      gitLocalPatch(hostWith(reply({ exit_code: 128, stderr: 'fatal: could not open' })).host, '/r', [], ['x']),
-    ).rejects.toThrow('fatal: could not open')
+    await expect(patch(reply({ exit_code: 128, stderr: 'fatal: could not open' }), [], ['x'])).rejects.toThrow(
+      'fatal: could not open',
+    )
     const many = Array.from({ length: PATCH_UNVERSIONED_LIMIT + 1 }, (_, index) => `f${index}`)
     await expect(gitLocalPatch(hostWith().host, '/r', [], many)).rejects.toThrow('too many')
   })
