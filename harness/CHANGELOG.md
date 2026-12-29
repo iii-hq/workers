@@ -48,7 +48,9 @@
   it. The context snapshot says until when the provider has the conversation
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
-  off (`never`).
+  off (`never`). The harness looks once more before it compacts: a client that was
+  behind doesn't cost a conversation its history that another device went on with or
+  compacted meanwhile.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
