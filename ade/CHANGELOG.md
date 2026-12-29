@@ -23,6 +23,9 @@
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
   last model lookup stands in xAI's settings.
+- **A model's name in the picker has the row to itself.** Where two providers serve the same model,
+  the provider stands under the name instead of beside it, where it cut the name off. A long name
+  takes a second line.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

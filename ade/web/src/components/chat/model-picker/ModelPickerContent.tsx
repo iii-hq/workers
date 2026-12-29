@@ -453,6 +453,15 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                 <ModelListRow
                   index={index}
                   model={model}
+                  showSubProvider={
+                    model.subProvider === undefined ||
+                    !rows.subProviders.has(
+                      modelPickerSubProviderSectionKey(
+                        model.instanceId,
+                        model.subProvider,
+                      ),
+                    )
+                  }
                   isFavorite={favorites.has(
                     providerModelKey(model.instanceId, model.slug),
                   )}

@@ -1,7 +1,7 @@
 /**
  * One model in the picker: logo, name, check mark, badges, star and number.
  *
- * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
+ * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 4deac15de1a),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { Check as CheckIcon, Star as StarIcon } from '@iii-workers/icons'
@@ -25,6 +25,8 @@ import { ComboboxItem } from './ui/combobox'
 export function ModelListRow(props: {
   index: number
   model: ModelPickerItem
+  /** Off under a heading that already names the model's provider. */
+  showSubProvider: boolean
   isFavorite: boolean
   /** In Favorites every row is starred, so the star shows only on hover. */
   favoriteStarOnHover: boolean
@@ -51,37 +53,48 @@ export function ModelListRow(props: {
           'data-disabled:pointer-events-auto data-disabled:cursor-not-allowed',
       )}
     >
-      {/* One row shape in every tab: the logo names the harness, so Favorites needs no second line. */}
+      {/* The logo names the harness; only a model's own provider needs a second line. */}
       <HarnessMark harness={model.entry.harness} className="size-4" />
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <div
-          className="min-w-0 truncate text-sm font-normal leading-snug"
-          // Names the row in full on hover only when it is cut off.
-          onPointerEnter={(event) => {
-            const element = event.currentTarget
-            element.title =
-              element.scrollWidth > element.clientWidth ? name : ''
-          }}
-        >
-          {name}
-          {/* The logo is decorative, so name the harness for screen readers. */}
-          <span className="sr-only">, {model.entry.displayName}</span>
+      <div className="min-w-0 flex-1 text-left">
+        <div className="flex min-w-0 items-center gap-2">
+          <div
+            className="line-clamp-2 min-w-0 text-sm font-normal leading-snug wrap-break-word"
+            // Names the row in full on hover only when it is cut off.
+            onPointerEnter={(event) => {
+              const element = event.currentTarget
+              element.title =
+                element.scrollHeight > element.clientHeight ? name : ''
+            }}
+          >
+            {name}
+            {/* The logo is decorative, so name the harness for screen readers. */}
+            <span className="sr-only">
+              , {model.entry.displayName}
+              {model.subProvider && !props.showSubProvider
+                ? `, ${model.subProvider}`
+                : null}
+            </span>
+          </div>
+          {props.isSelected ? (
+            <CheckIcon className="size-3.5 shrink-0" aria-hidden />
+          ) : null}
+          {model.badge === 'new' ? (
+            <Badge variant="secondary">
+              New<span className="sr-only"> model</span>
+            </Badge>
+          ) : null}
+          {model.isUnavailable ? (
+            <Badge variant="outline">Unavailable</Badge>
+          ) : null}
         </div>
-        {props.isSelected ? (
-          <CheckIcon className="size-3.5 shrink-0" aria-hidden />
-        ) : null}
-        {model.subProvider ? (
-          <span className="min-w-0 shrink truncate text-xs text-ink-faint">
+        {model.subProvider && props.showSubProvider ? (
+          <div
+            dir="auto"
+            data-model-provider
+            className="truncate text-xs leading-snug text-ink-faint"
+          >
             {model.subProvider}
-          </span>
-        ) : null}
-        {model.badge === 'new' ? (
-          <Badge variant="secondary">
-            New<span className="sr-only"> model</span>
-          </Badge>
-        ) : null}
-        {model.isUnavailable ? (
-          <Badge variant="outline">Unavailable</Badge>
+          </div>
         ) : null}
       </div>
 

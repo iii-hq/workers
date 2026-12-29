@@ -148,6 +148,7 @@ export function flattenPickerModels(
 
 // Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
 const ROW_UNITS = 8
+const SUB_PROVIDER_ROW_UNITS = 11
 const ROW_SEPARATOR_UNITS = 0.5
 export const LIST_CHROME_UNITS = 15.5
 
@@ -160,23 +161,34 @@ export function tallestTabUnits(
     ReadonlyArray<ServerProviderSubProvider>
   >,
 ): number {
-  const rowsByTab = new Map<PickerTab, number>()
-  const addRow = (tab: PickerTab) =>
-    rowsByTab.set(tab, (rowsByTab.get(tab) ?? 0) + 1)
+  const unitsByTab = new Map<PickerTab, number>()
+  const addRow = (tab: PickerTab, units = ROW_UNITS) => {
+    const before = unitsByTab.get(tab)
+    unitsByTab.set(
+      tab,
+      before === undefined ? units : before + ROW_SEPARATOR_UNITS + units,
+    )
+  }
   const tabsWithLegacyRow = new Set<ProviderInstanceId>()
   for (const model of models) {
     const isFavorite = favorites.has(
       providerModelKey(model.instanceId, model.slug),
     )
-    if (isFavorite) addRow(FAVORITES_TAB)
-    if (model.isLegacy && !isFavorite) tabsWithLegacyRow.add(model.instanceId)
-    else addRow(model.instanceId)
+    const units = model.subProvider ? SUB_PROVIDER_ROW_UNITS : ROW_UNITS
+    if (isFavorite) addRow(FAVORITES_TAB, units)
+    if (model.isLegacy && !isFavorite) {
+      tabsWithLegacyRow.add(model.instanceId)
+      continue
+    }
+    const hasHeading = subProvidersByInstance
+      .get(model.instanceId)
+      ?.some((subProvider) => subProvider.name === model.subProvider)
+    addRow(model.instanceId, hasHeading ? ROW_UNITS : units)
   }
   for (const instanceId of tabsWithLegacyRow) addRow(instanceId)
   for (const [instanceId, subProviders] of subProvidersByInstance)
     for (const _subProvider of subProviders) addRow(instanceId)
-  const rows = Math.max(0, ...rowsByTab.values())
-  return rows * ROW_UNITS + Math.max(0, rows - 1) * ROW_SEPARATOR_UNITS
+  return Math.max(0, ...unitsByTab.values())
 }
 
 /** The models of the open tab, or of a search over all of them, in their order. */

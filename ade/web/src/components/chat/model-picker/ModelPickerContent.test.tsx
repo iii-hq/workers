@@ -260,6 +260,16 @@ describe('the rows', () => {
       'Borealis1 model',
       'DuneUnavailableNo key yet',
     ])
+    // The heading says it already. A search has no headings, so there it stands
+    // under the name.
+    const providers = () =>
+      [...host.querySelectorAll('[data-model-provider]')].map(
+        (one) => one.textContent,
+      )
+    expect(providers()).toEqual([])
+    await type('one')
+    expect(rows()).toEqual(['a::1'])
+    expect(providers()).toEqual(['Acme'])
   })
 
   it('draws a long list in part only', async () => {
