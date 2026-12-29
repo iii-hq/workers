@@ -8,7 +8,7 @@ use crate::session::NetworkEntry;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NetworkReadInput {
     pub session_id: String,
-    /// Regex applied to the request URL.
+    /// Regex applied to the request URL as `entries` shows it, sign-in values REDACTED.
     #[serde(default)]
     pub pattern: Option<String>,
     /// Only failed requests (network error or status >= 400).

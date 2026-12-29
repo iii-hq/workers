@@ -186,6 +186,7 @@ pub struct NetworkEntry {
     pub seq: u64,
     pub timestamp: i64,
     pub method: String,
+    /// The request's address. The values of known sign-in names in it read REDACTED.
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<i64>,
@@ -5813,8 +5814,9 @@ async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, entry: 
 async fn push_network_and_emit(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
-    entry: NetworkEntry,
+    mut entry: NetworkEntry,
 ) {
+    entry.url = crate::request_address::without_sign_in(&entry.url);
     session
         .network
         .lock()

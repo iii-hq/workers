@@ -4503,3 +4503,66 @@ async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
 
     client.shutdown_async().await;
 }
+
+/// A page asks for addresses that carry sign-in values: one is answered, one
+/// can't be reached. The page's own request goes out unchanged.
+#[tokio::test]
+async fn request_addresses_are_kept_without_sign_in_values() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            client
+                .call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(30_000),
+                })
+                .await
+                .unwrap_or_else(|e| panic!("{function_id}: {e}"))
+        }
+    };
+    let (site, seen) = serve_bytes(b"ok".to_vec());
+    let page = serve_html("<title>sign-in</title>");
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let id = started["session_id"].as_str().expect("session").to_string();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.local_addr().expect("local addr")
+    };
+    let script = format!(
+        "fetch('{site}?code=made-up-1&next=home', {{ mode: 'no-cors' }}).catch(() => 0); \
+         fetch('http://{closed}/ping?token=made-up-2&n=1').catch(() => 0); 1"
+    );
+    call(
+        "browser::evaluate",
+        json!({ "session_id": id, "expression": script }),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let addresses = loop {
+        let read = call(
+            "browser::network::read",
+            json!({ "session_id": id, "pattern": "build|ping" }),
+        )
+        .await;
+        let entries = read["entries"].as_array().cloned().unwrap_or_default();
+        if entries.len() >= 2 || std::time::Instant::now() > deadline {
+            break json!(entries).to_string();
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        addresses.contains("build.tar.gz?code=REDACTED&next=home"),
+        "{addresses}"
+    );
+    assert!(addresses.contains("ping?token=REDACTED&n=1"), "{addresses}");
+    assert!(!addresses.contains("made-up"), "{addresses}");
+    let seen = seen.lock().unwrap().join("\n");
+    assert!(seen.contains("code=made-up-1"), "{seen}");
+}

@@ -28,7 +28,7 @@
         "minimum": 0.0
       },
       "pattern": {
-        "description": "Regex applied to the request URL.",
+        "description": "Regex applied to the request URL as `entries` shows it, sign-in values REDACTED.",
         "default": null,
         "type": [
           "string",
@@ -127,6 +127,7 @@
             "format": "int64"
           },
           "url": {
+            "description": "The request's address. The values of known sign-in names in it read REDACTED.",
             "type": "string"
           }
         }
