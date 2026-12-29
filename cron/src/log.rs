@@ -805,6 +805,7 @@ mod tests {
             log.end(empty(1000), one_by_one);
             assert_eq!(log.latest.as_ref().unwrap().previous_session_id, None);
             let worked = Run {
+                started_at: Some(2000),
                 session_id: Some("cron-s1".into()),
                 check: Some("Timed out".into()),
                 ..ended("worked", 2000, RunStatus::Ok)

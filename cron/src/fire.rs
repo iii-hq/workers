@@ -487,8 +487,7 @@ impl Firing<'_> {
         // does not say as what: it stays there.
         let mut waiting = sent["entry_id"].as_str().filter(|_| sent["queued"] == true);
         let mut tries = TAKE_BACK_TRIES;
-        // A short run needs time for the answer to the first look too.
-        let mut first_look = FOLLOW_EVERY.min(left() / 2);
+        let mut first_look = FOLLOW_EVERY;
         // What is left to say of a prompt nobody can place.
         let mut unplaced = "the prompt may be waiting in its chat, or have started";
         loop {
@@ -771,6 +770,14 @@ async fn follow(
     let mut over = None;
     loop {
         let from = Instant::now();
+        // Leave time for each answer, without polling faster and faster
+        // in the last fraction of a second. A carried turn has no deadline.
+        if !held {
+            let left = time.up.duration_since(from);
+            wait = wait
+                .min((left / 2).max(Duration::from_millis(250)))
+                .min(left);
+        }
         let look = async {
             tokio::time::sleep(wait).await;
             look(bus, session_id, began, STATUS_TIMEOUT).await
@@ -1337,6 +1344,25 @@ mod tests {
             assert!(send.timeout <= Duration::from_secs(seconds - patience));
             assert!(started.elapsed() <= Duration::from_secs(seconds));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_if_a_short_run_can_see_an_agent_finish_after_the_first_look() {
+        let harness = Harness {
+            check_delay: Duration::from_secs(2),
+            ..Harness::with(&[
+                Value::Null, // The profile lookup.
+                json!({ "status": "running" }),
+                json!({ "status": "completed" }),
+            ])
+        };
+        let mut saved = checked();
+        saved.timeout_ms = 8000;
+        let started = Instant::now();
+        assert_eq!(run(&harness, &saved).await, Outcome::Ok);
+        // Six seconds left after the check. Look after three, then another 1.5.
+        assert!(started.elapsed() >= Duration::from_millis(6500));
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[tokio::test(start_paused = true)]
