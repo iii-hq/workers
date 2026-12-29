@@ -109,21 +109,35 @@ export async function findChatFile(
       .map((match) => match.path)
     return { files, cut: truncated === true }
   }
-  /** The files `path` names in a folder the agent worked in, and whether the
-      folder is a checkout. */
+  /** What a folder the agent worked in has at `path`, and the checkout it is
+      in, none when the folder is gone. */
   const lookWhereItWorked = async (where: string) => {
-    const places = placesIn(where, path)
     // By itself: one folder the IDE may not read refuses the whole call.
-    const looked = await look([...places, `${where}/.git`]).catch((error) => {
+    const looked = await look(placesIn(where, path)).catch((error) => {
       if (errText(error).includes('C215')) return null
       throw error
     })
     if (looked === null) return { where, unclear: true }
-    // A folder answers that it is no file; in a linked worktree it is one.
-    const checkout = looked.pop()?.missing === false
     const first = looked.find((at) => !at.missing)
     const hit = first?.there ? first.real : undefined
-    return { where, hit, checkout, unclear: first && !hit }
+    const names = where.split('/').slice(1)
+    const above = names.map((_, i) => `/${names.slice(0, i + 1).join('/')}`)
+    // A folder answers that it is no file. It has a `.git` where a checkout
+    // begins: a folder, or a file in a linked worktree.
+    const git = (folder: string) => `${folder}/.git`
+    const [self, ...gits] = await look([where, ...above.map(git)]).catch(() =>
+      look([where, git(where)]),
+    )
+    const top = gits
+      .reverse()
+      .find((at) => !at.missing)
+      ?.place.slice(0, -'/.git'.length)
+    return {
+      where,
+      hit,
+      unclear: first && !hit,
+      top: self.missing ? undefined : top,
+    }
   }
   let found: string[] = []
   let cut = false
@@ -140,17 +154,20 @@ export async function findChatFile(
     }
     const looked = await Promise.all(folders.map(lookWhereItWorked))
     inFolder = await search(root)
-    // Another checkout is worth a walk; `/tmp` or a home folder isn't, nor the
-    // rest of the chat's own while its folder has one.
-    const outside = looked.filter(
-      ({ where, checkout }) =>
-        checkout &&
-        !`${where}/`.startsWith(`${root}/`) &&
-        (inFolder.files.length === 0 || !`${root}/`.startsWith(`${where}/`)),
-    )
+    // Another checkout is worth a walk, also one inside the chat's folder, where
+    // Git ignores it. Of the chat's own it is the folder the agent was in, or
+    // all when the chat's folder has none. `/tmp` or a home folder isn't.
+    const inside = (folder: string, of: string) =>
+      `${folder}/`.startsWith(`${of}/`)
+    const outside = looked.flatMap(({ where, top }) => {
+      if (top === undefined) return []
+      if (!inside(root, top)) return top
+      if (inside(where, root)) return []
+      return inFolder.files.length === 0 || !inside(root, where) ? where : []
+    })
     const others = await Promise.all(
-      outside.map((at) =>
-        search(at.where).catch(() => ({ files: [], cut: true })),
+      [...new Set(outside)].map((folder) =>
+        search(folder).catch(() => ({ files: [], cut: true })),
       ),
     )
     const hits = looked.flatMap(({ hit }) => hit ?? [])

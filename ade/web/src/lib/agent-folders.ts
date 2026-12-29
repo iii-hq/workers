@@ -22,8 +22,14 @@ const CALLS = 100
 const TOKEN =
   /\d*(?:<<<|<<|>>|<>|>\||[<>])&?|(?:[^\s;&|()<>"'\\#]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'|(?<=\S)#)+|[;&|()\n]|#[^\n]*/g
 /** What may stand before a command, and changes nothing about where it runs. */
-const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|time|env|sudo|exec)$/
+const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
+/** Programs that run the one they are given, after options of their own. */
+const RUNS = /^(?:time|timeout|env|sudo|nohup|nice)$/
 const SHELL = /^(?:ba|da|z|k)?sh$/
+/** A command in the middle of a text: only the shell sees where it ends. */
+const WITHIN = /(?:\$\(|`)[^)`]*\b(?:cd|pushd|git\s+-C)\s/
+
+const nameOf = (program = '') => program.slice(program.lastIndexOf('/') + 1)
 
 const unquoted = (word: string) =>
   word.replace(
@@ -65,9 +71,11 @@ class Trail {
   /** Runs one command in `at` and says where it leaves the shell. What a
       program other than these does with its words, they are only words. */
   command(argv: string[], at: string | null): string | null {
-    const start = argv.findIndex((word) => !BEFORE.test(word))
-    const [program = '', ...words] = start < 0 ? [] : argv.slice(start)
-    const name = program.slice(program.lastIndexOf('/') + 1)
+    let start = argv.findIndex((word) => !BEFORE.test(word))
+    if (RUNS.test(nameOf(argv[start])))
+      start = argv.findIndex((word) => /^(?:git|\w*sh)$/.test(nameOf(word)))
+    const [program, ...words] = start < 0 ? [] : argv.slice(start)
+    const name = nameOf(program)
     if (name === 'cd' || name === 'pushd') {
       const to = words.find((word) => !/^-(?:[LPe@]+|-)$/.test(word))
       // Back to where it was: that counts already.
@@ -112,7 +120,10 @@ class Trail {
         if (token === '(') outer.push(at)
         else if (token === ')') at = outer.pop() ?? null
       } else if (redirected) redirected = false
-      else if (!token.startsWith('#')) words.push(unquoted(token))
+      else if (!token.startsWith('#')) {
+        if (!token.startsWith("'") && WITHIN.test(token)) this.complete = false
+        words.push(unquoted(token))
+      }
     }
     end()
   }
