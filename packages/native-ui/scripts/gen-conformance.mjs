@@ -93,6 +93,12 @@ export const DESIGN_EXAMPLES = [
   { id: 'env.change', dir: 'toVm', message: '[[5,{"windowClass":"wide"}]]' },
 ]
 
+/**
+ * The start of `ready` (op 23) in the recordings, with the design's SDK version: a release only changes the number, so
+ * what the hosts replay stays the same.
+ */
+const RECORDED_SDK = '[[23,{"sdk":"0.1.0"'
+
 /** The host of the catalogue 2 flows: the app as it is now. */
 const HOST = { host: 'android 0.1.0', engine: 'quickjs-ng 0.17.0' }
 
@@ -740,6 +746,7 @@ export async function runFlow(flow, bundle) {
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
     for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
+    const said = `[[23,{"sdk":${JSON.stringify(host.ready.sdk)}`
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts
@@ -753,7 +760,9 @@ export async function runFlow(flow, bundle) {
       app: `conformance/apps/${flow.app}.tsx`,
       ns: flow.host.ns,
       toVm: host.transcript.filter((t) => t.dir === 'toVm').map((t) => t.message),
-      fromVm: host.transcript.filter((t) => t.dir === 'fromVm').map((t) => t.message),
+      fromVm: host.transcript
+        .filter((t) => t.dir === 'fromVm')
+        .map((t) => (t.message.startsWith(said) ? RECORDED_SDK + t.message.slice(said.length) : t.message)),
       order: host.transcript.map((t) => t.dir),
       tree,
     }
