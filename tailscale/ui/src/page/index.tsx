@@ -222,6 +222,15 @@ function Addresses({ of, none = '–' }: { of: (string | null | undefined)[]; no
   return known ? <PrivateText value={known} what="IP address" /> : none
 }
 
+/** A device's name with the tailnet's: that one says whose it is. */
+function DnsNames({ of, what = 'DNS name', none = '–' }: { of: (string | null | undefined)[]; what?: string; none?: string }) {
+  const known = of.filter(Boolean).join(' · ')
+  return known ? <PrivateText value={known} what={what} /> : none
+}
+
+/** The device's own part of its DNS name, for where nothing can be covered. */
+const deviceOf = (dnsName: string) => dnsName.split('.', 1)[0]
+
 /** The tailnet of a personal account is called like its sign-in, such as `mira@github`. */
 function TailnetName({ name }: { name: string }) {
   return name.includes('@') ? <PrivateText value={name} what="sign-in" /> : name
@@ -699,7 +708,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     () => [
       { value: '', label: 'No exit node' },
       { value: 'auto:any', label: 'Best available (auto)' },
-      ...(exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: `${peer.hostname} · ${peer.dns_name}` })),
+      ...(exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: peer.hostname === deviceOf(peer.dns_name) ? peer.hostname : `${peer.hostname} · ${deviceOf(peer.dns_name)}` })),
     ],
     [exitNodes],
   )
@@ -707,7 +716,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   // By name alone: an entry of a menu can't be covered.
   const sendOptions = useMemo(() => (fileTargets ?? []).map((t) => ({ value: t.name, label: t.name })), [fileTargets])
 
-  const certOptions = useMemo(() => (dns?.cert_domains ?? []).map((d) => ({ value: d, label: d })), [dns])
+  const certOptions = useMemo(() => (dns?.cert_domains ?? []).map((d) => ({ value: d, label: deviceOf(d) })), [dns])
 
   const sectionMeta = (id: Section): ReactNode => {
     switch (id) {
@@ -757,14 +766,16 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               <TableBody>
                 {status.routes.map((route) => {
                   const key = `${route.host}:${route.port}${route.path}`
+                  // A label shows when it is pointed at, so it has no name of the tailnet.
+                  const where = `port ${route.port}${route.path === '/' ? '' : ` ${route.path}`}`
                   return (
                     <TableRow key={key}>
                       <TableCell>{route.mode === 'funnel' ? 'Public' : 'Tailnet'}</TableCell>
-                      <TableCell className="ts-mono">{route.url}</TableCell>
+                      <TableCell className="ts-mono"><PrivateText value={route.url} what="link" /></TableCell>
                       <TableCell className="ts-mono">{route.target}</TableCell>
                       <TableCell className="ts-row-actions">
                         <IconButton
-                          label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
+                          label={route.mode === 'funnel' ? `Remove public access from ${where}` : `Stop ${where}`}
                           variant="ghost"
                           disabled={stoppingRoute !== null}
                           onClick={() => void stopRoute(route)}
@@ -811,7 +822,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>MagicDNS</dt>
-                    <dd className="ts-mono">{status.dns_name ?? '–'}</dd>
+                    <dd className="ts-mono"><DnsNames of={[status.dns_name]} /></dd>
                   </div>
                   <div>
                     <dt>Tailscale IPs</dt>
@@ -1040,7 +1051,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                                   </Chip>
                                 ))}
                               </div>
-                              {peer.dns_name && <div className="ts-mono ts-sub">{peer.dns_name}</div>}
+                              {peer.dns_name && <div className="ts-mono ts-sub"><DnsNames of={[peer.dns_name]} /></div>}
                             </TableCell>
                             <TableCell className="ts-mono"><Addresses of={peer.tailscale_ips.slice(0, 1)} /></TableCell>
                             <TableCell>{peer.os ?? '–'}</TableCell>
@@ -1114,7 +1125,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <dt>MagicDNS</dt>
                       <dd>
                         {dns.magic_dns ? 'On' : 'Off'}
-                        {dns.magic_dns_suffix ? <span className="ts-mono"> · {dns.magic_dns_suffix}</span> : null}
+                        {dns.magic_dns_suffix ? <span className="ts-mono"> · <DnsNames of={[dns.magic_dns_suffix]} what="tailnet’s domain" /></span> : null}
                       </dd>
                     </div>
                     <div>
@@ -1123,7 +1134,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     </div>
                     <div>
                       <dt>Search domains</dt>
-                      <dd className="ts-mono">{dns.search_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.search_domains} what="domain" /></dd>
                     </div>
                     <div>
                       <dt>Split DNS</dt>
@@ -1137,7 +1148,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     </div>
                     <div>
                       <dt>Certificate domains</dt>
-                      <dd className="ts-mono">{dns.cert_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.cert_domains} /></dd>
                     </div>
                   </dl>
                 ) : (
@@ -1424,7 +1435,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       <PageHeader
         icon={<Globe size={16} />}
         title="Tailscale"
-        description={status?.dns_name ? <span className="ts-mono">{status.dns_name}</span> : 'Your tailnet from the ADE'}
+        description={status?.dns_name ? <span className="ts-mono"><DnsNames of={[status.dns_name]} /></span> : 'Your tailnet from the ADE'}
         actions={
           <>
             {updatedLabel && <span className="ts-updated">{refreshing ? 'refreshing…' : updatedLabel}</span>}
