@@ -241,7 +241,8 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
             "defaults": { "instructions": "Short", "template": "Subject\n\nBody", "max_chars": null },
             "asks": null })
     );
-    let title = listed.kinds[2].defaults.as_ref().unwrap();
+    let title = listed.kinds.iter().find(|kind| kind.id == TITLE).unwrap();
+    let title = title.defaults.as_ref().unwrap();
     assert_eq!(title.max_chars, Some(title_prompt::MAX_TITLE_CHARS));
 }
 
