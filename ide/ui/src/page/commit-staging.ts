@@ -36,8 +36,9 @@ async function readIndex(host: Host, root: string, paths: readonly string[]): Pr
 }
 
 /** Files git tracks that are a folder on disk now, with one of `paths` in it:
-    staging that path takes them out of the index. */
-async function replacedByFolder(host: Host, root: string, paths: readonly string[]): Promise<string[]> {
+    staging that path takes them out of the index. null when there are too many
+    changed files to read. */
+async function replacedByFolder(host: Host, root: string, paths: readonly string[]): Promise<string[] | null> {
   const folders = new Set<string>()
   for (const path of paths) {
     for (let at = path.indexOf('/'); at !== -1; at = path.indexOf('/', at + 1)) folders.add(path.slice(0, at))
@@ -45,6 +46,7 @@ async function replacedByFolder(host: Host, root: string, paths: readonly string
   if (folders.size === 0) return []
   const args = [READ_ONLY, 'ls-files', '-m', '-z', '--', ...literal([...folders])]
   const out = await run(host, root, args, 'git ls-files', 120_000)
+  if (out.stdout_truncated) return null
   return out.stdout.split('\0').filter((name) => folders.has(name))
 }
 
@@ -73,10 +75,11 @@ function linesBack(before: IndexEntries, now: IndexEntries): string[] {
 
 export async function commitStaging(host: Host, root: string, plan: CommitPlan): Promise<CommitStaging> {
   if (plan.stage.length === 0) return { stage: [], putBack: async () => {} }
-  const touched = [...plan.stage, ...(await replacedByFolder(host, root, plan.stage))]
+  const replaced = await replacedByFolder(host, root, plan.stage)
+  const touched = replaced && [...plan.stage, ...replaced]
   const [prefix, before, head] = await Promise.all([
     run(host, root, [READ_ONLY, 'rev-parse', '--show-prefix'], 'git rev-parse'),
-    readIndex(host, root, touched),
+    touched && readIndex(host, root, touched),
     headOf(host, root),
   ])
   const below = prefix.stdout.replace(/\r?\n$/, '')
@@ -91,7 +94,7 @@ export async function commitStaging(host: Host, root: string, plan: CommitPlan):
       if ((await headOf(host, root)) !== head) return
       // Too many to read is no reason to refuse the commit, only to say so when
       // git does.
-      const now = before && (await readIndex(host, root, touched))
+      const now = touched && before && (await readIndex(host, root, touched))
       if (before === null || now === null) throw new Error('too many files are ticked to put them back')
       const lines = linesBack(before, now)
       if (lines.length === 0) return

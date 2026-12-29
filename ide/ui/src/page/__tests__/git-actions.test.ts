@@ -383,6 +383,22 @@ describe('retrying a held index lock', () => {
     expect(calls).toHaveLength(tooMany.length + 3)
   })
 
+  it('says so too when a file that became a folder could be among more than git listed', async () => {
+    const { host } = hostWith(
+      ...noConflict().slice(0, 4),
+      reply({ stdout: 'd/a.ts\0' }), // git knows the file
+      reply({ stdout: 'd/b.ts\0', stdout_truncated: true }), // changed files in `d`, or `d` itself
+      reply({ stdout: '\n' }),
+      reply({ stdout: 'abc1234\n' }),
+      reply(), // git add
+      reply({ exit_code: 1, stderr: 'nobody goes by that name' }),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+    )
+    await expect(gitCommitChanges(host, '/r', { ...commit, paths: ['d/a.ts'] })).rejects.toThrow(
+      'nobody goes by that name (and the ticked files may still be staged: too many files are ticked to put them back)',
+    )
+  })
+
   it('stashes again only while no new stash entry exists', async () => {
     vi.useFakeTimers()
     const tip = (sha: string) => reply({ stdout: `${sha}\n` })
