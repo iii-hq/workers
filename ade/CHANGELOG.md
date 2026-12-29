@@ -6,10 +6,11 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
   they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
   It only looked past the start and the end of a line before.
-- A new file in the chat has the same colours as every other diff.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -17,6 +18,7 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- A new file in the chat has the same colours as every other diff.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -26,17 +28,20 @@
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
   this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
   deleted file.
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
@@ -92,6 +97,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -109,19 +116,11 @@
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
-- A message with only a picture or a file is sent without an empty text block, which made
-  Anthropic refuse every later turn of the conversation.
 - **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
   opened again.
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
-- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
-  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
-  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
-  only the lines both sides have are compared, which is quick and gives as good a diff. What still
-  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
-  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
-  A line above the diff says so. In a file with many long lines those have no code colours. A file
-  that is this slow to compare is edited above its diff instead of in it.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -137,6 +136,14 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
