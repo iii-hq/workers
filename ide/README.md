@@ -407,7 +407,7 @@ Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keep
 
 An edit deep inside an ignored folder that may go (a `node_modules`, a `target` with its tag) leaves no trace that is looked at, and goes with the folder. That includes a git clone in there with commits of its own.
 
-The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it, or the folder was not beside the main checkout: it may be on a disk that is not connected.
+The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it or the repository of a submodule, or the folder was not beside the main checkout: it may be on a disk that is not connected.
 
 `shell::worktree::sweep` does the same for every marked worktree of one repository:
 
