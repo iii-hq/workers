@@ -78,6 +78,8 @@
 
 ### Added
 
+- **The folder picker works with the arrow keys.** They walk from the search field through the
+  folders and back, and Enter takes the first match.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
