@@ -27,6 +27,7 @@ import { registerStatePalette } from './src/palette'
 export default function setup(host: Host) {
   registerStatePalette(host)
   host.pages.register({
+    resumable: true,
     id: 'state-manager',
     title: 'state',
     configurationId: 'state',

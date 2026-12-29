@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import type { ReactNode } from 'react'
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { createEntry, KEY_EXISTS, validateNewEntry } from './entries'
 
 export interface NewEntryRequest {
@@ -58,16 +58,18 @@ function Field({
 export function NewEntryDialog({
   host,
   request,
+  disabled,
   onOpenChange,
   onCreated,
 }: {
   host: Host
+  disabled: boolean
   request: NewEntryRequest | null
   onOpenChange: (open: boolean) => void
   onCreated: (entry: { scope: string; key: string }) => void
 }) {
   const open = request !== null
-  const [scope, setScope] = useState('')
+  const [scope, setScope] = useState(request?.kind === 'key' ? request.scope : '')
   const [key, setKey] = useState('')
   const [value, setValue] = useState('{}')
   const [busy, setBusy] = useState(false)
@@ -76,22 +78,12 @@ export function NewEntryDialog({
   const [tried, setTried] = useState(false)
   const uid = useId()
 
-  useEffect(() => {
-    if (!request) return
-    setScope(request.kind === 'key' ? request.scope : '')
-    setKey('')
-    setValue('{}')
-    setBusy(false)
-    setError(null)
-    setTried(false)
-  }, [request])
-
   const draft = { scope, key, value }
   const fieldErrors = tried ? validateNewEntry(draft) : {}
   const keyError = fieldErrors.key ?? (error === KEY_EXISTS ? error : null)
 
   const submit = async () => {
-    if (busy) return
+    if (busy || disabled) return
     setTried(true)
     const errors = validateNewEntry(draft)
     if (errors.scope || errors.key || errors.value) return
@@ -197,7 +189,7 @@ export function NewEntryDialog({
           <ShadcnButton type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </ShadcnButton>
-          <ShadcnButton type="button" disabled={busy} onClick={() => void submit()}>
+          <ShadcnButton type="button" disabled={busy || disabled} onClick={() => void submit()}>
             {busy ? 'Creating…' : isScope ? 'Create scope' : 'Create key'}
           </ShadcnButton>
         </ShadcnDialogFooter>

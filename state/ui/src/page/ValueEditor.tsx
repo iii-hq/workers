@@ -36,6 +36,7 @@ export function ValueEditor({
   scope,
   itemKey,
   subscribe,
+  writable,
   narrow,
   onBack,
   onDirtyChange,
@@ -45,6 +46,7 @@ export function ValueEditor({
   host: Host
   scope: string
   itemKey: string
+  writable: boolean
   subscribe: Subscribe
   narrow: boolean
   onBack: () => void
@@ -66,22 +68,48 @@ export function ValueEditor({
   const [serverNotice, setServerNotice] = useState<
     { kind: 'changed'; value: unknown } | { kind: 'deleted' } | null
   >(null)
+  const storedRef = useRef(stored)
+  storedRef.current = stored
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const flashTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(flashTimer.current), [])
+  const [fresh, setFresh] = useState(false)
+  const request = useRef(0)
+  const lastOrder = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!savedFlash) return
+    const timer = window.setTimeout(() => setSavedFlash(false), 2400)
+    return () => window.clearTimeout(timer)
+  }, [savedFlash])
 
   const load = useCallback(() => {
+    const current = ++request.current
     setLoadError(null)
     host.iii
       .call<unknown>('state::get', { scope, key: itemKey })
       .then((value) => {
+        if (current !== request.current) return
+        setFresh(true)
         setLoadError(null)
-        setStored({ loaded: true, value })
+        const previous = storedRef.current
+        if (draftRef.current !== null && previous.loaded && JSON.stringify(previous.value) !== JSON.stringify(value)) {
+          setServerNotice({ kind: 'changed', value })
+        } else {
+          setStored({ loaded: true, value })
+          setServerNotice(null)
+        }
       })
-      .catch((err: unknown) => setLoadError(errorMessage(err)))
+      .catch((err: unknown) => {
+        if (current === request.current) setLoadError(errorMessage(err))
+      })
   }, [host, scope, itemKey])
-  useEffect(load, [load])
+  useEffect(() => {
+    setFresh(false)
+    load()
+    return () => {
+      request.current++
+    }
+  }, [load])
+  const canWrite = writable && fresh && !loadError
 
   const storedText = stored.loaded
     ? JSON.stringify(stored.value ?? null, null, 2)
@@ -99,6 +127,21 @@ export function ValueEditor({
 
   useStateEvents(subscribe, (e) => {
     if (e.scope !== scope || e.key !== itemKey) return
+    if (e.event_type === 'state:deleted' && e.order === undefined) {
+      setServerNotice({ kind: 'deleted' })
+      return
+    }
+    if (e.order === undefined) {
+      load()
+      return
+    }
+    if (lastOrder.current !== undefined && e.order <= lastOrder.current) return
+    lastOrder.current = e.order
+    if (!fresh) {
+      load()
+      return
+    }
+    request.current++
     if (e.event_type === 'state:deleted') {
       setServerNotice({ kind: 'deleted' })
       return
@@ -140,7 +183,7 @@ export function ValueEditor({
   }
 
   const save = useCallback(async () => {
-    if (saving) return
+    if (!canWrite || saving) return
     setSaveError(null)
     let parsed: unknown
     try {
@@ -156,17 +199,15 @@ export function ValueEditor({
         value: parsed,
       })
       setStored({ loaded: true, value: parsed })
-      setDraft(null)
+      setDraft((current) => (current === text ? null : current))
       setServerNotice(null)
       setSavedFlash(true)
-      window.clearTimeout(flashTimer.current)
-      flashTimer.current = window.setTimeout(() => setSavedFlash(false), 2400)
     } catch (err) {
       setSaveError(errorMessage(err))
     } finally {
       setSaving(false)
     }
-  }, [host, scope, itemKey, text, saving])
+  }, [host, scope, itemKey, text, saving, canWrite])
 
   // Surfaces the existing ⌘S handler in ⌘K too; the raw keydown below stays
   // so the shortcut still works while the caret is inside Monaco.
@@ -180,11 +221,11 @@ export function ValueEditor({
           keywords: ['state::set', 'write'],
           shortcut: 'Mod+S',
           firesWhileTyping: true,
-          enabled: () => dirty && !parseError,
+          enabled: () => canWrite && dirty && !parseError,
           run: () => void save(),
         },
       ]),
-    [commands, dirty, parseError, save],
+    [commands, canWrite, dirty, parseError, save],
   )
 
   const loadLatest = useCallback(() => {
@@ -234,7 +275,7 @@ export function ValueEditor({
         </div>
         <div className="state-ui-save-area">
           <span className="state-ui-save-note" aria-live="polite">
-            {saveStatus}
+            {canWrite ? saveStatus : loadError ? 'Update failed' : 'Updating…'}
           </span>
           {dirty && !saving ? (
             <Button
@@ -251,13 +292,13 @@ export function ValueEditor({
           <Button
             variant="primary"
             size="sm"
-            disabled={!dirty || !!parseError || saving}
+            disabled={!canWrite || !dirty || !!parseError || saving}
             onClick={() => void save()}
           >
             {saving ? 'saving…' : 'save'}
           </Button>
           {onRequestDelete ? (
-            <IconButton label="Delete key" onClick={onRequestDelete}>
+            <IconButton label="Delete key" disabled={!canWrite} onClick={onRequestDelete}>
               <Trash2 size={16} aria-hidden />
             </IconButton>
           ) : null}
@@ -296,7 +337,7 @@ export function ValueEditor({
           detail={saveError}
           action={
             <>
-              <Button variant="ghost" size="sm" onClick={() => void save()}>
+              <Button variant="ghost" size="sm" disabled={!canWrite} onClick={() => void save()}>
                 retry
               </Button>
               <Button variant="ghost" size="sm" onClick={() => setSaveError(null)}>
