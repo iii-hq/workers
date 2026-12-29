@@ -394,9 +394,14 @@ describe('what a hook set in iii can do in a harness', () => {
   const refuses = { pre_call: { can: ['deny'] } }
   const tells = { pre_prompt: { can: ['mutate'] } }
 
-  it('says what reaches it', () => {
-    expect(line(refuses)).toBe('Your iii hooks can refuse its calls.')
-    expect(line({ ...refuses, ...tells })).toContain('add to what it reads')
+  // Prevents: a person whose hook names no harness, so is asked only for iii's
+  // own chats, reading that it can refuse a call here.
+  it('says what reaches it, and that a refusal takes a hook that names it', () => {
+    const named = 'hook that names this harness can refuse its calls.'
+    expect(line(refuses)).toBe(`An iii ${named}`)
+    const both = line({ ...refuses, ...tells })
+    expect(both).toContain('Your iii hooks can add to what it reads')
+    expect(both).toContain('One that names this harness can refuse')
     expect(line(tells)).toContain('but not refuse its calls')
   })
 

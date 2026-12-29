@@ -253,15 +253,17 @@ export function harnessEntry(
 
 /**
  * What the hooks a person set in iii can do in the chats another harness runs;
- * nothing to say of iii's own, and of an engine that doesn't tell.
+ * nothing to say of iii's own, and of an engine that doesn't tell. A hook
+ * before a call is asked there only if its `harnesses` name the harness, so
+ * the line doesn't say that every hook is.
  */
 export function harnessHooksLine(entry: HarnessEntry): string | undefined {
   if (!entry.hooks || entry.id === DEFAULT_HARNESS_ID) return undefined
   const refuse = entry.hooks.includes('pre_call')
   const tell = entry.hooks.includes('pre_prompt')
   if (refuse && tell)
-    return 'Your iii hooks can refuse its calls, and add to what it reads with a message.'
-  if (refuse) return 'Your iii hooks can refuse its calls.'
+    return 'Your iii hooks can add to what it reads with a message. One that names this harness can refuse its calls.'
+  if (refuse) return 'An iii hook that names this harness can refuse its calls.'
   if (tell)
     return 'Your iii hooks can add to what it reads with a message, but not refuse its calls.'
   return 'Your iii hooks don’t reach it.'
