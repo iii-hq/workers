@@ -47,7 +47,8 @@ work together. Prevent it structurally:
 
 - **Contract first.** Exactly one ticket owns each new function id's *schema* — the id, the
   request fields, the response fields — and it must be `done` before the ticket that calls it
-  starts. Give the consumer ticket `Depends on: <key>` and do not dispatch it early.
+  starts. Give the consumer ticket `after: ["<key>"]`, so the board shows what it waits for, and do
+  not dispatch it early: `after` only informs, and the board holds nothing back for you.
 - **One owner per ticket.** A ticket with two assignees has no owner. Work needing both is
   two tickets.
 - **Split by outcome.** Each ticket must be verifiable alone, by someone who did not write it.
@@ -100,7 +101,7 @@ Put this in every ticket you create — it is the child's contract as much as yo
 ```
 Deliverable: <the one thing this ticket produces>
 Owner: <profile id>
-Depends on: <ticket key + the function ids that must already resolve>
+Needs: <the function ids that must already resolve>
 Out of scope: <what a reader would reasonably assume is included and is not>
 ```
 
@@ -110,7 +111,8 @@ its proof, and you read them one by one at the gate. A criterion with no `Verify
 you as a caveat you cannot adjudicate.
 
 `kanban::ticket::create` takes `title` plus any of `description`, `criteria`, `assignee`,
-`priority`, `labels`, `status`, `due_at`, `parent`, `project`, `release`, `milestones`, and `actor`. Create into the *default*
+`priority`, `labels`, `status`, `due_at`, `parent`, `project`, `release`, `milestones`,
+`after` (the keys of the tickets it comes after), and `actor`. Create into the *default*
 column and let the child move itself, so its claim is visible on the activity timeline.
 
 ## Dispatch

@@ -132,7 +132,7 @@ impl Env {
     }
 
     fn view(&self, key: &str) -> TicketView {
-        ticket_view(&self.board, &self.get(key), "done", None)
+        ticket_view(&self.board, &self.get(key), &context())
     }
 
     fn project(&mut self, name: &str) -> plan::ProjectView {
@@ -812,7 +812,11 @@ fn the_view_carries_the_parent_the_live_children_by_number_and_the_progress() {
     assert_eq!((child.progress.done, child.progress.total), (0, 0));
     assert!(child.children.is_empty());
 
-    let strict = ticket_view(&env.board, &env.get("KAN-1"), "review", None);
+    let context = BoardContext {
+        done_status: "review".into(),
+        ..context()
+    };
+    let strict = ticket_view(&env.board, &env.get("KAN-1"), &context);
     assert_eq!(
         (strict.progress.done, strict.progress.total),
         (1, 3),
@@ -2488,7 +2492,7 @@ fn event_of(board: &Board, key: &str) -> ChangeEvent {
         event: "ticket.updated".into(),
         ticket_id: ticket.id.clone(),
         ticket_key: ticket.key.clone(),
-        ticket: ticket_view(board, ticket, "done", None).into(),
+        ticket: ticket_view(board, ticket, &context()).into(),
         comment: None,
         activity: ticket.activity.last().cloned(),
         at: ticket.updated_at.clone(),
@@ -2517,7 +2521,7 @@ fn comment_event_of(env: &mut Env, key: &str, author: &str) -> CommentEvent {
         event: "comment.created".into(),
         ticket_id: result.ticket.id.clone(),
         ticket_key: result.ticket.key.clone(),
-        ticket: ticket_view(&env.board, &result.ticket, "done", None).into(),
+        ticket: ticket_view(&env.board, &result.ticket, &context()).into(),
         comment: result.comment,
         author: author.into(),
         at,
@@ -2745,6 +2749,7 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "children",
             "progress",
             "open_questions",
+            "after",
         ])
     );
     assert_eq!(parent["progress"], json!({ "done": 0, "total": 1 }));
@@ -3478,12 +3483,7 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
         .unwrap();
     }
 
-    let view = ticket_view(
-        &board,
-        find_ticket(&board, &parent.key).unwrap(),
-        "done",
-        Some("canceled"),
-    );
+    let view = ticket_view(&board, find_ticket(&board, &parent.key).unwrap(), &context);
     assert_eq!((view.progress.done, view.progress.total), (1, 2));
     assert_eq!(view.children.len(), 3, "a canceled child is still listed");
 

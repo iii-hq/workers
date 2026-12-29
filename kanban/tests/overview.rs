@@ -1136,7 +1136,8 @@ fn a_row_says_who_works_on_it() {
     // Null when nobody is; not there at all in an event, which doesn't know.
     assert!(row("KAN-58").as_object().unwrap().contains_key("working"));
     let ticket = &world.board.tickets[&boards::id(64)];
-    let summary = serde_json::to_value(iii_kanban::board::summarize(ticket, None)).unwrap();
+    let summary =
+        serde_json::to_value(iii_kanban::board::summarize(ticket, None, Vec::new())).unwrap();
     assert!(!summary.as_object().unwrap().contains_key("working"));
     let compact = world.rows(json!({ "compact": true, "limit": 1 }));
     assert!(compact[0].get("working").is_none());

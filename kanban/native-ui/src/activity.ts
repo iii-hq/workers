@@ -7,7 +7,7 @@
 import type { Activity, Ask, Change, Column, Comment, Ticket } from './api'
 import { closedBy, endWords, lead, UNHEARD, wholeAnswer } from './asks'
 import { dateOf, dayOf } from './days'
-import { cut, last, statusLabel } from './format'
+import { cut, last, listed, statusLabel } from './format'
 
 /** One row of the conversation. `kind` picks the template: 0 changes, 1 a comment (or a reply). */
 export interface TalkRow {
@@ -68,6 +68,18 @@ function planSentence(change: Change): string {
   return `changed the ${change.field}`
 }
 
+/** What it comes after: the whole list before, and after. */
+function afterSentence(change: Change): string {
+  const [from, to] = [list(change.from), list(change.to)]
+  const put = to.filter((k) => !from.includes(k))
+  const off = from.filter((k) => !to.includes(k))
+  return (
+    [put.length ? `put this after ${listed(put)}` : '', off.length ? `took away “After ${listed(off)}”` : '']
+      .filter(Boolean)
+      .join(', ') || 'changed what this comes after'
+  )
+}
+
 const FIELDS: Record<string, string> = {
   title: 'the title',
   description: 'the description',
@@ -99,6 +111,8 @@ function changeSentence(change: Change, columns: readonly Column[], nameOf: (id:
       return labelSentence(change)
     case 'parent':
       return parentSentence(change)
+    case 'after':
+      return afterSentence(change)
     case 'project':
     case 'release':
     case 'milestone':
@@ -176,7 +190,9 @@ export function eventIcon(entry: Activity): string {
             ? 'flag'
             : only('criterion')
               ? 'circle-check'
-              : 'pencil'
+              : only('after')
+                ? 'corner-down-right'
+                : 'pencil'
     }
   }
 }

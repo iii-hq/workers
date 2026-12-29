@@ -524,7 +524,7 @@ function WideRow(props: RowProps) {
             <Priority row={r} />
           </Row>
           <Row gap={6} width={widths().now}>
-            <Icon name={r.nowIcon} size={14} tone="attention" visible={r.hasNowIcon} />
+            <Icon name={r.nowIcon} size={14} tone={r.nowTone} visible={r.hasNowIcon} />
             <Spinner size={13} visible={r.busy} />
             <Text role="small" tone={r.nowTone} maxLines={1} weight={1} text={r.now} />
             <PlanLine row={r} height={5} width={64} />

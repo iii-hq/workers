@@ -70,6 +70,7 @@ import {
 } from '../progress'
 import { overview, pickedOf, pickMilestone, projectRow, subject, tried, when } from '../pulse'
 import { boardRows, filters, holderIcon } from '../state'
+import { afterWords } from '../ties'
 import {
   awayWords,
   axisOf,
@@ -409,7 +410,7 @@ function One() {
   )
 }
 
-/** What a ticket of a milestone is at: who is on it, and what they do or ask. */
+/** What a ticket of a milestone is at: who is on it, and what they do or ask, or what it comes after. */
 interface Told {
   who: { id: string; owner?: string | null } | null
   words: string
@@ -418,6 +419,8 @@ interface Told {
 const toldOf = (t: Piece): Told => {
   const [work, need] = [workOf(t.id), needOf(t.id)]
   const row = boardRows().find((s) => s.id === t.id)
+  // The overview lists only so many of those who wait or work: the piece knows it is one.
+  const calm = t.ask || t.live || need || work ? '' : afterWords((row ?? t).after)
   return {
     who: work?.who
       ? { id: work.who, owner: work.owner }
@@ -426,7 +429,7 @@ const toldOf = (t: Piece): Told => {
         : need?.ticket.assignee
           ? { id: need.ticket.assignee }
           : null,
-    words: need?.ask ? need.title : (work?.doing ?? ''),
+    words: need?.ask ? need.title : (work?.doing ?? calm),
   }
 }
 

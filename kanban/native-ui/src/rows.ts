@@ -15,6 +15,7 @@ import { faceHue, type Place } from './look'
 import type { Milestone, Need, PlanCount, Working } from './overview'
 import { blocksOf, milestoneSaid, needTitle, type When } from './progress'
 import { blockOf, isOpen, type Stage, squareOf } from './stages'
+import { afterWords } from './ties'
 
 export interface TicketRow {
   /** The ticket's id: the List key, and what a drop names. */
@@ -33,7 +34,7 @@ export interface TicketRow {
   lineTone: string
   hasLine: boolean
   hasLineIcon: boolean
-  /** The mark of what waits, in a list. */
+  /** The mark of what waits, or comes after another, in a list. */
   nowIcon: string
   hasNowIcon: boolean
   /** Somebody is at work on it: the mark turns. */
@@ -258,13 +259,14 @@ export function planBlocks({ done, total, doing }: PlanCount): Block[] {
 export const planWords = ({ done, total }: PlanCount) =>
   done < total ? `Step ${done + 1} of ${total}` : `${total === 1 ? '1 step' : `All ${total} steps`} done`
 
-/** What the row says is going on, before what it is part of: who waits for whom, and who works. */
-function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, today: number) {
+/** What the row says is going on, before what it is part of: what waits for the person, who works, what it comes after. */
+function goingOn(t: Summary, need: Need | undefined, work: Working | undefined, today: number, open: boolean) {
   if (need?.kind === 'ready')
     return { words: `Ready for you, ${t.met.met} of ${t.met.total} met`, icon: 'circle-check', at: need.at }
   if (need) return { words: needTitle(need, '', today), icon: 'flag', at: 0 }
   if (work) return { words: work.doing || t.plan?.doing || 'Being worked on', icon: '', at: work.since ?? 0 }
-  return null
+  const after = open && afterWords(t.after)
+  return after ? { words: after, icon: 'corner-down-right', at: 0 } : null
 }
 
 export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
@@ -272,9 +274,9 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
   const asks = !!ask || t.open_questions > (ctx.others?.get(t.id) ?? 0)
   const need = asks ? undefined : ctx.needs.get(t.id)
   const work = ctx.work.get(t.id)
-  const going = asks ? null : goingOn(t, need, work, ctx.today)
-  const waits = asks || !!need
   const stage = ctx.stages.get(t.status)
+  const going = asks ? null : goingOn(t, need, work, ctx.today, isOpen(stage))
+  const waits = asks || !!need
   const column = ctx.columns.get(t.status) ?? t.status
   const project = t.project_id ? ctx.projects.get(t.project_id) : undefined
   const hue = projectHue(project?.color)
@@ -314,7 +316,7 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     hasLine: says || !!calm,
     hasLineIcon: !!going?.icon || (!says && !!calm),
     nowIcon: going?.icon || 'hand',
-    hasNowIcon: waits,
+    hasNowIcon: waits || !!going?.icon,
     busy: !!going && !going.icon,
     ready: need?.kind === 'ready',
     plan: t.plan ? planBlocks(t.plan).map((b) => (hue === 'none' ? b : { ...b, hue })) : [],

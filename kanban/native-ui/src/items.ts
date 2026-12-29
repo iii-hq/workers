@@ -17,14 +17,15 @@ import type { Milestone } from './overview'
 import { blocksOf, MOST_ARCS, milestoneSaid, type When } from './progress'
 import { planWords } from './rows'
 import { childOrder } from './rules'
-import { blockOf, type Stage } from './stages'
+import { blockOf, isOpen, type Stage } from './stages'
+import type { Tie } from './ties'
 
 /** Subtasks listed before "Show all". */
 export const SUBTASKS_SHOWN = 8
 
 /**
- * One item. `kind` picks the template: 0 what it is part of and how far it is
- * (the ring, a milestone), 1 a comment, 2 a piece of the description, 3 the
+ * One item. `kind` picks the template: 0 what it is part of, how far it is and
+ * what it waits for (the ring, a milestone, a ticket tied to it), 1 a comment, 2 a piece of the description, 3 the
  * rest (a heading with its count, one thing done means or step of the plan, a
  * ticket, a note, the subtasks' buttons, changes on one line). Their parts
  * show by their `is…`/`has…` fields.
@@ -85,6 +86,12 @@ export interface Item extends Partial<Omit<TalkRow, 'key' | 'kind'>> {
   hasInside?: boolean
   outside?: string
   hasOutside?: boolean
+  // A ticket it comes after, or one that waits for it: heading (which of the two), text (its title), open, metIcon,
+  // metTone and met (its mark), note, and
+  isTie?: boolean
+  /** The person can take it away: the ticket's id. */
+  tie?: string
+  hasTie?: boolean
   // A milestone: heading, note (how it goes), metIcon and metTone (its mark), and
   isMilestone?: boolean
   milestone?: string
@@ -150,6 +157,8 @@ export interface ItemsInput {
   linked: readonly LinkedTicket[]
   /** The linked tickets to list here: none while a side of the page lists them. */
   links: readonly TicketLink[]
+  /** What it comes after and what comes after it (`tieItems`): none while a side lists them. */
+  ties: readonly Item[]
   /** Comments shown whole although long. */
   expanded: ReadonlySet<string>
   /** Changes listed one by one. */
@@ -268,8 +277,8 @@ export function ticketItems(input: ItemsInput): Item[] {
       )
   }
 
-  if (input.links.length) {
-    items.push(heading('@links', 'Tied to it'))
+  if (input.links.length || input.ties.length) {
+    items.push(heading('@links', 'Tied to it'), ...input.ties)
     for (const l of input.links) items.push(row(`@l:${l.ticket.id}`, l.ticket, l.relation, input))
   }
 
@@ -293,6 +302,45 @@ export function ticketItems(input: ItemsInput): Item[] {
   return items
 }
 
+/**
+ * The tickets it comes after, and the ones that come after it, the last line saying how many the worker left out. A
+ * check says which are done; one that was canceled says so. `free`: the person can take the first ones away.
+ */
+export function tieItems(
+  t: Ticket,
+  stages: ReadonlyMap<string, Stage>,
+  columns: readonly Column[],
+  free: boolean,
+): Item[] {
+  const over = !!t.deleted_at || !isOpen(stages.get(t.status))
+  const item = (tie: Tie, side: string, words: string, own: boolean): Item => {
+    const done = tie.stage === 'done'
+    return {
+      key: `@${side}:${tie.id}`,
+      kind: 0,
+      isRing: false,
+      isMilestone: false,
+      isTie: true,
+      heading: words,
+      text: tie.title || tie.key,
+      open: tie.key,
+      metIcon: done ? 'circle-check' : 'corner-down-right',
+      metTone: done ? 'default' : 'muted',
+      met: done ? 'Done' : '',
+      note: tie.stage === 'canceled' ? (columns.find((c) => stages.get(c.id) === 'canceled')?.label ?? 'Canceled') : '',
+      tie: tie.id,
+      hasTie: own && free,
+    }
+  }
+  return [
+    ...t.after.map((a) => item(a, 'after', `After ${a.key}`, true)),
+    ...(t.waited_by ?? []).map((w) =>
+      item(w, 'by', `${w.key} ${over || w.done ? 'comes after' : 'waits for'} this one`, false),
+    ),
+    ...(t.waited_more ? [other('@by-more', { isNote: true, note: `and ${t.waited_more} more` })] : []),
+  ]
+}
+
 /** What done means of it: what the worker keeps, else the list in its description. */
 const pointsOf = (t: Ticket): readonly (Criterion | Said)[] =>
   t.criteria.length ? t.criteria : (doneMeans(t.description)?.criteria ?? [])
@@ -306,6 +354,7 @@ export function milestoneItem(m: Milestone, own: string, hue: Hue, when: When): 
     kind: 0,
     isRing: false,
     isMilestone: true,
+    isTie: false,
     milestone: m.id,
     heading: m.name,
     n: m.n,
@@ -339,6 +388,7 @@ export function ringItem(t: Ticket, steps: readonly StepSaid[], hue: Hue): Item 
     kind: 0,
     isRing: true,
     isMilestone: false,
+    isTie: false,
     hue,
     count: [inside, outside].filter(Boolean).join(', '),
     parts: met ? [{ state: 'done', value: met }] : [],

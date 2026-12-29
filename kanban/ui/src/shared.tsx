@@ -267,6 +267,8 @@ export type Shared = {
   project_id: string | null
   tickets: { from: string; to: string | null; title: string }[]
   detached: string[]
+  /** The ones, moved or not, that come after a ticket which will be on the other board. */
+  untied: string[]
 }
 
 export type Backup = { name: string; bytes: number; at: string; daily: boolean }

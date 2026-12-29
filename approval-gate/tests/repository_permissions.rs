@@ -580,6 +580,19 @@ fn coder_scaffold_worker_needs_approval() {
     ));
 }
 
+#[test]
+fn worktree_reads_ask_first() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in ["worktree::list", "worktree::get", "worktree::status"] {
+        assert_eq!(check(id), Decision::NeedsApproval, "{id}");
+    }
+    assert!(matches!(
+        check("worktree::validate"),
+        Decision::Allow { .. }
+    ));
+}
+
 /// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn kanban_ticket_links_is_allowed() {

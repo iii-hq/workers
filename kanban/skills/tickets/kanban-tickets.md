@@ -157,6 +157,19 @@ changing milestones is planning: the Product Manager and the Tech Lead do it.
 No agent completes, reopens or deletes one. When every ticket of a milestone is
 done it says `ready`; a person looks at it and completes it.
 
+### What comes after what
+
+```json
+kanban::ticket::update { "id": "KAN-67", "add_after": ["KAN-58"], "actor": "<your-profile-id>" }
+```
+
+Say it when a ticket needs what another one brings: its card then shows what it
+waits for. On a ticket that exists use `add_after` and `remove_after`: they leave
+alone what someone else set.
+
+It only informs: the ticket can still be moved, assigned and dispatched, and no
+event says that the wait is over. To know, observe the ticket it waits for.
+
 ### Subtasks, projects and releases
 
 A ticket has at most one **parent**, one **project** and one **release**.

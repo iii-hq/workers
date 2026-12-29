@@ -67,6 +67,8 @@ pub struct Shared {
     pub tickets: Vec<Moved>,
     /// Of those, the ones that are no subtask any more: their parent stays here.
     pub detached: Vec<String>,
+    /// The tickets, moved or not, that no longer say that they come after another one: the two are on different boards.
+    pub untied: Vec<String>,
 }
 
 /// The tickets that move, parents before their subtasks.
@@ -103,6 +105,26 @@ fn selection<'a>(board: &'a Board, input: &ShareInput) -> Result<Vec<&'a Ticket>
         .collect();
     chosen.sort_by_key(|ticket| (ticket.parent_id.is_some(), board::key_number(ticket)));
     Ok(chosen)
+}
+
+/// The keys of the tickets that come after one on the other side once the
+/// tickets `moving` are gone, by number.
+fn untied(board: &Board, moving: &HashSet<&str>) -> Vec<String> {
+    let mut apart: Vec<&Ticket> = board
+        .tickets
+        .values()
+        .filter(|ticket| ticket.deleted_at.is_none())
+        .filter(|ticket| {
+            let goes = moving.contains(ticket.id.as_str());
+            ticket.after_ids.iter().any(|id| {
+                let before = board.tickets.get(id);
+                before.is_some_and(|before| before.deleted_at.is_none())
+                    && moving.contains(id.as_str()) != goes
+            })
+        })
+        .collect();
+    apart.sort_by_key(|ticket| board::key_number(ticket));
+    apart.iter().map(|ticket| ticket.key.clone()).collect()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,7 +177,7 @@ impl ImportInput {
 }
 
 /// The tickets as they go out: in the team's keys, projects and releases.
-fn outgoing(chosen: &[&Ticket], plan: &Plan) -> Vec<Ticket> {
+fn outgoing(board: &Board, chosen: &[&Ticket], plan: &Plan) -> Vec<Ticket> {
     let keys: HashMap<String, String> = chosen
         .iter()
         .filter_map(|ticket| {
@@ -186,6 +208,11 @@ fn outgoing(chosen: &[&Ticket], plan: &Plan) -> Vec<Ticket> {
             ticket.parent_id = ticket
                 .parent_id
                 .filter(|parent| plan.keys.contains_key(parent));
+            // What went before it keeps its uuid there too.
+            ticket.after_ids.retain(|id| {
+                let before = board.tickets.get(id);
+                plan.keys.contains_key(id) || before.is_some_and(|before| before.moved_to.is_some())
+            });
             ticket
         })
         .collect()
@@ -227,6 +254,7 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
         })
         .map(|ticket| ticket.key.clone())
         .collect();
+    let untied = untied(&board, &ids);
     let project = board::trimmed(input.project.as_deref())
         .and_then(|project| board::find_project(&board, &project));
     let moved = |plan: &Plan| {
@@ -244,6 +272,7 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
             project_id: None,
             tickets: moved(&Plan::default()),
             detached,
+            untied,
         });
     }
 
@@ -289,7 +318,7 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
     let plan: Plan = serde_json::from_value(link.call(PLAN_FN, json!(ask)).await?)
         .map_err(|error| Error::Serde(error.to_string()))?;
     let config = ctx.store.config();
-    for tickets in batches(outgoing(&chosen, &plan), &board.plans) {
+    for tickets in batches(outgoing(&board, &chosen, &plan), &board.plans) {
         let steps = |ticket: &Ticket| Some((ticket.id.clone(), board.plan(&ticket.id)?.clone()));
         let batch = ImportInput {
             plans: tickets.iter().filter_map(steps).collect(),
@@ -356,6 +385,7 @@ pub async fn share(ctx: Arc<Ctx>, input: ShareInput) -> Result<Shared, Error> {
         project_id: project_id.map(|(_, there)| there),
         tickets: moved(&plan),
         detached,
+        untied,
     };
     for change in &changes {
         events::announce(&ctx, change).await;
@@ -642,7 +672,7 @@ mod tests {
             keys: HashMap::from([("a".into(), "TEAM-7".into()), ("b".into(), "TEAM-8".into())]),
             ..Plan::default()
         };
-        let out = outgoing(&chosen, &plan);
+        let out = outgoing(&board, &chosen, &plan);
         let first = out.iter().find(|ticket| ticket.id == "a").unwrap();
         assert_eq!(first.key, "TEAM-7");
         assert_eq!(first.title, "after TEAM-8");
@@ -650,6 +680,29 @@ mod tests {
         assert_eq!(first.project_id.as_deref(), Some("p-9"));
         let second = out.iter().find(|ticket| ticket.id == "b").unwrap();
         assert_eq!(second.parent_id, None);
+    }
+
+    #[test]
+    fn a_ticket_comes_after_the_ones_that_are_there_too() {
+        let board = board(json!([
+            { "id": "a", "key": "KAN-1", "project_id": "p", "after_ids": ["b", "stays", "went", "gone"] },
+            { "id": "b", "key": "KAN-2", "project_id": "p" },
+            { "id": "stays", "key": "KAN-3" },
+            { "id": "follows", "key": "KAN-4", "after_ids": ["b"] },
+            { "id": "went", "key": "KAN-5", "deleted_at": "1", "moved_to": "TEAM-1" },
+            { "id": "gone", "key": "KAN-6", "deleted_at": "1" },
+            { "id": "alone", "key": "KAN-10", "after_ids": ["stays", "went"] },
+        ]));
+        let chosen = selection(&board, &of_project()).unwrap();
+        let plan = Plan {
+            keys: HashMap::from([("a".into(), "TEAM-7".into()), ("b".into(), "TEAM-8".into())]),
+            ..Plan::default()
+        };
+        let out = outgoing(&board, &chosen, &plan);
+        let first = out.iter().find(|ticket| ticket.id == "a").unwrap();
+        assert_eq!(first.after_ids, ["b", "went"]);
+        let moving = chosen.iter().map(|ticket| ticket.id.as_str()).collect();
+        assert_eq!(untied(&board, &moving), ["KAN-1", "KAN-4"]);
     }
 
     #[test]

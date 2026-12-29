@@ -32,18 +32,19 @@ import {
   type Ticket,
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, forMe, type Pick } from './asks'
-import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
+import { allRows, findRow, isOlder, subtaskStats, type WriteKind } from './board'
 import { asksOf, isReady, scene, toldOf, workOf } from './derived'
 import { type Around, follow } from './follow'
 import { cut, last, mark, priorityLabel, shareText, statusLabel } from './format'
 import { onward } from './ground'
-import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems } from './items'
+import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems, tieItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
 import { pickDay } from './pages/day'
-import { pick, pickAgent } from './pages/pick'
+import { pick, pickAfter, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
 import { every, followProject, projectAt, subject, when } from './pulse'
+import { shared } from './read'
 import { linesOf, mergeLines, subtaskDefaults } from './rules'
 import { arrived, type Doubt, doubtOf } from './said'
 import {
@@ -180,6 +181,12 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     setError(null)
   }
 
+  /** A write's answer, which doesn't say who waits for the ticket: only one that is read does. */
+  const showWritten = (next: Ticket): void => {
+    const { waited_by = null, waited_more = 0 } = ticket() ?? {}
+    show(next.waited_by ? next : { ...next, waited_by, waited_more })
+  }
+
   /** What is heard while a ticket is read, with whether it was late: the worker may have answered before it. */
   let meanwhile: [event: ChangeEvent, late: boolean][] = []
   let reading = 0
@@ -188,8 +195,13 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     const from = meanwhile.length
     reading += 1
     try {
-      const read = await kanban.ticket(id)
-      return meanwhile.slice(from).reduce((t, [event, late]) => follow(t, event, around(), late).ticket, read)
+      let t = await kanban.ticket(id)
+      for (const [event, late] of meanwhile.slice(from)) {
+        const { ticket: next, missing } = follow(t, event, around(), late)
+        t = next
+        if (missing) soon('self', () => read(true))
+      }
+      return t
     } finally {
       reading -= 1
       if (!reading) meanwhile = []
@@ -269,7 +281,8 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const around = (): Around => ({
     done: meta()?.done ?? '',
     canceled: meta()?.canceled ?? null,
-    card: (id) => allRows(lanes()).find((r) => r.id === id),
+    stages: scene().stages,
+    card: (id) => findRow(lanes(), id),
   })
 
   onCleanup(
@@ -315,13 +328,17 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const linked = createMemo<LinkedTicket[]>(() =>
     allLinks().map(({ ticket: t }) => ({ key: t.key, title: t.title, status: statusLabel(columns(), t.status) })),
   )
-  /** Without the parent and the subtasks, which have their places. */
+  /** Without the parent, the subtasks and what comes before or after it, which have their places. */
   const links = createMemo(() => {
     const t = ticket()
-    return t
-      ? allLinks().filter((l) => l.ticket.id !== t.parent_id && !t.children.some((c) => c.id === l.ticket.id))
-      : []
+    if (!t) return []
+    const placed = new Set([t.parent_id, ...[...t.children, ...t.after, ...(t.waited_by ?? [])].map((x) => x.id)])
+    return allLinks().filter((l) => !placed.has(l.ticket.id))
   })
+  const ties = createMemo((before: Item[]) => {
+    const t = ticket()
+    return shared(before, t ? tieItems(t, scene().stages, columns(), editable()) : [])
+  }, [])
   /** `2 of 5` of the parent's subtasks, or nothing. */
   const parentProgress = createMemo(() => {
     const id = ticket()?.parent_id
@@ -380,6 +397,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       who,
       linked: linked(),
       links: aside ? [] : links(),
+      ties: aside ? [] : ties(),
       steps: aside ? [] : steps(),
       milestones: aside ? [] : milestones(),
       ring: aside ? null : ring(),
@@ -484,7 +502,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const next = await work()
       if (next) {
         wrote(next, kind)
-        show(next)
+        showWritten(next)
       }
       return !!next
     } catch (err) {
@@ -534,7 +552,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
   const move = async (status: string) => {
     const t = ticket()
     const next = t && (await moveTicket(t.id, status, undefined, t.status))
-    if (next) show(next)
+    if (next) showWritten(next)
   }
 
   const changeStatus = async (anchor: NodeRef | null) => {
@@ -691,6 +709,23 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       actions: [{ label: `Remove label ${label}`, icon: 'x', destructive: true }],
     })
     if (choice === 0) await patch({ remove_labels: [label] })
+  }
+
+  /** What it comes after, all of it chosen at once. The picker saves it: a refusal is said there. */
+  const addAfter = async () => {
+    const t = ticket()
+    if (t && (await pickAfter(t))) void read(true)
+  }
+  const afterMenu = async (id: string) => {
+    const tie = ticket()?.after.find((a) => a.id === id)
+    if (!tie) return
+    const words = `After ${tie.key}`
+    const choice = await iii.ui.actionMenu(null, {
+      title: words,
+      subtitle: tie.title,
+      actions: [{ label: `Remove “${words}”`, icon: 'x', destructive: true }],
+    })
+    if (choice === 0) await patch({ remove_after: [id] })
   }
 
   const edit = async (field: 'title' | 'description') => {
@@ -944,7 +979,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
       const next = await kanban.comment(t.id, body, parent)
       settled()
       wrote(next)
-      show(next)
+      showWritten(next)
     } catch (err) {
       if (!unsure(err)) {
         field.doubt = earlier
@@ -989,6 +1024,7 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     free: () => online() && busy() === 0,
     who,
     links,
+    ties,
     parentProgress,
     items,
     ring,
@@ -1035,6 +1071,8 @@ export function createDesk(key: string, alone: () => boolean = () => false) {
     change,
     addLabel,
     labelMenu,
+    addAfter,
+    afterMenu,
     edit,
     addSubtask,
     toggleDeleted,

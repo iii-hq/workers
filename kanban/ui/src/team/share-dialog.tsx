@@ -114,6 +114,12 @@ export function ShareDialog({
             stays here, and will stand alone there.
           </p>
         ) : null}
+        {plan && !moved && plan.untied.length > 0 ? (
+          <p className="kb-team-part__text">
+            {plan.untied.join(', ')} {plan.untied.length === 1 ? 'comes' : 'come'} after a ticket that will be on the
+            other board, and will no longer say so.
+          </p>
+        ) : null}
         <footer className="kb-team-foot">
           {plan && !moved ? <span className="kb-team-row__hint">{plural(tickets.length)}</span> : null}
           <span className="kb-section__spacer" />

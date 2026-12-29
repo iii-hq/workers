@@ -231,6 +231,9 @@ pub struct Ticket {
     /// What done means, a line each.
     #[serde(default)]
     pub criteria: Vec<Criterion>,
+    /// Uuids of the tickets it comes after, in the order they were set, deleted ones too; absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_ids: Vec<String>,
     #[serde(flatten)]
     #[schemars(skip)]
     pub extra: Extra,

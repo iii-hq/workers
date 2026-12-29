@@ -382,6 +382,14 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
         enabled={d().editable()}
         onPress={() => void d().change('release', null)}
       />
+      <Chip
+        testTag="add-after"
+        visible={!!props.ticket.waited_by}
+        icon="plus"
+        text="After"
+        enabled={d().editable()}
+        onPress={() => void d().addAfter()}
+      />
     </Row>
   )
 }
@@ -458,9 +466,20 @@ function About(props: { desk: Desk }) {
                 <Text role="smallStrong">Labels</Text>
                 <Tags desk={props.desk} ticket={ticket()} />
               </Column>
-              <Show when={props.desk.links().length > 0}>
+              <Show when={props.desk.links().length + props.desk.ties().length > 0}>
                 <Column gap={6}>
                   <Text role="smallStrong">Tied to it</Text>
+                  <For each={props.desk.ties()}>
+                    {(tie) =>
+                      tie.isTie ? (
+                        <TieRow row={live(() => tie)} desk={props.desk} />
+                      ) : (
+                        <Text role="small" tone="faint">
+                          {tie.note}
+                        </Text>
+                      )
+                    }
+                  </For>
                   <For each={props.desk.links()}>
                     {(l) => (
                       <ListRow
@@ -527,7 +546,12 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
           contentPadding={[0, pad(), 20, pad()]}
           header={<Head desk={d} ticket={t()} aside={props.aside} />}
           templates={[
-            (row) => <Standing row={row} desk={d} />,
+            (row) => (
+              <Column gap={0}>
+                <Standing row={row} desk={d} />
+                <TieRow row={row} desk={d} />
+              </Column>
+            ),
             (row) => <CommentRow row={row} desk={d} />,
             (row) => (
               <Markdown
@@ -736,6 +760,34 @@ function Standing(props: { row: Bound<Item>; desk: Desk }) {
         />
       </Card>
     </Column>
+  )
+}
+
+/** Template 0 too: a ticket this one comes after, which can be taken away, or one that waits for it. */
+function TieRow(props: { row: Bound<Item>; desk: Desk }) {
+  const r = props.row
+  /** Touched as a row of a list, or beside the ticket, where no item comes with it. */
+  const of = (field: 'open' | 'tie', run: (value: string) => unknown) => (item?: Item) => {
+    const value = item ? item[field] : (untrack(() => r[field]) as unknown)
+    if (typeof value === 'string' && value) void run(value)
+  }
+  const away = of('tie', (id) => props.desk.afterMenu(id))
+  return (
+    <ListRow
+      testTag="tie"
+      visible={r.isTie}
+      title={r.heading}
+      subtitle={r.text}
+      padding={[2, 0]}
+      onPress={of('open', (key) => props.desk.open(key))}
+      leading={<Icon name={r.metIcon} size={16} tone={r.metTone} a11yLabel={r.met} />}
+      trailing={
+        <Row gap={4}>
+          <Text role="small" tone="muted" text={r.note} />
+          <IconButton testTag="tie-away" icon="x" label="Take it away" visible={r.hasTie} onPress={away} />
+        </Row>
+      }
+    />
   )
 }
 

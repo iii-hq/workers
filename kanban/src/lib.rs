@@ -29,6 +29,7 @@
 //! - [`backup`] — copies of the board file.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.
 
+pub mod after;
 pub mod agents;
 pub mod backup;
 pub mod board;

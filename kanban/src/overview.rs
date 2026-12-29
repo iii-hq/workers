@@ -11,6 +11,7 @@ use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::after::{Tied, after};
 use crate::board::{BoardContext, TicketRef, by_order, find_project, key_number, trimmed};
 use crate::config::KanbanConfig;
 use crate::days::{Calendar, Offset, instant};
@@ -96,6 +97,9 @@ pub struct Block {
     pub ask: bool,
     /// A session works on it now.
     pub live: bool,
+    /// The tickets it comes after, without the deleted ones: it waits while one is not `done`. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Tied>,
 }
 
 impl Block {
@@ -359,6 +363,16 @@ impl<'a> Reading<'a> {
         }
     }
 
+    /// What a block comes after, its titles cut as the block's own.
+    fn after(&self, ticket: &Ticket) -> Vec<Tied> {
+        let after = after(self.board, ticket, &self.stages).into_iter();
+        let block = |before: Tied| Tied {
+            title: cut(&before.title, TITLE),
+            ..before.short()
+        };
+        after.map(block).collect()
+    }
+
     /// The tickets of a milestone as its blocks, a canceled one out.
     fn blocks(&self, entry: &Entry<'a>) -> Vec<Block> {
         let ask = |ticket: &Ticket| asked(ticket).next().is_some();
@@ -393,6 +407,7 @@ impl<'a> Reading<'a> {
                 stage: self.stages.of(&ticket.status),
                 ask: !quiet,
                 live: self.busy.contains(ticket.id.as_str()),
+                after: self.after(ticket),
             })
             .collect()
     }

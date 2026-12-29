@@ -67,9 +67,22 @@ enum Kind {
     Milestone,
 }
 
+/// A thing a call names, and where in it.
+struct Named {
+    kind: Kind,
+    field: &'static str,
+    /// Its place, in a field that is a list.
+    at: usize,
+    name: String,
+}
+
+/// The fields that say which tickets one comes after.
+const AFTER: [&str; 3] = ["after", "add_after", REMOVE_AFTER];
+const REMOVE_AFTER: &str = "remove_after";
+
 /// What a call names, tickets first. A milestone is looked for in what else is
 /// named: only alone it says which board.
-fn references(function_id: &str, payload: &Value) -> Vec<(Kind, &'static str, String)> {
+fn references(function_id: &str, payload: &Value) -> Vec<Named> {
     let of = |id: &str| function_id.starts_with(id);
     let own = if of("kanban::project::") || of("kanban::mention::project::") {
         Kind::Project
@@ -97,17 +110,30 @@ fn references(function_id: &str, payload: &Value) -> Vec<(Kind, &'static str, St
         (Kind::Release, "release"),
         (Kind::Release, "release_id"),
     ]);
+    fields.extend(AFTER.map(|field| (Kind::Ticket, field)));
     let (milestones, rest): (Vec<_>, Vec<_>) = fields
         .into_iter()
         .chain(["milestone", "milestone_id"].map(|field| (Kind::Milestone, field)))
         .chain(["milestones", "add_milestones"].map(|field| (Kind::Milestone, field)))
-        .filter_map(|(kind, field)| {
-            let value = payload.get(field)?;
-            // The first of a list: they are all of one project.
-            let named = value.as_str().or_else(|| value.get(0)?.as_str())?.trim();
-            (!named.is_empty()).then(|| (kind, field, named.to_string()))
+        .flat_map(|(kind, field)| {
+            let names = match payload.get(field) {
+                // One of a list of milestones is enough: they are all of one project.
+                Some(Value::Array(names)) if AFTER.contains(&field) => &names[..],
+                Some(Value::Array(names)) => &names[..names.len().min(1)],
+                Some(name) => std::slice::from_ref(name),
+                None => &[],
+            };
+            names.iter().enumerate().filter_map(move |(at, name)| {
+                let name = name.as_str()?.trim().to_string();
+                (!name.is_empty()).then_some(Named {
+                    kind,
+                    field,
+                    at,
+                    name,
+                })
+            })
         })
-        .partition(|(kind, ..)| *kind == Kind::Milestone);
+        .partition(|named| named.kind == Kind::Milestone);
     if rest.is_empty() { milestones } else { rest }
 }
 
@@ -205,26 +231,43 @@ fn by_name(
     payload: &Value,
 ) -> Result<Option<Value>, Error> {
     let named = references(function_id, payload);
-    let Some((kind, field, first)) = named.first() else {
+    let Some((first, rest)) = named.split_first() else {
         return Ok(None);
     };
-    if let Spot::There(reference) = spot(board, prefixes, *kind, first) {
+    let apart = |here: &str, there: &str| {
+        coded(
+            DIFFERENT_BOARDS,
+            format!(
+                "{here} is on this machine's board and {there} is not. A ticket is on the same board as its parent, project and release and the tickets it comes after; kanban::team::share moves one to the team's"
+            ),
+        )
+    };
+    let place = |named: &Named| spot(board, prefixes, named.kind, &named.name);
+    if let Spot::There(reference) = place(first) {
         let mut payload = payload.clone();
-        match payload[*field].get_mut(0) {
-            Some(first) => *first = json!(reference),
-            None => payload[*field] = json!(reference),
+        let mut call_it = |named: &Named, reference: String| {
+            let value = &mut payload[named.field];
+            match value.get_mut(named.at) {
+                Some(one) => *one = json!(reference),
+                None => *value = json!(reference),
+            }
+        };
+        call_it(first, reference);
+        // The team's board doesn't know what a ticket was called here. A
+        // project can have the same name on both: that one is its to find.
+        for named in rest.iter().filter(|named| named.kind == Kind::Ticket) {
+            match place(named) {
+                Spot::There(reference) => call_it(named, reference),
+                Spot::Here => return Err(apart(&named.name, &first.name)),
+            }
         }
         return Ok(Some(payload));
     }
-    // The rest has to be here too: say so better than "unknown project".
-    for (kind, _, other) in &named[1..] {
-        if spot(board, prefixes, *kind, other) != Spot::Here {
-            return Err(coded(
-                DIFFERENT_BOARDS,
-                format!(
-                    "{first} is on this machine's board and {other} is not. A ticket is on the same board as its parent, project and release; kanban::team::share moves one to the team's"
-                ),
-            ));
+    // The rest has to be here too: say so better than "unknown project". One
+    // that moved since can be taken out of what a ticket comes after.
+    for named in rest.iter().filter(|named| named.field != REMOVE_AFTER) {
+        if place(named) != Spot::Here {
+            return Err(apart(&first.name, &named.name));
         }
     }
     Ok(None)
@@ -545,6 +588,33 @@ mod tests {
         .to_string();
         assert!(error.contains(DIFFERENT_BOARDS), "{error}");
         assert!(error.contains("Shared"), "{error}");
+    }
+
+    #[test]
+    fn a_ticket_comes_after_others_of_its_board() {
+        let create = |after: Value| {
+            goes(
+                "kanban::ticket::create",
+                json!({ "title": "t", "after": after }),
+            )
+        };
+        assert_eq!(create(json!(["KAN-1"])).unwrap(), None);
+        assert_eq!(create(json!([])).unwrap(), None);
+        let there = json!({ "title": "t", "after": ["TEAM-3", "u-2"] });
+        assert_eq!(create(json!(["TEAM-3", "KAN-2"])).unwrap(), Some(there));
+        for apart in [json!(["KAN-1", "TEAM-3"]), json!(["TEAM-3", "KAN-1"])] {
+            let error = create(apart).unwrap_err().to_string();
+            assert!(error.contains(DIFFERENT_BOARDS), "{error}");
+            assert!(error.contains("KAN-1 is on this machine's"), "{error}");
+        }
+        let update = |payload: Value| goes("kanban::ticket::update", payload);
+        let filed = json!({ "id": "TEAM-3", "add_after": ["KAN-2"], "remove_after": ["TEAM-4"] });
+        let there = json!({ "id": "TEAM-3", "add_after": ["u-2"], "remove_after": ["TEAM-4"] });
+        assert_eq!(update(filed).unwrap(), Some(there), "it moved");
+        assert!(update(json!({ "id": "KAN-1", "add_after": ["KAN-2"] })).is_err());
+        // It moved after it was put there.
+        let left = json!({ "id": "KAN-1", "remove_after": ["KAN-2"] });
+        assert_eq!(update(left).unwrap(), None);
     }
 
     #[test]

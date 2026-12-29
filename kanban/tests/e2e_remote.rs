@@ -1692,8 +1692,9 @@ async fn a_project_moves_to_the_team_with_its_history() {
     let beta = ana.call("kanban::milestone::create", step).await;
     for ticket in [
         json!({ "title": "Epic", "project": "Web", "status": "done" }),
-        json!({ "title": "Private" }),
+        json!({ "title": "Private", "after": ["KAN-1"] }),
         json!({ "title": "Part", "project": "Web", "parent": "KAN-1", "description": "after KAN-1, not KAN-2",
+                "after": ["KAN-1", "KAN-2"],
                 "milestones": ["Beta"], "criteria": ["KAN-1 is closed"], "due_at": "2099-12-01" }),
     ] {
         ana.call("kanban::ticket::create", ticket).await;
@@ -1718,6 +1719,7 @@ async fn a_project_moves_to_the_team_with_its_history() {
         )
         .await;
     assert_eq!(column(&preview["tickets"], "from"), ["KAN-1", "KAN-3"]);
+    assert_eq!(preview["untied"], json!(["KAN-2", "KAN-3"]));
     assert_eq!(
         server.call("kanban::ticket::list", json!({})).await["count"],
         0
@@ -1730,6 +1732,7 @@ async fn a_project_moves_to_the_team_with_its_history() {
     let there = server.ticket("TEAM-2").await;
     assert_eq!(there["description"], "after TEAM-1, not KAN-2");
     assert_eq!(there["parent"]["key"], "TEAM-1");
+    assert_eq!(column(&there["after"], "key"), ["TEAM-1"]);
     assert_eq!(there["created_by"], "ana");
     assert_eq!(there["comments"][0]["body"], "TEAM-1 is done");
     assert_eq!(there["comments"][0]["owner"], "ana");
@@ -1776,6 +1779,20 @@ async fn a_project_moves_to_the_team_with_its_history() {
         )
         .await;
     assert_eq!(next["key"], "TEAM-3");
+    // So does one that comes after its tickets, by whichever key; and what stays here can't.
+    let after = |key: &str| json!({ "title": "Then", "after": ["TEAM-3", key] });
+    let then = ana.call("kanban::ticket::create", after("KAN-3")).await;
+    assert_eq!(column(&then["after"], "key"), ["TEAM-3", "TEAM-2"]);
+    assert_eq!(then["board"], "team");
+    let apart = ana.refused("kanban::ticket::create", after("KAN-2")).await;
+    assert!(apart.to_string().contains("DIFFERENT_BOARDS"), "{apart}");
+    // KAN-2 came after KAN-1, which it finds there again.
+    assert_eq!(ana.ticket("KAN-2").await["after"], json!([]));
+    let private = json!({ "tickets": ["KAN-2"] });
+    let shared = ana.call("kanban::team::share", private).await;
+    assert_eq!(shared["tickets"][0]["to"], "TEAM-5");
+    let private = server.ticket("TEAM-5").await;
+    assert_eq!(column(&private["after"], "key"), ["TEAM-1"]);
     let again = ana
         .refused(
             "kanban::team::share",

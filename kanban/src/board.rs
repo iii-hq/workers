@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use indexmap::IndexMap;
 
+use crate::after::{self, Tied};
 use crate::config::{Column, KanbanConfig};
 use crate::criteria::{self, CriteriaCount, CriterionInput};
 use crate::members::owner_of;
@@ -156,6 +157,12 @@ pub struct TicketSummary {
     /// How far its plan is, and what is being done now; null without a plan.
     #[serde(default)]
     pub plan: Option<PlanCount>,
+    /// Ids of the tickets it comes after, in the order they were set, deleted ones too; absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_ids: Vec<String>,
+    /// Those tickets, without the deleted ones: it waits while one is not `done`. It only informs; absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Tied>,
     /// The agent session at work on it now; null when none is. Only on the rows of kanban::board::get and kanban::ticket::list: absent elsewhere, and in an event, which says nothing about it.
     #[serde(
         default,
@@ -172,9 +179,12 @@ pub fn changed_at<'a>(ticket: &'a Ticket, plan: Option<&'a Plan>) -> &'a str {
         .max(ticket.updated_at.as_str())
 }
 
-/// `plan` is the ticket's own ([`Board::plans`]).
-pub fn summarize(ticket: &Ticket, plan: Option<&Plan>) -> TicketSummary {
+/// `plan` is the ticket's own ([`Board::plans`]), and `after` what it comes
+/// after ([`after::after`]).
+pub fn summarize(ticket: &Ticket, plan: Option<&Plan>, after: Vec<Tied>) -> TicketSummary {
     TicketSummary {
+        after_ids: ticket.after_ids.clone(),
+        after: after.into_iter().map(Tied::short).collect(),
         criteria: criteria::count(&ticket.criteria),
         plan: plan.filter(|plan| !plan.is_empty()).map(progress::count),
         working: None,
@@ -261,6 +271,9 @@ pub struct TicketView {
     /// The steps an agent says it will take, and what it is doing now; null without a plan.
     #[serde(default)]
     pub plan: Option<Plan>,
+    /// The tickets of `after_ids`, without the deleted ones: it waits while one is not `done`. It only informs.
+    #[serde(default)]
+    pub after: Vec<Tied>,
 }
 
 /// Live subtasks of `parent_id`, by ticket number.
@@ -277,12 +290,7 @@ pub fn live_children<'a>(board: &'a Board, parent_id: &str) -> Vec<&'a Ticket> {
     rows
 }
 
-pub fn ticket_view(
-    board: &Board,
-    ticket: &Ticket,
-    done_status: &str,
-    canceled_status: Option<&str>,
-) -> TicketView {
+pub fn ticket_view(board: &Board, ticket: &Ticket, context: &BoardContext) -> TicketView {
     let children = live_children(board, &ticket.id);
     let plan = board.plans.get(&ticket.id);
     TicketView {
@@ -295,11 +303,11 @@ pub fn ticket_view(
         progress: Progress {
             done: children
                 .iter()
-                .filter(|child| child.status == done_status)
+                .filter(|child| child.status == context.done_status)
                 .count() as u64,
             total: children
                 .iter()
-                .filter(|child| Some(child.status.as_str()) != canceled_status)
+                .filter(|child| !context.is_canceled(&child.status))
                 .count() as u64,
         },
         children: children.into_iter().map(relation_brief).collect(),
@@ -309,20 +317,14 @@ pub fn ticket_view(
             ..ticket.clone()
         },
         plan: plan.and_then(Plan::shown),
+        after: after::after(board, ticket, &context.stages()),
     }
 }
 
 /// The view of a ticket as it is on the board now; `None` for an unknown id.
-pub fn view_of(
-    board: &Board,
-    id: &str,
-    done_status: &str,
-    canceled_status: Option<&str>,
-) -> Option<TicketView> {
-    board
-        .tickets
-        .get(id)
-        .map(|ticket| ticket_view(board, ticket, done_status, canceled_status))
+pub fn view_of(board: &Board, id: &str, context: &BoardContext) -> Option<TicketView> {
+    let ticket = board.tickets.get(id)?;
+    Some(ticket_view(board, ticket, context))
 }
 
 /// A release as a `release_id` arg sees it, or a project as a `project_id` one
@@ -458,17 +460,29 @@ pub fn brief(ticket: &Ticket) -> TicketBrief {
     }
 }
 
-pub fn row(board: &Board, ticket: &Ticket, compact: bool) -> TicketRow {
+/// [`summarize`] of a ticket on the board.
+pub fn summary_of(board: &Board, ticket: &Ticket, stages: &Stages) -> TicketSummary {
+    let after = after::after(board, ticket, stages);
+    summarize(ticket, board.plans.get(&ticket.id), after)
+}
+
+pub fn row(board: &Board, ticket: &Ticket, compact: bool, stages: &Stages) -> TicketRow {
     if compact {
         TicketRow::Brief(brief(ticket))
     } else {
-        TicketRow::Summary(Box::new(summarize(ticket, board.plans.get(&ticket.id))))
+        TicketRow::Summary(Box::new(summary_of(board, ticket, stages)))
     }
 }
 
 /// [`row`] with who works on the ticket at `moment`.
-pub fn row_at(board: &Board, ticket: &Ticket, compact: bool, moment: &Moment) -> TicketRow {
-    let mut row = row(board, ticket, compact);
+pub fn row_at(
+    board: &Board,
+    ticket: &Ticket,
+    compact: bool,
+    stages: &Stages,
+    moment: &Moment,
+) -> TicketRow {
+    let mut row = row(board, ticket, compact, stages);
     if let TicketRow::Summary(summary) = &mut row {
         summary.working = Some(moment.on(&ticket.id).map(AtWork::from));
     }
@@ -1262,6 +1276,8 @@ pub struct CreateTicketInput {
     /// `YYYY-MM-DD`.
     pub due_at: Option<String>,
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Tickets (uuid or key) it comes after.
+    pub after: Option<Vec<String>>,
     pub actor: Option<String>,
 }
 
@@ -1303,6 +1319,11 @@ pub fn create_ticket(
         None => None,
     };
     let criteria = criteria::set(&[], input.criteria.as_deref().unwrap_or_default())?;
+    let asked = after::Asked {
+        set: input.after.as_deref(),
+        ..after::Asked::default()
+    };
+    let after_ids = after::set(board, "the new ticket", None, &[], &asked)?;
     let priority = trimmed(input.priority.as_deref())
         .or_else(|| context.priorities.first().cloned())
         .unwrap_or_else(|| "medium".to_string());
@@ -1331,6 +1352,7 @@ pub fn create_ticket(
         milestone_ids: filed.milestone_ids.clone(),
         due_at,
         criteria,
+        after_ids,
         order: next_order(board, &status, None),
         created_at: at.to_string(),
         updated_at: at.to_string(),
@@ -1350,6 +1372,10 @@ pub fn create_ticket(
         }
     }
     created.extend(filed.changes());
+    if !ticket.after_ids.is_empty() {
+        let told = after::told(board, &[], &ticket.after_ids);
+        created.push(change("after", Value::Null, told.to));
+    }
     record(&mut ticket, "ticket.created", &actor, at, created, None);
     if let Some(parent) = &parent {
         let added = subtask_change(Value::Null, json!(ticket.key));
@@ -1393,6 +1419,11 @@ pub struct UpdatePatch {
     pub due_at: Option<Option<String>>,
     /// The whole list; an entry already there keeps whether it is met.
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Tickets (uuid or key) it comes after: the whole list. Then `remove_after`
+    /// and `add_after` edit it, in that order, as the labels are.
+    pub after: Option<Vec<String>>,
+    pub add_after: Option<Vec<String>>,
+    pub remove_after: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -1453,6 +1484,13 @@ pub fn update_ticket(
         .as_deref()
         .map(|wanted| criteria::set(&current.criteria, wanted))
         .transpose()?;
+    let asked = after::Asked {
+        set: patch.after.as_deref(),
+        remove: patch.remove_after.as_deref().unwrap_or_default(),
+        add: patch.add_after.as_deref().unwrap_or_default(),
+    };
+    let after_ids = after::set(board, &current.key, Some(&id), &current.after_ids, &asked)?;
+    let after = after::told(board, &current.after_ids, &after_ids);
     let mut changes: Vec<Change> = Vec::new();
     let mut related: Vec<String> = Vec::new();
     {
@@ -1526,6 +1564,8 @@ pub fn update_ticket(
             }
             ticket.criteria = criteria;
         }
+        apply(&after.field, after.from, after.to);
+        ticket.after_ids = after_ids;
         if patch.labels.is_some() || patch.add_labels.is_some() || patch.remove_labels.is_some() {
             let mut labels = match &patch.labels {
                 Some(labels) => clean_labels(labels),
@@ -1897,7 +1937,8 @@ pub fn delete_ticket(board: &mut Board, id_or_key: &str, actor: &str, at: &str) 
 /// Bring a deleted ticket back. A subtask whose parent can no longer hold it
 /// (deleted, gone, or a subtask itself by now) comes back detached, with the
 /// activity and the written parent of a normal detach: `changes` carries the
-/// `parent` change and `related` the old parent.
+/// `parent` change and `related` the old parent. So does one that comes after a
+/// ticket which was put after it meanwhile: it no longer comes after that one.
 pub fn restore_ticket(
     board: &mut Board,
     id_or_key: &str,
@@ -1933,6 +1974,15 @@ pub fn restore_ticket(
         );
         result.changes.push(change);
         result.related = written;
+    }
+    let after_ids = after::restored(board, &board.tickets[&id]);
+    if after_ids != board.tickets[&id].after_ids {
+        let change = after::told(board, &board.tickets[&id].after_ids, &after_ids);
+        let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
+        ticket.after_ids = after_ids;
+        let told = vec![change.clone()];
+        record(ticket, "ticket.updated", actor, at, told, None);
+        result.changes.push(change);
     }
     let status = board.tickets[&id].status.clone();
     let order = next_order(board, &status, Some(&id));
