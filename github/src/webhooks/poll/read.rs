@@ -34,7 +34,7 @@ const WATCHED: &str = "fragment Watched on PullRequest {
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
     checkSuites(last: 50) { nodes {
-      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url workflow { name } }
+      status conclusion createdAt updatedAt workflowRun { databaseId runAttempt url event workflow { name } }
     } }
   } } }
 }
@@ -465,7 +465,7 @@ fn workflow_run(suite: &Value, head: &Value) -> Option<(String, &'static str, Va
     let body = json!({ "action": action, "workflow_run": {
         "id": id, "name": run["workflow"]["name"], "head_sha": head, "status": status,
         "conclusion": lower(&suite["conclusion"]), "run_attempt": run["runAttempt"],
-        "html_url": run["url"], "updated_at": at,
+        "html_url": run["url"], "updated_at": at, "event": run["event"],
     } });
     Some((format!("workflow_run:{id}"), "workflow_run", body))
 }

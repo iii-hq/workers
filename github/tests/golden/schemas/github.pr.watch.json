@@ -152,6 +152,13 @@
           "status": {
             "type": "string"
           },
+          "trigger": {
+            "description": "What started the workflow run, such as `pull_request` or `push`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "updated_at": {
             "type": "string"
           }

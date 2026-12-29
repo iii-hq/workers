@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::normalize::make_event;
-use super::types::{Category, PrEvent, Snapshot, Watch};
+use super::types::{Category, CiEntity, PrEvent, Snapshot, Watch};
 
 pub const CONFLICTING: &str = "pull_request:conflicting";
 pub const NEEDS_REBASE: &str = "pull_request:needs_rebase";
@@ -93,27 +93,71 @@ enum Checks {
     Failed,
 }
 
+/// The number of the workflow run a check belongs to; 0 for one of another app.
+fn run_of(kind: &str, entity: &str, ci: &CiEntity) -> u64 {
+    let id = match kind {
+        "workflow_run" => Some(entity),
+        "check_run" => ci
+            .html_url
+            .as_deref()
+            .and_then(|url| url.split_once("/actions/runs/")?.1.split_once("/job/"))
+            .map(|(id, _)| id),
+        _ => None,
+    };
+    id.and_then(|id| id.parse().ok()).unwrap_or(0)
+}
+
 /// Every check of the newest commit, each in its newest run.
+///
+/// One commit can have several runs of a workflow, as when a draft becomes ready
+/// for review. A job counts in the newest of those that the same thing started,
+/// and what was cancelled in a run that a newer one replaced does not count:
+/// it is seldom repeated under the same name.
 fn checks(snapshot: &Snapshot) -> Checks {
+    let of_head = || {
+        snapshot
+            .ci
+            .iter()
+            .filter(|(_, ci)| snapshot.head_sha.as_deref() == Some(ci.sha.as_str()))
+            .map(|(key, ci)| {
+                let (kind, entity) = key.split_once(':').unwrap_or((key, key));
+                (kind, entity, run_of(kind, entity, ci), ci)
+            })
+    };
+    let mut workflows = BTreeMap::new();
+    let mut last = BTreeMap::new();
+    for (kind, _, run, ci) in of_head() {
+        if let ("workflow_run", Some(name), Some(trigger)) = (kind, &ci.name, &ci.trigger) {
+            let workflow = (name.as_str(), trigger.as_str());
+            workflows.insert(run, workflow);
+            let last = last.entry(workflow).or_insert(run);
+            *last = run.max(*last);
+        }
+    }
     let mut newest = BTreeMap::new();
-    for (key, ci) in &snapshot.ci {
-        if snapshot.head_sha.as_deref() != Some(ci.sha.as_str()) {
+    for (kind, entity, run, ci) in of_head() {
+        let workflow = workflows.get(&run);
+        let replaced = workflow.is_some_and(|workflow| last[workflow] > run);
+        if replaced && super::notifications::outcome(ci) == "cancelled" {
             continue;
         }
-        let (kind, entity) = key.split_once(':').unwrap_or((key, key));
         // Two workflows can have a job of one name; a job that ran again keeps
         // its run. The name in a status delivery is the repository's.
-        let name = match kind {
-            "status" => (kind, entity, ""),
+        let name = match (kind, workflow) {
+            ("status", _) => (kind, entity, "", ""),
+            (_, Some((workflow, trigger))) => {
+                let name = ci.name.as_deref().unwrap_or(entity);
+                (kind, name, *workflow, *trigger)
+            }
             _ => {
                 let url = ci.html_url.as_deref().unwrap_or("");
                 let run = url.split_once("/job/").map_or("", |(run, _)| run);
-                (kind, ci.name.as_deref().unwrap_or(entity), run)
+                (kind, ci.name.as_deref().unwrap_or(entity), run, "")
             }
         };
-        let old = newest.entry(name).or_insert(ci);
-        if (&ci.updated_at, ci.attempt) > (&old.updated_at, old.attempt) {
-            *old = ci;
+        let (old_run, old) = newest.entry(name).or_insert((run, ci));
+        if (run, &ci.updated_at, ci.attempt) > (*old_run, &old.updated_at, old.attempt) {
+            (*old_run, *old) = (run, ci);
         }
     }
     let mut all = if newest.is_empty() {
@@ -121,7 +165,7 @@ fn checks(snapshot: &Snapshot) -> Checks {
     } else {
         Checks::Passed
     };
-    for ci in newest.values() {
+    for (_, ci) in newest.values() {
         match super::notifications::outcome(ci) {
             "success" | "skipped" | "neutral" => {}
             "failure" | "error" | "timed_out" | "startup_failure" | "cancelled" => {
@@ -137,7 +181,7 @@ fn checks(snapshot: &Snapshot) -> Checks {
 mod tests {
     use super::*;
     use crate::webhooks::normalize::{persist_standing, snapshot};
-    use crate::webhooks::types::{CiEntity, Data};
+    use crate::webhooks::types::Data;
     use serde_json::{Value, json};
 
     fn watch() -> Watch {
@@ -245,6 +289,7 @@ mod tests {
                 conclusion: conclusion.map(str::to_owned),
                 attempt: 1,
                 updated_at: format!("2026-01-01T00:00:0{}Z", key.len()),
+                trigger: None,
             };
             w.snapshot.ci.insert(format!("check_run:{key}"), ci);
             kinds(w)
@@ -258,5 +303,88 @@ mod tests {
         assert_eq!(set(&mut w, "3", "test", 2, Some("failure")), NONE);
         // It ran again in the same run, under a new id.
         assert_eq!(set(&mut w, "44", "test", 2, Some("success")), [ALL_PASSED]);
+    }
+    /// A commit's workflow runs, `(id, name, trigger, conclusion)`, and their jobs,
+    /// `(run, name, conclusion)`; no conclusion is one that still goes on.
+    fn commit(
+        runs: &[(u64, &str, &str, Option<&str>)],
+        jobs: &[(u64, &str, Option<&str>)],
+    ) -> Checks {
+        let mut w = watch();
+        let entity = |name: &str, url: String, conclusion: Option<&str>, trigger: Option<&str>| {
+            let status = conclusion.map_or("in_progress", |_| "completed");
+            CiEntity {
+                name: Some(name.into()),
+                html_url: Some(format!("https://github.com/owner/repo/actions/runs/{url}")),
+                sha: "a".into(),
+                status: status.into(),
+                conclusion: conclusion.map(str::to_owned),
+                attempt: 1,
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                trigger: trigger.map(str::to_owned),
+            }
+        };
+        for (id, name, trigger, conclusion) in runs {
+            let run = entity(name, id.to_string(), *conclusion, Some(trigger));
+            w.snapshot.ci.insert(format!("workflow_run:{id}"), run);
+        }
+        for (at, (run, name, conclusion)) in jobs.iter().enumerate() {
+            let job = entity(name, format!("{run}/job/{at}"), *conclusion, None);
+            w.snapshot.ci.insert(format!("check_run:{at}"), job);
+        }
+        checks(&w.snapshot)
+    }
+    const PASSED: Option<&str> = Some("success");
+    const FAILED: Option<&str> = Some("failure");
+    const CANCELLED: Option<&str> = Some("cancelled");
+
+    // Prevents: a draft that becomes ready for review, whose first run is
+    // cancelled for the second, never counting as passed.
+    #[test]
+    fn a_run_that_a_newer_one_replaced_no_longer_counts() {
+        let second = |conclusion| (10, "CI", "pull_request", conclusion);
+        // The name of a matrix job is not filled in when it is cancelled early.
+        for first in [CANCELLED, FAILED] {
+            let runs = [(9, "CI", "pull_request", first), second(PASSED)];
+            let jobs = [
+                (9, "test", first),
+                (9, "test (${{ matrix.os }})", CANCELLED),
+                (10, "test", PASSED),
+            ];
+            assert_eq!(commit(&runs, &jobs), Checks::Passed);
+        }
+        // The second still runs, or fails, or was cancelled itself.
+        let first = (9, "CI", "pull_request", PASSED);
+        for (conclusion, all) in [
+            (None, Checks::Open),
+            (FAILED, Checks::Failed),
+            (CANCELLED, Checks::Failed),
+        ] {
+            let jobs = [(9, "test", PASSED), (10, "test", conclusion)];
+            assert_eq!(commit(&[first, second(conclusion)], &jobs), all);
+        }
+    }
+
+    // Prevents: "all passed" while a run that nothing replaced has failed.
+    #[test]
+    fn a_failure_that_no_newer_run_repeats_still_counts() {
+        // Another trigger, or another workflow, is no newer run of this one.
+        for (name, trigger) in [("CI", "push"), ("Docs", "pull_request")] {
+            for first in [FAILED, CANCELLED] {
+                let runs = [
+                    (9, name, trigger, first),
+                    (10, "CI", "pull_request", PASSED),
+                ];
+                let jobs = [(9, "test", first), (10, "test", PASSED)];
+                assert_eq!(commit(&runs, &jobs), Checks::Failed, "{name} {trigger}");
+            }
+        }
+        // The newer run has no such job.
+        let runs = [
+            (9, "CI", "pull_request", FAILED),
+            (10, "CI", "pull_request", PASSED),
+        ];
+        let jobs = [(9, "lint", FAILED), (10, "test", PASSED)];
+        assert_eq!(commit(&runs, &jobs), Checks::Failed);
     }
 }

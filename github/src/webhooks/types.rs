@@ -263,6 +263,9 @@ pub struct CiEntity {
     pub conclusion: Option<String>,
     pub attempt: u64,
     pub updated_at: String,
+    /// What started the workflow run, such as `pull_request` or `push`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Health {

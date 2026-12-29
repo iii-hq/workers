@@ -192,6 +192,9 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
             conclusion: item["conclusion"].as_str().map(str::to_owned),
             attempt,
             updated_at,
+            trigger: (inbox.event == "workflow_run")
+                .then(|| text(item, "event"))
+                .flatten(),
         };
         if let Some(old) = w.snapshot.ci.get(&key)
             && (old.attempt > ci.attempt

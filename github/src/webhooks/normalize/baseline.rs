@@ -149,6 +149,7 @@ fn apply_baseline(snapshot: &mut Snapshot, checks: &[Value], statuses: &[Value])
                     .or_else(|| text(row, "started_at"))
                     .or_else(|| text(row, "created_at"))
                     .unwrap_or_default(),
+                trigger: None,
             };
             let key = format!("{kind}:{entity}");
             if baseline

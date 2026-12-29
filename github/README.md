@@ -279,7 +279,9 @@ the whole policy, here the default with `ci:all_passed` in addition:
 
 `notify_all_passed` with another profile is refused, and the error names the
 profile to set. `ci:all_passed` goes by every check of the newest commit, each
-in its newest run, and is not told while the login may not read one of them. Two
+in its newest run, and is not told while the login may not read one of them. When
+a workflow ran twice for one commit, as after a draft became ready for review,
+the newer run counts; what was cancelled in the older one does not. Two
 apps whose checks have the same name count as one. `all` and
 `review_assistant` get no event of their own for a conflict, a needed rebase or
 a commit whose checks have all passed; the snapshot has the first two.

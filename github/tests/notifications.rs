@@ -47,6 +47,7 @@ fn ci(kind: &str, state: &str, conclusion: Option<&str>, name: &str) -> PrEvent 
             conclusion: conclusion.map(str::to_owned),
             attempt: 1,
             updated_at: "2026-09-24T12:00:00Z".into(),
+            trigger: None,
         },
     );
     event
