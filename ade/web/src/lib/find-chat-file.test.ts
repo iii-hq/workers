@@ -92,6 +92,7 @@ describe('findChatFile', () => {
     (...folders: string[]) =>
     async () => ({
       folders,
+      former: [],
       complete: true,
     })
   /** A click on `path` in a chat in /repo. */
@@ -218,7 +219,11 @@ describe('findChatFile', () => {
   ])(
     'is careful when not all folders are known and the file %s',
     async (_, file, expected) => {
-      const some = async () => ({ folders: ['/old'], complete: false })
+      const some = async () => ({
+        folders: ['/old'],
+        former: [],
+        complete: false,
+      })
       const found = findChatFile('a.ts', '/repo', worker([file]), some)
       expect(await found).toBe(expected)
     },
@@ -238,6 +243,18 @@ describe('findChatFile', () => {
     )
     const found = findChatFile('a.ts', '/m/web', call, all(folder))
     await expect(found).rejects.toThrow('Several files fit')
+  })
+
+  it('counts a former folder of the chat only when it has none where it is', async () => {
+    const chat = (files: string[]) =>
+      findChatFile('x.ts', '/wt', worker(files), async () => ({
+        folders: [],
+        former: ['/wt', '/main'],
+        complete: true,
+      }))
+    const files = ['/main/.git/HEAD', '/main/src/x.ts', '/wt/.git']
+    expect(await chat(files)).toBe('/main/src/x.ts')
+    expect(await chat([...files, '/wt/src/x.ts'])).toBe('/wt/src/x.ts')
   })
 
   it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {

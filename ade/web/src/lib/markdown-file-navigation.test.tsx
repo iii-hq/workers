@@ -484,6 +484,7 @@ describe('chat file navigation', () => {
     await click('button[title^="open gate.ts"]')
     expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual({
       folders: ['/other'],
+      former: [],
       complete: true,
     })
     expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])

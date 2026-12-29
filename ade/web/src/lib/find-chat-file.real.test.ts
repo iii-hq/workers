@@ -127,6 +127,7 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
   const find = (link: string, worked: string[] = [], chat = 'repo') =>
     findChatFile(link, at(chat), call, async () => ({
       folders: worked.map(at),
+      former: [],
       complete: true,
     }))
 
