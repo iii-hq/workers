@@ -60,6 +60,11 @@ pub(super) fn below(root: &Path, path: &Path) -> String {
 /// Where the `storage` worker keeps local buckets, below `data`.
 pub(super) const OBJECTS: &str = "storage/buckets";
 
+/// Where it keeps small copies of pictures, which it makes again when they are
+/// gone. They would bring back pictures of a bucket that is left out, and of
+/// buckets elsewhere.
+const THUMBNAILS: &str = "storage/thumbnails";
+
 pub(super) fn is_sqlite(path: &Path) -> Result<bool> {
     let mut header = [0; 16];
     let n = fs::File::open(path)?.read(&mut header)?;
@@ -72,6 +77,9 @@ fn skip(relative: &Path, live: Option<&Host>) -> bool {
             return true;
         }
         if relative.starts_with("storage") && host.omits("storage") {
+            return true;
+        }
+        if relative.starts_with(THUMBNAILS) {
             return true;
         }
         if let Ok(bucket) = relative.strip_prefix(OBJECTS) {

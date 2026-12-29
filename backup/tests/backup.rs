@@ -80,7 +80,9 @@ fn online_backup_has_committed_wal_pages_and_no_raw_key_copies() {
     for f in [
         "old/master.key",
         "storage/buckets/files/objects/aa",
+        "storage/buckets/files/thumbnails/cc",
         "storage/buckets/media/objects/bb",
+        "storage/thumbnails/of-media.thumb",
     ] {
         let p = host.project.join("data").join(f);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -97,7 +99,10 @@ fn online_backup_has_committed_wal_pages_and_no_raw_key_copies() {
     assert!(!data.join("live.db-wal").exists());
     assert!(!data.join("old/master.key").exists());
     assert!(data.join("storage/buckets/files/objects/aa").exists());
+    assert!(data.join("storage/buckets/files/thumbnails/cc").exists());
     assert!(!data.join("storage/buckets/media").exists());
+    // `storage` makes them again, and they show what an omitted bucket holds.
+    assert!(!data.join("storage/thumbnails").exists());
 }
 
 #[test]
