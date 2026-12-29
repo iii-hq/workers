@@ -34,24 +34,35 @@ function useSnapshot<T extends SessionsSnapshot | PortsSnapshot>(
   project: (snapshot: T) => T,
 ) {
   const [handlerId] = useState(() => `iii::tmux-ui::${name}-${++instance}`)
-  const fresh = useRef(false)
+  const state = useRef({ fresh: false, loading: true })
+  const pending = useRef<T | null>(null)
   const live = useWorkerLive<T>({
     iii,
     handlerId,
     sources: ['tmux::on-changed'],
     remember: [`tmux::${name}::list`, {}],
-    fetch: async () => project(await read()),
+    fetch: async () => {
+      const answer = project(await read())
+      return newerSnapshot(pending.current, answer)
+    },
     onEvent: (current, event) => {
-      if (!fresh.current || !event) return
+      if (!event) return
       const next = fromOverview(event as Overview)
       if (!Number.isFinite(next?.generated_at_ms)) return
       if (!Array.isArray('sessions' in next ? next.sessions : next.listeners)) return
+      // During a read the hook replays the push on the answer. Between reads, ask for a retry too.
+      if (!state.current.fresh) {
+        pending.current = newerSnapshot(pending.current, project(next))
+        if (!state.current.loading) return
+        return newerSnapshot(current, pending.current)
+      }
       return newerSnapshot(current, next) === current ? current : project(next)
     },
   })
   useLayoutEffect(() => {
-    fresh.current = live.fresh
-  }, [live.fresh])
+    state.current = { fresh: live.fresh, loading: live.loading }
+    if (live.fresh || !live.data) pending.current = null
+  }, [live.fresh, live.loading, live.data])
   return live
 }
 

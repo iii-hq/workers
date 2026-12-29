@@ -85,13 +85,18 @@ it('reopens read-only, attaches to the fresh target and takes only newer pushes'
     act(() => element.querySelector<HTMLElement>('[title="first · 1 window"]')!.click())
     expect(moveTo).not.toHaveBeenCalled()
     expect(target.mock.calls.every(([value]) => value === null)).toBe(true)
-    await act(async () => answer(sessions('second', 2)))
-    expect(target).toHaveBeenLastCalledWith({ session: '$2' })
     act(() => {
       for (const handler of handlers) {
         handler({ sessions: sessions('third', 3), ports })
         handler({ sessions: sessions('second', 2), ports })
       }
+    })
+    expect(target.mock.calls.every(([value]) => value === null)).toBe(true)
+    await act(async () => answer(sessions('second', 2)))
+    expect(target).not.toHaveBeenCalledWith({ session: '$2' })
+    expect(target).toHaveBeenLastCalledWith({ session: '$3' })
+    act(() => {
+      for (const handler of handlers) handler({ sessions: sessions('second', 2), ports })
     })
     expect(element.textContent).toContain('third')
     expect(read).toHaveBeenCalledTimes(2)
@@ -143,6 +148,7 @@ it('keeps each list current independently and shows diagnostics for one visit', 
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(1001) })
     expect(current.fresh).toBe(true)
+    expect(current.sessions?.generated_at_ms).toBe(3)
     scan.mockRejectedValueOnce(timeout)
     await act(async () => current.refresh())
     expect(current.ports).toEqual(ports)
