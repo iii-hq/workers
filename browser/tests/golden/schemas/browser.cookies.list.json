@@ -65,6 +65,13 @@
             ],
             "format": "double"
           },
+          "host_only": {
+            "description": "Whether the cookie is `domain`'s alone (true) or its subdomains' too (false). Without this a leading dot in `domain` says it: with one they get it, without one they don't.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "http_only": {
             "type": [
               "boolean",
