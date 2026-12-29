@@ -3,6 +3,7 @@ import type { QueuedMessagePreview } from '@/lib/backend/types'
 import {
   hasKeptEdits,
   type Left,
+  type LostFile,
   takeOverEdits,
   takeOverMessages,
 } from '@/lib/outbox'
@@ -73,11 +74,12 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
 /** Whether `stored` can be `file`: the session tidies a name, and numbers one it has. */
-function isStoredAs(stored: Attachment, file: Attachment): boolean {
+function isStoredAs(stored: LostFile, file: LostFile): boolean {
   const plain = (name: string) => name.normalize('NFC').trim().toLowerCase()
   const [name, had] = [plain(stored.name), plain(file.name)]
-  const dot = had.lastIndexOf('.')
-  const [stem, end] = dot > 0 ? [had.slice(0, dot), had.slice(dot)] : [had, '']
+  // As the session splits a name: `.tar.gz` and its like whole.
+  const end = /^.+?((?:\.tar)?\.[^\s./\\]{1,12})$/.exec(had)?.[1] ?? ''
+  const stem = had.slice(0, had.length - end.length)
   const number =
     name.startsWith(`${stem}-`) && name.endsWith(end)
       ? name.slice(stem.length + 1, name.length - end.length)
@@ -128,6 +130,7 @@ async function settle(
     await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
     answer = await hasMessage?.(message.conversationId, id)
   }
+  const lost = message.lostFiles ?? []
   // Nobody can tell, and it never went out: then it did not arrive.
   const arrived = answer ?? (state === 'preparing' ? false : undefined)
   // A file that was stored with the draft stands there under its stored id.
@@ -141,7 +144,9 @@ async function settle(
     const own = new Set(attachments.map((a) => a.id))
     const isOld =
       now.text.trim() === text.trim() &&
-      now.attachments.every((a) => own.has(storedId(a)))
+      now.attachments.every(
+        (a) => own.has(storedId(a)) || lost.some((file) => isStoredAs(a, file)),
+      )
     if (isOld) clearDraft(conversationId)
     await saveDraft(conversationId)
     await message.done()
@@ -150,7 +155,12 @@ async function settle(
   const copy = { id, text, attachments }
   const missing = missingFromDraft(copy, now, message.wordsSaved)
   if (missing) putBack(conversationId, missing)
-  tell(conversationId, copy, arrived === undefined, message.lostFiles ?? [])
+  // The saved draft can have one that was stored with it.
+  const gone = lost.filter(
+    (file) => !now.attachments.some((a) => isStoredAs(a, file)),
+  )
+  const names = gone.map((file) => file.name)
+  tell(conversationId, copy, arrived === undefined, names)
   void cameBack(conversationId, message, (onWords) =>
     saveDraft(conversationId, onWords),
   )

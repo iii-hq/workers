@@ -4263,8 +4263,8 @@ export function ChatView({
     saveDraft: saveDraftWhole,
     tell: (id, copy, unsure, lostFiles) => {
       if (unsure) rememberUnsure(copy)
-      // A chat with nothing in it has no place for a notice.
-      if (isNewChat) return
+      // A chat with nothing in it stays that way, unless there is something to do.
+      if (isNewChat && lostFiles.length === 0) return
       onAppendMessage(
         id,
         makeSystemNotice(

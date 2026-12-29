@@ -144,10 +144,27 @@ it('a file in the draft stands for one of the copy, not for two', async () => {
   expect(steps[0]).toBe('back: |twin')
 })
 
-it('one whose files the page took with it names them', async () => {
-  left.messages = [{ ...message('preparing'), lostFiles: ['plan.pdf'] }]
+it('one whose files the page took with it names those the draft lacks', async () => {
+  const lostFiles = ['plan.pdf', 'map.tar.gz'].map((name) => ({
+    name,
+    size: 3,
+  }))
+  left.messages = [{ ...message('preparing'), lostFiles }]
+  draft = {
+    text: 'And the plums',
+    attachments: [{ ...plan, id: 'stored', name: 'map-2.tar.gz' }],
+  }
   await open()
-  expect(steps[1]).toBe('not sent: plan.pdf')
+  expect(steps[0]).toBe('not sent: plan.pdf')
+})
+
+it('an old draft that still has the file of a message that arrived is cleared', async () => {
+  hasMessage.mockResolvedValue(true)
+  const lostFiles = [{ name: 'plan.pdf', size: 3 }]
+  left.messages = [{ ...message('out'), lostFiles }]
+  draft = { text: 'And the plums', attachments: [{ ...plan, id: 'stored' }] }
+  await open()
+  expect(steps[0]).toBe('cleared')
 })
 
 it('a short one is not taken for a word of the draft', async () => {

@@ -177,10 +177,26 @@ it('has the words at once, until the database has the message', async () => {
   expect(message).toMatchObject({
     text: 'And the plums',
     attachments: [],
-    lostFiles: ['plan.pdf'],
+    lostFiles: [{ name: 'plan.pdf', size: 3 }],
     state: 'preparing',
   })
   expect(quick.size).toBe(0)
   await message.done()
   expect(await takeOverMessages('s-1')).toEqual([])
+})
+
+// Prevents: "not sent" said of a message that had gone out while its files were still being
+// written down.
+it('what is written at once hears of each step, and goes with its chat', async () => {
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  const kept = keepMessage({ ...plums, attachments: [plan], newChat: true })
+  kept.hasSession()
+  void kept.out()
+  const [words] = quick.values()
+  expect(JSON.parse(words)).toMatchObject({ state: 'out', newChat: false })
+  await forgetChat('s-1')
+  expect(quick.size).toBe(0)
+  // Nothing brings it back.
+  kept.inDraft()
+  expect(quick.size).toBe(0)
 })

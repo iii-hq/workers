@@ -11,6 +11,8 @@
 
 import type { Attachment } from '@/types/chat'
 
+export type LostFile = Pick<Attachment, 'name' | 'size'>
+
 export interface KeptMessage {
   /** The entry id the message gets in the chat. */
   id: string
@@ -28,8 +30,8 @@ export interface KeptMessage {
   /** Its words are in the saved draft, whatever became of them there: only files can be
    *  missing. */
   wordsSaved?: boolean
-  /** Names of files that the page took with it: only the words were written in time. */
-  lostFiles?: string[]
+  /** Files that the page took with it: only the words were written in time. */
+  lostFiles?: LostFile[]
   tab: string
   at: number
 }
@@ -168,11 +170,23 @@ const FIRST = 'iii-console-outbox:'
 const firstWords = {
   write(message: KeptMessage): void {
     const { attachments, ...rest } = message
-    const words = { ...rest, lostFiles: attachments.map((a) => a.name) }
+    const lostFiles = attachments.map(({ name, size }) => ({ name, size }))
     try {
-      localStorage.setItem(`${FIRST}${message.id}`, JSON.stringify(words))
+      const words = JSON.stringify({ ...rest, lostFiles })
+      localStorage.setItem(`${FIRST}${message.id}`, words)
     } catch {
       // Full, or not allowed: the database has to be quick enough.
+    }
+  },
+  /** While they are still there. */
+  patch(id: string, change: Partial<KeptMessage>): void {
+    try {
+      const words = localStorage.getItem(`${FIRST}${id}`)
+      if (words === null) return
+      const next = { ...JSON.parse(words), ...change }
+      localStorage.setItem(`${FIRST}${id}`, JSON.stringify(next))
+    } catch {
+      // As above.
     }
   },
   forget(id: string): void {
@@ -197,6 +211,9 @@ const firstWords = {
 
 /** Puts words that never got into the database there, as their page would have. */
 async function catchUp(at: OutboxStore): Promise<void> {
+  for (const { id, at: sent } of firstWords.all()) {
+    if (Date.now() - sent > MAX_AGE_MS) firstWords.forget(id)
+  }
   if (firstWords.all().length === 0) return
   const move = async () => {
     const there = new Set((await at.all()).map((message) => message.id))
@@ -267,9 +284,13 @@ export function keepMessage(
     get open() {
       return !over
     },
-    hasSession: () => then(() => at.patch(id, { newChat: false })),
+    hasSession: () => {
+      firstWords.patch(id, { newChat: false })
+      then(() => at.patch(id, { newChat: false }))
+    },
     out: () => {
       if (state === 'out') return null
+      firstWords.patch(id, { state: 'out' })
       then(() => at.patch(id, { state: 'out' }))
       // A browser whose storage hangs does not keep the message from going out.
       const enough = new Promise<void>((resolve) =>
@@ -277,7 +298,10 @@ export function keepMessage(
       )
       return Promise.race([steps.catch(() => {}), enough])
     },
-    inDraft: () => then(() => at.patch(id, { wordsSaved: true })),
+    inDraft: () => {
+      firstWords.patch(id, { wordsSaved: true })
+      then(() => at.patch(id, { wordsSaved: true }))
+    },
     done: () => {
       firstWords.forget(id)
       then(() => at.remove(id))
@@ -370,6 +394,9 @@ function dropEdit(id: string): void {
 
 /** The chat is deleted: what it still kept goes with it. */
 export async function forgetChat(conversationId: string): Promise<void> {
+  for (const message of firstWords.all()) {
+    if (message.conversationId === conversationId) firstWords.forget(message.id)
+  }
   const at = store()
   const all = (await at?.all().catch(() => [])) ?? []
   const own = all.filter((message) => message.conversationId === conversationId)
@@ -429,6 +456,9 @@ async function takeOver(
 ): Promise<Left[]> {
   const at = store()
   if (!at) return []
+  // From when the chat opens, not only from its first send: another tab could take that
+  // for left behind.
+  await saysItLives()
   await catchUp(at)
   const left = (await at.all()).filter((message) => message.tab !== tab)
   const old = left.filter((message) => Date.now() - message.at > MAX_AGE_MS)
@@ -437,7 +467,6 @@ async function takeOver(
     (message) => mine(message) && !old.includes(message),
   )
   if (found.length === 0) return []
-  await saysItLives()
   const living = testStore ? new Set<string>() : await livingTabs()
   const taken: KeptMessage[] = []
   for (const message of found.sort((a, b) => a.at - b.at)) {
