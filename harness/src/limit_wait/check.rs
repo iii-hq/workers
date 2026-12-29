@@ -116,8 +116,8 @@ fn of_waiting(wait: &Wait, now: i64) -> CheckResponse {
 
 /// What the limits met with the same model on the same account say. The latest
 /// time ahead counts: a week can be used up behind the five hours. Without one
-/// nobody knows whether the limit still holds, or the provider is still away: only a
-/// message tells.
+/// nobody knows whether the limit still holds: only a message tells. A provider that
+/// was away for another chat, or wanted a sign-in, says nothing of a limit.
 fn of_met<'a>(
     waits: impl Iterator<Item = &'a Wait>,
     answered_at_ms: Option<i64>,
@@ -125,7 +125,7 @@ fn of_met<'a>(
 ) -> CheckResponse {
     let lifted = |wait: &&Wait| answered_at_ms.is_some_and(|at| wait.met_at_ms() <= at);
     let (timed, untimed): (Vec<_>, Vec<_>) = waits
-        .filter(|wait| !lifted(wait))
+        .filter(|wait| wait.shown.reason.is_limit() && !lifted(wait))
         .partition(|wait| wait.shown.resets_at_ms.is_some());
     let last = timed.into_iter().max_by_key(|wait| wait.shown.resets_at_ms);
     match last.filter(|wait| wait.shown.resets_at_ms > Some(now)) {
