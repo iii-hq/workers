@@ -142,6 +142,7 @@ export function ValuesCard({
   const noAnswer = !read.loading && !read.error && !v
   return (
     <cl.Panel
+      id="iii-cloud-values"
       title="Secrets & variables"
       end={v && !unreadable ? <cl.Count>{count ?? plan.required.length + plan.asked.length}</cl.Count> : undefined}
       flush
