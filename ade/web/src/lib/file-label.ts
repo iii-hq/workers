@@ -8,8 +8,9 @@ const EVERYWHERE =
 const POSITION = /(?::\d.*|#L\d.*)$/
 
 /** What may name a file: a mention, inline code, a word. A path in the first
- *  two can have spaces and brackets in it. */
-const NAMED = /#file\(([^)\n]+)\)|`([^`\n]+)`|[\w@.~+/-]+/g
+ *  two can have spaces and brackets in it. The limit keeps a line of many
+ *  openings without an end quick to read. */
+const NAMED = /#file\(([^)\n]{1,1000})\)|`([^`\n]{1,1000})`|[\w@.~+/-]+/g
 
 const last = (path: string, count: number) =>
   path.split('/').slice(-count).join('/')

@@ -41,3 +41,9 @@ it('shows the whole path where the folders are called the same too', () => {
 it('takes a path and its longer form for one file', () => {
   expect(sharedNames('`src/a.ts` is /repo/src/a.ts')).toBe('')
 })
+
+it('reads a long line of mentions that never end at once', () => {
+  const start = performance.now()
+  expect(sharedNames('#file(a/'.repeat(24_000))).toBe('')
+  expect(performance.now() - start).toBeLessThan(2000)
+})
