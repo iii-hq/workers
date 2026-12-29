@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,13 +72,9 @@
 
 ### Fixed
 
-- **Arabic and Hebrew read from the right.** Each paragraph, heading, list, quote and table in a
-  message takes the direction of its own words, also when it opens with an English name; while a
-  reply is written, a block changes sides once at most. List markers and the bar of a quote stand on
-  the right with it. Code, file paths, options and links in English stay in order from the left;
-  so does code in the composer. A chat's title does the same in the sidebar and on its tab, and one
-  that is too long shows its beginning and fades at its end. Text that runs from the left looks as
-  before.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -121,6 +119,13 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **Arabic and Hebrew read from the right.** Each paragraph, heading, list, quote and table in a
+  message takes the direction of its own words, also when it opens with an English name; while a
+  reply is written, a block changes sides once at most. List markers and the bar of a quote stand on
+  the right with it. Code, file paths, options and links in English stay in order from the left;
+  so does code in the composer. A chat's title does the same in the sidebar and on its tab, and one
+  that is too long shows its beginning and fades at its end. Text that runs from the left looks as
+  before.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

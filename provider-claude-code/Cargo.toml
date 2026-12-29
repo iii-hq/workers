@@ -2,7 +2,7 @@
 
 [package]
 name = "provider-claude-code"
-version = "0.13.0"
+version = "0.14.2"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -36,6 +36,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Linux and macOS only (Unix sockets, PTYs); elsewhere the worker is the
 # provider alone.
 [target.'cfg(unix)'.dependencies]
+# Saves a stored attachment to a file, in pieces.
+iii-attachment-download = { path = "../crates/attachment-download" }
+# How a prompt names the files a message mentions.
+iii-attachment-names = { path = "../crates/attachment-names" }
 serde_yaml_ng = "0.10"
 anyhow = "1"
 base64 = "0.22"
@@ -66,6 +70,7 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dev-dependencies]
 http-body-util = { version = "0.1", features = ["channel"] }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 # An isolated engine for the harness's Chat writes (src/cli/subagents.rs
 # tests); iii-sdk already depends on it, so the lock gains no package.
 tokio-tungstenite = "0.28"

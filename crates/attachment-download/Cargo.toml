@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "iii-attachment-download"
+version = "0.1.0"
+edition = "2024"
+description = "Saves a conversation's attachment to a file, read from session-manager a piece at a time and checked"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "sync", "test-util"] }
