@@ -167,9 +167,14 @@ impl Desk {
         self.publisher.npm.store(true, Ordering::SeqCst);
         let at = self.npm.path().display();
         let script = format!(
-            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\necho '{{}}' > node_modules/needed/package.json ;;\nesac\n"
+            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\ncp '{at}/needed.json' node_modules/needed/package.json ;;\nesac\n"
         );
         std::fs::write(self.npm.path().join("npm"), script).unwrap();
+        std::fs::write(
+            self.npm.path().join("needed.json"),
+            r#"{"scripts":{"install":"one"}}"#,
+        )
+        .unwrap();
         self.agent.wrapper(self.npm.path(), "agent");
         let runs = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(self.npm.path().join("npm"), runs).unwrap();

@@ -26,6 +26,8 @@ pub(super) struct Brings {
     /// The folder of each package npm downloads for this computer, the
     /// package's own among them.
     pub(super) comes: Vec<String>,
+    /// Includes dependencies bundled inside another package.
+    pub(super) manifests: Vec<String>,
     pub(super) bin: BTreeMap<String, String>,
     pub(super) scripts: BTreeSet<String>,
     /// The names of optional packages they ask for that the list doesn't
@@ -103,6 +105,7 @@ pub(super) fn read(lock: &str, package: &Package, here: &Computer) -> Result<Bri
     Ok(Brings {
         address: own.resolved.clone().unwrap_or_default(),
         command: format!("{folder}/{program}"),
+        manifests: comes.iter().map(|at| at.to_string()).collect(),
         bin: own.bin.clone(),
         scripts: (comes.iter())
             .filter(|at| is(at, |entry| entry.has_install_script))
@@ -325,6 +328,10 @@ mod tests {
             address: "https://registry.npmjs.org/@made/agent/-/agent-1.2.3.tgz".into(),
             command: "node_modules/@made/agent/index.js".into(),
             comes: vec![
+                "node_modules/@made/agent".into(),
+                "node_modules/@made/agent/node_modules/dep".into(),
+            ],
+            manifests: vec![
                 "node_modules/@made/agent".into(),
                 "node_modules/@made/agent/node_modules/dep".into(),
             ],

@@ -126,6 +126,7 @@ pub(super) struct Source {
 pub(super) struct NpmIdentity {
     pub bin: BTreeMap<String, String>,
     pub scripts: BTreeSet<String>,
+    pub hooks: Option<BTreeSet<String>>,
 }
 
 impl Source {
@@ -137,6 +138,14 @@ impl Source {
             return false;
         }
         self.same_packages(new)
+            && match (&self.npm, &new.npm) {
+                (Some(old), Some(new)) => old
+                    .hooks
+                    .as_ref()
+                    .zip(new.hooks.as_ref())
+                    .is_some_and(|(old, new)| new.is_subset(old)),
+                _ => true,
+            }
     }
 
     pub fn same_packages(&self, new: &Self) -> bool {

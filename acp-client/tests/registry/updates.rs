@@ -262,7 +262,17 @@ async fn npm_checks_the_lock_bin_and_which_packages_bring_scripts() {
     std::fs::write(&lock, original.to_string()).unwrap();
     worker.check_updates_at(8 * DAY).await;
     assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    // Same lock flag on the dependency, with an additional hook.
+    let manifest = desk.npm.path().join("needed.json");
+    std::fs::write(
+        &manifest,
+        r#"{"scripts":{"install":"one","postinstall":"two"}}"#,
+    )
+    .unwrap();
     worker.check_updates_at(11 * DAY).await;
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    std::fs::write(&manifest, r#"{"scripts":{"install":"one"}}"#).unwrap();
+    worker.check_updates_at(12 * DAY).await;
     assert_eq!(
         versions(&worker).await,
         [some("1.0.1"), some("1.0.0"), None]

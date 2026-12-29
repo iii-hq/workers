@@ -460,7 +460,11 @@ impl Manager {
                     return Err(CHANGED.into());
                 }
                 let brought = npm.bring(&program, &locked, &arrived);
-                run.unless_stopped(brought).await?
+                let arrived = run.unless_stopped(brought).await?;
+                if let Some(identity) = &mut source.npm {
+                    identity.hooks = locked.hooks(arrived.new.files()).await;
+                }
+                arrived
             }
         };
 
