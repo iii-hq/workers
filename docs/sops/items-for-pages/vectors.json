@@ -6,7 +6,7 @@
     { "rule": "once", "says": "No item is in a list twice." },
     { "rule": "utc", "says": "Every time is in UTC." },
     { "rule": "colour", "says": "The colour of a label is #rrggbb." },
-    { "rule": "asks", "says": "`merge`, `auto_merge`, `revert`, `delete_branch` and `delete` have `asks: true`." },
+    { "rule": "asks", "says": "`merge`, `auto_merge`, `revert`, `delete_branch`, `delete` and `rerun_check` have `asks: true`." },
     {
       "rule": "cut",
       "says": "Where a text is `cut`, no `edit` that isn't blocked takes a new one: the rest would be lost. The worker names that field itself: `body`, `description` or `text`."
@@ -211,6 +211,27 @@
           "function_id": "github::comment::delete",
           "input": { "node_id": "IC_1", "was": "Me too" },
           "asks": false
+        }
+      ],
+      "breaks": "asks"
+    },
+    {
+      "name": "a check started again without a question",
+      "in": "read",
+      "at": "/checks",
+      "put": [
+        {
+          "id": "4711",
+          "name": "Lint",
+          "state": "failed",
+          "can": [
+            {
+              "action": "rerun_check",
+              "function_id": "github::run::rerun",
+              "input": { "repo": "acme/shop", "job_id": 4711 },
+              "asks": false
+            }
+          ]
         }
       ],
       "breaks": "asks"

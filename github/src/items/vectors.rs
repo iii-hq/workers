@@ -177,7 +177,14 @@ fn times(value: &Value, wrong: &mut Wrong) {
 }
 
 /// These ask the person first, whatever the service.
-const ASKS: [&str; 5] = ["merge", "auto_merge", "revert", "delete_branch", "delete"];
+const ASKS: [&str; 6] = [
+    "merge",
+    "auto_merge",
+    "revert",
+    "delete_branch",
+    "delete",
+    "rerun_check",
+];
 
 fn action(action: &Value, wrong: &mut Wrong) {
     let name = action["action"].as_str().unwrap_or_default();
