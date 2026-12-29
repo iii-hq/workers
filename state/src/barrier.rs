@@ -111,7 +111,17 @@ pub enum Decision {
     },
     Skip {
         reason: String,
+        /// How far the set is, once an arrival counted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<Progress>,
     },
+}
+
+/// How many of the arrivals a barrier waits for have come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Progress {
+    pub have: usize,
+    pub of: usize,
 }
 
 /// The persisted barrier: who has arrived, what they carried, and whether the
@@ -173,6 +183,7 @@ pub fn arrive(
             state,
             Decision::Skip {
                 reason: format!("barrier `{}` already complete", cfg.id),
+                progress: None,
             },
         ));
     }
@@ -186,6 +197,7 @@ pub fn arrive(
                      producer's key against `expect`",
                     cfg.id
                 ),
+                progress: None,
             },
         ));
     }
@@ -230,7 +242,8 @@ pub fn arrive(
             cfg.id
         )
     };
-    Ok((state, Decision::Skip { reason }))
+    let progress = Some(Progress { have: n, of: total });
+    Ok((state, Decision::Skip { reason, progress }))
 }
 
 #[cfg(test)]
@@ -258,9 +271,10 @@ mod tests {
     fn a_count_barrier_skips_until_the_last_arrival() {
         let c = cfg(Expect::Count(3));
         let (s1, d1) = arrive(None, &c, &event("a", json!(1))).unwrap();
-        let Decision::Skip { reason } = d1 else {
+        let Decision::Skip { reason, progress } = d1 else {
             panic!("the first arrival must skip");
         };
+        assert_eq!(progress, Some(Progress { have: 1, of: 3 }));
         assert!(reason.contains("waiting on 2 more"), "{reason}");
         assert!(!reason.contains("<unnamed>"), "{reason}");
         let (s2, d2) = arrive(Some(&state_value(&s1)), &c, &event("b", json!(2))).unwrap();
@@ -287,7 +301,7 @@ mod tests {
         assert!(matches!(d, Decision::Allow { .. }));
         let (_, again) = arrive(Some(&state_value(&s)), &c, &event("a", json!(1))).unwrap();
         match again {
-            Decision::Skip { reason } => assert!(reason.contains("already complete")),
+            Decision::Skip { reason, .. } => assert!(reason.contains("already complete")),
             other => panic!("a re-arrival after completion must skip, got {other:?}"),
         }
         // …including a DIFFERENT arrival landing late.
@@ -303,7 +317,7 @@ mod tests {
         let (s2, d2) = arrive(Some(&state_value(&s1)), &c, &event("a", json!(1))).unwrap();
         assert_eq!(s2.arrived.len(), 1);
         match d2 {
-            Decision::Skip { reason } => assert!(reason.contains("already counted")),
+            Decision::Skip { reason, .. } => assert!(reason.contains("already counted")),
             other => panic!("expected a duplicate skip, got {other:?}"),
         }
         // The real second arrival still completes it.
@@ -316,7 +330,7 @@ mod tests {
         let c = cfg(Expect::Keys(vec!["a".into(), "b".into()]));
         let (s1, d1) = arrive(None, &c, &event("a", json!(1))).unwrap();
         match d1 {
-            Decision::Skip { reason } => assert!(reason.contains("\"b\""), "{reason}"),
+            Decision::Skip { reason, .. } => assert!(reason.contains("\"b\""), "{reason}"),
             other => panic!("expected skip naming the missing key, got {other:?}"),
         }
         let (_, d2) = arrive(Some(&state_value(&s1)), &c, &event("b", json!(2))).unwrap();
@@ -371,7 +385,7 @@ mod tests {
             "an unexpected key must not be counted"
         );
         match d {
-            Decision::Skip { reason } => assert!(reason.contains("`typo`"), "{reason}"),
+            Decision::Skip { reason, .. } => assert!(reason.contains("`typo`"), "{reason}"),
             other => panic!("expected a named refusal, got {other:?}"),
         }
     }

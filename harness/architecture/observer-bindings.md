@@ -236,11 +236,14 @@ A condition is an ordinary iii function. It receives
 and returns
 
 ```jsonc
-{ "decision": "allow" | "skip", "payload": { }, "reason": "…" }
+{ "decision": "allow" | "skip", "payload": { }, "reason": "…", "progress": { "have": 7, "of": 10 } }
 ```
 
 - `allow` — continue; a returned `payload` replaces the event for later steps.
-- `skip` — do not deliver; a standing binding stays active.
+- `skip` — do not deliver; a standing binding stays active. A condition that
+  waits for several things may say how far it is with `progress`: the row in
+  `harness::observers::list` shows it until the next delivery, and
+  `harness::on-observers-changed` tells each step.
 - An **error** or an unparseable result → `skip`, with the reason recorded on
   the delivery and one notice to the owner per binding.
 

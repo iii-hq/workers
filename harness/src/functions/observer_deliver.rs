@@ -464,6 +464,15 @@ pub async fn handle(
         Err(skip) => {
             // A skipped fire does NOT consume the lifecycle: a barrier that
             // answers "not yet" ten times still gets its one delivery.
+            if let Some(progress) = skip.progress
+                && let Err(error) = deps
+                    .bindings()
+                    .await
+                    .note_progress(&binding, progress)
+                    .await
+            {
+                tracing::warn!(binding = %binding.id, %error, "could not keep how far a condition is");
+            }
             let e = json!({ "skipped": skip.reason });
             return Ok(record_stop(deps, &binding, &e, skip, None).await);
         }
@@ -898,6 +907,7 @@ async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error
                 gate: "brake",
                 reason: stopped_text(),
                 retire: false,
+                progress: None,
             };
             record_stop(deps, &binding, &Value::Null, skip, None).await;
             deps.events
@@ -1902,6 +1912,8 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at: 0,
         };
@@ -2274,6 +2286,7 @@ mod tests {
                      at `/supplier` in the event"
                 .into(),
             retire: false,
+            progress: None,
         };
         let text = condition_failure_text(&b, &skip);
         assert!(text.starts_with("[notification] binding sub_w"), "{text}");
@@ -2295,6 +2308,7 @@ mod tests {
             gate: "condition-error",
             reason: "x".repeat(2000),
             retire: false,
+            progress: None,
         };
         let text = condition_failure_text(&b, &huge);
         assert!(text.contains("…(truncated)"), "{text}");
@@ -2310,6 +2324,7 @@ mod tests {
             gate: "condition-error",
             reason: "boom".into(),
             retire: false,
+            progress: None,
         };
         let mut recurring = notify_binding("state::on-changed");
         recurring.lifecycle.once = false;
@@ -2455,6 +2470,8 @@ mod tests {
             fires: 0,
             claimed_at: None,
             brake: None,
+            progress: None,
+            made_by: None,
             at_most: None,
             created_at: 0,
         }

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::{
-    Binding, BindingTarget, ConditionSpec, Lifecycle, OwnerScope, ReserveOutcome,
+    Binding, BindingTarget, ConditionSpec, Lifecycle, MadeBy, OwnerScope, ReserveOutcome,
     STATE_ON_CHANGED_FN, SourceSpec,
 };
 use crate::call::{self, ResultData};
@@ -401,7 +401,16 @@ pub async fn direct_observe(
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
-    handle(deps, req.observe, session_id, Some(caller), &policy).await
+    let made_by = MadeBy::Client;
+    handle(
+        deps,
+        req.observe,
+        session_id,
+        made_by,
+        Some(caller),
+        &policy,
+    )
+    .await
 }
 
 /// A direct `harness::unobserve`: the intercept's owner-checked removal for
@@ -1087,7 +1096,7 @@ async fn intercept_observe(
         Err(e) => return error_result(format!("invalid {OBSERVE_ID} arguments: {e}")),
     };
 
-    match handle(deps, req, session_id, caller, policy).await {
+    match handle(deps, req, session_id, MadeBy::Agent, caller, policy).await {
         Ok(resp) => ok_result(&resp),
         Err(e) => error_result(e.to_string()),
     }
@@ -1170,6 +1179,7 @@ async fn handle(
     deps: &Deps,
     mut req: ObserveRequest,
     session_id: &str,
+    made_by: MadeBy,
     caller: Option<CallerModel<'_>>,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
@@ -1292,6 +1302,8 @@ async fn handle(
         fires: 0,
         claimed_at: None,
         brake: None,
+        progress: None,
+        made_by: Some(made_by),
         at_most,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };

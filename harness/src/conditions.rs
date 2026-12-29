@@ -12,7 +12,8 @@
 //! Nothing throttles a notify or call binding besides its own `lifecycle` and
 //! conditions.
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bindings::Binding;
@@ -29,6 +30,15 @@ pub struct Skip {
     /// Whether this blocked fire also retires the binding (a spent
     /// lifecycle); a plain condition skip leaves it active.
     pub retire: bool,
+    /// How far the condition says it is.
+    pub progress: Option<Progress>,
+}
+
+/// How far a condition is that waits for several things: 7 of 10 arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Progress {
+    pub have: u64,
+    pub of: u64,
 }
 
 impl Skip {
@@ -37,6 +47,7 @@ impl Skip {
             gate,
             reason: reason.into(),
             retire,
+            progress: None,
         }
     }
 
@@ -69,6 +80,9 @@ pub enum Decision {
     Skip {
         #[serde(default)]
         reason: Option<String>,
+        /// A [`Progress`]; anything else is ignored.
+        #[serde(default)]
+        progress: Value,
     },
 }
 
@@ -85,6 +99,7 @@ pub fn parse_decision(raw: &Value) -> Result<Decision, String> {
         } else {
             Decision::Skip {
                 reason: Some("condition returned false".into()),
+                progress: Value::Null,
             }
         });
     }
@@ -159,8 +174,8 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             Ok(Decision::Allow {
                 payload: Some(next),
             }) => event = next,
-            Ok(Decision::Skip { reason }) => {
-                return Err(Skip::new(
+            Ok(Decision::Skip { reason, progress }) => {
+                let skip = Skip::new(
                     "condition",
                     format!(
                         "`{}` skipped this fire: {}",
@@ -168,7 +183,11 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
                         reason.unwrap_or_else(|| "no reason given".into())
                     ),
                     false,
-                ));
+                );
+                return Err(Skip {
+                    progress: serde_json::from_value(progress).ok(),
+                    ..skip
+                });
             }
             Err(e) => {
                 return Err(Skip::new(
@@ -221,6 +240,22 @@ mod tests {
             parse_decision(&json!(false)).unwrap(),
             Decision::Skip { .. }
         ));
+    }
+
+    /// Prevents: a condition of another worker that says its progress in its
+    /// own way counting as broken, which tells the owner about a failure.
+    #[test]
+    fn a_skip_says_how_far_it_is() {
+        let progress = |answer: Value| match parse_decision(&answer).unwrap() {
+            Decision::Skip { progress, .. } => serde_json::from_value::<Progress>(progress).ok(),
+            Decision::Allow { .. } => panic!("a skip"),
+        };
+        let skip = |progress: Value| json!({ "decision": "skip", "progress": progress });
+        let seven = Some(Progress { have: 7, of: 10 });
+        assert_eq!(progress(skip(json!({ "have": 7, "of": 10 }))), seven);
+        assert_eq!(progress(skip(json!("70 %"))), None);
+        assert_eq!(progress(json!({ "decision": "skip" })), None);
+        assert_eq!(progress(json!(false)), None);
     }
 
     #[test]
