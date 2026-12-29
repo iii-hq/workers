@@ -1322,6 +1322,7 @@ dependencies = [
  "diffy",
  "dirs",
  "fastembed",
+ "futures-util",
  "glob",
  "iii-config-client",
  "iii-console-ui",

@@ -22,6 +22,9 @@
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat at its usage limit says so at its end, with what you can do.** "Usage limit reached. Carries
   on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
   doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
@@ -83,6 +86,9 @@
 
 ### Fixed
 
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -92,6 +98,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

@@ -165,6 +165,8 @@ interface MessageListProps {
   header?: ReactNode
   /** What the chat does now, as its last lines (`ThreadNow`). They scroll with it. */
   now?: ReactNode
+  /** Who started the chat, when no person did: said where it begins. */
+  startedBy?: string
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -558,6 +560,7 @@ export function MessageList({
   density = 'route',
   header,
   now,
+  startedBy,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1925,6 +1928,7 @@ export function MessageList({
             <HistoryEdgeRow
               ref={topSentinelRef}
               history={history}
+              startedBy={startedBy}
               onLoadOlder={onLoadOlder}
             />
           ) : null}
@@ -2014,9 +2018,10 @@ const HistoryEdgeRow = forwardRef<
   HTMLDivElement,
   {
     history: NonNullable<Conversation['history']>
+    startedBy?: string
     onLoadOlder?: () => void
   }
->(function HistoryEdgeRow({ history, onLoadOlder }, ref) {
+>(function HistoryEdgeRow({ history, startedBy, onLoadOlder }, ref) {
   const state = history.loadingOlder
     ? 'loading'
     : history.error
@@ -2046,7 +2051,9 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span>beginning of conversation</span>
+        <span className="truncate" title={startedBy}>
+          {startedBy ?? 'beginning of conversation'}
+        </span>
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on
