@@ -682,6 +682,12 @@ impl SessionService {
 
     pub async fn list(&self, req: ListRequest) -> ServiceResult<ListResponse> {
         let order = req.order.unwrap_or_default();
+        let chat_list = order == ListOrder::UpdatedDesc && req.chat_list == Some(true);
+        let tag = if chat_list {
+            "chat_list"
+        } else {
+            order_tag(order)
+        };
         let include_size = req.include_size == Some(true);
         let include_totals = req.include_totals == Some(true);
         // `limit: 0` with totals is the count alone (the Archived chip).
@@ -736,8 +742,8 @@ impl SessionService {
         };
         metas.sort_by(|a, b| {
             cmp_in_order(
-                &sort_key(a, order, bytes_of(a)),
-                &sort_key(b, order, bytes_of(b)),
+                &sort_key(a, order, bytes_of(a), chat_list),
+                &sort_key(b, order, bytes_of(b), chat_list),
                 order,
             )
         });
@@ -751,11 +757,10 @@ impl SessionService {
             None => 0,
             Some(raw) => {
                 let cursor: SessionsCursor = decode_cursor(raw)?;
-                if cursor.o != order_tag(order) {
+                if cursor.o != tag {
                     return Err(SessionError::InvalidCursor(format!(
                         "cursor was issued for order {} but the request asks for {}",
-                        cursor.o,
-                        order_tag(order)
+                        cursor.o, tag
                     )));
                 }
                 let cursor_key = SortKey {
@@ -764,8 +769,11 @@ impl SessionService {
                     id: cursor.id.as_str(),
                 };
                 metas.partition_point(|m| {
-                    cmp_in_order(&sort_key(m, order, bytes_of(m)), &cursor_key, order)
-                        != std::cmp::Ordering::Greater
+                    cmp_in_order(
+                        &sort_key(m, order, bytes_of(m), chat_list),
+                        &cursor_key,
+                        order,
+                    ) != std::cmp::Ordering::Greater
                 })
             }
         };
@@ -787,9 +795,9 @@ impl SessionService {
         };
         let next_cursor = if end < metas.len() {
             page.last().map(|m| {
-                let key = sort_key(m, order, bytes_of(m));
+                let key = sort_key(m, order, bytes_of(m), chat_list);
                 encode_cursor(&SessionsCursor {
-                    o: order_tag(order).to_string(),
+                    o: tag.to_string(),
                     k: key.k,
                     u: (order == ListOrder::ArchivedDesc).then_some(key.u),
                     id: key.id.to_string(),
@@ -2783,10 +2791,26 @@ struct SortKey<'a> {
     id: &'a str,
 }
 
+/// A later write takes precedence, even if cron's patch came last.
+fn before_quiet_run(meta: &SessionMeta) -> Option<i64> {
+    if meta.status != SessionStatus::Done || meta.status_reason.as_deref() == Some("stopped") {
+        return None;
+    }
+    let md = meta.metadata.as_ref()?;
+    md.get("cron_schedule")?.as_str()?;
+    let quiet = md.get("cron_quiet")?;
+    let previous = quiet["previous"].as_i64()?;
+    (quiet["through"] == meta.updated_at && (meta.created_at..=meta.updated_at).contains(&previous))
+        .then_some(previous)
+}
+
 /// `tree_bytes` is the session's tree size, read only by `size_desc`.
-fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_> {
+fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64, chat_list: bool) -> SortKey<'_> {
     let (k, u) = match order {
         ListOrder::CreatedAsc | ListOrder::CreatedDesc => (meta.created_at, 0),
+        ListOrder::UpdatedDesc if chat_list => {
+            (before_quiet_run(meta).unwrap_or(meta.updated_at), 0)
+        }
         ListOrder::UpdatedDesc => (meta.updated_at, 0),
         // Newest first puts the unarchived (no date) last.
         ListOrder::ArchivedDesc => (
@@ -4196,6 +4220,60 @@ mod tests {
             .into_iter()
             .map(|s| s.meta.session_id)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn chat_list_keeps_quiet_runs_in_place_before_paging() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let service = ticking_service(&dir);
+        let chat = session_with(&service, "daily", json!({"cron_schedule": "s"}), &[]).await;
+        let previous = service.get_meta(&chat).await.unwrap().unwrap().updated_at;
+        let other = session_with(&service, "other", json!({}), &[]).await;
+        let status = |status| SetStatusRequest {
+            session_id: chat.clone(),
+            status,
+            reason: None,
+        };
+        service
+            .set_status(status(SessionStatus::Done))
+            .await
+            .unwrap();
+        let through = service.get_meta(&chat).await.unwrap().unwrap().updated_at;
+        let patch = json!({
+            "session_id": chat, "touch": false,
+            "set": {"cron_quiet": {"previous": previous, "through": through}}
+        });
+        service
+            .patch_meta(serde_json::from_value(patch).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(list_ids(&service, json!({})).await[0], chat);
+        let (page, _) = service
+            .list(list_req(json!({"limit": 1, "chat_list": true})))
+            .await
+            .unwrap();
+        assert_eq!(page.sessions[0].meta.session_id, other);
+        let cursor = page.next_cursor.unwrap();
+        assert!(
+            service
+                .list(list_req(json!({"cursor": cursor})))
+                .await
+                .is_err()
+        );
+        let (last, _) = service
+            .list(list_req(json!({"chat_list": true, "cursor": cursor})))
+            .await
+            .unwrap();
+        assert_eq!(last.sessions[0].meta.session_id, chat);
+        assert_eq!(last.sessions[0].meta.updated_at, through);
+        for next in [SessionStatus::Working, SessionStatus::Done] {
+            service.set_status(status(next)).await.unwrap();
+            assert_eq!(
+                list_ids(&service, json!({"chat_list": true})).await[0],
+                chat
+            );
+        }
     }
 
     async fn put_bytes(service: &SessionService, session_id: &str, len: usize) {

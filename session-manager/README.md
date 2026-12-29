@@ -117,6 +117,12 @@ calls `session::on-meta-updated` once, with the merged metadata, and answers
 lists; the write and its event happen all the same. Write metadata with
 `patch-meta` unless you mean to replace it all.
 
+With `order: "updated_desc"`, `session::list` accepts `chat_list: true` to
+keep quiet scheduled checks in place before paging. A finished chat whose
+`metadata.cron_quiet.through` matches `updated_at` sorts by
+`metadata.cron_quiet.previous`. The returned `updated_at` stays unchanged.
+Keep the same option on the next page.
+
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
