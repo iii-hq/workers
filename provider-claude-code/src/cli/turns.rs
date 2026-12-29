@@ -14,6 +14,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
+use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -44,7 +45,7 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
-const CANCEL_GRACE_MS: u64 = 8_000;
+const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -1781,7 +1782,6 @@ impl Worker {
             return;
         }
         let mut prompt = text.clone();
-        let files = crate::cli::attachments::attaches(message);
         let trimmed = text.trim();
         if trimmed.starts_with('/')
             && trimmed
@@ -1805,11 +1805,25 @@ impl Worker {
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let entered = match files {
-                    true => pane.paste_command_and_enter(&prompt, stopped).await,
-                    false => pane.paste_and_enter(&prompt, stopped).await,
-                };
-                entered.map_err(|e| e.to_string())
+                self.clear_prompt(id, &pane, stopped).await;
+                if stopped() {
+                    Ok(false)
+                } else {
+                    // Known before the Enter: a short command is over at once.
+                    let message = Typed::new(&prompt);
+                    let paste = message.id.clone();
+                    self.with(id, |s| s.typed = Some(message));
+                    self.save_state();
+                    let entered = pane.paste_command_and_enter(&prompt, stopped).await;
+                    self.with(id, |s| {
+                        pane.note_paste(&prompt, &mut s.pasted);
+                        if !matches!(entered, Ok(true)) {
+                            s.typed.take_if(|typed| typed.id == paste);
+                        }
+                    });
+                    self.save_state();
+                    entered.map_err(|e| e.to_string())
+                }
             }
             None => Err("no terminal attached".to_string()),
         };
@@ -2843,6 +2857,9 @@ impl Worker {
         }
         self.with(&id, |s| {
             s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+            if pressed {
+                crate::cli::put_back::stopped(s);
+            }
         });
         self.save_state();
         let me = self.clone();
@@ -2852,7 +2869,16 @@ impl Worker {
             tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
         }
         tokio::spawn(async move {
-            sleep_ms(CANCEL_GRACE_MS).await;
+            // Put back in the prompt: Claude Code stopped, and says no more.
+            let until = now_ms() + CANCEL_GRACE_MS;
+            while me.turn_is(&id, &turn_id) && now_ms() < until {
+                sleep_ms(100).await;
+                if let Some(pane) = me.pane(&id)
+                    && me.take_back(&id, &pane, true).await
+                {
+                    break;
+                }
+            }
             if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }

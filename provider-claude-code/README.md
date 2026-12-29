@@ -271,7 +271,10 @@ What the Chat gets:
   only as the message's own first character, not once an unseen one before it
   is gone, and a `/` with no name after it is text, as is a `!` alone. A
   message that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so
-  Claude Code answers it instead of closing.
+  Claude Code answers it instead of closing. A `/name` with arguments is typed
+  in two pastes, its name and its arguments: Claude Code takes one paste of four
+  lines or more, or of more than some 800 characters, for text, a `/name` in it
+  too, and the command would not run.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -288,9 +291,28 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
-- **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
-  from the Chat; a command that only opens a screen (such as `/status`) comes
-  back as that screen's text.
+- **Stop** presses Escape. A message stopped before Claude answered anything
+  is put back in the prompt by Claude Code, and so is a `!` command that was not
+  over. The Chat keeps it as sent, so the worker erases it there, and the next
+  message goes alone; the turn ends as it does. It goes only when it is all that
+  stands in the prompt: with the person's words beside it, or once they moved the
+  cursor in it, it stays, and the next message is typed behind it, as behind any
+  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
+  from a paste of theirs by its number. An Escape pressed in the terminal leaves
+  the message for whoever pressed it, until the Chat sends another; one taller
+  than the prompt, which shows only its end, stays then too. A message typed in
+  the terminal is never erased.
+- **Slash commands** Claude Code runs from a prompt work from the Chat; a command
+  that only opens a screen (such as `/status`) comes back as that screen's text.
+- **A message that starts with `!`** runs in the shell, with no question asked,
+  and what it printed comes before Claude's reply, in a block of code. It comes
+  once the command is over, errors with the rest, with colours left out. A very
+  long output is what Claude Code keeps of it: its start and the path of the
+  whole. The Chat doesn't show it as a tool call, because the person ran it, not
+  Claude, and says nothing of whether the command worked, which Claude Code
+  doesn't record. A command stopped before it was over shows no output, for the
+  same reason. One run in the terminal's shell mode is named first
+  (`Command in the terminal: !ls`).
 - **Attachments** are saved where Claude Code reads them without asking (the
   session's scratchpad) and listed in the prompt. A stored one is fetched once a
   message, 8 MiB at a time, straight to the disk, and checked against
@@ -319,10 +341,7 @@ What the Chat gets:
   arguments of a command (`/review src /tmp/…/1798…-a.png`), so `$ARGUMENTS` has
   them and `$1`, `$2` count each as one. Of a file that could not be saved, the
   message says only that one is missing, a token of it becomes
-  `@attachment(id="not-delivered")`, and the notice in the Chat has the name. A
-  command with files is typed in two pastes, its name and its arguments: Claude
-  Code takes one paste of four lines or more, or of more than some 800
-  characters, for text, a `/name` in it too.
+  `@attachment(id="not-delivered")`, and the notice in the Chat has the name.
 - **Old copies of attachments** are removed when a message with attachments
   comes: those of more than 7 days, then the oldest past 1 GiB in all, never one
   of the last 24 hours. A copy goes only as it was saved, by the worker's own
