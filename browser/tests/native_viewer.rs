@@ -1722,6 +1722,7 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         const count = (_, shown) => {
             window.first ??= [shown.width, shown.height]
             window.wide = shown.width
+            window.high = shown.height
             window.frames++
             video.requestVideoFrameCallback(count)
         }
@@ -2373,6 +2374,143 @@ async fn two_viewers_of_a_tab_both_have_video() {
     size(412, 760, true).await;
     for watcher in [&phone, &computer] {
         wait_for(&client, watcher, "window.wide === 824").await;
+    }
+    client.shutdown_async().await;
+}
+
+/// A viewer sends its size and starts its stream at once, and a phone unfolds
+/// in the middle of a video: what `stream::start` answers, the `size` message
+/// and the frames all say the size the page has then, whether it moves or
+/// rests. Viewers refuse frames of another shape.
+#[tokio::test]
+async fn a_video_has_the_size_of_its_page_whenever_that_changes() {
+    let Some(h) = boot("  max_sessions: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    const PHONE: (u32, u32) = (376, 755);
+    const OPEN: (u32, u32) = (996, 700);
+    let size = async |id: &str, (width, height): (u32, u32)| {
+        let size = json!({ "session_id": id, "width": width, "height": height, "fit": true });
+        call(&client, "browser::resize", size).await
+    };
+    let start = async |id: &str| {
+        let viewer = json!({
+            "session_id": id, "viewer_id": "v", "scale": 1,
+            "screen_width": 1600, "screen_height": 1000,
+        });
+        call(&client, "browser::stream::start", viewer).await
+    };
+    let shown = async |(width, height): (u32, u32)| {
+        // Sides of a frame are even.
+        let (wide, high) = (width.div_ceil(2) * 2, height.div_ceil(2) * 2);
+        let told = format!(
+            "said.findLast((m) => m.t === 'size')?.w === {width} && window.wide === {wide} && window.high === {high}"
+        );
+        // Well under the time after which a stream looks after its shape.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while evaluate(&client, &watcher, &told).await != true {
+            let now = evaluate(
+                &client,
+                &watcher,
+                "JSON.stringify([said.filter((m) => m.t === 'size'), window.wide, window.high])",
+            )
+            .await;
+            assert!(Instant::now() < deadline, "not {width}x{height}: {now}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let see = async |id: &str, offer: &Value, (width, height): (u32, u32)| {
+        let says = [&offer["width"], &offer["height"]].map(|side| side.as_u64().unwrap() as u32);
+        assert_eq!(says, [width, height], "the answer of start");
+        let frames = [&offer["frame_width"], &offer["frame_height"]];
+        let frames = frames.map(|side| side.as_u64().unwrap() as u32);
+        let even = [width.div_ceil(2) * 2, height.div_ceil(2) * 2];
+        assert_eq!(frames, even, "the answer of start");
+        let sdp = evaluate(&client, &watcher, &format!("{VIEWER}({})", offer["sdp"])).await;
+        let answer = json!({ "session_id": id, "viewer_id": "v", "sdp": sdp });
+        call(&client, "browser::stream::answer", answer).await;
+        shown((width, height)).await;
+    };
+    let stop = async |id: &str| {
+        let viewer = json!({ "session_id": id, "viewer_id": "v" });
+        call(&client, "browser::stream::stop", viewer).await;
+        evaluate(&client, &watcher, "pc.close(); wide = high = 0; true").await;
+    };
+
+    for page in [ANIMATED_PAGE, STATIC_PAGE] {
+        let url = serve_html(page);
+        let id = open(&client, &url).await;
+        size(&id, PHONE).await;
+        // At once, the resize first and then the start.
+        for to in [OPEN, PHONE] {
+            let (_, offer) = tokio::join!(size(&id, to), start(&id));
+            see(&id, &offer, to).await;
+            stop(&id).await;
+        }
+        for to in [OPEN, PHONE] {
+            let (offer, _) = tokio::join!(start(&id), async {
+                sleep(Duration::from_millis(15)).await;
+                size(&id, to).await
+            });
+            // The resize may land once the start has answered.
+            let says = offer["width"].as_u64().unwrap() as u32;
+            assert!([PHONE.0, OPEN.0].contains(&says), "{says}");
+            let sdp = evaluate(&client, &watcher, &format!("{VIEWER}({})", offer["sdp"])).await;
+            let answer = json!({ "session_id": id, "viewer_id": "v", "sdp": sdp });
+            call(&client, "browser::stream::answer", answer).await;
+            shown(to).await;
+            stop(&id).await;
+        }
+
+        // During a stream: both ways, and several in a row.
+        let offer = start(&id).await;
+        see(&id, &offer, PHONE).await;
+        for to in [OPEN, PHONE, OPEN] {
+            size(&id, to).await;
+            shown(to).await;
+        }
+        for to in [(700, 700), PHONE, (820, 640), OPEN, PHONE] {
+            size(&id, to).await;
+        }
+        shown(PHONE).await;
+        // Whatever cuts its frames, a stream finds out and has them whole.
+        let cut = "(async () => { const [{ track }] = captures.values();\
+            await track.applyConstraints({ width: 300, height: 700 }); await askFrame(track) })()";
+        in_host(&h, cut).await;
+        wait_for(&client, &watcher, "window.wide === 300").await;
+        shown(PHONE).await;
+        // And over another page.
+        call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": id, "url": serve_html(page) }),
+        )
+        .await;
+        size(&id, OPEN).await;
+        shown(OPEN).await;
+        stop(&id).await;
+
+        // Asleep: a third tab takes its place for a moment.
+        evaluate(&client, &watcher, "true").await;
+        let third = open(&client, &serve_html(STATIC_PAGE)).await;
+        call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": third }),
+        )
+        .await;
+        let (_, offer) = tokio::join!(size(&id, PHONE), start(&id));
+        see(&id, &offer, PHONE).await;
+        stop(&id).await;
+        call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": id }),
+        )
+        .await;
     }
     client.shutdown_async().await;
 }

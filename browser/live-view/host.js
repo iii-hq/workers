@@ -120,6 +120,9 @@ async function trulyNamed(frame, timestamp = frame.timestamp) {
     format: 'I420',
     codedWidth: width,
     codedHeight: height,
+    // The size asked for: Chromium scales a frame last, as it is encoded.
+    displayWidth: frame.displayWidth,
+    displayHeight: frame.displayHeight,
     layout,
     timestamp,
     colorSpace,
@@ -141,6 +144,9 @@ function namedTrack(track) {
   let last = null
   let came = 0
   let sent = 0
+  // How many more times the picture goes soon: an encoder begins anew at a
+  // new size and can lose the first frame of it, a page at rest's only one.
+  let soon = 0
   const send = (frame) => {
     sent = performance.now()
     writer.write(frame).catch(() => frame.close())
@@ -156,7 +162,9 @@ function namedTrack(track) {
     else frame?.close()
   }
   const rest = setInterval(() => {
-    if (performance.now() - sent >= 1000) again()
+    if (performance.now() - sent < (soon > 0 ? 90 : 1000)) return
+    if (soon > 0) soon--
+    again()
   }, 100)
   const run = async () => {
     for (;;) {
@@ -165,12 +173,15 @@ function namedTrack(track) {
       const frame = await trulyNamed(value).catch(() => null)
       value.close()
       if (!frame) continue
+      const { displayWidth, displayHeight } = last ?? {}
+      if (frame.displayWidth !== displayWidth || frame.displayHeight !== displayHeight) soon = 5
       last?.close()
       last = frame.clone()
       came = performance.now()
       send(frame)
     }
   }
+  const size = () => last && { width: last.displayWidth, height: last.displayHeight }
   run()
     .catch(() => {})
     .then(() => {
@@ -179,7 +190,7 @@ function namedTrack(track) {
       last = null
       generator.stop()
     })
-  return { track: generator, again }
+  return { track: generator, again, size }
 }
 
 /** Chromium refuses another capture of the tab ("an active stream") though
@@ -279,6 +290,7 @@ async function openCapture(tabId, size, fps, ceiling) {
   const sent = MISNAMED ? namedTrack(track) : { track }
   const capture = { tabId, track, sent, refs: 0, size, ceiling, fps }
   captures.set(tabId, capture)
+  askFrames(capture)
   track.addEventListener('ended', () => {
     // The tab closed (or Chromium took the capture away): every stream of
     // it is over.
@@ -352,6 +364,109 @@ async function resizeCapture(tabId, size) {
   capture.size = size
   if (same) return
   await capture.track.applyConstraints(exactSize(size)).catch(() => {})
+  askFrames(capture)
+}
+
+/** A page at rest paints nothing: a new capture of it can have no picture at
+ * all, and after a resize the last one has the size of before, or is cut where
+ * the page had not got there yet. Asked again until the streams have one of
+ * the page's shape. */
+async function askFrames(capture) {
+  const { size, track, sent } = capture
+  for (let tries = 0; tries < 20; tries++) {
+    const made = await askFrame(track)
+    if (capture.size !== size || track.readyState !== 'live') return
+    const got = sent.size ? sent.size() : made
+    if (got && sameShape(got, size)) return
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  }
+}
+
+/** The size of a picture made now. Chromium makes one for whoever begins to
+ * read a track, and every other reader has it as well. */
+async function askFrame(track) {
+  const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader()
+  const enough = setTimeout(() => reader.cancel().catch(() => {}), 500)
+  const { value } = await reader.read().catch(() => ({}))
+  const size = value && { width: value.displayWidth, height: value.displayHeight }
+  value?.close()
+  clearTimeout(enough)
+  reader.cancel().catch(() => {})
+  return size
+}
+
+/** A stream's own track at the size of its capture. A track made here
+ * (`namedTrack`) is left alone: its frames come at that size already, and
+ * Chromium works out what it is asked from the last frame that went through,
+ * which just after a resize has the page's old shape, and then cuts every
+ * frame to that. */
+async function sizeTrack(stream) {
+  const capture = captures.get(stream.tabId)
+  if (!capture || capture.sent.again) return
+  await stream.track.applyConstraints(exactSize(capture.size)).catch(() => {})
+}
+
+/** The frames a tab's streams want: its page at the density of its sharpest
+ * viewer. */
+function wantedSize(tabId) {
+  const mine = [...streams.values()].filter((s) => s.tabId === tabId)
+  if (!mine.length) return null
+  const { width, height } = mine[mine.length - 1].viewport
+  return frameSize(width, height, Math.max(...mine.map((s) => s.density)))
+}
+
+/** Bring a tab's capture, and every stream of it, to that size. */
+async function fitTab(tabId) {
+  const size = wantedSize(tabId)
+  if (!size) return
+  await resizeCapture(tabId, size)
+  for (const stream of streams.values()) if (stream.tabId === tabId) await sizeTrack(stream)
+}
+
+/**
+ * Whatever goes wrong between a page that changes its size and Chromium's
+ * constraints, a stream does not keep a shape that is not its page's: viewers
+ * refuse such frames. Looked at now and then; what is still wrong at the next
+ * look is asked for again, and after that the capture is made anew.
+ */
+const LOOK_MS = 500
+setInterval(() => {
+  for (const [tabId, capture] of captures) {
+    const mine = [...streams.values()].filter((s) => s.tabId === tabId)
+    const wanted = wantedSize(tabId)
+    // A padded picture has a shape of its own, for the while of a drag.
+    if (!wanted || mine.some((s) => s.pad) || tabJobs.has(tabId)) continue
+    const asked = capture.size.width === wanted.width && capture.size.height === wanted.height
+    const named = capture.sent.size
+    const sent = named ? [named()] : mine.map((s) => s.track.getSettings())
+    if (asked && sent.every((size) => size && sameShape(size, wanted))) {
+      capture.wrong = 0
+      continue
+    }
+    capture.wrong = (capture.wrong ?? 0) + 1
+    if (capture.wrong < 2) continue
+    const anew = capture.wrong > 4
+    emit({ event: 'reshaped', target_id: mine[0].targetId, anew })
+    if (anew) capture.wrong = 0
+    onTab(tabId, async () => {
+      const size = wantedSize(tabId)
+      if (!size || captures.get(tabId) !== capture) return
+      if (anew) return regrowCapture(tabId, size)
+      // Asked in full, though it was asked before.
+      capture.size = { width: 0, height: 0 }
+      await fitTab(tabId)
+    }).catch(() => {})
+  }
+}, LOOK_MS)
+
+/** Whether frames of `size` show all of a page of `wanted` ones, at any scale.
+ * (A scaled frame has even sides; unknown sizes pass.) */
+function sameShape(size, wanted) {
+  if (!size?.width || !size.height) return true
+  const width = (size.height * wanted.width) / wanted.height
+  const height = (size.width * wanted.height) / wanted.width
+  const near = (a, b) => Math.abs(a - b) <= Math.max(4, b * 0.02)
+  return near(size.width, width) || near(size.height, height)
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,9 +1171,10 @@ async function openStream(options) {
     // 'motion': hold the frame rate and let resolution give way under a
     // tight network, the trade a live browser wants while it scrolls.
     stream.track.contentHint = 'motion'
-    // A clone keeps the constraints of the capture it came from, which may
-    // be another viewer's size.
-    await stream.track.applyConstraints(exactSize(size)).catch(() => {})
+    // Beside other viewers: the page they see is this one's as well, and has
+    // one size, at the density of the sharpest.
+    for (const other of streams.values()) if (other.tabId === tabId) other.viewport = stream.viewport
+    await onTab(tabId, () => fitTab(tabId))
     const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' })
     stream.pc = pc
     const transceiver = pc.addTransceiver(stream.track, { direction: 'sendonly' })
@@ -1123,8 +1239,7 @@ async function openStream(options) {
     stream.unanswered = setTimeout(() => closeStream(id, 'unanswered'), ANSWER_MS)
     return {
       sdp: pc.localDescription.sdp,
-      frame_width: size.width,
-      frame_height: size.height,
+      ...frameNow(tabId, size),
       input: stream.inputAllowed,
     }
   } catch (error) {
@@ -1145,6 +1260,12 @@ async function answerStream({ stream_id: id, sdp }) {
   return true
 }
 
+/** The size of a tab's frames, as the worker is told. */
+function frameNow(tabId, size) {
+  const { width, height } = captures.get(tabId)?.size ?? size
+  return { frame_width: width, frame_height: height }
+}
+
 /** The latest size asked of each tab, by target id (see `resizeTab`). */
 const wantedSizes = new Map()
 
@@ -1154,22 +1275,22 @@ const wantedSizes = new Map()
 async function resizeTab(args) {
   const { target_id: targetId } = args
   const first = [...streams.values()].find((s) => s.targetId === targetId)
-  if (!first) return 0
+  if (!first) return null
+  const { tabId } = first
   wantedSizes.set(targetId, args)
-  return onTab(first.tabId, async () => {
+  return onTab(tabId, async () => {
     const wanted = wantedSizes.get(targetId)
-    if (!wanted) return 0
+    const mine = [...streams.values()].filter((s) => s.targetId === targetId)
+    if (!mine.length) return null
+    if (!wanted) return frameNow(tabId)
     wantedSizes.delete(targetId)
     const { width, height, density } = wanted
-    const mine = [...streams.values()].filter((s) => s.targetId === targetId)
-    if (!mine.length) return 0
-    const scale = density ?? Math.max(...mine.map((s) => s.density))
-    const size = frameSize(width, height, scale)
-    await resizeCapture(mine[0].tabId, size)
     for (const stream of mine) {
       stream.viewport = { width, height }
       if (density != null) stream.density = density
-      await stream.track.applyConstraints(exactSize(size)).catch(() => {})
+    }
+    await fitTab(tabId)
+    for (const stream of mine) {
       if (stream.pad) {
         stream.pad.sizes.push({ width, height })
         if (stream.pad.sizes.length > 64) stream.pad.sizes.shift()
@@ -1177,7 +1298,7 @@ async function resizeTab(args) {
       }
       sendSize(stream)
     }
-    return mine.length
+    return frameNow(tabId)
   })
 }
 

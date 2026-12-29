@@ -1327,6 +1327,14 @@ impl Session {
         self.viewport_height.store(height, Ordering::Relaxed);
     }
 
+    /// The viewport, after a resize that is on its way (not one that a page
+    /// which is stuck holds up).
+    async fn settled_viewport(&self) -> (u32, u32) {
+        let resized = self.emulation.lock();
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), resized).await;
+        self.viewport()
+    }
+
     /// `Page.navigate` the way a browser does it: Chromium commits its own
     /// error page for a network failure or an empty HTTP error response, and
     /// the tab shows that page. The error text is returned for the caller to
@@ -4090,6 +4098,9 @@ impl Sessions {
                     session.touch();
                 }
             }
+            crate::live::HostEvent::Reshaped { target_id, anew } => {
+                tracing::info!(%target_id, anew, "live-view frames had another shape than their page; asked again");
+            }
             crate::live::HostEvent::State { stream_id, state } => {
                 tracing::debug!(%stream_id, %state, "live-view stream state");
             }
@@ -4140,7 +4151,6 @@ impl Sessions {
         let mut host = self.live_host(&shared, None).await?;
         let cfg = self.config.load_full();
         let density = request.scale.min(shared.frame_density).max(0.5);
-        let (width, height) = session.viewport();
         // A fresh id per open: a late `closed` from the stream this one
         // replaces can then never end the new one.
         let stream_id = format!(
@@ -4161,6 +4171,9 @@ impl Sessions {
         let previous = streams
             .remove(&request.viewer_id)
             .map(|p| serde_json::json!({ "stream_id": p.stream_id, "reason": "replaced" }));
+        let _capturing = session.capturing.lock().await;
+        session.document_settled().await;
+        let (width, height) = session.settled_viewport().await;
         let args = serde_json::json!({
             "stream_id": stream_id,
             "target_id": session.target_id(),
@@ -4175,8 +4188,6 @@ impl Sessions {
                 serde_json::json!({ "width": width, "height": height })
             }),
         });
-        let _capturing = session.capturing.lock().await;
-        session.document_settled().await;
         let open = async |host: &crate::live::LiveHost| {
             if let Some(previous) = &previous {
                 host.call("close", previous.clone()).await?;
@@ -4213,13 +4224,8 @@ impl Sessions {
                 return Err(error.to_string());
             }
         };
-        let field = |name: &str| {
-            offer
-                .get(name)
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as u32
-        };
-        let output = crate::functions::stream::StreamStartOutput {
+        let (frame_width, frame_height) = frame_size(&offer).unwrap_or_default();
+        let mut output = crate::functions::stream::StreamStartOutput {
             stream_id: stream_id.clone(),
             sdp: offer
                 .get("sdp")
@@ -4228,8 +4234,8 @@ impl Sessions {
                 .to_string(),
             width,
             height,
-            frame_width: field("frame_width"),
-            frame_height: field("frame_height"),
+            frame_width,
+            frame_height,
             input: offer
                 .get("input")
                 .and_then(serde_json::Value::as_bool)
@@ -4263,10 +4269,24 @@ impl Sessions {
             opened,
             "live-view stream offered"
         );
-        // A resize that landed while the host was opening this stream found
-        // no stream to tell: bring it to the size the tab has now.
-        if session.viewport() != (output.width, output.height) {
-            self.resize_streams(session).await;
+        // A viewer sends its size and starts its stream at once. A resize that
+        // landed while the host was opening this stream found no stream to
+        // tell: bring it, and this answer, to the size the tab has now.
+        for _ in 0..3 {
+            let (width, height) = session.settled_viewport().await;
+            if (width, height) == (output.width, output.height) {
+                break;
+            }
+            let Some((frame_width, frame_height)) = self.resize_streams(session).await else {
+                break;
+            };
+            output = crate::functions::stream::StreamStartOutput {
+                width,
+                height,
+                frame_width,
+                frame_height,
+                ..output
+            };
         }
         Ok(output)
     }
@@ -4369,22 +4389,22 @@ impl Sessions {
 
     /// The tab's viewport changed (`browser::resize`): every stream of it
     /// captures at the new size and tells its viewer the new coordinate
-    /// space. Nothing to renegotiate.
-    pub async fn resize_streams(self: &Arc<Self>, session: &Arc<Session>) {
-        self.resize_streams_at(session, None).await;
+    /// space. Nothing to renegotiate. The size of its frames then; None
+    /// without a stream.
+    pub async fn resize_streams(self: &Arc<Self>, session: &Arc<Session>) -> Option<(u32, u32)> {
+        self.resize_streams_at(session, None).await
     }
 
-    async fn resize_streams_at(self: &Arc<Self>, session: &Arc<Session>, density: Option<f64>) {
+    async fn resize_streams_at(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        density: Option<f64>,
+    ) -> Option<(u32, u32)> {
         if session.stream_viewers.load(Ordering::Relaxed) == 0 {
-            return;
+            return None;
         }
-        let Some(shared) = session.shared_browser() else {
-            return;
-        };
-        let host = shared.live_host.lock().await.clone();
-        let Some(host) = host else {
-            return;
-        };
+        let shared = session.shared_browser()?;
+        let host = shared.live_host.lock().await.clone()?;
         let (width, height) = session.viewport();
         let mut args = serde_json::json!({
             "target_id": session.target_id(),
@@ -4394,8 +4414,12 @@ impl Sessions {
         if let Some(density) = density {
             args["density"] = serde_json::json!(density);
         }
-        if let Err(error) = host.call("resize", args).await {
-            tracing::debug!(session_id = %session.id, %error, "live-view resize failed");
+        match host.call("resize", args).await {
+            Ok(resized) => frame_size(&resized),
+            Err(error) => {
+                tracing::debug!(session_id = %session.id, %error, "live-view resize failed");
+                None
+            }
         }
     }
 
@@ -6042,6 +6066,12 @@ async fn spawn_event_pumps(
     }
 
     Ok(tasks)
+}
+
+/// The size of a stream's frames in an answer of the live-view host.
+fn frame_size(answer: &serde_json::Value) -> Option<(u32, u32)> {
+    let field = |name: &str| u32::try_from(answer.get(name)?.as_u64()?).ok();
+    Some((field("frame_width")?, field("frame_height")?))
 }
 
 /// How long after a capture stood in for a restart's frame Chromium gets to
