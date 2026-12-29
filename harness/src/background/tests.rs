@@ -345,6 +345,32 @@ fn a_job_back_after_its_lost_item_left_is_another_item_too() {
     assert_eq!(changes, [("a".into(), Change::Added)]);
 }
 
+/// An app takes no live news of an item that ended, so no name comes twice, even
+/// when the clock stands still or goes back.
+#[test]
+fn a_job_back_again_has_a_new_name_whatever_the_clock_says() {
+    let ids = sessions(&[ROOT]);
+    let running = [job("a", ROOT, "running", 10)];
+    let mut c = conversation();
+    let mut asked = Instant::now();
+    c.compare(&ids, answer("default", &running), asked, NOW);
+    let mut names = vec!["a".to_string()];
+    for now in [NOW, NOW, NOW - 5_000, NOW + 9] {
+        for silent in [1, 31] {
+            let at = asked + Duration::from_secs(silent);
+            c.compare(&ids, silence("default"), at, now);
+        }
+        asked += Duration::from_secs(32);
+        let changes = c.compare(&ids, answer("default", &running), asked, now);
+        let [(name, Change::Added)] = &changes[..] else {
+            panic!("{changes:?}");
+        };
+        names.push(name.clone());
+    }
+    let after = |n: u64| format!("a~{}", NOW + n);
+    assert_eq!(names, ["a".into(), after(0), after(1), after(2), after(9)]);
+}
+
 /// The whole world is locked meanwhile. A look at every job for each one listed
 /// takes a debug build over 10 s here; this takes it a tenth of one.
 #[test]
@@ -677,11 +703,16 @@ async fn a_shell_too_old_or_absent_has_none() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn by_default_what_ended_leaves_after_a_minute() {
     let now = now_ms();
-    let mut recent = job("recent", ROOT, "exited", 1);
-    recent["ended_at_ms"] = json!(now - 30_000);
-    let mut old = job("old", ROOT, "exited", 1);
+    let started = |id: &str, state: &str, ago: u64| {
+        let mut job = job(id, ROOT, state, 1);
+        job["started_at_ms"] = json!(now - ago);
+        job
+    };
+    let mut old = started("old", "exited", 95_000);
     old["ended_at_ms"] = json!(now - 90_000);
-    let fake = fake(Some(vec![old, recent, job("live", ROOT, "running", 1)])).await;
+    let mut recent = started("recent", "exited", 35_000);
+    recent["ended_at_ms"] = json!(now - 30_000);
+    let fake = fake(Some(vec![old, recent, started("live", "running", 4_000)])).await;
     let request = ListRequest {
         session_id: ROOT.into(),
         all: false,

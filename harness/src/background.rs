@@ -488,16 +488,11 @@ impl Conversation {
         at: Instant,
         now_ms: u64,
     ) -> Option<(String, Change)> {
-        let another = format!("{}~{now_ms}", job.id);
         // Its record may be gone since it was lost, and an app may still show it.
         // Only a job older than a record is kept can be back from that; the name
         // does no harm to one that is only heard of late.
         let old = now_ms.saturating_sub(job.started_at_ms) >= KEPT_MS;
-        let mut id = if old && job.state.is_live() {
-            another.clone()
-        } else {
-            job.id.clone()
-        };
+        let mut again = old && job.state.is_live();
         // The keys that begin with the job's id: its items, not a look at every
         // job for each one a shell lists.
         let from = (Bound::Included(&*job.id), Bound::Unbounded);
@@ -505,6 +500,7 @@ impl Conversation {
         let items = items
             .take_while(|(item, _)| item.starts_with(&job.id))
             .filter(|(_, known)| known.job.id == job.id);
+        let mut when = now_ms;
         if let Some((item, known)) = items.max_by_key(|(_, known)| known.n) {
             let lost = known.lost_at_ms.is_some();
             // A job is only its own shell's to speak of. And this may be from
@@ -519,8 +515,19 @@ impl Conversation {
             // Its shell was only away. An open app takes no live news of an
             // item that ended, so the job goes on as another.
             known.missing_since = None;
-            id = another;
+            again = true;
+            // The clock may have gone back since the last time, to its name.
+            let last = item
+                .strip_prefix(&*job.id)
+                .and_then(|on| on.strip_prefix('~'));
+            when = last
+                .and_then(|when| when.parse::<u64>().ok())
+                .map_or(now_ms, |last| now_ms.max(last + 1));
         }
+        let id = match again {
+            true => format!("{}~{when}", job.id),
+            false => job.id.clone(),
+        };
         self.last_n += 1;
         let mut known = Known {
             n: self.last_n,
