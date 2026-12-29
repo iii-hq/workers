@@ -35,7 +35,10 @@ const whyNot = ({ code, message }: Problem): string => {
 }
 
 const notDone = (what: string, failed: Problem): void => {
-  if (!isUnknown(failed)) return toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+  if (!isUnknown(failed)) {
+    toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+    return
+  }
   const why = failed.code === 'timeout' ? 'GitHub took too long to' : 'GitHub gave no answer when it was to'
   toast(`${why} ${what}. See whether it is there before you do it again`)
 }
