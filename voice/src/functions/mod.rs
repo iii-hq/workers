@@ -80,6 +80,7 @@ impl AppState {
     /// is lost: a call keeps its talk so far, a dictation closes as by its own
     /// stop.
     pub async fn end_what_is_off(self, last_words: std::time::Duration) {
+        let look = self.sessions.look();
         if !self.cfg.read().await.parts.voice_chat {
             tokio::join!(
                 self.calls.stop_all(EndReason::Stopped),
@@ -87,11 +88,13 @@ impl AppState {
             );
         }
         if !self.cfg.read().await.parts.dictation {
-            // Only these: it may be on and off again meanwhile, and a dictation
-            // of then has its own time for the last words.
+            // It may be on and off again meanwhile. Whoever looked last ends what
+            // runs, so the last words have their whole time from then on; and a
+            // dictation that began after this look is never ended by it.
             let running = self.sessions.ids().await;
             tokio::time::sleep(last_words).await;
-            if !self.cfg.read().await.parts.dictation {
+            let is_off = !self.cfg.read().await.parts.dictation;
+            if is_off && self.sessions.is_last_look(look) {
                 self.sessions.stop_these(running, "switched_off").await;
             }
         }

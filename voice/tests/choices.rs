@@ -1472,26 +1472,35 @@ async fn a_dictation_that_was_starting_while_it_was_switched_off_is_refused() {
 }
 
 #[tokio::test]
-async fn an_older_switch_off_does_not_end_a_newer_dictation() {
+async fn an_older_switch_off_ends_nothing_once_dictation_is_off_again() {
+    // Both screens still speak: one since before, one since it was on again.
     let world = World::said_yes().await;
+    let speak = async || {
+        let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+        let start = serde_json::from_value(start).unwrap();
+        dictation::start(&world.state, start).await.unwrap();
+    };
     let ends = |after| {
         let after = Duration::from_millis(after);
         tokio::spawn(world.state.clone().end_what_is_off(after))
     };
+    speak().await;
     dictation_is(&world, false).await;
-    let older = ends(200);
+    let older = ends(1000);
     // It has looked, and waits.
     tokio::time::sleep(Duration::from_millis(50)).await;
     // Nobody tells it that dictation was on again: two reloads at once may
     // only show the settings of the last.
     dictation_is(&world, true).await;
-    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
-    let start = serde_json::from_value(start).unwrap();
-    dictation::start(&world.state, start).await.unwrap();
+    speak().await;
     dictation_is(&world, false).await;
-    let newer = ends(600);
+    let newer = ends(1500);
+    assert!(
+        !older.is_finished(),
+        "it has to end after the newer one looked"
+    );
     older.await.unwrap();
-    assert_eq!(world.state.sessions.count().await, 1);
+    assert_eq!(world.state.sessions.count().await, 2);
     newer.await.unwrap();
     assert_eq!(world.state.sessions.count().await, 0);
 }

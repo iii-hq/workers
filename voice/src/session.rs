@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::IIIClient;
@@ -762,6 +763,8 @@ pub struct Sessions {
     engine: Arc<Engine>,
     emitter: Arc<Emitter>,
     cfg: ConfigCell,
+    /// How often somebody looked whether dictation is off.
+    looks: AtomicU64,
 }
 
 impl Sessions {
@@ -777,7 +780,18 @@ impl Sessions {
             engine,
             emitter,
             cfg,
+            looks: AtomicU64::new(0),
         }
+    }
+
+    /// Before a look at whether dictation is off: the number of this one.
+    pub fn look(&self) -> u64 {
+        self.looks.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Whether nobody looked since.
+    pub fn is_last_look(&self, look: u64) -> bool {
+        self.looks.load(Ordering::SeqCst) == look
     }
 
     pub async fn config(&self) -> Arc<WorkerConfig> {
@@ -1236,15 +1250,16 @@ impl Sessions {
         self.stop_these(self.ids().await, reason).await;
     }
 
+    /// The dictations that are open now.
     pub async fn ids(&self) -> Vec<String> {
         self.inner.lock().await.keys().cloned().collect()
     }
 
-    /// Those of `ids` that are still open.
+    /// Close those of `ids` that are still open, all at once: one may wait long
+    /// for its text.
     pub async fn stop_these(&self, ids: Vec<String>, reason: &str) {
-        for id in ids {
-            let _ = self.stop(&id, false, reason).await;
-        }
+        let stops = ids.iter().map(|id| self.stop(id, false, reason));
+        futures::future::join_all(stops).await;
     }
 
     async fn deliver(&self, output_function_id: &Output, event: &TranscriptEvent) {
