@@ -59,17 +59,19 @@ pub fn model(name: &str) -> String {
 }
 
 /// An id with a slash is none: `openai/gpt-5.5`, and OpenRouter's
-/// `~openai/gpt-luna-latest`.
+/// `~openai/gpt-luna-latest`. So a relative folder (`models/x`) isn't either,
+/// but a model file in one is.
 fn is_path(part: &str) -> bool {
-    let part = part.trim_start();
+    const FILES: [&str; 6] = [".gguf", ".ggml", ".safetensors", ".onnx", ".bin", ".pt"];
+    let part = part.trim();
+    let lower = part.to_ascii_lowercase();
     let home = part.strip_prefix('~');
     let home = home.is_some_and(|rest| rest.starts_with('/') || rest.matches('/').count() != 1);
     home || part.starts_with(['/', '.'])
         || part.contains('\\')
         || part.get(1..3) == Some(":/")
-        || part
-            .get(..5)
-            .is_some_and(|start| start.eq_ignore_ascii_case("file:"))
+        || lower.starts_with("file:")
+        || FILES.iter().any(|end| lower.ends_with(end))
 }
 
 #[cfg(test)]
@@ -134,6 +136,7 @@ mod tests {
             ("llamacpp::~/models/x", "llamacpp::x"),
             ("llamacpp::~ana/models/x", "llamacpp::x"),
             ("llamacpp::../ana/x", "llamacpp::x"),
+            ("llamacpp::models/Ana/x.GGUF", "llamacpp::x.GGUF"),
             ("llamacpp::file:///home/ana/x", "llamacpp::x"),
             (r"llamacpp::C:\Users\Ana\x", "llamacpp::x"),
             ("llamacpp::d:/ana/x", "llamacpp::x"),

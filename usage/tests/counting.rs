@@ -26,9 +26,11 @@ struct World {
     /// The scopes that are the worker's.
     claimed: BTreeSet<String>,
     rows: BTreeMap<(String, String), Value>,
+    /// What of it is on disk.
+    saved: BTreeMap<(String, String), Value>,
     /// The harness's answer.
     harness: Option<Value>,
-    /// The writes until one is done and its answer lost.
+    /// The writes until one is in memory, and fails before it is on disk.
     lost_write: Option<usize>,
     no_metrics: bool,
     /// The engine names none of its own workers.
@@ -76,15 +78,21 @@ impl World {
                 if stored != payload["expected"] {
                     return Ok(json!({ "swapped": false, "current": stored }));
                 }
+                let scope = at.0.clone();
                 match &payload["value"] {
                     Value::Null => self.rows.remove(&at),
                     value => self.rows.insert(at, value.clone()),
                 };
                 self.lost_write = self.lost_write.and_then(|left| left.checked_sub(1));
-                match self.lost_write {
-                    Some(0) => Err(refused("TIMEOUT")),
-                    _ => Ok(json!({ "swapped": true, "durable": true })),
+                if self.lost_write == Some(0) {
+                    return Err(refused("FLUSH_ERROR"));
                 }
+                // State saves a scope at a time.
+                self.saved.retain(|(of, _), _| *of != scope);
+                let rows = self.rows.iter().filter(|((of, _), _)| *of == scope);
+                self.saved
+                    .extend(rows.map(|(at, row)| (at.clone(), row.clone())));
+                Ok(json!({ "swapped": true, "durable": true }))
             }
             "harness::metrics::usage" => {
                 let answer = self.harness.clone();
@@ -263,6 +271,7 @@ async fn a_lost_answer_changes_nothing() {
                 }
                 usage.world(|world| world.lost_write = None);
                 let days = usage.days(now).await;
+                usage.world(|world| assert_eq!(world.saved, world.rows, "cut {cut}: not on disk"));
                 let without = without.get_or_insert_with(|| days.clone());
                 assert_eq!(&days, without, "cut {cut}, started again: {again}");
             }
