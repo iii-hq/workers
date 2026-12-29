@@ -13,7 +13,6 @@ import {
 import { getDefaultBackend } from '@/lib/backend'
 import {
   adeWorkerIds,
-  connectionReached,
   engineReturned,
   hasUnsavedWork,
   nothingRestarted,
@@ -232,7 +231,6 @@ export function EngineDisconnectOverlay({
             if (cancelled) return
             hasConnected = true
             known = adeWorkerIds(answer)
-            connectionReached()
           },
           () => undefined,
         )

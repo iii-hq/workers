@@ -36,33 +36,6 @@ export function engineReturned(briefly = false): void {
       console.error('[engine] reading again after a break failed', error)
     }
   }
-  connectionReached()
-}
-
-let reached = false
-const connectedListeners = new Set<() => void>()
-
-/** The engine has answered: for the first time, or again after a break. */
-export function connectionReached(): void {
-  reached = true
-  for (const listener of [...connectedListeners]) listener()
-}
-
-/**
- * Run `listener` each time it is certain that the engine answers: soon when it
- * does already, once it does on a page that loads, and after every break the
- * page stays through. For what waits for the connection. Returns the
- * listener's removal.
- */
-export function onConnected(listener: () => void): () => void {
-  connectedListeners.add(listener)
-  if (reached && !gone)
-    queueMicrotask(() => {
-      if (connectedListeners.has(listener)) listener()
-    })
-  return () => {
-    connectedListeners.delete(listener)
-  }
 }
 
 /** The connection has been gone for a second or more, or the engine behind it

@@ -136,7 +136,11 @@ describe('engine disconnect overlay', () => {
 
     beforeEach(() => {
       returned.mockClear()
-      stop = onEngineReturned(returned)
+      stop = onEngineReturned((...told) => {
+        // What waited for the connection goes on in this very moment.
+        expect(isConnectionGone()).toBe(false)
+        returned(...told)
+      })
       call.mockResolvedValue(ade('a1'))
     })
     afterEach(() => stop())
