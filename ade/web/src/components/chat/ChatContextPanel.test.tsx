@@ -705,7 +705,9 @@ describe('ChatContextPanel', () => {
 
     it('shows counts and failing checks, and offers the actions', async () => {
       const view = await open()
-      const row = view.querySelector('section[aria-label="Pull requests"]')
+      const row = view.querySelector(
+        'section[aria-label="Pull requests and issues"]',
+      )
       expect(row?.textContent).toContain('+447')
       expect(row?.textContent).toContain('−50')
       expect(row?.textContent).toContain('1 failing')
@@ -754,7 +756,9 @@ describe('ChatContextPanel', () => {
       )
       const timers = vi.spyOn(window, 'setInterval')
       const view = await render(chat('main', { workingDir: '/work/repo' }))
-      const section = view.querySelector('section[aria-label="Pull requests"]')
+      const section = view.querySelector(
+        'section[aria-label="Pull requests and issues"]',
+      )
       expect(section?.textContent).toContain('9 of 22 running')
       expect(
         view.querySelector('[aria-label$="checks: 9 of 22 running"]'),

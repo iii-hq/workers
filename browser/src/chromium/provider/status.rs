@@ -1,8 +1,11 @@
 //! The provider's part in the latest launch, for `browser::chromium::status`,
 //! and the step that asks it and installs its build before a launch.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::Serialize;
+use tokio::time::Instant;
 
 use super::{Caller, ChromiumProvider, Launch, ask};
 
@@ -20,7 +23,8 @@ pub enum ProviderState {
     Ready,
     /// The browser runs the provider's build.
     Launched,
-    /// Not used (`code` says why); the launch used the browser's own Chromium.
+    /// Not used (`code` says why): the launch used the browser's own Chromium,
+    /// or was given up (`launch_cancelled`).
     Failed,
 }
 
@@ -40,9 +44,10 @@ pub struct ProviderStatus {
     /// `provider_not_named_worker`, `provider_not_configured`,
     /// `provider_unsupported_platform`, `provider_refused`,
     /// `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`,
-    /// `install_pending` (still downloading after two minutes),
-    /// `launch_failed` or `settings_changed` (the browser's settings changed
-    /// while the provider was asked).
+    /// `install_pending` (still downloading when the launch stopped waiting),
+    /// `launch_cancelled` (the launch was given up while it waited, as when a
+    /// PDF render runs out of time), `launch_failed` or `settings_changed` (the
+    /// browser's settings changed while the provider was asked).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The same in words, the browser's own.
@@ -94,7 +99,36 @@ fn record(worker: &str, state: ProviderState, edit: impl FnOnce(&mut ProviderSta
 }
 
 /// The longest a launch waits for a provider's build to download.
-const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const INSTALL_WAIT: Duration = Duration::from_secs(120);
+
+/// What asking, and then the look for an installed build, get at least each,
+/// also past `until`: a build that is there takes milliseconds.
+const LEAST_WAIT: Duration = Duration::from_secs(1);
+
+/// Says in the status that the launch was given up while it waited, unless
+/// `prepare` came to an end of its own and disarmed it.
+struct Unfinished<'a> {
+    worker: &'a str,
+    build: Option<String>,
+    armed: bool,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        record(self.worker, ProviderState::Failed, |s| {
+            s.build = self.build.take();
+            s.code = Some("launch_cancelled".to_string());
+            s.detail = Some(
+                "this launch was given up while it waited for the provider, as when a PDF \
+                 render runs out of time; a download that began goes on, for the next launch"
+                    .to_string(),
+            );
+        });
+    }
+}
 
 /// A provider's answer with its build installed: ready to launch.
 #[derive(Debug, Clone)]
@@ -105,16 +139,19 @@ pub struct Prepared {
 
 /// Ask `provider` and install the build it names. `None` on any failure,
 /// said once in the log and in status: the launch then uses the browser's
-/// own Chromium.
+/// own Chromium. So it does soon after `until`, for a launch that has less
+/// time than the waits here allow.
 pub async fn prepare(
     caller: &dyn Caller,
     provider: &ChromiumProvider,
     headless: bool,
+    until: Option<Instant>,
 ) -> Option<Prepared> {
     prepare_with(
         caller,
         provider,
         headless,
+        until,
         crate::chromium::provided::root(),
         INSTALL_WAIT,
         crate::chromium::provided::Timings::default(),
@@ -128,15 +165,34 @@ pub(crate) async fn prepare_with(
     caller: &dyn Caller,
     provider: &ChromiumProvider,
     headless: bool,
+    until: Option<Instant>,
     root: std::path::PathBuf,
-    wait: std::time::Duration,
+    wait: Duration,
     timings: crate::chromium::provided::Timings,
 ) -> Option<Prepared> {
+    let within = |wait: Duration| match until {
+        Some(until) => wait.min(
+            until
+                .saturating_duration_since(Instant::now())
+                .max(LEAST_WAIT),
+        ),
+        None => wait,
+    };
     let worker = provider.worker.as_str();
+    let mut unfinished = Unfinished {
+        worker,
+        build: None,
+        armed: true,
+    };
     record(worker, ProviderState::Asking, |_| {});
-    let launch = match ask(caller, provider, headless).await {
+    let asked = ChromiumProvider {
+        timeout_ms: within(Duration::from_millis(provider.timeout_ms)).as_millis() as u64,
+        ..provider.clone()
+    };
+    let launch = match ask(caller, &asked, headless).await {
         Ok(launch) => launch,
         Err(refusal) => {
+            unfinished.armed = false;
             tracing::warn!(
                 worker,
                 code = %refusal.code,
@@ -151,6 +207,7 @@ pub(crate) async fn prepare_with(
         }
     };
     let build = launch.build.id.clone();
+    unfinished.build = Some(build.clone());
     record(worker, ProviderState::Installing, |s| {
         s.build = Some(build.clone())
     });
@@ -163,7 +220,10 @@ pub(crate) async fn prepare_with(
     // The install goes on in the background past this wait (every tab waits
     // behind a launch); the next launch finds it done, or waits for the same
     // download.
-    let Ok(installed) = tokio::time::timeout(wait, installing).await else {
+    let wait = within(wait);
+    let installed = tokio::time::timeout(wait, installing).await;
+    unfinished.armed = false;
+    let Ok(installed) = installed else {
         let detail = format!(
             "the build {build} is still downloading after {} s; this launch tries the \
              browser's own Chromium instead, and the build is used from the next launch on",

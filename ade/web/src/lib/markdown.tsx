@@ -4,6 +4,7 @@ import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
   createContext,
+  type MouseEvent,
   memo,
   type ReactElement,
   type ReactNode,
@@ -546,6 +547,13 @@ function InlineCode({
   )
 }
 
+/** A browser marks one word, and ends at a dot, a space or a hyphen: a command
+    or a branch is wanted whole. In a link or a button a click does its own. */
+function markAll(event: MouseEvent<HTMLElement>) {
+  if (event.currentTarget.closest('a, button')) return
+  document.getSelection()?.selectAllChildren(event.currentTarget)
+}
+
 /** Make transcript file mentions actionable without turning folder pills into file opens. */
 function MarkdownFileMention({ path, range }: FileMentionRef) {
   const openFile = useOpenMessageFile()
@@ -866,7 +874,11 @@ const components: Components = {
           ? children.join('')
           : null
     return (
-      <InlineCode text={text} className={className} rest={rest}>
+      <InlineCode
+        text={text}
+        className={className}
+        rest={{ ...rest, onDoubleClick: markAll }}
+      >
         {children}
       </InlineCode>
     )
