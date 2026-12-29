@@ -6,7 +6,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
-import type { GitChange, GitFileStatus } from './git'
+import { type GitChange, type GitFileStatus, IN_ENGLISH } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
 
@@ -35,7 +35,7 @@ export async function git(
       cwd,
       timeout_ms: timeoutMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-      ...(options.env === undefined ? {} : { env: options.env }),
+      env: { ...IN_ENGLISH, ...options.env },
     },
     // The bus must outwait the command: a push can take the whole cap.
     { timeoutMs: timeoutMs + 10_000 },

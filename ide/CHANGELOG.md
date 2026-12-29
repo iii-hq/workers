@@ -428,6 +428,12 @@
 - The launcher's "Recently opened" resolved history entries as raw tab ids,
   so a diff visit showed `diff:turn=…` as its folder and reopened nothing;
   it now lists the files behind those visits.
+- **The page works with a git that speaks another language.** It reads git's
+  words to tell a conflict, a blocked checkout or a branch without an upstream
+  from other failures, and git said them in the machine's language. With a
+  German one, a folder outside every repository showed an error, the first push
+  of a new branch failed, and a conflict wasn't recognised. git now answers the
+  page in English.
 - **Two panes saving at once could lose each other's state.** Every pane
   used to read the whole `shell-ui` map, put its own slice in and write
   the whole map back, so two saves in flight at the same time (a split
