@@ -268,6 +268,53 @@ async fn remove_guards_dirty_and_unmerged_work() {
     assert_eq!(removed_events[0]["branch_deleted"], true);
 }
 
+// Prevents: new files deleted, also by the scheduled prune, because the person
+// told git not to list them.
+#[tokio::test]
+async fn new_files_keep_a_worktree_when_git_is_set_not_to_show_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+    let mut cfg = test_config(tmp.path());
+    cfg.prune_expire_hours = 0;
+    let env = make_env(tmp.path(), cfg);
+    let resp = create_wt(&env, &repo, None).await;
+    let wt = Path::new(&resp.path);
+
+    // Beside the others, and in folders git does not know either.
+    for new in ["new.txt", "folder/new.txt", "folder/deeper/new.txt"] {
+        let file = wt.join(new);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "only here\n").unwrap();
+        assert_eq!(git(wt, &["status", "--porcelain"]), "", "{new}");
+
+        let err = remove::handle(
+            &env.deps,
+            remove::Request {
+                worktree_id: resp.worktree_id.clone(),
+                force: false,
+                delete_branch: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, codes::DIRTY, "{new}");
+
+        let out = prune::handle(
+            &env.deps,
+            prune::Request {
+                repo_path: Some(repo.to_string_lossy().into_owned()),
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.pruned.is_empty(), "{new}: {:?}", out.pruned);
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn remove_clean_needs_no_force() {
     let tmp = tempfile::tempdir().unwrap();

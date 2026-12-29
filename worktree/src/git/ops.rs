@@ -153,8 +153,16 @@ pub async fn branch_delete(repo: &Path, branch: &str, force: bool, timeout_ms: u
     }
 }
 
+/// New files are asked for by name: with `status.showUntrackedFiles=no` git
+/// leaves them out, and a worktree that has some would count as clean.
 pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
-    let out = run_git_ok(dir, &["status", "--porcelain=v2", "--branch"], timeout_ms).await?;
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+    ];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
     Ok(parse_status_v2(&out.stdout))
 }
 
