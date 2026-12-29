@@ -176,6 +176,26 @@ async fn an_unfinished_operation_keeps_it() {
     }
 }
 
+// Prevents: a branch going with a name that only leads to it.
+#[tokio::test]
+async fn a_branch_that_another_name_leads_to_stays() {
+    let r = repos();
+    sh(&r.repo, &["branch", "keep"]);
+    sh(
+        &r.repo,
+        &["symbolic-ref", "refs/heads/a", "refs/heads/keep"],
+    );
+    let tip = sh(&r.repo, &["rev-parse", "keep"]);
+    let config = cfg();
+    let repo = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    assert!(drop_branch(repo, "a", &tip).await.unwrap());
+    assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
+    assert_eq!(sh(&r.repo, &["rev-parse", "keep"]), tip);
+}
+
 // Prevents: a new file that goes because git was told to look elsewhere.
 #[tokio::test]
 async fn one_whose_files_git_does_not_look_at_stays() {

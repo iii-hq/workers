@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::create::allowed;
 use super::fast_checkout::digest;
 use super::git::{At, try_hold};
 use super::list::{Listed, gone, real};
@@ -295,7 +296,8 @@ fn leads_to(folder: &Path, admin: &Path) -> bool {
 }
 
 /// [`bring_back`] for all worktrees of this worker's in a repository, but
-/// those that are being removed right now. Whether any came back.
+/// those that are being removed right now, and those where this worker may
+/// change nothing any more. Whether any came back.
 pub async fn all_back(repo: At<'_>, all: &[Listed]) -> Result<bool, FsError> {
     let locked: Vec<&Listed> = all.iter().filter(|wt| wt.locked).collect();
     if locked.is_empty() {
@@ -305,6 +307,9 @@ pub async fn all_back(repo: At<'_>, all: &[Listed]) -> Result<bool, FsError> {
     let mut any = false;
     for wt in locked {
         let folder = real(&wt.path);
+        if allowed(&folder, repo.cfg).is_err() {
+            continue;
+        }
         let Some(_held) = try_hold(&folder) else {
             continue;
         };
