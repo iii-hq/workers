@@ -57,6 +57,10 @@ fn lock_file(admin: &Path) -> PathBuf {
 /// locked for the system: a worker that ends in between leaves none that nobody
 /// knows. `AlreadyExists` when somebody else locked it.
 fn locked_with_note(admin: &Path) -> io::Result<fs::File> {
+    #[cfg(test)]
+    if FULL.get() && admin.join(mark::RESERVE).exists() {
+        return Err(ErrorKind::StorageFull.into());
+    }
     let made = |path: &Path| {
         let file = fs::File::create_new(path)?;
         let written = file.try_lock().map_err(io::Error::from);
@@ -89,19 +93,61 @@ pub fn is_under_way(admin: &Path) -> bool {
     fs::read_to_string(lock_file(admin)).is_ok_and(|note| note == NOTE)
 }
 
+/// Why a worktree could not be set aside.
+struct Failed {
+    /// The rest of a sentence that starts with "it".
+    why: String,
+    /// The disk had no room for the lock or the note.
+    full: bool,
+}
+
+impl Failed {
+    fn new(why: impl Into<String>) -> Self {
+        let (why, full) = (why.into(), false);
+        Self { why, full }
+    }
+
+    fn of(what: &str, e: &io::Error) -> Self {
+        let full = matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded);
+        let why = format!("{what}: {e}");
+        Self { why, full }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For as long as there is a reserve, the disk is full.
+    pub static FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Aside {
     /// `folder` as [`real`] gives it. The caller holds it. The error is the
     /// rest of a sentence that starts with "it".
     pub fn put(folder: &Path, admin: &Path) -> Result<Self, String> {
+        let put = match Self::try_put(folder, admin) {
+            Err(failed) if failed.full && mark::give_up_reserve(admin) => {
+                let again = Self::try_put(folder, admin);
+                if again.is_err() {
+                    mark::reserve(admin);
+                }
+                again
+            }
+            put => put,
+        };
+        put.map_err(|failed| failed.why)
+    }
+
+    fn try_put(folder: &Path, admin: &Path) -> Result<Self, Failed> {
         let place = place_of(folder);
         if !gone(&place) {
             let place = place.display();
-            return Err(format!("cannot be moved aside, as there is a {place}"));
+            let why = format!("cannot be moved aside, as there is a {place}");
+            return Err(Failed::new(why));
         }
         let lock = match locked_with_note(admin) {
             Ok(file) => Arc::new(file),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err("is locked".into()),
-            Err(e) => return Err(format!("cannot be locked: {e}")),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(Failed::new("is locked")),
+            Err(e) => return Err(Failed::of("cannot be locked", &e)),
         };
         let aside = Self {
             folder: folder.to_path_buf(),
@@ -116,10 +162,11 @@ impl Aside {
         Ok(aside)
     }
 
-    fn start(&self) -> Result<(), String> {
+    fn start(&self) -> Result<(), Failed> {
         let noted = note_down(&self.folder, &self.admin);
-        noted.map_err(|e| format!("cannot be moved aside, as that cannot be noted: {e}"))?;
-        fs::rename(&self.folder, &self.place).map_err(|e| format!("cannot be moved aside: {e}"))
+        noted.map_err(|e| Failed::of("cannot be moved aside, as that cannot be noted", &e))?;
+        let moved = fs::rename(&self.folder, &self.place);
+        moved.map_err(|e| Failed::of("cannot be moved aside", &e))
     }
 
     pub fn back(&self) -> Result<(), FsError> {
@@ -234,7 +281,10 @@ fn restore(folder: &Path, admin: &Path) -> io::Result<()> {
         }
         fs::rename(&place, folder)?;
     }
-    unlock(folder, admin)
+    unlock(folder, admin)?;
+    // It stays, so it can be removed another time.
+    mark::reserve(admin);
+    Ok(())
 }
 
 fn unlock(folder: &Path, admin: &Path) -> io::Result<()> {
