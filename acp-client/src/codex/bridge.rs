@@ -18,12 +18,14 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
 use super::ask::Ask;
 use super::items::Items;
+use super::login;
 use super::models::{self, Model};
 use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::server::{self, OpenError};
 use super::stored;
+use crate::elicitation;
 use crate::history::{MAX_REPLAY_BYTES, REPLAY_CUT};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
@@ -143,6 +145,7 @@ async fn run(
         chat: None,
         asks: HashMap::new(),
         next_ask: 1,
+        login: None,
     };
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -174,6 +177,9 @@ struct Bridge {
     /// own id of its question beside it.
     asks: HashMap<u64, (Value, Ask)>,
     next_ask: u64,
+    /// A sign-in that waits for the person: Codex's id of it, and that of the
+    /// worker's request.
+    login: Option<(Value, Value)>,
 }
 
 /// The thread this connection opened.
@@ -233,20 +239,15 @@ impl Bridge {
         };
         let params = frame.remove("params").unwrap_or(Value::Null);
         match (frame.remove("method"), frame.remove("id")) {
+            (Some(Value::String(method)), Some(id)) if method == "auth/login" => {
+                if let Some(answer) = self.sign_in(&id, &params).await.transpose() {
+                    self.answer(id, answer).await;
+                }
+            }
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
                 let begun = method == "session/prompt" && answer.is_ok();
-                self.send(match answer {
-                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                    Err(refusal) => {
-                        let mut error = json!({"code": refusal.code, "message": refusal.message});
-                        if let Some(data) = refusal.data {
-                            error["data"] = data;
-                        }
-                        json!({"jsonrpc": "2.0", "id": id, "error": error})
-                    }
-                })
-                .await;
+                self.answer(id, answer).await;
                 if begun {
                     self.running().await;
                 }
@@ -266,9 +267,74 @@ impl Bridge {
         }
     }
 
+    /// The answer to the worker's request `id`.
+    async fn answer(&mut self, id: Value, answer: Result<Value, Refusal>) {
+        self.send(match answer {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(refusal) => {
+                let mut error = json!({"code": refusal.code, "message": refusal.message});
+                if let Some(data) = refusal.data {
+                    error["data"] = data;
+                }
+                json!({"jsonrpc": "2.0", "id": id, "error": error})
+            }
+        })
+        .await;
+    }
+
+    /// Signs in to ChatGPT for the worker's request `asked`: shows the link
+    /// Codex gives. `None` while the person is there: `signed_in` answers.
+    async fn sign_in(&mut self, asked: &Value, params: &Value) -> Result<Option<Value>, Refusal> {
+        let way = login::start(&params["methodId"])
+            .ok_or_else(|| refusal(INVALID, "Codex has no such way to sign in."))?;
+        // A login that still works stays: Codex would replace it.
+        let known = json!({"refreshToken": true});
+        let works = match self.peer.request("account/read", known, SHORT).await {
+            Ok(known) => known["account"]["type"] == "chatgpt",
+            Err(error) => match login::unread(&error) {
+                Some(unread) => unread == login::Unread::Unknown,
+                None => return Err(error.into()),
+            },
+        };
+        if works {
+            return Ok(Some(json!({})));
+        }
+        let begun = self.peer.request("account/login/start", way, SHORT).await?;
+        self.login = Some((begun["loginId"].clone(), asked.clone()));
+        let id = self.next_ask;
+        self.next_ask += 1;
+        let link = login::link(&begun);
+        self.send(
+            json!({"jsonrpc": "2.0", "id": id, "method": elicitation::METHOD, "params": link}),
+        )
+        .await;
+        Ok(None)
+    }
+
+    /// The person signed in, or it didn't work.
+    async fn signed_in(&mut self, told: &Value) {
+        let ours = |(login, _): &mut (Value, Value)| *login == told["loginId"];
+        let Some((_, asked)) = self.login.take_if(ours) else {
+            return;
+        };
+        let answer = match told["success"] == true {
+            true => Ok(json!({})),
+            false => {
+                let why = told["error"].as_str().unwrap_or("Codex didn't sign in.");
+                Err(refusal(INTERNAL, why))
+            }
+        };
+        self.answer(asked, answer).await;
+    }
+
     async fn request(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
         match method {
-            "initialize" => self.initialize().await,
+            "initialize" => self.initialize(params).await,
+            "auth/logout" => {
+                let nothing = Value::Null;
+                self.peer.request("account/logout", nothing, SHORT).await?;
+                Ok(json!({}))
+            }
             "session/new" => self.start(params).await,
             "session/resume" if !params["replayFrom"].is_null() => self.replay(params).await,
             "session/resume" => self.resume(params).await,
@@ -288,7 +354,7 @@ impl Bridge {
         }
     }
 
-    async fn initialize(&mut self) -> Result<Value, Refusal> {
+    async fn initialize(&mut self, params: &Value) -> Result<Value, Refusal> {
         let server = server::open(&self.peer)
             .await
             .map_err(|error| match error {
@@ -301,7 +367,7 @@ impl Bridge {
             "protocolVersion": 2,
             "info": {"name": "codex", "title": "Codex", "version": version},
             "capabilities": {"session": {"prompt": {"image": {}}, "systemPrompt": {}}},
-            "authMethods": [],
+            "authMethods": login::ways(!params["capabilities"]["elicitation"]["url"].is_null()),
         }))
     }
 
@@ -312,8 +378,14 @@ impl Bridge {
             let peer = self.peer.clone();
             async move { peer.request(method, params, SHORT).await }
         };
-        let account = ask("account/read", json!({"refreshToken": false})).await?;
-        if account["account"].is_null() && account["requiresOpenaiAuth"] == true {
+        let signed_out = match ask("account/read", json!({"refreshToken": false})).await {
+            Ok(account) => account["account"].is_null() && account["requiresOpenaiAuth"] == true,
+            Err(error) => match login::unread(&error) {
+                Some(unread) => unread == login::Unread::Broken,
+                None => return Err(error.into()),
+            },
+        };
+        if signed_out {
             return Err(refusal(SIGN_IN, "Codex is not signed in."));
         }
         let config = ask("config/read", json!({"cwd": cwd, "includeLayers": false})).await?;
@@ -606,6 +678,7 @@ impl Bridge {
                 self.running().await;
             }
             "turn/completed" => self.ended(&params["turn"]).await,
+            "account/login/completed" => self.signed_in(params).await,
             "serverRequest/resolved" => self.taken_back(&params["requestId"]).await,
             _ => {
                 let Some(chat) = self.chat.as_mut() else {
