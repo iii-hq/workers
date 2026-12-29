@@ -531,7 +531,7 @@ function lifecycleNotice(
 }
 
 /** The harness wraps every function call in agent_call; unwrap for display. */
-function unwrapFunctionCall(
+export function unwrapFunctionCall(
   block: Extract<ContentBlock, { type: 'function_call' }>,
 ): {
   functionId: string

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '@/components/chat/MessageList'
 import type { Message } from '@/types/chat'
+import type { AgentFolders } from './agent-folders'
 import {
   ChatFileNavigation,
   openChatFile,
@@ -23,7 +24,7 @@ const { findChatFile, fetchCallArguments } = vi.hoisted(() => ({
         path: string,
         folder: string,
         invoke?: undefined,
-        worked?: () => Promise<string[]>,
+        worked?: () => Promise<AgentFolders>,
       ) => Promise<string>
     >(),
   fetchCallArguments: vi.fn(),
@@ -486,7 +487,10 @@ describe('chat file navigation', () => {
       </ChatFileNavigation>,
     )
     await click('button[title^="open gate.ts"]')
-    expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual(['/other'])
+    expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual({
+      folders: ['/other'],
+      complete: true,
+    })
     expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
   })
 

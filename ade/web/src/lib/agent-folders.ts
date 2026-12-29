@@ -6,51 +6,103 @@
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import { entryIdOfMessage } from './sessions/entry-mapper'
 
+export interface AgentFolders {
+  folders: string[]
+  /** False when a call could not be read: there may be another folder. */
+  complete: boolean
+}
+
 /** More than these are not where the agent is any more. */
 const FOLDERS = 4
 /** How many calls whose arguments the page doesn't have are asked for. */
 const CALLS = 100
 
-const OPERAND = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()"'<>]+))`
-/** `cd` and `git -C` where a command begins, also in `sh -c "cd /repo && …"`. */
-const MOVES = new RegExp(
-  String.raw`(?:^|[;&|(\n]|\b(?:ba|da|z)?sh\s+-\w*c\s+["']?)\s*(cd|git(?:\s+-c\s+\S+)*\s+-C)\s+(?:--\s+)?${OPERAND}`,
-  'g',
-)
-/** What follows is on another machine, or in a container. */
-const ELSEWHERE =
-  /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:ssh|docker|podman|kubectl|chroot)\s/
-const QUOTED = /"[^"]*"|'[^']*'/g
-/** What a quote after this says is a folder, or a command of its own. */
-const TAKES_QUOTE = /(?:\bcd|-C|\bcd\s+--|sh\s+-\w*c)\s+$/
+/** A word with its quotes, what ends a command, or a comment. */
+const TOKEN =
+  /(?:[^\s;&|()"'\\#]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'|(?<=\S)#)+|[;&|()\n]|#[^\n]*/g
+/** What may stand before a command, and changes nothing about where it runs. */
+const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|time|env|sudo|exec)$/
+const SHELL = /^(?:ba|da|z|k)?sh$/
 
-/** The part of a command that runs here, without what it only quotes. */
-function runsHere(script: string): string {
-  const bare = script.replace(QUOTED, (quoted, at: number) =>
-    TAKES_QUOTE.test(script.slice(0, at)) ? quoted : '""',
+const unquoted = (word: string) =>
+  word.replace(
+    /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
+    (_, double, single, escaped) =>
+      double?.replace(/\\(["\\$`])/g, '$1') ?? single ?? escaped,
   )
-  return bare.slice(0, ELSEWHERE.exec(bare)?.index)
-}
 
 /** Where `path` leads from `from`. Null when only the shell knows: a variable,
-    a pattern, or a relative path from an unknown folder. */
+    a pattern, a relative path from an unknown folder, or one that goes up,
+    which a symlink may take elsewhere. */
 function resolve(path: string, from: string | null): string | null {
   if (/[$`*?[\]{}\\\n~]|^-|^\/\//.test(path)) return null
-  if (!path.startsWith('/') && from === null) return null
+  const absolute = path.startsWith('/')
+  if (!absolute && (from === null || /(?:^|\/)\.\.(?:\/|$)/.test(path)))
+    return null
   const names: string[] = []
-  const whole = path.startsWith('/') ? path : `${from}/${path}`
-  for (const name of whole.split('/')) {
+  for (const name of (absolute ? path : `${from}/${path}`).split('/')) {
     if (name === '..') names.pop()
     else if (name !== '' && name !== '.') names.push(name)
   }
   return `/${names.join('/')}`
 }
 
+/** Runs one command in `at`: the folders it goes to, and where it leaves the
+    shell. Whatever else a command does with its words, they are only words. */
+function follow(
+  argv: string[],
+  at: string | null,
+): { folders: (string | null)[]; at: string | null } {
+  const start = argv.findIndex((word) => !BEFORE.test(word))
+  const [program = '', ...words] = start < 0 ? [] : argv.slice(start)
+  const name = program.slice(program.lastIndexOf('/') + 1)
+  if (name === 'cd') {
+    const to = words.find((word) => !/^-(?:[LPe@]+|-)$/.test(word))
+    return { folders: [], at: to === undefined ? null : resolve(to, at) }
+  }
+  if (name === 'git') {
+    let there = at
+    for (let i = 0; words[i]?.startsWith('-'); i += 1) {
+      if (words[i] === '-C') there = resolve(words[++i] ?? '', there)
+      else if (words[i] === '-c') i += 1
+    }
+    return { folders: there === at ? [] : [there], at }
+  }
+  if (SHELL.test(name)) {
+    const flag = words.findIndex((word) => /^-\w*c$/.test(word))
+    const body = flag < 0 ? undefined : words[flag + 1]
+    return { folders: body === undefined ? [] : foldersOfScript(body, at), at }
+  }
+  return { folders: [], at }
+}
+
+function foldersOfScript(script: string, from: string | null) {
+  const folders: (string | null)[] = []
+  let at = from
+  let words: string[] = []
+  const end = () => {
+    const went = follow(words, at)
+    folders.push(...went.folders)
+    at = went.at
+    words = []
+  }
+  for (const [token] of script.matchAll(TOKEN)) {
+    // What follows is text for a program.
+    if (/(?<!<)<<(?!<)/.test(token) && !/["']/.test(token[0])) break
+    if (/^[;&|()\n]$/.test(token)) end()
+    else if (!token.startsWith('#')) words.push(unquoted(token))
+  }
+  end()
+  return [...folders, at]
+}
+
+const isText = (value: unknown) => typeof value === 'string'
+
 /** The folders a call's arguments lead to: where its commands end up, and
     where Git ran. */
 export function foldersOfCall(input: unknown, depth = 0): string[] {
   if (!input || typeof input !== 'object' || depth > 3) return []
-  const { cwd, command, cmd, args, ...rest } = input as Record<string, unknown>
+  const { cwd, args, ...rest } = input as Record<string, unknown>
   // In a sandbox a path names another disk.
   const target = rest.target as { sandbox_id?: unknown } | null | undefined
   if (rest.sandbox_id || target?.sandbox_id) return []
@@ -58,29 +110,29 @@ export function foldersOfCall(input: unknown, depth = 0): string[] {
   const inner = Object.values(input).flatMap((value) =>
     Array.isArray(value) ? [] : foldersOfCall(value, depth + 1),
   )
-  let at = typeof cwd === 'string' ? resolve(cwd, null) : null
-  const words = [command ?? cmd, args].flat()
-  const script = words.filter((word) => typeof word === 'string').join(' ')
-  const git: (string | null)[] = []
-  for (const match of runsHere(script).matchAll(MOVES)) {
-    const [, move, double, single, bare] = match
-    const to = resolve(double ?? single ?? bare, at)
-    if (move === 'cd') at = to
-    else git.push(to)
+  const command = rest.command ?? rest.cmd
+  const at = typeof cwd === 'string' ? resolve(cwd, null) : null
+  let own: (string | null)[]
+  if (Array.isArray(command) || Array.isArray(args)) {
+    // No shell reads these: each is one word, whatever is in it.
+    const went = follow([command, args].flat().filter(isText), at)
+    own = [at, ...went.folders]
+  } else {
+    own = foldersOfScript(typeof command === 'string' ? command : '', at)
   }
-  return [...inner, ...git, at].filter((folder) => folder !== null)
+  return [...inner, ...own].filter((folder) => folder !== null)
 }
 
 /**
  * The folders the calls before `messageId` worked in, the latest first. `load`
  * gets the arguments of the calls the page left out, by call id, from the
- * entries they are in.
+ * entries they are in. Not `complete` when it could not.
  */
 export async function agentFolders(
   messages: readonly Message[],
   messageId: string | undefined,
   load: (entryIds: string[]) => Promise<ReadonlyMap<string, unknown>>,
-): Promise<string[]> {
+): Promise<AgentFolders> {
   const reply = messages.findIndex((message) => message.id === messageId)
   const calls = messages
     .slice(0, Math.max(reply, 0))
@@ -90,17 +142,16 @@ export async function agentFolders(
     )
     .slice(-CALLS)
   const leftOut = calls.filter((call) => call.unloaded)
+  const ids = new Set(leftOut.map((call) => entryIdOfMessage(call.id)))
   const loaded =
-    leftOut.length > 0
-      ? await load([
-          ...new Set(leftOut.map((call) => entryIdOfMessage(call.id))),
-          // Those that are here still count.
-        ]).catch(() => undefined)
-      : undefined
+    ids.size > 0 ? await load([...ids]).catch(() => null) : undefined
   const folders = calls.flatMap((call) =>
     foldersOfCall(
       call.unloaded ? loaded?.get(call.functionCallId ?? '') : call.input,
     ),
   )
-  return [...new Set(folders.reverse())].slice(0, FOLDERS)
+  return {
+    folders: [...new Set(folders.reverse())].slice(0, FOLDERS),
+    complete: loaded !== null,
+  }
 }

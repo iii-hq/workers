@@ -89,9 +89,15 @@ describe('findChatFile', () => {
     expect(denied).toHaveBeenCalledTimes(1)
   })
 
+  const all =
+    (...folders: string[]) =>
+    async () => ({
+      folders,
+      complete: true,
+    })
   /** A click on `path` in a chat in /repo. */
   const find = (path: string, files: string[], ...folders: string[]) =>
-    findChatFile(path, '/repo', worker(files), async () => folders)
+    findChatFile(path, '/repo', worker(files), all(...folders))
 
   it('takes a path from a folder the agent worked in', async () => {
     const other = ['/other/src/a.ts', '/repo/b.ts']
@@ -127,7 +133,7 @@ describe('findChatFile', () => {
         if (result.path === '/link/a.ts') result.path = real
       return answer
     })
-    const found = findChatFile('a.ts', '/repo', call, async () => ['/link'])
+    const found = findChatFile('a.ts', '/repo', call, all('/link'))
     expect(await found).toBe(real)
   })
 
@@ -154,7 +160,7 @@ describe('findChatFile', () => {
         if (answer instanceof Error) throw answer
         return answer as Awaited<ReturnType<typeof disk>>
       })
-      const found = findChatFile('a.ts', '/repo', call, async () => ['/other'])
+      const found = findChatFile('a.ts', '/repo', call, all('/other'))
       expect(await found).toBe('/repo/a.ts')
     },
   )
@@ -200,21 +206,47 @@ describe('findChatFile', () => {
 
   it('leaves the choice open when the search is cut off after one', async () => {
     const disk = worker(['/other/a.ts', '/repo/src/a.ts'], { truncated: true })
-    const found = findChatFile('a.ts', '/repo', disk, async () => ['/other'])
+    const found = findChatFile('a.ts', '/repo', disk, all('/other'))
     await expect(found).rejects.toMatchObject({
       files: ['/other/a.ts', '/repo/src/a.ts'],
       more: 'here',
     })
   })
 
-  it('leaves a folder out that the IDE may not read at all', async () => {
-    const disk = worker(['/repo/src/a.ts'])
-    const call: typeof disk = vi.fn(async (id, payload) => {
-      if (!JSON.stringify(payload).includes('/shut')) return disk(id, payload)
-      throw new Error('handler error: {"code":"C215","message":"no"}')
+  it.each([
+    ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
+    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+  ])(
+    'is careful when the IDE may not read a folder and the file %s',
+    async (_, file, expected) => {
+      const disk = worker([file])
+      const call: typeof disk = vi.fn(async (id, payload) => {
+        if (!JSON.stringify(payload).includes('/shut')) return disk(id, payload)
+        throw new Error('handler error: {"code":"C215","message":"no"}')
+      })
+      const found = findChatFile('a.ts', '/repo', call, all('/shut', '/old'))
+      expect(await found).toBe(expected)
+    },
+  )
+
+  it.each([
+    ['is in the chat’s folder', '/repo/src/a.ts', '/repo/src/a.ts'],
+    ['is elsewhere', '/old/a.ts', '/repo/a.ts'],
+  ])(
+    'is careful when not all folders are known and the file %s',
+    async (_, file, expected) => {
+      const some = async () => ({ folders: ['/old'], complete: false })
+      const found = findChatFile('a.ts', '/repo', worker([file]), some)
+      expect(await found).toBe(expected)
+    },
+  )
+
+  it('counts a file of another checkout beside one in the chat’s folder', async () => {
+    const files = ['/repo/src/a.ts', '/other/.git', '/other/api/a.ts']
+    await expect(find('a.ts', files, '/other')).rejects.toMatchObject({
+      more: false,
+      files: ['/other/api/a.ts', '/repo/src/a.ts'],
     })
-    const found = findChatFile('a.ts', '/repo', call, async () => ['/shut'])
-    expect(await found).toBe('/repo/src/a.ts')
   })
 
   it.each([
@@ -234,7 +266,7 @@ describe('findChatFile', () => {
           if (result.path.startsWith('/root/')) result.error = { code: 'C216' }
         return answer
       })
-      const folders = async () => ['/root', '/old']
+      const folders = all('/root', '/old')
       expect(await findChatFile('a.ts', '/repo', call, folders)).toBe(expected)
     },
   )

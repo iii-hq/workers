@@ -13,11 +13,19 @@ describe('foldersOfCall', () => {
     [{ function: 'shell::exec', payload: { cwd: '/repo/' } }, ['/repo']],
     // Where it ends up counts, not what it came through.
     [{ command: 'cd /b; make', cwd: '/a' }, ['/b']],
-    [{ command: 'cd /repo && cd api/src/..' }, ['/repo/api']],
+    [{ command: 'cd /repo && cd ./api/src' }, ['/repo/api/src']],
     [
-      { command: 'cd api; git -C ../web log', cwd: '/repo' },
-      ['/repo/web', '/repo/api'],
+      { command: 'cd api; git -C /web log', cwd: '/repo' },
+      ['/web', '/repo/api'],
     ],
+    [{ command: 'if cd /repo; then (A=1 make); fi' }, ['/repo']],
+    [{ command: 'cd /my\\ repo # cd /other' }, ['/my repo']],
+    [
+      { command: 'bash', args: ['-lc', 'cd "/my repo" && ls'], cwd: '/a' },
+      ['/a', '/my repo'],
+    ],
+    // Up from there leads elsewhere when a symlink is on the way.
+    [{ command: 'cd ../other', cwd: '/repo/link' }, []],
     // Only the shell knows what these stand for, or where they start.
     [{ command: 'cd /repo && cd $X' }, []],
     [{ command: 'cd /a/*; cd src' }, []],
@@ -31,10 +39,13 @@ describe('foldersOfCall', () => {
     [{ sandbox_id: 's', cmd: 'bash', args: ['-lc', 'cd /tmp'] }, []],
     [{ command: 'ls', cwd: '/x', target: { sandbox_id: 's' } }, []],
     [{ command: 'ls', cwd: '/x', target: { kind: 'host' } }, ['/x']],
+    [{ command: `bash -lc 'printf "hello; cd /other"'`, cwd: '/a' }, ['/a']],
+    [{ command: 'echo', args: ['hello; cd /other'], cwd: '/a' }, ['/a']],
+    [{ command: 'cat > x <<EOF\ncd /other\nEOF', cwd: '/a' }, ['/a']],
     [{ command: 'echo cd /repo; gcd /repo; grep -C /repo' }, []],
     [undefined, []],
   ])('reads %j', (input, folders) => {
-    expect(foldersOfCall(input)).toEqual(folders)
+    expect([...new Set(foldersOfCall(input))]).toEqual(folders)
   })
 })
 
@@ -68,9 +79,15 @@ describe('agentFolders', () => {
       reply,
       call('4', { cwd: '/later' }),
     ]
-    expect(await agentFolders(messages, 'reply', load)).toEqual(['/a', '/b'])
+    expect(await agentFolders(messages, 'reply', load)).toEqual({
+      folders: ['/a', '/b'],
+      complete: true,
+    })
     expect(load).not.toHaveBeenCalled()
-    expect(await agentFolders(messages, 'gone', load)).toEqual([])
+    expect(await agentFolders(messages, 'gone', load)).toEqual({
+      folders: [],
+      complete: true,
+    })
   })
 
   it('asks for what the page left out', async () => {
@@ -82,20 +99,23 @@ describe('agentFolders', () => {
       call('2', { cwd: '/new' }),
       reply,
     ]
-    expect(await agentFolders(messages, 'reply', load)).toEqual([
-      '/new',
-      '/old',
-    ])
+    expect(await agentFolders(messages, 'reply', load)).toEqual({
+      folders: ['/new', '/old'],
+      complete: true,
+    })
     expect(load).toHaveBeenCalledWith(['1'])
   })
 
-  it('keeps the folders it has when the others cannot be asked for', async () => {
+  it('says when it could not ask for the others', async () => {
     const load = vi.fn().mockRejectedValue(new Error('timeout'))
     const messages = [
       call('1', undefined, { unloaded: true }),
       call('2', { cwd: '/new' }),
       reply,
     ]
-    expect(await agentFolders(messages, 'reply', load)).toEqual(['/new'])
+    expect(await agentFolders(messages, 'reply', load)).toEqual({
+      folders: ['/new'],
+      complete: false,
+    })
   })
 })
