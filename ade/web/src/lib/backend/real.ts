@@ -1443,8 +1443,13 @@ async function realSendCompactCommand(
     model: modelId,
     provider,
     idempotency_key: messageId,
+    options: { hold_on_restart: true },
   })
-  return { queued: sent?.queued === true }
+  // Its turn may have come before this answer.
+  const waits =
+    sent?.queued === true &&
+    (await whereIsMessage(sessionId, `e_idem_${messageId}`)) === 'queue'
+  return { queued: waits }
 }
 
 export const realBackend: ChatBackend = {

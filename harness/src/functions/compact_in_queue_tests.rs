@@ -33,6 +33,22 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     panic!("never: {what}");
 }
 
+/// Waits until the chat is through with its queue.
+async fn over(stack: &Stack) {
+    until("the chat is done", async || {
+        let turn = turn(stack).await;
+        !turn.continues && !turn.owes_completion
+    })
+    .await;
+}
+
+async fn starts_a_turn(stack: &Stack) {
+    until("the next turn starts", async || {
+        !after_a_stop::started(stack).is_empty()
+    })
+    .await;
+}
+
 /// The turn ends, and the summary the `/compact` behind it asks for never comes.
 async fn compacts_for_long(stack: &Stack) {
     stack.data.lock().unwrap().unanswered = Some(SUMMARY);
@@ -49,10 +65,7 @@ async fn it_waits_its_turn_and_the_queue_goes_on_after_it() {
     assert_eq!(said(&stack), ["old"]);
 
     end_turn(&stack.deps, "s").await;
-    until("the next turn starts", async || {
-        !after_a_stop::started(&stack).is_empty()
-    })
-    .await;
+    starts_a_turn(&stack).await;
 
     assert_eq!(said(&stack), ["old", "compact", "started", "outcome", "b"]);
     assert!(queue(&stack).await.is_empty());
@@ -67,13 +80,13 @@ async fn alone_it_starts_no_turn() {
     let stack = waiting(&[("/compact", "compact")]).await;
 
     end_turn(&stack.deps, "s").await;
-    until("the chat is done", async || !turn(&stack).await.continues).await;
+    over(&stack).await;
 
     assert_eq!(said(&stack), ["old", "compact", "started", "outcome"]);
     assert!(after_a_stop::started(&stack).is_empty());
     let ended = turn(&stack).await;
     assert_eq!(ended.status, TurnStatus::Completed);
-    assert!(!ended.queue_next && !ended.owes_completion);
+    assert!(!ended.queue_next && ended.compacting.is_none());
 }
 
 // Prevents: a Stop that does nothing while the conversation is compacted, or after which
@@ -88,26 +101,74 @@ async fn a_stop_ends_it_and_holds_what_waits_behind_it() {
     assert!(after_a_stop::started(&stack).is_empty());
 
     assert!(after_a_stop::stop(&stack).await);
-    until("it ends", async || {
-        said(&stack).last().is_some_and(|row| row == "outcome")
-    })
-    .await;
-    until("nothing compacts", async || {
-        !stack.deps.compactions.is_running("s")
-    })
-    .await;
+    over(&stack).await;
 
+    assert_eq!(said(&stack).last().unwrap(), "outcome");
     assert_eq!(queue(&stack).await, ["[b]", "[c]"]);
-    assert!(!turn(&stack).await.continues);
+    // It had its answer: nothing is left to go on with.
+    assert_eq!(turn(&stack).await.status, TurnStatus::Completed);
     assert!(after_a_stop::started(&stack).is_empty());
 
     stack.data.lock().unwrap().unanswered = None;
     resumed(&stack).await;
-    until("the next turn starts", async || {
-        !after_a_stop::started(&stack).is_empty()
-    })
-    .await;
+    starts_a_turn(&stack).await;
     assert!(queue(&stack).await.is_empty());
+}
+
+// Prevents: a message in an idle chat that nothing starts and nobody can resume, because it
+// came between a Stop and the end of the compaction it was about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_person_writes_after_that_stop_goes_on() {
+    let stack = waiting(&[("/compact", "compact"), ("after", "b")]).await;
+    compacts_for_long(&stack).await;
+    let asked_at = stack.deps.cancels.tick(None);
+    assert_eq!(write(&stack, "never mind", "c").await.queued, Some(true));
+
+    let req = crate::functions::stop::StopRequest {
+        session_id: "s".into(),
+        ..Default::default()
+    };
+    let stop = crate::functions::stop::stop_one_at(&stack.deps, req, asked_at);
+    assert!(Box::pin(stop).await.unwrap().stopping);
+    starts_a_turn(&stack).await;
+
+    assert_eq!(said(&stack).last().unwrap(), "c");
+    assert_eq!(queue(&stack).await, ["[b]"]);
+}
+
+// Prevents: a queue that stands still because the harness died during the compaction, or
+// because the end of it went unheard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_nobody_runs_any_more_holds_nothing_up() {
+    let stack = waiting(&[("after", "b")]).await;
+    let mut ended = turn(&stack).await;
+    ended.status = TurnStatus::Completed;
+    (ended.continues, ended.queue_next) = (true, true);
+    ended.compacting = Some("compacting context".into());
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(said(&stack), ["old", "b"]);
+    let next = turn(&stack).await;
+    assert_eq!(next.status, TurnStatus::Running);
+    assert!(next.compacting.is_none());
+}
+
+// Prevents: a `/compact` lost, and what stands behind it read too early, because the page
+// was compacting the chat for something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_compaction_holds_it_with_what_waits_behind_it() {
+    let stack = waiting(&[("/compact keep the ids", "compact"), ("after", "b")]).await;
+    let _other = stack.deps.compactions.begin("s", "cmp_other").unwrap();
+
+    end_turn(&stack.deps, "s").await;
+
+    assert_eq!(queue(&stack).await, ["[compact]", "[b]"]);
+    assert!(said(&stack).last().unwrap().starts_with("compact_refused_"));
+    assert!(after_a_stop::started(&stack).is_empty());
 }
 
 // Prevents: a stopped chat that compacts itself.
@@ -122,10 +183,7 @@ async fn a_stop_before_it_holds_it_too() {
     assert!(!asked_for_a_summary(&stack));
 
     resumed(&stack).await;
-    until("the next turn starts", async || {
-        !after_a_stop::started(&stack).is_empty()
-    })
-    .await;
+    starts_a_turn(&stack).await;
     let said = said(&stack);
     assert_eq!(
         said[said.len() - 4..],

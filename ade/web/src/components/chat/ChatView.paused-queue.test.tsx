@@ -78,6 +78,7 @@ const removeQueued = vi.fn()
 const resumeQueued = vi.fn()
 const editQueued = vi.fn()
 const sendQueued = vi.fn()
+const sendCompactCommand = vi.fn()
 const abortRun = vi.fn()
 const stopAndHold = vi.fn()
 const resumeState = vi.fn()
@@ -106,6 +107,7 @@ beforeEach(() => {
   resumeQueued.mockReset().mockResolvedValue(1)
   editQueued.mockReset().mockResolvedValue(true)
   sendQueued.mockReset().mockResolvedValue('joined')
+  sendCompactCommand.mockReset().mockResolvedValue({ queued: true })
   abortRun.mockReset().mockResolvedValue(undefined)
   stopAndHold.mockReset().mockResolvedValue(true)
   resumeState
@@ -164,6 +166,7 @@ async function show(
               resumeQueued,
               editQueued,
               sendQueued,
+              sendCompactCommand,
               abortRun,
               stopAndHold,
               resumeState,
@@ -934,7 +937,13 @@ describe('a message that waits for the end of the turn', () => {
     await show('working')
     await write('/compact keep the plums')
     await click(host.querySelector<HTMLElement>('[aria-label="steer message"]'))
-    expect(queueMessage.mock.calls.at(-1)?.[0]).toBe('/compact keep the plums')
+    expect(sendCompactCommand).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      expect.anything(),
+      '/compact keep the plums',
+      expect.any(String),
+    )
+    expect(queueMessage).not.toHaveBeenCalled()
     expect(strip()?.textContent).toContain('/compact keep the plums')
     expect(said).toEqual([])
   })

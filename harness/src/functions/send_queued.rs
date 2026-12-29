@@ -81,6 +81,11 @@ pub async fn handle(
         return Ok(SendQueuedResponse { sent: Sent::Gone });
     };
     if row.alone.is_some_and(|alone| alone.compact) {
+        if deps.compactions.is_running(session_id) {
+            // It stays as it was: two at once would leave this one undone.
+            let sent = if row.held { Sent::Held } else { Sent::Next };
+            return Ok(SendQueuedResponse { sent });
+        }
         let ready = crate::compact_command::begin_queued(deps, &row).await?;
         drop(claimed);
         held_queue::announce(deps, std::slice::from_ref(&row)).await;

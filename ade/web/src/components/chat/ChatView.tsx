@@ -3274,7 +3274,48 @@ export function ChatView({
         markQuoteSent()
       }
 
-      if (compact && !willQueue) {
+      // Mid-stream send (MOT-3837): a turn is already streaming, so the
+      // harness queues the message and delivers it when the stream ends. No
+      // second stream loop — the live one keeps rendering. The draft chip
+      // above the composer stands in until the drained row (same predicted
+      // entry id) arrives via session events and pops it into the chat.
+      const queueDraft = async (
+        draft: UserMessage,
+        send: () => Promise<unknown>,
+      ) => {
+        setQueuedDrafts((drafts) => [...drafts, draft])
+        setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
+        const answered = beginSend(conversationId, userMsg.id)
+        try {
+          await send()
+          markQuoteSent()
+        } catch (err) {
+          if (await notSent(`could not queue the message — ${errText(err)}`)) {
+            setQueuedDrafts((drafts) =>
+              drafts.filter((d) => d.id !== userMsg.id),
+            )
+          } else {
+            markQuoteSent()
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `your message arrived, but the harness reported an error — ${errText(err)}`,
+                'warn',
+              ),
+            )
+          }
+        } finally {
+          answered()
+          setPendingQueueIds((ids) => {
+            if (!ids.has(userMsg.id)) return ids
+            const next = new Set(ids)
+            next.delete(userMsg.id)
+            return next
+          })
+        }
+      }
+
+      if (compact) {
         // A server-backed session sends the command through `harness::send`:
         // the harness keeps it as a `command` row under this row's entry id
         // (so this row and the harness's are one, live or re-read), and
@@ -3284,13 +3325,16 @@ export function ChatView({
         // gets a `busy` notice under this row's id instead. Nothing here
         // waits on the summariser.
         if (backend.sendCompactCommand) {
+          const { sendCompactCommand } = backend
+          const sendIt = () =>
+            sendCompactCommand(sessionId, model, trimmed, messageId)
+          // It takes no files, here or in the queue.
+          if (willQueue) {
+            await queueDraft({ ...userMsg, attachments: undefined }, sendIt)
+            return
+          }
           try {
-            const { queued } = await backend.sendCompactCommand(
-              sessionId,
-              model,
-              trimmed,
-              messageId,
-            )
+            const { queued } = await sendIt()
             // The agent works after all: it stands in the queue, not in the chat.
             if (queued) {
               conversationsCtx?.settleUnsentMessage(
@@ -3553,75 +3597,40 @@ export function ChatView({
         })
       }
 
-      // Mid-stream send (MOT-3837): a turn is already streaming, so the
-      // harness queues the message and delivers it when the stream ends. No
-      // second stream loop — the live one keeps rendering. The draft chip
-      // above the composer stands in until the drained row (same predicted
-      // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
+        const { queueMessage } = backend
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
-        setQueuedDrafts((drafts) => [...drafts, userMsg])
-        setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         const afterTurn =
           canJoinRef.current && waitsForTurn(loadFollowUp(), payload.opposite)
         if (afterTurn) afterTurnRef.current.add(userMsg.id)
-        const answered = beginSend(conversationId, userMsg.id)
-        try {
-          await backend.queueMessage(
-            payload.text || '(attachments only)',
-            model,
-            {
-              sessionId,
-              messageId,
-              thinkingLevel,
-              speed: sendSpeed,
-              systemPrompt,
-              skills,
-              ...(agentId ? { agent: agentId } : {}),
-              ...(harnessSendRef.current.harness
-                ? { harness: harnessSendRef.current.harness }
-                : {}),
-              workingDir: workingDirForSend,
-              approvalGateAvailable: approvalEnabled,
-              ...(afterTurn ? { afterTurn: true } : {}),
-              ...(sideLocked ? { sideChatLocked: true } : {}),
-              ...(attachedBlocks && attachedBlocks.length > 0
-                ? { attachedBlocks }
-                : {}),
-              ...(attachedImages && attachedImages.length > 0
-                ? { attachedImages }
-                : {}),
-              ...(attachedFiles && attachedFiles.length > 0
-                ? { attachedFiles }
-                : {}),
-            },
-          )
-          markQuoteSent()
-        } catch (err) {
-          if (await notSent(`could not queue the message — ${errText(err)}`)) {
-            setQueuedDrafts((drafts) =>
-              drafts.filter((d) => d.id !== userMsg.id),
-            )
-          } else {
-            markQuoteSent()
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `your message arrived, but the harness reported an error — ${errText(err)}`,
-                'warn',
-              ),
-            )
-          }
-        } finally {
-          answered()
-          setPendingQueueIds((ids) => {
-            if (!ids.has(userMsg.id)) return ids
-            const next = new Set(ids)
-            next.delete(userMsg.id)
-            return next
-          })
-        }
+        await queueDraft(userMsg, () =>
+          queueMessage(payload.text || '(attachments only)', model, {
+            sessionId,
+            messageId,
+            thinkingLevel,
+            speed: sendSpeed,
+            systemPrompt,
+            skills,
+            ...(agentId ? { agent: agentId } : {}),
+            ...(harnessSendRef.current.harness
+              ? { harness: harnessSendRef.current.harness }
+              : {}),
+            workingDir: workingDirForSend,
+            approvalGateAvailable: approvalEnabled,
+            ...(afterTurn ? { afterTurn: true } : {}),
+            ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(attachedBlocks && attachedBlocks.length > 0
+              ? { attachedBlocks }
+              : {}),
+            ...(attachedImages && attachedImages.length > 0
+              ? { attachedImages }
+              : {}),
+            ...(attachedFiles && attachedFiles.length > 0
+              ? { attachedFiles }
+              : {}),
+          }),
+        )
         return
       }
 

@@ -199,10 +199,12 @@ impl Running {
     fn stopped(&self) -> impl Future<Output = ()> + use<> {
         let stopped = self.stopped.clone();
         async move {
-            match stopped {
-                Some(mut stopped) if stopped.wait_for(|stopped| *stopped).await.is_ok() => {}
-                _ => std::future::pending().await,
+            if let Some(mut stopped) = stopped
+                && stopped.wait_for(|stopped| *stopped).await.is_ok()
+            {
+                return;
             }
+            std::future::pending().await
         }
     }
 }

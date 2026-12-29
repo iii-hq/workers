@@ -784,7 +784,8 @@ pub struct TurnRecord {
     pub autocompact: Option<crate::autocompact::TurnAutocompact>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
-    /// reply as final.
+    /// reply as final. Or, once the turn has ended, the person's `/compact`
+    /// that what waits in the queue comes after ([`crate::compact_command`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<String>,
     /// A Stop abandoned the compaction at the end of this turn. It stopped

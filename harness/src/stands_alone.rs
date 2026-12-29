@@ -345,6 +345,13 @@ pub(crate) async fn begin(
         // Taken back, edited or moved: the caller reads the queue again.
         return Ok(Began::Done);
     };
+    if alone.compact && deps.compactions.is_running(session_id) {
+        // Not a person's: those are waited for.
+        drop(claimed);
+        crate::held_queue::hold_from(deps, row).await?;
+        crate::compact_command::say_held(deps, row).await?;
+        return Ok(Began::Held);
+    }
     if alone.compact {
         let ready = crate::compact_command::begin_queued(deps, row).await?;
         drop(claimed);

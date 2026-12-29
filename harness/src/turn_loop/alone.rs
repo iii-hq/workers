@@ -30,8 +30,9 @@ pub(super) fn go_on<'a>(
         let session = deps.session().await;
         let mut tried: Option<crate::state::QueuedMessage> = None;
         if record.queue_next && deps.compactions.holds_the_queue(&record.session_id) {
-            return Ok(());
+            return wait_for_compaction(deps, record, timeout).await;
         }
+        record.compacting = None;
         loop {
             let rows = crate::stands_alone::list_due(deps, &record.session_id).await?;
             let next = rows.into_iter().next();
@@ -69,7 +70,7 @@ pub(super) fn go_on<'a>(
                     crate::state::put_turn(&deps.iii, record, timeout).await?;
                 }
                 if began == Began::Compacting {
-                    return Ok(());
+                    return wait_for_compaction(deps, record, timeout).await;
                 }
             } else {
                 // Before anything is written: from here on a crash leaves an ordinary turn to
@@ -89,6 +90,22 @@ pub(super) fn go_on<'a>(
             tried = Some(row);
         }
     })
+}
+
+/// The queue goes on when the compaction that runs is over: that calls
+/// [`go_on_after_compaction`].
+async fn wait_for_compaction(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    // Whatever keeps that call from coming, or makes it fail, the orphan redrive looks again.
+    crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+    record.compacting = Some(crate::compaction::STATUS_REASON.to_string());
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    // One that began beside the turn left the status to it.
+    crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
+    Ok(())
 }
 
 /// The compaction the queue of `session_id` waited for is over. The caller holds the
@@ -123,11 +140,15 @@ pub(crate) async fn go_on_after_compaction(
 
 /// Nothing follows after all. A turn whose end was told already keeps it.
 async fn over(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) -> Result<(), HarnessError> {
-    if !record.exchange_finished {
-        return settle_unreseeded(deps, record, timeout_ms).await;
+    if record.exchange_finished {
+        record.continues = false;
+        crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    } else {
+        settle_unreseeded(deps, record, timeout_ms).await?;
     }
-    record.continues = false;
-    crate::state::put_turn(&deps.iii, record, timeout_ms).await
+    // A compaction may have shown the chat at work.
+    crate::session_status::project(&deps.session().await, record).await;
+    Ok(())
 }
 
 /// The queue of an idle session goes on, with whatever is next. The caller holds the

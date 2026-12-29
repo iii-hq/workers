@@ -152,10 +152,29 @@ async fn say_refused(
     error: &HarnessError,
 ) -> Result<(), HarnessError> {
     let message = format!("This chat could not be compacted: {error}");
-    let notice = json!({ "reason": "compaction_failed", "message": message, "tone": "warn" });
+    say(deps, row, "compaction_failed", &message, &row.entry_id).await
+}
+
+/// Another compaction ran when the turn of `row` came: it is held, and all behind it.
+pub(crate) async fn say_held(deps: &Deps, row: &QueuedMessage) -> Result<(), HarnessError> {
+    let message = "This chat was being compacted already when /compact was to run, so it waits.";
+    // A release stamps it anew, so each try has its own number.
+    let attempt = row.written_at.unwrap_or(row.queued_at);
+    let id = format!("{}_refused_{attempt}", row.entry_id);
+    say(deps, row, "compaction_busy", message, &id).await
+}
+
+async fn say(
+    deps: &Deps,
+    row: &QueuedMessage,
+    reason: &str,
+    message: &str,
+    id: &str,
+) -> Result<(), HarnessError> {
+    let notice = json!({ "reason": reason, "message": message, "tone": "warn" });
     let session = deps.session().await;
     session
-        .append_custom(&row.session_id, "notice", notice, &row.entry_id, None)
+        .append_custom(&row.session_id, "notice", notice, id, None)
         .await
 }
 

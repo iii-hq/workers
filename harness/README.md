@@ -972,8 +972,11 @@ While the chat works, a `/compact` send takes its place in the queue instead
 sent with, and what stands behind it is read when the compaction is over,
 however that went. An automatic compaction at the end of that turn is left out.
 A Stop holds it with the rest of the queue; one that comes while it runs ends it
-and holds what waits behind it. `harness::send_queued` runs it at once, beside
-the turn. In an idle chat it runs at once, also when messages are held there.
+and holds what waited behind it, and the turn that had ended stays as it was.
+When a compaction that no person asked for runs just then, it is held with what
+is behind it, and a notice says so. `harness::send_queued` runs it at once,
+beside the turn. In an idle chat it runs at once, also when messages are held
+there.
 
 ## Autocompact
 

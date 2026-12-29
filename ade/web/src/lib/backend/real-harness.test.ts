@@ -79,7 +79,7 @@ describe('harness::send asks for a hold after a restart', () => {
     async (_where, more) => {
       await realBackend.queueMessage?.('hi', model, { ...ids, ...more })
       expect(sent().options.after_turn).toBeUndefined()
-    call.mockClear()
+      call.mockClear()
       await realBackend.queueMessage?.('hi', model, {
         ...ids,
         ...more,
@@ -98,10 +98,9 @@ describe('harness::send asks for a hold after a restart', () => {
     expect(sent().options.hold_on_restart).toBe(true)
   })
 
-  it('not for /compact', async () => {
+  it('for a /compact, which can wait for the agent', async () => {
     await realBackend.sendCompactCommand?.('s-1', model, '/compact', 'm-1')
-    expect(sent()).toBeDefined()
-    expect(sent().options?.hold_on_restart).toBeUndefined()
+    expect(sent().options.hold_on_restart).toBe(true)
   })
 })
 
