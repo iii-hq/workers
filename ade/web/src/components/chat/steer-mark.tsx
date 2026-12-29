@@ -135,7 +135,7 @@ export function SteerLabel({
             role={news ? 'status' : undefined}
             className="me-1 flex items-center justify-end gap-1 font-sans text-xs text-ink-faint leading-none"
           >
-            <Redo2 aria-hidden className="size-3 shrink-0" />
+            <Redo2 aria-hidden className="size-4 shrink-0" />
             {label}
             <span className="sr-only">. {hint}</span>
           </span>

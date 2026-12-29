@@ -1522,7 +1522,7 @@
           },
           "steered": {
             "default": null,
-            "description": "The messages sent into a running turn of another harness, oldest first, and whether its agent has read them. Verbose only.",
+            "description": "The messages sent into a running turn, oldest first, and whether its agent has read them. In iii's own loop a message waits in `queued` until then. Verbose only.",
             "items": {
               "$ref": "#/definitions/SteeredMessage"
             },
