@@ -53,6 +53,7 @@ describe('a schedule whose agent runs in another harness', () => {
       { harness: 'claude-code' },
       { harness: 'claude-code', model: 'm-9' },
       { harness: 'claude-code', each_run: 'new_chat', quiet: true },
+      { harness: 'claude-code', only_if: { function_id: 'acme::pending', namespace: 'shop', input: { team: 3 } } },
     ]) {
       const target = { agent: { ...as, session_id: null } }
       host = await app(cron({ over: { digest: { target } } }))

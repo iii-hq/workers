@@ -4,6 +4,7 @@
  * worker never empties a screen.
  */
 
+import type { JsonObject } from '@iii-dev/native-ui'
 import { type Clock, UTC } from './time'
 
 export type Json = Record<string, unknown>
@@ -53,6 +54,8 @@ export interface AgentTarget {
   eachRun: string | null
   /** A run that finds nothing is left alone. */
   quiet: boolean
+  /** Kept as saved when editing the prompt. */
+  onlyIf?: JsonObject
   model: string | null
 }
 export type Target = FunctionTarget | AgentTarget
@@ -87,6 +90,8 @@ export interface Run {
   brief: boolean
   /** Its agent found nothing to report. */
   quiet: boolean
+  nothingToDo?: boolean
+  check?: string | null
   late: boolean
   /** How many fires it stands for. */
   count: number
@@ -209,6 +214,7 @@ export function readTarget(v: unknown): Target | null {
       harness: str(agent.harness),
       eachRun: str(agent.each_run),
       quiet: agent.quiet === true,
+      onlyIf: (obj(agent.only_if) as JsonObject | null) ?? undefined,
       model: str(agent.model),
     }
   }
@@ -238,6 +244,8 @@ export function readRun(v: unknown): Run | null {
     error: str(o.error),
     brief: false,
     quiet: o.quiet === true,
+    nothingToDo: o.nothing_to_do === true,
+    check: str(o.check),
     late: o.late === true,
     count: num(o.count) ?? 1,
     until: num(o.until),
