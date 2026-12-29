@@ -313,6 +313,8 @@ fn text_of(message: &AgentMessage) -> String {
 fn words(text: &str) -> String {
     let plain: String = text
         .chars()
+        // `What's` is one word, and not `what` and `s`.
+        .filter(|c| !matches!(c, '\'' | '‘' | '’'))
         .flat_map(char::to_lowercase)
         .map(plain)
         .collect();

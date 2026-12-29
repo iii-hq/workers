@@ -282,6 +282,10 @@ fn a_name_any_program_can_take() {
         words("one two three four five six"),
         "one-two-three-four-five"
     );
+    assert_eq!(
+        words("What's wrong? It doesn’t work"),
+        "whats-wrong-it-doesnt-work"
+    );
     assert_eq!(words("修复登录"), "");
     let long = words(&"abcdefghij ".repeat(5));
     assert!(
