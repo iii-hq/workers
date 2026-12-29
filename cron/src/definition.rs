@@ -121,7 +121,7 @@ impl<'de> Deserialize<'de> for Work {
 pub struct AgentWork {
     pub prompt: String,
     /// The chat that gets the prompt. Without one, the schedule has a chat of
-    /// its own, made by its first run.
+    /// its own, made when the first prompt is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// The agent profile of a new chat.

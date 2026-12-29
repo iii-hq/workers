@@ -33,16 +33,21 @@ pub const DELETE_FN: &str = "cron::schedules::delete";
 pub const RUN_FN: &str = "cron::schedules::run";
 pub const RUNS_LIST_FN: &str = "cron::runs::list";
 
-pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it, with the input its target is called with: \
+pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it, including the target and only_if inputs: \
      { schedule, durable? }. An agent's call gets no input of a schedule that is not its chat's \
      (redacted: true).";
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
-     { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
-     model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     { id?, name, expression, timezone?, target: { function_id, namespace?, input? } | { agent: { prompt, \
+     model?, profile?, harness?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet?, \
+     only_if?: { function_id, namespace?, input? } } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
+     Only a person can schedule an agent. Before each scheduled prompt, only_if calls a function \
+     allowed as a target. Only false or { run: false } ends the run without a chat (ok, counts \
+     toward max_fires). Errors and timeouts (half the run, at most 60 s) let the agent start. \
+     A string context in the answer follows the prompt as data, up to 4000 characters, except on / commands. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
@@ -51,8 +56,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
-     the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
-     since it was read.";
+     the limit away. To remove only_if, send the whole agent target without it. With revision, \
+     it fails with REVISION_CONFLICT when the schedule changed since it was read.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but for one that waits for its model: that one ends.";
@@ -71,7 +76,7 @@ pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: {
      goes on, but for one that waits for its model: that one ends.";
 
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
-     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
+     starts. Skips target.agent.only_if. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
      A schedule that waits for its model starts all the same, and waits no more once that run got \
      through. When a run in progress is what waits, it is tried again now, and is the answer; an agent \
      gets ALREADY_RUNNING then too.";
@@ -79,7 +84,9 @@ pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it i
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
-     when its agent found nothing to report, skipped_by when somebody asked to skip it, and \
+     when its agent found nothing to report, nothing_to_do: true when only_if ended an ok run \
+     before the agent started, check with the reason if only_if failed and the run went ahead, \
+     skipped_by when somebody asked to skip it, and \
      waited_for when its model could not work (count fires, until the last one): 'limit' at its \
      usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \
      signed in there, 'unknown' for what only a newer worker knows; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
@@ -87,8 +94,8 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      'sent'): they do not say how it went.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
-     status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, \
-     waited_for? } }. One without \
+     status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, \
+     waited_for? } }. nothing_to_do means the check found no work and no agent started. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";

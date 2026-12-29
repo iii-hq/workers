@@ -61,7 +61,7 @@ export interface Schedule {
   last?: { status: string; error?: string; quiet?: boolean; nothingToDo?: boolean; check?: string; chat?: string }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
-  /** Somebody chose that chat; otherwise it is its own, made by its first run. */
+  /** Somebody chose that chat; otherwise it is its own, made for its first prompt. */
   chatChosen: boolean
   /** How many runs it has started. */
   fires: number

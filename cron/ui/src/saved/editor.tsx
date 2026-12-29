@@ -338,7 +338,7 @@ function Fields({
       ? [{ value: openChat, label: titles[openChat] || 'This chat' }]
       : []),
   ]
-  // A profile only says how a chat is made, and its own has been since its first run.
+  // A profile only says how a chat is made. An empty run makes none.
   const made =
     own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0 && !before?.schedule.last?.nothingToDo
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
@@ -371,7 +371,7 @@ function Fields({
                 {
                   value: 'own',
                   label: 'A chat of its own',
-                  description: 'Made at the first run; every run goes on in it',
+                  description: 'Made for the first prompt and used again after that',
                 },
                 {
                   value: 'new',

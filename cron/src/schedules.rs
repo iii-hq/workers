@@ -49,6 +49,7 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     target.agent.only_if? (the check function without its input), \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
      waiting? ({ reason: 'limit' | 'provider_away' | 'signed_out' | 'unknown', since, until?, \
@@ -232,8 +233,8 @@ pub struct AgentRow {
     /// The chat chosen for it. Absent when it makes one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The chat that gets the message, chosen or its own, which exists from
-    /// its first run on. Not to be sent back.
+    /// The chosen chat, or its own from the first prompt on. An empty
+    /// run does not create the chat. Not to be sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
