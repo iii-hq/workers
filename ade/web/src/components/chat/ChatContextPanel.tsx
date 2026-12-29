@@ -209,6 +209,8 @@ export interface ChatFolderChoice {
   picker?: FolderPickerProps & { disabled: boolean }
   /** The workers' controls that belong to the folder (its branch). */
   controls?: ReactNode
+  /** Out of sight, still at work: a new worktree has a branch of its own. */
+  controlsHidden?: boolean
 }
 
 interface ChatContextPanelProps {
@@ -1269,7 +1271,10 @@ export function ChatContextPanel({
             {folder?.controls ? (
               <div
                 data-project-controls=""
-                className="flex min-w-0 flex-wrap items-center gap-1 px-2"
+                className={cn(
+                  'flex min-w-0 flex-wrap items-center gap-1 px-2',
+                  folder.controlsHidden && 'hidden',
+                )}
               >
                 {folder.controls}
               </div>

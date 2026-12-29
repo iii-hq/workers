@@ -63,6 +63,7 @@ import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
+import { useWorktreeChoice } from '@/hooks/use-worktree-choice'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
@@ -3088,7 +3089,7 @@ export function ChatView({
         if (begun) {
           // As it is now: another folder may have been picked during the check,
           // and its project with it.
-          const { projectId, keepFolder, noProject } =
+          const { projectId, keepFolder, noProject, pickedWorktree } =
             conversationNowRef.current
           try {
             const made = await orStopped(
@@ -3100,6 +3101,7 @@ export function ChatView({
                 workingDir: workingDirForSend,
                 keepFolder,
                 noProject,
+                pickedWorktree,
               }),
             )
             if (made === 'stopped') return void stopped()
@@ -4787,6 +4789,11 @@ export function ChatView({
     ],
   )
 
+  const worktreeChoice = useWorktreeChoice(
+    conversation,
+    conversationsCtx?.pickWorktree,
+    workingDirEnabled && !side && !chatStarting,
+  )
   const folderLocked = streamingIndicator || harnessBlocked || chatStarting
   const projectControls = composerControls?.project.length
     ? composerControls.project
@@ -4821,6 +4828,8 @@ export function ChatView({
     conversationWorkingDir !== null &&
     !folderMissing &&
     !!projectControls &&
+    // Its branch is the folder's, not the worktree's.
+    !worktreeChoice?.on &&
     (folderRow || folderInPane)
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
   const noProjects = useNoProjects(conversation.id)
@@ -5183,6 +5192,7 @@ export function ChatView({
             }
           : undefined,
         controls: projectControls,
+        controlsHidden: worktreeChoice?.on,
       }
     : undefined
 
@@ -6052,6 +6062,7 @@ export function ChatView({
                 workingDirLocked={false}
                 workingDirError={folderError}
                 folderRow={folderRow}
+                worktreeChoice={worktreeChoice}
                 folderRequest={folderRequest}
                 folderInRow={noProjects}
                 openInHeadline={openInHeadline}

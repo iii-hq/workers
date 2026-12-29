@@ -14,6 +14,7 @@
  * | `cloneRepositories` | `shell::repository::clone` | "Git URL" says the IDE worker needs an update |
  * | `createRepositories` | `shell::repository::create` | "New project" says the same               |
  * | `repositorySources` | `<worker>::repo::view`   | "Add project" has no row for that service      |
+ * | `createWorktrees` | `shell::worktree::create`  | a new chat offers no worktree of its own      |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
@@ -71,6 +72,8 @@ export interface ChatCapabilities {
   cloneRepositories: boolean
   /** `shell::repository::create`: the same for a new project. */
   createRepositories: boolean
+  /** `shell::worktree::create`: an IDE worker that makes a chat its own checkout. */
+  createWorktrees: boolean
   setDescription: boolean
   contextItems: boolean
   chatSettings: boolean
@@ -139,6 +142,7 @@ export const CAPABILITY_FUNCTIONS = {
   createNewProjects: 'harness::projects::create-new',
   cloneRepositories: 'shell::repository::clone',
   createRepositories: 'shell::repository::create',
+  createWorktrees: 'shell::worktree::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
@@ -162,6 +166,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   createNewProjects: false,
   cloneRepositories: false,
   createRepositories: false,
+  createWorktrees: false,
   setDescription: false,
   contextItems: false,
   chatSettings: false,
@@ -258,6 +263,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     createNewProjects: ids.has(CAPABILITY_FUNCTIONS.createNewProjects),
     cloneRepositories: ids.has(CAPABILITY_FUNCTIONS.cloneRepositories),
     createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
+    createWorktrees: ids.has(CAPABILITY_FUNCTIONS.createWorktrees),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),

@@ -37,6 +37,7 @@ import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -516,6 +517,8 @@ interface ComposerProps {
    * its controls are in the Context pane then.
    */
   folderRow?: boolean
+  /** Whether a new chat gets a worktree of its own; without it no choice. */
+  worktreeChoice?: WorktreeChoice
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   /** A new chat's row has the folder: its headline has none (no project yet). */
@@ -683,6 +686,7 @@ export function Composer({
   projectControls,
   projectColor,
   folderRow = true,
+  worktreeChoice,
   folderRequest,
   folderInRow = false,
   openInHeadline,
@@ -1858,6 +1862,8 @@ export function Composer({
           ) : null
         }
         controls={projectControls}
+        worktree={worktreeChoice}
+        locked={optionsDisabled || workingDirPending}
         error={workingDirError}
         permissions={permissionPicker}
       >

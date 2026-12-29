@@ -58,6 +58,7 @@ describe('chat capabilities (spec §0.2)', () => {
       createNewProjects: false,
       cloneRepositories: false,
       createRepositories: false,
+      createWorktrees: false,
       setDescription: true,
       contextItems: true,
       chatSettings: true,
@@ -98,6 +99,7 @@ describe('chat capabilities (spec §0.2)', () => {
       createNewProjects: false,
       cloneRepositories: false,
       createRepositories: false,
+      createWorktrees: false,
       setDescription: false,
       contextItems: true,
       chatSettings: false,
@@ -136,6 +138,7 @@ describe('chat capabilities (spec §0.2)', () => {
       createNewProjects: false,
       cloneRepositories: true,
       createRepositories: false,
+      createWorktrees: false,
       repositorySources: [
         { worker: 'forge', canList: false, canSearch: false },
         { worker: 'github', canList: true, canSearch: true },

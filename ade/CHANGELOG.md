@@ -43,6 +43,9 @@
   names the project, or it is in the row while there is no project yet. With the first message the
   row goes, and the permissions are where they were: in the box, on a phone behind the "+".
   "Change folder" in the palette opens the headline's picker.
+- **"Current checkout" or "New worktree" for one new chat.** The row under a new chat's box says which
+  of the two it gets, and changes it for this chat alone, whatever the settings say. Shown where the
+  harness has `worktrees` in its chat settings and the IDE worker has `shell::worktree::create`.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

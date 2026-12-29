@@ -94,6 +94,42 @@ describe('where a new chat works', () => {
     expect(permissions(card())).toBe(0)
   })
 
+  it('lets a new chat have a worktree of its own, and then no branch of the folder', async () => {
+    const set = vi.fn()
+    const worktreeChoice = { on: false, set, fromRemote: true }
+    const choice = () =>
+      row()?.querySelector<HTMLElement>('[data-new-chat-worktree]')
+    await show({ worktreeChoice })
+    expect(choice()?.textContent).toContain('Current checkout')
+    const branch = document.querySelector('[data-branch]')
+    expect(branch?.closest('.hidden')).toBeNull()
+    await show({ worktreeChoice: { ...worktreeChoice, on: true } })
+    expect(choice()?.textContent).toContain('New worktree')
+    expect(document.querySelector('[data-branch]')).toBe(branch)
+    expect(branch?.closest('.hidden')).not.toBeNull()
+    expect(gone).not.toHaveBeenCalled()
+    await show({})
+    expect(choice()).toBeNull()
+  })
+
+  // Prevents: a worktree that can't be made, asked for again with every send.
+  it('keeps the choice when the first message came back', async () => {
+    const worktreeChoice = { on: true, set: vi.fn(), fromRemote: true }
+    await show({ worktreeChoice })
+    const choice = document.querySelector('[data-new-chat-worktree]')
+    await show({ worktreeChoice, showSuggestions: false })
+    expect(strip()?.contains(choice)).toBe(true)
+    expect(choice?.textContent).toContain('New worktree')
+    const branch = document.querySelector('[data-branch]')
+    expect(branch?.closest('.hidden')).not.toBeNull()
+    await show({
+      worktreeChoice: { ...worktreeChoice, on: false },
+      showSuggestions: false,
+    })
+    expect(branch?.closest('.hidden')).toBeNull()
+    expect(gone).not.toHaveBeenCalled()
+  })
+
   it('has the permissions without a folder to choose, too', async () => {
     await show({ showWorkingDir: false, workingDir: null })
     expect(row()?.textContent).toContain('Manual')

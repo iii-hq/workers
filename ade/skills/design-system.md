@@ -177,7 +177,8 @@ A new conversation shows one sentence right over the composer, "What should we b
 ‹project›?", whose name opens the project picker; a narrow pane puts the name under it. The
 composer starts a little over the middle, on a phone too, and keeps its place whatever appears
 under it; in a low window it goes to the foot. One quiet row under the composer
-(`composer/ComposerPlace`) has the machine when there are several, the branch and the permissions.
+(`composer/ComposerPlace`) has the machine when there are several, whether the
+chat gets a worktree, the branch and the permissions.
 It goes with the first message; the permissions are in the composer's own row then, on a phone
 behind the "+". Where a chat still has to choose
 its folder later, the same element is a strip on top. The composer has a compact agent selector; profile

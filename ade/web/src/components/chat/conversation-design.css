@@ -826,6 +826,7 @@
   :has(
     [data-new-chat-machine],
     [data-new-chat-folder],
+    [data-new-chat-worktree],
     [data-new-chat-permissions],
     [data-project-controls] > *,
     [role="status"]
@@ -835,9 +836,22 @@
 }
 
 /* With something on its left, the branch goes to the end too. */
-.composer-context-row:has([data-new-chat-machine], [data-new-chat-folder])
-[data-project-controls],
-.composer-context-row:not(:has([data-new-chat-machine], [data-new-chat-folder]))
+.composer-context-row:has(
+  [data-new-chat-machine],
+  [data-new-chat-folder],
+  [data-new-chat-worktree]
+)
+[data-project-controls]:not(.hidden),
+.composer-context-row:not(
+    :has(
+      :is(
+          [data-new-chat-machine],
+          [data-new-chat-folder],
+          [data-new-chat-worktree]
+        )
+        ~ [data-project-controls]:not(.hidden)
+    )
+  )
   [data-new-chat-permissions] {
   margin-inline-start: auto;
 }

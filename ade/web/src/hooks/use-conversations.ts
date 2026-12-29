@@ -1988,6 +1988,9 @@ export interface ConversationsApi {
    * last-used one from being pre-filled. Ignored once the chat has started.
    */
   chooseNoProject: (id: string) => void
+  /** Whether this unsent chat gets a worktree of its own, whatever the settings
+   *  say. */
+  pickWorktree: (id: string, on: boolean) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
   /**
@@ -3939,6 +3942,17 @@ export function useConversations(
             }),
             keepFolder: undefined,
           }))
+        // Picked for what was to be asked in it, not for what comes now.
+        if (
+          pending.pickedWorktree !== undefined &&
+          pending.id !== activeId &&
+          !draftTextsRef.current.get(pending.id)?.trim() &&
+          !draftAttachmentsRef.current.get(pending.id)?.length
+        )
+          patchConversation(pending.id, (c) => ({
+            ...c,
+            pickedWorktree: undefined,
+          }))
         setActiveId(pending.id)
         // Not on a phone: as when a chat opens, its keyboard waits for a tap.
         if (hasDesktopPointer()) requestComposerFocus()
@@ -4554,6 +4568,14 @@ export function useConversations(
           : c,
       )
     },
+    [patchConversation],
+  )
+
+  const pickWorktree = useCallback(
+    (id: string, on: boolean) =>
+      patchConversation(id, (c) =>
+        c.draft ? { ...c, pickedWorktree: on } : c,
+      ),
     [patchConversation],
   )
 
@@ -5245,6 +5267,7 @@ export function useConversations(
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,
+    pickWorktree,
     appendMessage,
     updateMessage,
     settleUnsentMessage,

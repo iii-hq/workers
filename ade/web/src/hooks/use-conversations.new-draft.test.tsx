@@ -254,6 +254,19 @@ describe('the new chat across a browser restart', () => {
     expect(again).toBe(id)
   })
 
+  it('takes no worktree picked for one question along to the next', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.pickWorktree(id, true))
+    // Still the same new chat.
+    await act(async () => api.createNew())
+    expect(newChat()).toMatchObject({ id, pickedWorktree: true })
+    await act(async () => api.select('somewhere-else'))
+    await act(async () => api.createNew())
+    expect(newChat().id).toBe(id)
+    expect(newChat().pickedWorktree).toBeUndefined()
+  })
+
   it("does not start a plain new chat in another chat's worktree", async () => {
     await boot()
     const { id } = newChat()
