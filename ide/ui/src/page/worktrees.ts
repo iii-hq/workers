@@ -11,8 +11,10 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { quoteShellArg } from '../lib/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
+import { READ_ONLY } from './git'
 import { git, run } from './git-actions'
 import { basename } from './paths'
 
@@ -406,8 +408,30 @@ export async function createWorktree(
   }
 }
 
+/** The files in `wt` that git ignores and nothing rebuilds, such as `.env`: a
+    plain `git worktree remove` deletes them without a word. Null when there
+    are none. Packages (`node_modules`) and folders tagged as a cache
+    (`CACHEDIR.TAG`, as Cargo's `target`) don't count. */
+async function ignoredFiles(host: Host, wt: string): Promise<string | null> {
+  const list = [READ_ONLY, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'] as const
+  // A folder that is ignored as a whole is one entry, with a slash at its end.
+  const all = await run(host, wt, [...list, '--directory', '--no-empty-directory'], 'git ls-files')
+  const entries = all.stdout.split('\0').filter((entry) => entry !== '' && basename(entry) !== 'node_modules')
+  const tags = entries.filter((entry) => entry.endsWith('/')).map((folder) => `:(literal)${folder}CACHEDIR.TAG`)
+  const tagged = new Set<string>()
+  // As many as fit on any system's command line.
+  for (let at = 0; at < tags.length; at += 100) {
+    const found = await run(host, wt, [...list, '--', ...tags.slice(at, at + 100)], 'git ls-files')
+    for (const tag of found.stdout.split('\0')) tagged.add(tag)
+  }
+  const kept = entries.filter((entry) => !tagged.has(`${entry}CACHEDIR.TAG`))
+  if (kept.length === 0) return null
+  const more = kept.length > 3 ? ` and ${kept.length - 3} more` : ''
+  return `files git ignores (${kept.slice(0, 3).join(', ')}${more})`
+}
+
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
-    words. Uncommitted or untracked files throw an error marked
+    words. Uncommitted, untracked or ignored files throw an error marked
     `dirty: true`, which only `force` gets past, so the caller can ask
     before they are deleted. Git's list and status are read afresh: a lock,
     a nested worktree or an edit can be newer than `list`. */
@@ -418,7 +442,9 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const worktrees = await readWorktrees(host, main.path)
   const now = worktrees.find((other) => other.path === wt.path)
   if (!now) throw new Error(`${name} is no longer a worktree`)
-  if (now.locked) throw new Error(`${name} is locked; unlock it first with git worktree unlock ${wt.path}`)
+  if (now.locked) {
+    throw new Error(`${name} is locked; unlock it first with git worktree unlock ${quoteShellArg(wt.path)}`)
+  }
   // `git worktree remove` deletes the whole folder, worktrees inside it too.
   const nested = worktrees.find((other) => other !== now && !other.prunable && isInside(other.path, wt.path))
   if (nested) {
@@ -427,12 +453,23 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       `${where} (${nested.branch ?? 'detached'}) is a worktree inside ${name}; removing ${name} would delete it too`,
     )
   }
-  if (force || now.prunable) return
+  if (now.prunable) return
+  // Nor with force: whoever confirmed it was told nothing of these files. Git
+  // answers this itself, as paths can differ through links.
+  const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')
+  if (here.stdout.trim() !== 'true') {
+    throw new Error(
+      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${quoteShellArg(wt.path)} config --worktree --unset core.worktree`,
+    )
+  }
+  if (force) return
   // Each of these is lost with the folder, and only --force takes them. They
   // are named together, so a forced removal is confirmed knowing all of it.
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
   if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  const ignored = await ignoredFiles(host, wt.path)
+  if (ignored !== null) lost.push(ignored)
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])
