@@ -107,6 +107,13 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
         let allowed = condition_allowed(&policy, &condition.function_id).and_then(|()| {
             crate::limits::still_runs(now.as_ref(), &condition.function_id, &Value::Null)
         });
+        let allowed = match allowed {
+            Ok(()) => {
+                let id = &condition.function_id;
+                Box::pin(crate::page_only::check(&deps.iii, id, None, &Value::Null)).await
+            }
+            refused => refused,
+        };
         if let Err(e) = allowed {
             return Err(Skip::new(
                 "condition-policy",
