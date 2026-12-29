@@ -79,6 +79,7 @@ import {
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
+  lastReplies,
   turnDurationMs,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
@@ -128,8 +129,6 @@ import {
   isLiveRow,
   isObserverFireRow,
   isOwnMessageRow,
-  isProseRow,
-  isWorkRow,
   measureRowSlot,
   observeNonEmptyRect,
   rowIndexByEntryId,
@@ -367,8 +366,6 @@ interface LiveTimelineRowProps {
   rowIndex?: number
   /** Sibling spacing, from the row model: the neighbor may not be mounted. */
   space?: number
-  /** A reply with calls or a thought right under it. */
-  goesOn?: boolean
   /** The person's own message, with another one of theirs next to it. */
   afterOwn?: boolean
   beforeOwn?: boolean
@@ -384,7 +381,6 @@ function LiveTimelineRow({
   rowRef,
   rowIndex,
   space,
-  goesOn,
   afterOwn,
   beforeOwn,
   afterObserverFire,
@@ -405,7 +401,6 @@ function LiveTimelineRow({
       ref={rowRef}
       data-index={rowIndex}
       data-space-above={space}
-      data-goes-on={goesOn ? '' : undefined}
       data-after-own={afterOwn ? '' : undefined}
       data-before-own={beforeOwn ? '' : undefined}
       data-after-observer-fire={afterObserverFire ? '' : undefined}
@@ -652,6 +647,11 @@ export function MessageList({
   const fcallsByAssistant = useMemo(
     () => functionCallsByAssistant(rawMessages),
     [rawMessages],
+  )
+  const isWorking = turnVisualPhase !== 'idle'
+  const lines = useMemo(
+    () => lastReplies(rawMessages, isWorking),
+    [rawMessages, isWorking],
   )
   // A turn names its agent and model once, on its first reply.
   const headerIds = useMemo(
@@ -1833,7 +1833,6 @@ export function MessageList({
           rowRef={measureRow}
           rowIndex={index}
           space={spaceAbove(flatRows[index - 1], flat)}
-          goesOn={isWorkRow(flatRows[index + 1])}
           messageRow={flat.key}
           animate={!reducedMotion && livePresentationKeys.has(summary.id)}
           staggerIndex={flat.staggerIndex}
@@ -1844,7 +1843,8 @@ export function MessageList({
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
             turnDurationMs={turnDurationMs(messages, summary.id)}
-            changedFiles={changedFilesFromCalls(calls ?? [])}
+            changedFiles={changedFilesFromCalls(lines.get(summary.id) ?? [])}
+            showLine={lines.has(summary.id)}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
             }
@@ -1870,7 +1870,6 @@ export function MessageList({
         rowRef={measureRow}
         rowIndex={index}
         space={spaceAbove(flatRows[index - 1], flat)}
-        goesOn={isProseRow(flat) && isWorkRow(flatRows[index + 1])}
         afterOwn={joined(flatRows[index - 1], flat)}
         beforeOwn={joined(flat, flatRows[index + 1])}
         afterObserverFire={
@@ -1904,9 +1903,10 @@ export function MessageList({
           }
           changedFiles={
             m.role === 'assistant'
-              ? changedFilesFromCalls(calls ?? [])
+              ? changedFilesFromCalls(lines.get(m.id) ?? [])
               : undefined
           }
+          showLine={lines.has(m.id)}
           revealOnMount={
             !reducedMotion &&
             m.role === 'assistant' &&

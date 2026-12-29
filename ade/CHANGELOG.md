@@ -14,6 +14,8 @@
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **The time, the copy and the changed files stand once per turn,** under its last reply, when the
+  agent is done. Every reply on the way had a line of its own.
 - **What a message names stands out as in T3 Code.** Files, folders, skills, functions and chats are
   coloured names with their symbol instead of grey boxes; a file is called by its short name, with
   its path in the tooltip. Links are blue. Inline code, quotes, tables and the colours in code

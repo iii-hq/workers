@@ -6,6 +6,7 @@ import {
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
+  lastReplies,
   turnDurationMs,
 } from './turn-summary'
 
@@ -254,5 +255,67 @@ describe('assistantHeaderIds', () => {
     ])
     // a5 is a new turn on the same model: no header repeated.
     expect([...ids]).toEqual(['a1', 'a3', 'a6'])
+  })
+})
+
+describe('lastReplies', () => {
+  const says = (id: string, content = 'words') =>
+    ({ id, role: 'assistant', content, createdAt: 1 }) as Message
+  const asks = (id: string, more = {}) =>
+    ({ id, role: 'user', content: 'ask', createdAt: 1, ...more }) as Message
+  const does = (id: string) =>
+    ({ id, role: 'function-call', functionId: 'f', createdAt: 1 }) as Message
+  const lines = (messages: Message[], working = false) =>
+    [...lastReplies(messages, working)].map(
+      ([id, calls]) => `${id}: ${calls.map((c) => c.id).join(' ')}`,
+    )
+
+  it('is the last one of each turn, with every call of it', () => {
+    expect(
+      lines([
+        asks('a'),
+        does('c1'),
+        says('note'),
+        does('c2'),
+        says('answer'),
+        asks('b'),
+        says('second'),
+        does('c3'),
+      ]),
+    ).toEqual(['answer: c1 c2', 'second: c3'])
+  })
+
+  it('has none for the turn the agent is at', () => {
+    const chat = [asks('a'), says('answer'), asks('b'), says('note'), does('c')]
+    expect(lines(chat, true)).toEqual(['answer: '])
+    expect(lines(chat.slice(0, 3), true)).toEqual(['answer: '])
+  })
+
+  it('goes on under a message sent into the turn', () => {
+    const chat = [
+      asks('a'),
+      says('e_t1_1_assistant:0'),
+      asks('b'),
+      does('c1'),
+      says('e_t1_2_assistant:0'),
+      asks('c'),
+      says('e_t2_1_assistant:0'),
+    ]
+    expect(lines(chat)).toEqual([
+      'e_t1_2_assistant:0: c1',
+      'e_t2_1_assistant:0: ',
+    ])
+  })
+
+  it('starts nothing at `/compact` or a reply sent back, nor at empty words', () => {
+    const chat = [
+      asks('a'),
+      says('one'),
+      asks('compact', { command: true }),
+      asks('form', { validation: true }),
+      says('two'),
+      says('calls only', ' '),
+    ]
+    expect(lines(chat)).toEqual(['two: '])
   })
 })

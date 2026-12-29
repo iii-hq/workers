@@ -563,36 +563,6 @@
   margin-top: -6px;
 }
 
-/* A reply that goes on with calls keeps no room for its line, which would part
-   the two. A mouse finds it over the end of the reply, the keyboard by reaching
-   it. A finger has neither: there it stays where it is. */
-@media (hover: hover) and (pointer: fine) {
-  .chat-live-row[data-goes-on] > .chat-message {
-    position: relative;
-  }
-
-  .chat-live-row[data-goes-on] .chat-reply-footer-slot {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    z-index: 1;
-    max-width: 100%;
-    padding: 6px 0 0 12px;
-    background: var(--color-panel);
-    opacity: 0;
-    pointer-events: none;
-    animation: none;
-    transition: opacity 150ms ease-out;
-  }
-
-  .chat-live-row[data-goes-on]
-    > .chat-message:is(:hover, :focus-within, :has([data-popup-open]))
-    .chat-reply-footer-slot {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 .chat-reply-meta {
   display: inline-flex;
   align-items: baseline;

@@ -272,3 +272,47 @@ export function assistantHeaderIds(
   }
   return ids
 }
+
+/** A message that begins something new, or lands in what is running. */
+const mayStartTurn = (m: Message) =>
+  m.role === 'user' && !m.command && !m.validation
+
+/**
+ * The last reply of every turn, with all the calls of its turn: only there
+ * stands the line with the time, the copy and the changed files (as in T3
+ * Code). A message sent into a running turn starts no turn where the replies
+ * name theirs. The turn the agent is at has none yet.
+ */
+export function lastReplies(
+  messages: readonly Message[],
+  working: boolean,
+): Map<string, FunctionCallMessage[]> {
+  const found = new Map<string, FunctionCallMessage[]>()
+  let last: Message | null = null
+  let calls: FunctionCallMessage[] = []
+  // Since a message that may have started a turn, until a reply tells.
+  let fresh: FunctionCallMessage[] | null = null
+  for (const message of messages) {
+    if (mayStartTurn(message)) {
+      fresh ??= []
+    } else if (message.role === 'function-call') {
+      ;(fresh ?? calls).push(message)
+    } else if (
+      message.role === 'assistant' &&
+      (message.content.trim() !== '' || message.pictures?.length)
+    ) {
+      const turn = harnessTurnOf(message.id)
+      const lastTurn = last && harnessTurnOf(last.id)
+      const goesOn = turn && lastTurn ? turn === lastTurn : fresh === null
+      if (last && !goesOn) {
+        found.set(last.id, calls)
+        calls = []
+      }
+      calls = fresh ? [...calls, ...fresh] : calls
+      fresh = null
+      last = message
+    }
+  }
+  if (last && (!working || fresh !== null)) found.set(last.id, calls)
+  return found
+}
