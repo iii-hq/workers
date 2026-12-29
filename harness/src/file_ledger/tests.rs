@@ -379,9 +379,14 @@ impl Fake {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
+                    // `test::watch` observes the hook of a changed file.
+                    let watched = request["id"] == "harness::hook::on-post-file-change";
+                    let observers =
+                        watched.then(|| json!({ "id": "o_1", "target": "test::watch" }));
+                    let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
-                        "local_dispatch": true, "observers": [] })
+                        "local_dispatch": true, "observers": observers })
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap_or_default();
                     let result = shared.lock().unwrap().rpc(function, &request["data"]);
@@ -447,6 +452,51 @@ impl Fake {
             .mtimes
             .insert(path.into(), mtime_s);
     }
+
+    /// `s_main` reads retry.ts and send.ts, once the hook is observed.
+    async fn read_both(&self) {
+        let hook = crate::hooks::HookPoint::PostFileChange.function_id();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !self.deps.iii.is_observed(hook) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the hook is observed");
+        let paths = [RETRY, SEND];
+        let results = paths.map(|path| {
+            self.touch(path, READ_MTIME_S);
+            json!({ "path": path, "success": true, "content": "a\n", "mtime": READ_MTIME_S })
+        });
+        let result = crate::call::normalized_result(json!({ "results": results }));
+        let (id, arguments) = ("coder::read-file", json!({ "paths": paths }));
+        record_result(&self.deps, "s_main", id, &arguments, &result, "e_r", None).await;
+    }
+
+    /// `session_id` edits `path` now.
+    async fn edit(&self, session_id: &str, path: &str) {
+        let result = crate::call::normalized_result(json!({ "results": [
+            { "path": path, "success": true, "applied": 1, "change_id": "chg" },
+        ] }));
+        let (id, arguments) = ("coder::update-file", edit_of(path));
+        record_result(&self.deps, session_id, id, &arguments, &result, "e_w", None).await;
+        self.touch(path, now_s());
+    }
+
+    /// What the hook of a changed file was told.
+    async fn told(&self) -> Vec<Value> {
+        // Nothing waits for the hook, so the test does.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        self.calls_to("test::watch")
+    }
+}
+
+fn now_s() -> i64 {
+    crate::types::message::AgentMessage::now_ms() / 1000
+}
+
+fn edit_of(path: &str) -> Value {
+    json!({ "files": [{ "path": path, "ops": [] }] })
 }
 
 fn turn(turn_id: &str) -> TurnRecord {
@@ -596,6 +646,89 @@ async fn ledger_survives_compaction() {
     .await;
     assert_eq!(fake.calls_to("session::append").len(), 2);
     assert!(step_notice(deps, &session, &turn("t_3"), 1).await.is_some());
+}
+
+/// Prevents: a worker that hears of a changed file and not of who changed it,
+/// or is given a name nobody knows to be right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_hears_of_changed_files_and_of_the_conversation_that_wrote_one() {
+    let fake = Fake::new().await;
+    fake.read_both().await;
+    fake.edit("s_w", RETRY).await;
+    // An editor saves send.ts.
+    let saved = now_s();
+    fake.touch(SEND, saved);
+    let wrote = fake.data.lock().unwrap().mtimes[RETRY];
+
+    step_notice(&fake.deps, &fake.deps.session().await, &turn("t_2"), 0).await;
+    let told = fake.told().await;
+    assert_eq!(told.len(), 1, "both in one: {told:?}");
+    assert_eq!(
+        told[0]["files"],
+        json!([
+            { "path": RETRY, "writer": { "session_id": "s_w" }, "changed_at": wrote * 1000 },
+            { "path": SEND, "changed_at": saved * 1000 },
+        ])
+    );
+    assert_eq!(told[0]["point"], "post_file_change");
+    assert_eq!(told[0]["session_id"], "s_main");
+    assert_eq!(told[0]["turn_id"], "t_2");
+}
+
+/// Prevents: a worker that takes the agent's own edit, or its sub-agent's, for
+/// somebody else's and reacts to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_does_not_hear_of_the_conversations_own_edits() {
+    let fake = Fake::new().await;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_child".into(),
+        json!({ "session_id": "s_child", "title": "Child", "message_count": 1,
+                "metadata": { "parent_session_id": "s_main" }, "created_at": 1, "updated_at": 2 }),
+    );
+    let session = fake.deps.session().await;
+    fake.read_both().await;
+    fake.edit("s_main", RETRY).await;
+    fake.edit("s_child", SEND).await;
+    step_notice(&fake.deps, &session, &turn("t_2"), 0).await;
+    let told = fake.told().await;
+    assert!(told.is_empty(), "{told:?}");
+
+    // An editor saves one of them a minute later: that is told.
+    let saved = now_s() + 60;
+    fake.touch(RETRY, saved);
+    step_notice(&fake.deps, &session, &turn("t_3"), 0).await;
+    let told = fake.told().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0]["files"],
+        json!([{ "path": RETRY, "changed_at": saved * 1000 }])
+    );
+}
+
+/// Prevents: one change told again at the next step, turn or edit, and a
+/// second change that nobody hears of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_hears_of_a_change_once() {
+    let fake = Fake::new().await;
+    let session = fake.deps.session().await;
+    fake.read_both().await;
+    let saved = now_s();
+    fake.touch(RETRY, saved);
+    for (turn_id, step) in [("t_2", 0), ("t_2", 0), ("t_2", 1), ("t_3", 0)] {
+        step_notice(&fake.deps, &session, &turn(turn_id), step).await;
+    }
+    check_before_edit(&fake.deps, &session, &turn("t_3"), &edit_of(RETRY)).await;
+    assert_eq!(fake.told().await.len(), 1);
+
+    fake.touch(RETRY, saved + 60);
+    check_before_edit(&fake.deps, &session, &turn("t_3"), &edit_of(RETRY)).await;
+    let told = fake.told().await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(
+        told[1]["files"],
+        json!([{ "path": RETRY, "changed_at": (saved + 60) * 1000 }])
+    );
+    assert_eq!(told[1]["turn_id"], "t_3");
 }
 
 /// The look at what was read is a call of the harness's own. For a session

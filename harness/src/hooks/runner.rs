@@ -493,6 +493,27 @@ impl HookRegistry {
         });
     }
 
+    /// `post_file_change`, for what one check of the read ledger found.
+    pub(crate) fn tell_post_file_change(
+        &self,
+        record: &TurnRecord,
+        changes: &[crate::file_ledger::Change],
+    ) {
+        let point = HookPoint::PostFileChange;
+        self.tell(point, &record.session_id, || {
+            let changed = |change: &crate::file_ledger::Change| super::ChangedFile {
+                path: change.path.clone(),
+                writer: change.changed_by.as_ref().map(|by| super::FileWriter {
+                    session_id: by.session_id.clone(),
+                }),
+                changed_at: change.mtime_ms,
+            };
+            let mut input = self.envelope(point, record, record.step);
+            input["files"] = json!(changes.iter().map(changed).collect::<Vec<_>>());
+            input
+        });
+    }
+
     /// `post_folder_change`, if the turn of `record` left the folder `from`.
     pub(crate) fn tell_post_folder_change(&self, record: &TurnRecord, from: Option<&str>) {
         let to = record.options.filesystem_root();
@@ -1284,6 +1305,7 @@ pub(crate) async fn run_chain(
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostModelSwitch
+        | HookPoint::PostFileChange
         | HookPoint::PostFolderChange
         | HookPoint::PostGenerate
         | HookPoint::PostTurnFailed => {

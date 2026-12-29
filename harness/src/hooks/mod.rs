@@ -598,6 +598,32 @@ pub struct PreCompactInput {
     pub compact: CompactInput,
 }
 
+/// The conversation that wrote a file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileWriter {
+    pub session_id: String,
+}
+
+/// A file that changed since the agent read it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChangedFile {
+    pub path: String,
+    /// The other conversation of this harness that wrote it since; absent when
+    /// none is known to have: an editor, a terminal, another program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<FileWriter>,
+    /// The file's modification time in unix milliseconds, to the second.
+    pub changed_at: i64,
+}
+
+/// `harness::hook::on-post-file-change` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileChangeInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub files: Vec<ChangedFile>,
+}
+
 /// A conversation's move to another working directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderChange {

@@ -349,6 +349,7 @@ harness::harnesses::models  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-call-batch  asks
 harness::hook::on-post-call-refused  asks
+harness::hook::on-post-file-change  asks
 harness::hook::on-post-folder-change  asks
 harness::hook::on-post-folder-opened  asks
 harness::hook::on-post-generate  asks

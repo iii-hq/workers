@@ -439,7 +439,8 @@ on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
 where the harness acts on their answers (veto / hold / mutate). A point that
 lists no answers only observes, and the turn does not wait for
-`on-post-model-switch`, `on-post-folder-change` and `on-post-turn-failed`. An
+`on-post-model-switch`, `on-post-file-change`, `on-post-folder-change` and
+`on-post-turn-failed`. An
 `on-post-call-refused` target may answer `mutations.note`, which the model reads
 below the refusal; the call stays refused. After a holder's refusal, such as a
 person's no, it is only told.

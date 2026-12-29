@@ -25,8 +25,9 @@
 //! - **On a change.** A custom `notice` (`reason` `file-changed`) for the app,
 //!   the path stale in `context-items.files`, and a line for the model,
 //!   sent as a `model_notice` of kind `file-changed` at the next step. The
-//!   ledger takes the new mtime, so one change tells once; reading the file
-//!   again clears `stale`.
+//!   hook `on-post-file-change` is told of all changes of a check together.
+//!   The ledger takes the new mtime, so one change tells once; reading the
+//!   file again clears `stale`.
 //!
 //! The ide reports `mtime` in whole seconds: a change within the second of
 //! the ledger's mtime goes unseen.
@@ -704,8 +705,8 @@ async fn stat(deps: &Deps, record: &TurnRecord, targets: &[String]) -> Vec<(Stri
 }
 
 /// Check `ledger`'s paths (of `only`, when given): stat them, judge, tell
-/// the app and queue the model's lines. The caller holds the ledger's lock
-/// and saves it.
+/// the app and the hook, and queue the model's lines. The caller holds the
+/// ledger's lock and saves it.
 async fn check(
     deps: &Deps,
     session: &SessionClient,
@@ -784,6 +785,7 @@ async fn check(
             ledger.pending.push(line);
         }
     }
+    deps.hooks.tell_post_file_change(record, &changes);
     tracing::info!(
         session_id = %record.session_id,
         turn_id = %record.turn_id,

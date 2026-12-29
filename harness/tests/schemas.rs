@@ -403,7 +403,7 @@ fn hook_inputs_validate_against_their_published_formats() {
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
     let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
-    let cases: [(HookPoint, Value); 20] = [
+    let cases: [(HookPoint, Value); 21] = [
         (
             HookPoint::PreCommand,
             json!({ "command": { "name": "compact", "arguments": "keep the ids", "harness": "iii" } }),
@@ -414,6 +414,13 @@ fn hook_inputs_validate_against_their_published_formats() {
             HookPoint::PreTurn,
             json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
                 "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
+        (
+            HookPoint::PostFileChange,
+            json!({ "files": [
+                { "path": "/work/p/a.rs", "writer": { "session_id": "s_2" }, "changed_at": 1_765_200_000_000_i64 },
+                { "path": "/work/p/b.rs", "changed_at": 1_765_200_000_000_i64 },
+            ] }),
         ),
         (
             HookPoint::PostFolderOpened,

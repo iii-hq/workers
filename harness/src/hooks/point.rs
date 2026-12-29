@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    CallRefusedInput, FolderChangeInput, FolderOpenedInput, ModelSwitchInput, PostCallBatchInput,
-    PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput, PreCallInput,
-    PreCommandInput, PreCompactInput, PreGenerateInput, PreMessageShownInput, PreSubagentInput,
-    PreTaskInput, PreTurnInput, TurnFailedInput,
+    CallRefusedInput, FileChangeInput, FolderChangeInput, FolderOpenedInput, ModelSwitchInput,
+    PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput,
+    PreCallInput, PreCommandInput, PreCompactInput, PreGenerateInput, PreMessageShownInput,
+    PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
@@ -23,6 +23,7 @@ pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
 pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
 pub const ON_POST_SESSION_START_FN: &str = "harness::hook::on-post-session-start";
+pub const ON_POST_FILE_CHANGE_FN: &str = "harness::hook::on-post-file-change";
 pub const ON_POST_FOLDER_OPENED_FN: &str = "harness::hook::on-post-folder-opened";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
@@ -116,6 +117,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } plus `prompt`, the messages the turn opens with [{ entry_id, text, attachments?: [{ id?, name?, mime }], origin? }], and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
+    },
+    PostFileChange => HookSpec {
+        function_id: ON_POST_FILE_CHANGE_FN,
+        name: "post_file_change",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after the harness found that files the agent of an iii conversation read with coder::read-file have changed since, other than by a file function of the conversation or its sub-agents. Observe only, and the turn does not wait for it. It is no file watcher: the harness looks at a turn's first step, at the 50 files read last, and before a coder::update-file, at the files that call edits. For every change in a folder observe shell::on-changed. Each matching observer's target is called with the hook input plus `files` [{ path, writer?: { session_id }, changed_at }], all that one look found, `writer` being the other conversation known to have written the file.",
+        input_format: schema_value::<FileChangeInput>,
     },
     PostFolderOpened => HookSpec {
         function_id: ON_POST_FOLDER_OPENED_FN,

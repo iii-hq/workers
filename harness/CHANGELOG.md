@@ -36,6 +36,10 @@
 - **A hook after a conversation moved to another folder.**
   `harness::hook::on-post-folder-change` hears of the folder it left and the
   one it works in now, whether a message named it or a call moved it there.
+- **A hook when a file the agent read was changed by somebody else.**
+  `harness::hook::on-post-file-change` hears of the files the `file-changed`
+  notice is about, with the conversation and the turn, and with the other
+  conversation that wrote a file when the harness knows it. It only watches.
 - **A hook that sets a folder up once.** `harness::hook::on-post-folder-opened`
   runs the first time a conversation works in a folder, a new git worktree
   included, and not again there: install the dependencies, copy a `.env`.
