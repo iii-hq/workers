@@ -81,6 +81,7 @@ const FORBIDDEN: &[&str] = &[
     "slack::state::get",
     "slack::state::list",
     "slack::state::compare-and-set",
+    "palette::picked",
     "home::import",
     "home::here",
     "home::on-engine-change",
