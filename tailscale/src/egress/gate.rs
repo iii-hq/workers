@@ -224,6 +224,18 @@ impl Gate {
         });
     }
 
+    /// Closes the gate after the daemon's exit node changed. The worker changes it with the gate
+    /// closed; anyone else does not, and then the daemon may have dialled directly.
+    fn exit_node_changed(&self) {
+        self.open.send_modify(|open| {
+            // Under the gate's lock, so that no pass opens it between the look and the close.
+            if open.is_open() {
+                self.may_have_dialled();
+            }
+            self.count_and_close(open);
+        });
+    }
+
     /// Notes that the daemon may have dialled directly, if a caller could have got through to it.
     pub fn may_have_dialled(&self) {
         if self.opened.load(Ordering::SeqCst) {
@@ -420,12 +432,7 @@ async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
                 .unwrap_or_default()
                 .to_string();
             if exit_node.as_ref().is_some_and(|seen| *seen != id) {
-                // The worker changes the exit node with the gate closed; anyone else does not.
-                if gate.is_open() {
-                    gate.cut();
-                } else {
-                    gate.close();
-                }
+                gate.exit_node_changed();
             }
             exit_node = Some(id);
         }
@@ -602,8 +609,25 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_node_changed_behind_a_closed_gate_leaves_no_mark() {
+        let gate = Gate::new();
+        gate.running.store(true, Ordering::SeqCst);
+        let open = |gate: &Gate| {
+            gate.open_if(gate.epoch(), Duration::from_secs(60))
+                .is_some()
+        };
+        assert!(open(&gate));
+        gate.shut();
+        gate.exit_node_changed();
+        assert!(!gate.dialled(), "the worker's own switch");
+        assert!(open(&gate));
+        gate.exit_node_changed();
+        assert!(!gate.is_open() && gate.dialled(), "somebody else's");
+    }
+
+    #[test]
     fn a_pass_that_opens_the_gate_while_it_is_cut_leaves_the_mark() {
-        for _ in 0..2_000 {
+        for close in [Gate::cut, Gate::exit_node_changed].repeat(1_000) {
             let gate = Gate::new();
             gate.running.store(true, Ordering::SeqCst);
             let epoch = gate.epoch();
@@ -614,7 +638,7 @@ mod tests {
                     gate.open_if(epoch, Duration::from_secs(60)).is_some()
                 });
                 start.wait();
-                gate.cut();
+                close(&gate);
                 pass.join().unwrap()
             });
             assert!(!gate.is_open());

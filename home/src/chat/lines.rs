@@ -423,6 +423,7 @@ const EACH_TIME: &[&str] = &[
     "tailscale::egress::use",
     "tailscale::exit-node::set",
     "tailscale::file::send",
+    "tailscale::keys::create",
     "tailscale::log*",
     "tailscale::prefs::set",
     "tailscale::serve::add",

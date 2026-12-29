@@ -4568,6 +4568,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approval_card_is_not_covered_by_the_suggestion_list() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(app.suggest.is_some());
+        // A call is held while the list is open.
+        app.approvals = vec![Approval {
+            arguments: json!({ "command": "rm -rf /srv/customer-data" }),
+            ..approval("s", "c")
+        }];
+        let backend = ratatui::backend::TestBackend::new(100, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        app.sync();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let shown: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(shown.contains("rm -rf /srv/customer-data"), "{shown}");
+    }
+
+    #[tokio::test]
     async fn a_reopened_empty_conversation_does_not_hold_without_approval_gate() {
         let (mut app, _rx) = reopened_empty(Some(false));
         app.send_text("hello".into(), None);

@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod devices;
 pub mod files;
+pub mod keys;
 pub mod node;
 pub mod peers;
 pub mod share;
@@ -110,6 +111,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(files::catalog());
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
+    specs.extend(keys::catalog());
     specs.extend(crate::egress::functions::catalog());
     specs
 }
@@ -128,6 +130,7 @@ pub fn register_all(
     let engine = crate::api::engine(iii.clone());
     let api = std::sync::Arc::new(crate::api::Api::new(config.clone(), engine.clone()));
     devices::register(iii, &api);
+    keys::register(iii, &api);
 
     let changed = crate::egress::functions::register_event(iii);
     let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, changed));
