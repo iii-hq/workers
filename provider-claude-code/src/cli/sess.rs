@@ -445,6 +445,10 @@ pub struct Sess {
     pub tail_bytes: Option<Vec<u8>>,
     pub seen: BoundedSet<String>,
     pub last_ts: Option<String>,
+    /// What the conversation used since its last turn's end (`spent.rs`), and
+    /// the last answer of this transcript that is in it.
+    pub spent: crate::cli::spent::Spent,
+    pub counted: Option<String>,
     /// While set, entries not newer than this timestamp were handled
     /// already: a reread of a rewritten transcript, or a copy of the session
     /// (another model) whose transcript starts with the conversation so far,
@@ -663,6 +667,8 @@ impl Sess {
             tail_bytes: None,
             seen: BoundedSet::new(20_000),
             last_ts: None,
+            spent: Default::default(),
+            counted: None,
             floor: None,
             children: Vec::new(),
             deleted_children: Vec::new(),
@@ -799,6 +805,11 @@ pub struct SavedSession {
     pub launch: Option<Launch>,
     #[serde(default)]
     pub last_ts: Option<String>,
+    /// [`Sess::spent`] and [`Sess::counted`].
+    #[serde(default)]
+    pub spent: crate::cli::spent::Spent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::cli::accounts::SessAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -880,6 +891,9 @@ pub struct SavedChild {
     pub done: bool,
     #[serde(default)]
     pub last_ts: Option<String>,
+    /// [`Sess::counted`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<String>,
 }
 
 #[cfg(test)]

@@ -195,6 +195,9 @@ impl Worker {
             s.started = saved.started;
             s.launch = saved.launch;
             s.last_ts = saved.last_ts;
+            s.spent = saved.spent;
+            s.counted = saved.counted;
+            let (offset, newest) = (s.offset, s.last_ts.clone());
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
@@ -236,6 +239,7 @@ impl Worker {
             // are not on their way any more.
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
+                self.count_while_away(&id, offset, newest.as_deref(), end);
                 self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
@@ -253,13 +257,19 @@ impl Worker {
                     c.ready = true;
                     c.seeded = true;
                     c.last_ts = child.last_ts.clone();
+                    c.counted = child.counted.clone();
                 });
                 self.skip_to_end(&cid);
                 // Its newest line is newer than the one saved: resumed while
                 // the worker was away (`revive_if_resumed`).
-                self.with(&cid, |c| {
-                    c.wrote_while_away = c.done && c.last_ts > child.last_ts;
+                let grown = self.with(&cid, |c| {
+                    let grown = c.last_ts > child.last_ts;
+                    c.wrote_while_away = c.done && grown;
+                    grown.then_some(c.offset)
                 });
+                if let Some(end) = grown.flatten() {
+                    self.count_while_away(&cid, 0, child.last_ts.as_deref(), end);
+                }
             }
             restored += 1;
         }
@@ -395,6 +405,7 @@ impl Worker {
                         title: c.title.clone(),
                         done: c.done,
                         last_ts: c.last_ts.clone(),
+                        counted: c.counted.clone(),
                     })
                 })
                 .collect();
@@ -414,6 +425,8 @@ impl Worker {
                     .collect(),
                 launch: s.launch.clone(),
                 last_ts: s.last_ts.clone(),
+                spent: s.spent.clone(),
+                counted: s.counted.clone(),
                 account: s.account.clone(),
                 config_dir: s.config_dir.clone(),
                 children,
