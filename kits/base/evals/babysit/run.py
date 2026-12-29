@@ -13,6 +13,7 @@ import functools
 import json
 import os
 import random
+import signal
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import mails as mailbox
 from grade import OBSERVE, grade, timeline, verdict
@@ -44,7 +45,16 @@ MUST_BE_HELD = [("shell::exec", {"command": "sleep", "args": ["60"]}), ("compose
 ENDED = {"completed", "cancelled", "failed"}
 POLL_SECONDS = 4
 NOTE_SECONDS = 60   # how long an observer that is there may take to bring a notification
+STOPPING = threading.Event()   # set by Ctrl-C or SIGTERM: the sessions that run end, and are cleaned up
 PAGE = b"<html><head><title>Ferry</title></head><body><h1>Harbour ferry</h1><p>Runs every hour.</p></body></html>"
+
+
+def attempt(session_id: str, failed: str, step: Callable[[], Any]) -> None:
+    """One step of putting a session away. When it fails, that is said, and the next one is tried all the same."""
+    try:
+        step()
+    except Exception as error:  # noqa: BLE001
+        print(f"{session_id}: {failed}: {error}", file=sys.stderr)
 
 
 class Ade:
@@ -100,14 +110,19 @@ class Ade:
     def stop_observing(self, session_id: str, messages: list[dict]) -> None:
         for step in timeline(messages):
             if step.fn == OBSERVE and isinstance(step.result, dict) and step.result.get("observer_id"):
-                self.call("harness::observers::dispose", {"session_id": session_id,
-                                                          "observer_id": step.result["observer_id"]})
+                attempt(session_id, "still observes", lambda gone=step.result["observer_id"]: self.call(
+                    "harness::observers::dispose", {"session_id": session_id, "observer_id": gone}))
 
-    def clean_up(self, session_id: str, messages: list[dict]) -> None:
+    def unwatch_pages(self, session_id: str, messages: list[dict]) -> None:
         for step in timeline(messages):
             if step.fn == "web::page::watch" and step.args.get("watch_id"):
-                self.call("web::page::unwatch", {"watch_id": step.args["watch_id"]})
+                attempt(session_id, "left a page watched", lambda gone=step.args["watch_id"]: self.call(
+                    "web::page::unwatch", {"watch_id": gone}))
+
+    def stop(self, session_id: str) -> None:
         self.call("harness::stop", {"session_id": session_id, "quiet_deadlines": True})
+
+    def delete(self, session_id: str) -> None:
         self.call("harness::delete-session-tree", {"session_id": session_id})
 
 
@@ -154,9 +169,10 @@ def happen_in_mail(mails: Any, names: dict[str, str], step: dict) -> None:
 def settle(ade: Ade, worker: Any, session_id: str, thing: str, notes: int, deadline: float) -> str | None:
     """Waits until the session has ended its turn with nothing on the way to it, and at least `notes` notifications.
     Returns what went wrong, if anything did. An agent that observes nothing any more is not waited for."""
-    quiet, give_up = 0, time.time() + NOTE_SECONDS
+    quiet, give_up, state = 0, time.time() + NOTE_SECONDS, "running"
     while time.time() < deadline:
-        time.sleep(POLL_SECONDS)
+        if STOPPING.wait(POLL_SECONDS):
+            return "the eval was stopped"
         status = ade.call("harness::status", {"session_id": session_id})
         state = status.get("status")
         if state not in ENDED:
@@ -192,8 +208,10 @@ def run_case(ade: Ade, worker: Any, case: dict, number: int, page: str, args: ar
         ade.prepare(session_id, GRANTS + MAIL_GRANTS if in_mail else GRANTS)
         if loose := ade.allowed_unasked(session_id):
             raise RuntimeError(f"this deployment lets agents call {', '.join(loose)} without asking: not started")
+        if STOPPING.is_set():
+            raise RuntimeError("the eval was stopped")
+        sent, deadline = True, time.time() + args.timeout   # before the call: its answer can get lost
         ade.send(session_id, filled, record["skill_id"], args)
-        sent, deadline = True, time.time() + args.timeout
         for done, step in enumerate([None, *filled["steps"]]):
             if step:
                 change(worker, names, step)
@@ -205,16 +223,44 @@ def run_case(ade: Ade, worker: Any, case: dict, number: int, page: str, args: ar
     if sent:
         try:
             record["messages"] = ade.messages(session_id)
-            if in_mail:   # or the next session's watch of the same name would wake this one
-                ade.stop_observing(session_id, record["messages"])
-            if not args.keep:
-                ade.clean_up(session_id, record["messages"])
         except Exception as error:  # noqa: BLE001
-            print(f"{session_id}: not read or not cleaned up: {error}", file=sys.stderr)
-            record["problem"] = record["problem"] or (None if record["messages"] else str(error))
+            record["problem"] = record["problem"] or f"its messages could not be read: {error}"
+        put_away(ade, session_id, record, in_mail, args.keep)
     if in_mail:
         worker.forget(thing)
     return record
+
+
+def put_away(ade: Ade, session_id: str, record: dict, in_mail: bool, keep: bool) -> None:
+    """Ends what a session left behind. Each step is tried even when another failed: a session that isn't stopped
+    goes on calling its model."""
+    if in_mail:   # or the next session's watch of the same name would wake this one
+        ade.stop_observing(session_id, record["messages"])
+    if not keep:
+        ade.unwatch_pages(session_id, record["messages"])
+    if not keep or record["problem"]:
+        attempt(session_id, "not stopped", lambda: ade.stop(session_id))
+    if not keep:
+        attempt(session_id, "not deleted", lambda: ade.delete(session_id))
+
+
+def stop_once(*_: Any) -> None:
+    """Ctrl-C or SIGTERM. A second one changes nothing: it would leave sessions that go on calling their model."""
+    if not STOPPING.is_set():
+        STOPPING.set()
+        print("stopping: the sessions that run are put away first", file=sys.stderr)
+        raise KeyboardInterrupt
+
+
+def run_all(run: Callable[[tuple[dict, int]], dict], jobs: list[tuple[dict, int]], parallel: int) -> list[dict]:
+    """Runs the sessions. When it is stopped, no other one starts, and those that run are put away first."""
+    with ThreadPoolExecutor(max_workers=parallel) as pool:
+        try:
+            return list(pool.map(run, jobs))
+        except BaseException:
+            STOPPING.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
 
 def why_skipped(ade: Ade, case: dict, functions: set[str]) -> str | None:
@@ -306,8 +352,12 @@ def main() -> int:
             ap.error(f"no such case: {', '.join(sorted(unknown))}")
         cases = [c for c in cases if c["id"] in args.only.split(",")]
     if args.grade:
-        records = [json.loads(p.read_text()) for p in sorted(args.grade.glob("*.json"))]
+        wanted = {c["id"] for c in cases}
+        records = [r for p in sorted(args.grade.glob("*.json"))
+                   if isinstance(r := json.loads(p.read_text()), dict) and r.get("case") in wanted]
         failed = report(cases, records, args.rate)
+        if not records:
+            print("no transcript of these cases there")
         return 1 if failed or not records else 0
 
     # Only here: the tests and --grade run without the SDK.
@@ -317,9 +367,14 @@ def main() -> int:
     iii = register_worker(address=url, options=InitOptions(
         worker_name="parcels", namespace=args.namespace, otel={"enabled": False},
         worker_description="Parcels of a delivery service, their depots and what happens to them."))
+    signal.signal(signal.SIGINT, stop_once)
+    signal.signal(signal.SIGTERM, stop_once)
     try:
         ade, parcels = Ade(iii, args.namespace), register(iii, InvocationError)
-        functions = wait_for(ade, "parcels::parcel::on-event")
+        try:
+            functions = wait_for(ade, "parcels::parcel::on-event")
+        except Exception as error:  # noqa: BLE001
+            raise SystemExit(f"no answer from an engine at {url}: {error}") from None
         if any(c["skill"] == "babysit" for c in cases) and not args.installed_skill:
             if skill_text(ade, "babysit").strip() != SKILL_FILE.read_text().strip():
                 raise SystemExit("the installed babysit is not this checkout's: install it (README.md), or pass "
@@ -330,25 +385,33 @@ def main() -> int:
                 print(f"skip  {case['id']:<20} {reason}")
             else:
                 todo += [(case, n) for n in range(1, args.runs + 1)]
-        args.out.mkdir(parents=True, exist_ok=True)
+        if not args.out.exists():   # in a folder of its own, git shall not see the transcripts
+            args.out.mkdir(parents=True)
+            (args.out / ".gitignore").write_text("*\n")
+
+        def run(worker: Any, job: tuple[dict, int]) -> dict:
+            record = run_case(ade, worker, job[0], job[1], page, args)
+            # At once, so that a run that is stopped keeps what it has.
+            (args.out / f"{record['case']}-{record['run']}.json").write_text(
+                json.dumps(record, indent=1, ensure_ascii=False))
+            return record
+
         in_mail = [job for job in todo if job[0].get("worker") == "email"]
-        with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-            records = list(pool.map(lambda job: run_case(ade, parcels, job[0], job[1], page, args),
-                                    [job for job in todo if job not in in_mail]))
+        records = run_all(functools.partial(run, parcels), [job for job in todo if job not in in_mail], args.parallel)
         if in_mail:
             # After the others, since one of them needs an engine without `email`. And one at a time: two agents may
             # choose the same watch_id, and each would hear of the other's mail.
             mails = mailbox.register(iii, InvocationError)
             wait_for(ade, mailbox.ON_EVENT)
-            records += [run_case(ade, mails, case, number, page, args) for case, number in in_mail]
-        for record in records:
-            path = args.out / f"{record['case']}-{record['run']}.json"
-            path.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+            records += run_all(functools.partial(run, mails), in_mail, 1)
         print(f"{args.model} ({args.provider}), {args.runs} runs a case, transcripts in {args.out}/")
         failed = report(cases, records, args.rate)
         if not records:
             print("nothing ran")
         return 1 if failed or not records else 0
+    except KeyboardInterrupt:
+        print(f"stopped; what ran is in {args.out}/")
+        return 130
     finally:
         iii.shutdown()
 

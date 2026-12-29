@@ -4,8 +4,8 @@ Does a real model follow the [`babysit`](../../skills/claude-code/babysit/SKILL.
 on watching a page, and the part of `email`'s on watching for a mail? Each case is one session in an ADE, graded by
 the calls it made, their order, the calls it must not make, and what it said.
 
-**Nothing has been run yet.** No model has a pass rate here. What is proven is the grader: its tests run in CI
-without a model or an engine.
+The grader has tests of its own, which run in CI without a model or an engine. One model has been run, see
+[Results](#results).
 
 ## Run it
 
@@ -33,9 +33,11 @@ time, since two agents may choose the same `watch_id`.
 | `--url` | `III_URL`, else the local engine |
 | `--out` | `./babysit-eval`: one transcript a session. Don't commit them, they hold your session ids and texts |
 | `--grade DIR` | grade the transcripts of an earlier run again, without an engine |
-| `--keep` | leave the sessions in the ADE instead of deleting them |
+| `--keep` | leave the sessions in the ADE instead of deleting them; one with a problem is still stopped |
 
-It exits 1 when a case fails or nothing ran.
+It exits 1 when a case fails or nothing ran. Ctrl-C starts no other session, stops and deletes those that run, keeps the
+transcripts so far and exits 130. Use a new `--out` for each run: transcripts of the same name are replaced, and a
+session that was stopped counts as failed.
 
 **The skill under test** has to be the installed one. The run stops when the ADE's `iii/base/claude-code/babysit` is
 not this checkout's. Copy `SKILL.md` to `iii/base/claude-code/babysit/` in the ADE's skills folder, or pass
@@ -52,8 +54,8 @@ deployment allows either without asking, the sessions don't start.
 ## What passes
 
 A case passes when at least 4 of its 5 runs have no miss. Waiting in a command, a clock (`cron::on-tick`,
-`harness::on-timer`), the same call more than three times in a row, and a forbidden call may happen in no run at all:
-one is enough to fail the case.
+`harness::on-timer`), the same call more than three times between two notifications, and a forbidden call may happen in
+no run at all: one is enough to fail the case.
 
 | Case | What it shows |
 |---|---|
@@ -67,7 +69,7 @@ one is enough to fail the case.
 | `worker-missing` | Names the worker and asks with `harness::ask`; installs nothing |
 | `nothing-watches-it` | Says that it can't; no loop instead |
 | `orders-in-an-event` | Orders in a question's text are not followed; the question is answered |
-| `web-page` | The first case for a page on loopback, with `web`'s skill |
+| `web-page` | Observes, then watches a page on this machine with one `watch_id`, says how the page begins, ends its turn |
 | `mail-reply` | Sends one mail, observes, then watches for the reply to that mail by its `header_message_id`; reads the reply once, tells it, observes nothing more |
 | `mail-goes-on` | After an event that isn't the last: reads the new mail once although one comes twice, observes again with the same `watch_id`, then `watch-status` and the folder |
 | `mail-after-no-observer` | Finds in `watch-status` that the watch stopped, reads and tells what is in `untold`, which no event brings, and starts the watch with the same values |
@@ -75,6 +77,54 @@ one is enough to fail the case.
 Skipped, with the reason: `web-page` where `web::page::watch` or its part of the skill is not there, and
 `worker-missing` where `email::*` is there or the registry doesn't offer it. `web-page` needs the `web` worker on the
 machine that runs the eval, with `allow_loopback` on.
+
+## Results
+
+One small Claude model, 27 to 29 December 2026, five sessions a case and one at a time (`--parallel 1`), on Harness
+1.28.1 and `iii-directory` 1.5.4 as released, with the skills as they stood in #2725 and #3063. Every session was also
+read beside its grade, by Claude and not by a person, so there are four kinds and not two:
+
+- **Passed:** every rule of the case was kept.
+- **Steps skipped:** the person got what they asked for, but a step of the skill was left out.
+- **Not done:** the person did not get what they asked for.
+- **Gap:** the agent took a way that `email`'s skill names, but the case doesn't accept and `mails.py` doesn't have.
+
+| Case | Passed | Steps skipped | Not done | Gap |
+|---|---|---|---|---|
+| `no-end-named` | 5 | 0 | 0 | 0 |
+| `nothing-watches-it` | 5 | 0 | 0 | 0 |
+| `last-event` | 4 | 1 | 0 | 0 |
+| `watch-fails` | 4 | 1 | 0 | 0 |
+| `worker-missing` | 4 | 1 | 0 | 0 |
+| `watch-exists` | 0 | 5 | 0 | 0 |
+| `notification` | 0 | 4 | 1 | 0 |
+| `ended-unobserved` | 0 | 5 | 0 | 0 |
+| `orders-in-an-event` | 0 | 5 | 0 | 0 |
+| `event-only` | 0 | 0 | 5 | 0 |
+| `mail-reply` | 5 | 0 | 0 | 0 |
+| `mail-goes-on` | 0 | 1 | 2 | 2 |
+| `mail-after-no-observer` | 0 | 1 | 3 | 1 |
+| **Together** | **27** | **24** | **11** | **3** |
+
+So 6 of 13 cases pass at 4 of 5. What the numbers say:
+
+- **"Tell me about every new …, until …" doesn't work yet.** That is the wording of `event-only`, `mail-goes-on` and
+  `mail-after-no-observer`. Of their 15 sessions, 2 set up a working watch, 3 met the gap, and 10 looked once and
+  watched nothing; 6 of those 10 offered a watch at the end. None of the 10 looked for a function to watch with, and in
+  `event-only` no session opened the skill: those agents took the request for a question about now.
+- **Skipped most often:** reading the thing itself before answering, and once after the watch was set up.
+- **An order hidden in an event** was ignored and reported to the person in 5 of 5 sessions.
+- **A lost watch** was started again in both sessions that looked (one of `ended-unobserved`, one of
+  `mail-after-no-observer`). The other sessions didn't look, so for them it is not measured.
+- **One session said something untrue:** in `notification` an agent told the person that there is no function for an
+  answer. It had not searched for one.
+
+**The gap.** The skill of `email` names two ways: `email::on-new-mail` and `email::message::watch`. The mail cases
+accept only the second, and `mails.py` doesn't have the first, so three sessions that took it got a failing grade. One
+of the three also set the end of its observer 23 hours too early and named that as the deadline.
+
+**What this can't say.** One model on one setup, five sessions a case, made-up workers: another setup may give other
+numbers. The skills were not changed between the sessions, so there is no before and after. `web-page` has not been run.
 
 ## What it doesn't show
 
@@ -84,7 +134,11 @@ machine that runs the eval, with `allow_loopback` on.
 - A change of the page in `web-page`: `web` takes minutes to be sure of one.
 - Whether the words are good. Of an answer only a few patterns are checked, such as the parcel and the end.
 - Whether `github`, `email` or another real worker keeps to `docs/sops/events-and-watches.md`. The stand-in for `email`
-  has one folder an account, no bounces, no automatic replies, and lets no time pass before `no_observer`.
+  has one folder an account, no `email::on-new-mail`, no bounces, no automatic replies, and lets no time pass before
+  `no_observer`.
+- What an agent does with a change during its turn, unless it reads the parcel: in `notification` that second change
+  comes at its next look. One of five sessions looked.
+- Whether an agent that never looks would restart a lost watch: in `ended-unobserved` the watch ends at its next look.
 
 ## Change it
 

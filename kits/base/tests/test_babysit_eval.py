@@ -3,8 +3,10 @@
 Every transcript here is made up. For each rule there is one that breaks it, made from one that passes.
 """
 import argparse
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -793,6 +795,71 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(("harness::observers::dispose", gone), asked)
         self.assertEqual((mails.accounts, mails.watches), ({}, {}))
         self.assertNotIn("harness::delete-session-tree", [fn for fn, _ in asked])
+
+    def broken_session(self, fails, keep=False):
+        """One session on an engine where these functions fail. Returns its record and what was called."""
+        asked = []
+
+        class Engine:
+            def call(self, request):
+                asked.append(request["function_id"])
+                if request["function_id"] in fails:
+                    raise TimeoutError("no answer")
+                return {"harness::status": {"status": "completed"}, "session::messages": {"messages": Talk().rows},
+                        "approval::evaluate": {"verdict": "ask"}}.get(request["function_id"], {})
+        runner.POLL_SECONDS = 0
+        parcels = worker.Parcels(lambda *_: None, lambda _: True)
+        args = argparse.Namespace(model="m", provider="p", timeout=5, keep=keep)
+        with contextlib.redirect_stderr(io.StringIO()):
+            case = {**CASES["watch-exists"], "steps": []}
+            return runner.run_case(runner.Ade(Engine()), parcels, case, 1, "", args), asked
+
+    def test_a_session_is_stopped_and_deleted_whatever_else_fails(self):
+        for fails in ({"session::messages"}, {"harness::send"}, {"harness::status"}):
+            with self.subTest(fails=fails):
+                record, asked = self.broken_session(fails)
+                self.assertIn("no answer", record["problem"] or "")
+                self.assertEqual(asked[-2:], ["harness::stop", "harness::delete-session-tree"])
+        self.assertEqual(self.broken_session({"harness::stop"})[1][-1], "harness::delete-session-tree")
+
+    def test_a_kept_session_is_stopped_only_when_something_went_wrong(self):
+        self.assertNotIn("harness::stop", self.broken_session(set(), keep=True)[1])
+        asked = self.broken_session({"harness::status"}, keep=True)[1]
+        self.assertEqual(asked[-1], "harness::stop")
+        self.assertNotIn("harness::delete-session-tree", asked)
+
+    def test_when_it_is_stopped_no_other_session_starts_and_the_running_one_ends(self):
+        started, ended = [], []
+
+        def run(job):
+            started.append(job)
+            if job == 1:
+                raise KeyboardInterrupt
+            ended.append((job, self.settle(self.Engine([{"status": "running"}]))))
+        self.addCleanup(runner.STOPPING.clear)
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run_all(run, [1, 2, 3, 4], 1)
+        self.assertTrue(runner.STOPPING.is_set())
+        self.assertNotIn(4, started)
+        self.assertTrue(all(why == "the eval was stopped" for _, why in ended))
+
+    def test_a_second_ctrl_c_changes_nothing(self):
+        self.addCleanup(runner.STOPPING.clear)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                runner.stop_once()
+            self.assertIsNone(runner.stop_once())
+
+    def test_a_session_is_not_sent_once_the_eval_was_stopped(self):
+        self.addCleanup(runner.STOPPING.clear)
+        runner.STOPPING.set()
+        record, asked = self.broken_session(set())
+        self.assertIn("stopped", record["problem"])
+        self.assertNotIn("harness::send", asked)
+
+    def test_a_session_without_time_left_says_so(self):
+        quiet = worker.Parcels(lambda *_: None, lambda _: False)
+        self.assertIn("time was over", runner.settle(runner.Ade(self.Engine([{}])), quiet, "s1", "PX-1", 0, 0))
 
     def test_every_step_of_the_cases_is_one_the_worker_knows(self):
         for case in (c for c in CASES.values() if c.get("worker") != "email"):
