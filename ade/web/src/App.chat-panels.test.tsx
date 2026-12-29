@@ -132,6 +132,8 @@ const scrollTo = HTMLElement.prototype.scrollTo
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLElement.prototype.scrollTo = vi.fn()
+  // The workspace tab this browser tab had chosen last.
+  window.sessionStorage.clear()
   resetChatsOnScreenForTest()
   server = {
     tabs: [
