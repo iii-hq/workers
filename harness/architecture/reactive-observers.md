@@ -258,8 +258,9 @@ producer never arrived.
 
 ## What bounds a runaway
 
-A standing observer with a `rule` or `collect: true` has a brake (README § Agent observers): it
-collects what comes too fast, and stops when nothing but itself sets it off.
+A standing observer that notifies and has a `rule` or `collect: true` has a brake (README § Agent
+observers): it collects what comes too fast, and stops when nothing but itself sets it off. One
+that watches a clock (`cron::on-tick`, `harness::on-timer`) or calls a `target` has none.
 Nothing throttles any other observer. A standing observer delivers per matching call;
 a cycle routed through a state write re-enters, and every lap is a paid
 delivery (measured live: a reaction that kept observing itself again ran **22 paid turns in 70

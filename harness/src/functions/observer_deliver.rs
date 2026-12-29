@@ -918,21 +918,28 @@ async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error
         }
     }
     let limits = limits(deps).await;
-    let arrived = error.is_none().then_some(now);
-    let sent = {
+    let settled = {
         let _writer = deps.brake_locks.guard(binding_id).await;
-        store
-            .update_brake(&binding, |brake| brake.sent(batch.number, arrived, limits))
-            .await?
+        // An error leaves the batch as it is: the next try finds that it
+        // arrived, and counts it then.
+        if error.is_none() {
+            store
+                .batch_arrived(&binding, batch.number, now, limits)
+                .await?
+        } else {
+            let given_up = |brake: &mut crate::bindings::brake::Brake| {
+                brake.sent(batch.number, None, limits);
+                false
+            };
+            store.update_brake(&binding, given_up).await?
+        }
     };
-    let Some(((), binding)) = sent else {
+    let Some((retired, binding)) = settled else {
         return Ok(Next::Never);
     };
-    let (binding, retired) = if error.is_none() {
-        take_slot(deps, binding).await
-    } else {
-        (binding, false)
-    };
+    if retired && !retire(deps, &binding).await {
+        deps.kicks.bindings.notify_one();
+    }
     let event = batch.event();
     let fire = Fire {
         ordinal: batch.ordinal(),
@@ -978,31 +985,16 @@ async fn has_arrived(deps: &Deps, binding: &Binding, ordinal: u64) -> Result<boo
     // After the queue: what leaves it goes into the transcript.
     let session = deps.session().await;
     let entry = session.entry(session_id, &entry_id).await;
-    entry.map(|e| e.is_some()).map_err(|e| e.to_string())
-}
-
-/// Count a delivered batch as one fire. After the delivery, unlike a single
-/// event's: nothing else of this rule is delivered meanwhile, and a batch that
-/// has to be tried again must not use up the rule's last fire. Returns whether
-/// that was the last one.
-async fn take_slot(deps: &Deps, binding: Binding) -> (Binding, bool) {
-    use crate::bindings::ClaimOutcome;
-    match deps.bindings().await.claim_fire(&binding).await {
-        Ok(ClaimOutcome::Claimed(claimed)) => {
-            let last = binding.retires_after_fire(claimed.fires);
-            if last && !retire(deps, &claimed).await {
-                deps.kicks.bindings.notify_one();
-            }
-            (*claimed, last)
-        }
-        // Its time ran out meanwhile, or somebody removed it: who did that
-        // tells it.
-        Ok(_) => (binding, false),
-        Err(error) => {
-            tracing::warn!(binding = %binding.id, %error, "a delivered batch was not counted as a fire");
-            (binding, false)
-        }
-    }
+    let Some(entry) = entry.map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    // It is written before its turn starts: only a turn that ran since has
+    // read it. Sent again, it is not written twice.
+    let written_at = entry["message"]["timestamp"].as_i64().unwrap_or(i64::MAX);
+    let turn = crate::child_report::read_child(deps, session_id, None).await;
+    Ok(turn
+        .map_err(|e| e.to_string())?
+        .is_some_and(|turn| !turn.ended_for_good() || turn.ended_at() > Some(written_at)))
 }
 
 /// Dispatch the projected event to the binding's target: a notification into
@@ -1708,6 +1700,10 @@ fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
         uuid::Uuid::new_v4().simple()
     )
 }
+
+#[cfg(test)]
+#[path = "observer_batch_tests.rs"]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {

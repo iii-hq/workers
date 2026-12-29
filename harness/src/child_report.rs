@@ -133,7 +133,7 @@ impl ChildTurn {
     }
 
     /// The turn's terminal write: the `ended_at` its report event carries.
-    fn ended_at(&self) -> Option<i64> {
+    pub(crate) fn ended_at(&self) -> Option<i64> {
         match self {
             ChildTurn::Iii(r) => Some(r.updated_at),
             ChildTurn::Foreign(r) => r.ended_at,
@@ -142,7 +142,7 @@ impl ChildTurn {
 
     /// Ended, and nothing continues it. A foreign turn's failure held for
     /// a retry is continued by the retry.
-    fn ended_for_good(&self) -> bool {
+    pub(crate) fn ended_for_good(&self) -> bool {
         match self {
             ChildTurn::Iii(r) => r.status.is_terminal() && !r.continues,
             ChildTurn::Foreign(r) => {
