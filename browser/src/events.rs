@@ -162,8 +162,9 @@ impl EventKind {
             EventKind::FrameEvent => {
                 "Internal: a live screencast frame of a watched tab (console viewport plumbing, \
                  high volume). Returns the FrameEventPayload it is called with. Args \
-                 { session_id? }: an observer with a session_id receives that tab's frames only; \
-                 observe with max_in_flight: 1 so a slow viewer skips frames. Private: only the \
+                 { session_id? }: an observer with a session_id receives that tab's frames only, \
+                 and every one of them: the engine queues what a slow viewer cannot take, so that \
+                 one pulls instead (browser::frame with viewer_id and wait_ms). Private: only the \
                  browser worker calls it."
             }
             EventKind::ChromiumInstallProgress => {
@@ -348,8 +349,11 @@ pub struct RecordingChangedEvent {
 /// `browser::on-frame-event` — one live screencast frame of a watched tab,
 /// the picture the console viewport paints. Internal console-UI plumbing and
 /// high-volume (up to 30 a second, base64 JPEG): observe with
-/// `{ session_id }` args and `max_in_flight: 1` only while a viewer is on
-/// screen. `browser::frame` reads the newest frame once for the first paint.
+/// `{ session_id }` args, and only while a viewer is on screen. The engine
+/// queues the frames an observer cannot take yet (up to 1,024, whatever its
+/// `max_in_flight`), so a viewer that may be on a slow network asks for each
+/// picture instead (`browser::frame` with `viewer_id` and `wait_ms`).
+/// `browser::frame` also reads the newest frame once for the first paint.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FrameEventPayload {
     pub session_id: String,
