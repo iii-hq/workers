@@ -588,11 +588,12 @@ it('lets a save that waited go out only once it is clear what the session holds'
   await type('water the beds')
   await goes()
   draft = 'buy seeds'
-  const before = vi.mocked(setSessionDraft).mock.calls.length
   await act(async () => connect('connected'))
   await act(async () => giveUp())
-  expect(vi.mocked(setSessionDraft).mock.calls.length).toBe(before)
   await wait(8_000)
+  // Alone it would have gone out over the other device's words.
+  const sent = vi.mocked(setSessionDraft).mock.calls.map(([, words]) => words)
+  expect(sent).not.toContain('water the beds')
   expect(text()).toContain('buy seeds')
   expect(text()).toContain('water the beds')
 })
@@ -612,6 +613,8 @@ it('lets no save from before the break go out over a later one', async () => {
   await goes()
   await type('water the beds now')
   await comes()
+  // It waits for the old save first, and looks twice whether it was sent.
+  await wait(4_000)
   expect(draft).toBe('water the beds now')
   await act(async () => giveUp())
   await wait(1_000)
