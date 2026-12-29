@@ -21,6 +21,8 @@ use crate::types::{
 pub struct ModelBudget {
     pub model: Model,
     pub effective_max_output_tokens: u64,
+    /// The router has no answer now: these are the limits it gave before.
+    pub remembered: bool,
 }
 
 /// The turn's `router::chat` knobs that change the prompt a provider bills

@@ -45,6 +45,7 @@ use crate::clients::session::LoadedEntry;
 use crate::context_snapshot::{self, SnapshotMessagesV1};
 use crate::deps::Deps;
 use crate::ids;
+use crate::types::attachment_names::FileNames;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
@@ -328,6 +329,8 @@ struct Summary {
     previous: Option<String>,
     /// The last entry the window was read up to.
     read_up_to: Option<String>,
+    /// The files named before the tail.
+    files: FileNames,
 }
 
 /// What the summarisation step produced.
@@ -592,10 +595,19 @@ async fn summarise(
         }
     };
     let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
-    let candidate =
-        crate::window::build(&req.session_id, &entries, anchor.window_start, None, None).candidate;
+    let candidate = crate::window::build(
+        &req.session_id,
+        &entries,
+        anchor.window_start,
+        &anchor.files,
+        None,
+        None,
+    )
+    .candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
+    let notice_indices = crate::window::notice_indices(&entries, &candidate[..settled]);
+    let one_exchange = || last_exchange_start(&candidate[..settled], &notice_indices).is_none();
+    if settled == 0 || (req.force && one_exchange()) {
         return Summarised::Empty;
     }
     let messages = candidate[..settled]
@@ -617,6 +629,7 @@ async fn summarise(
             // keeps the last exchange whole and summarises the rest.
             preserve_recent_tokens: req.force.then_some(0),
             tail_turns: req.force.then_some(1),
+            notice_indices,
         })
         .await;
     match response {
@@ -625,14 +638,23 @@ async fn summarise(
             tail_start_index,
             tokens_before,
             tokens_after,
-        }) => Summarised::Done(Summary {
-            text: summary,
-            tail_start_entry_id: tail_entry(&candidate, settled, tail_start_index),
-            tokens_before,
-            tokens_after,
-            previous: anchor.summary,
-            read_up_to: entries.last().map(|entry| entry.entry_id.clone()),
-        }),
+        }) => {
+            let tail = tail_entry(&candidate, settled, tail_start_index);
+            Summarised::Done(Summary {
+                text: summary,
+                files: crate::window::files_before(
+                    tail.as_deref(),
+                    &entries,
+                    &candidate,
+                    &anchor.files,
+                ),
+                tail_start_entry_id: tail,
+                tokens_before,
+                tokens_after,
+                previous: anchor.summary,
+                read_up_to: entries.last().map(|entry| entry.entry_id.clone()),
+            })
+        }
         Ok(CompactOutput::Busy) => Summarised::Busy,
         Ok(CompactOutput::Empty) => Summarised::Empty,
         Ok(CompactOutput::Overflow { failure }) => {
@@ -807,6 +829,7 @@ async fn persist(
     if let Some(after) = context_after {
         data["context_after"] = json!(after);
     }
+    record_files(&mut data, &summary.files);
     if let Err(error) = session
         .append_custom(
             &req.session_id,
@@ -842,6 +865,23 @@ async fn persist(
     }
 }
 
+/// Where a record keeps the files named before the tail it leaves: `[{
+/// attachment_id, name }]`, the last one sent last. Absent when there are none.
+const FILE_NAMES: &str = "file_names";
+
+/// Writes the files named before the kept tail in the data of a record.
+pub(crate) fn record_files(data: &mut Value, files: &FileNames) {
+    if !files.is_empty() {
+        data[FILE_NAMES] = json!(files);
+    }
+}
+
+/// The files the `data` of a record keeps. None in one from before they were
+/// kept, or whose list can't be read.
+pub(crate) fn recorded_files(data: &Value) -> FileNames {
+    FileNames::deserialize(&data[FILE_NAMES]).unwrap_or_default()
+}
+
 /// The session's context snapshot for the compacted window, on top of the
 /// last generate step's: its categories with the new summary and the
 /// verbatim tail from `tail_start_entry_id` (none: everything was
@@ -871,7 +911,14 @@ async fn refreshed_snapshot(
             .unwrap_or(entries.len()),
         None => entries.len(),
     };
-    let mut window = crate::window::build(session_id, entries, window_start, None, None);
+    let mut window = crate::window::build(
+        session_id,
+        entries,
+        window_start,
+        &summary.files,
+        None,
+        None,
+    );
     // Count what the next step sends: it strips thinking logged before the
     // record, and every entry read here was logged before it.
     if crate::window::strips_thinking_at_compaction(&last.model) {
@@ -974,16 +1021,20 @@ pub fn command_data(
 
 /// Where the last exchange of `settled` opens, as context-manager cuts a
 /// forced tail (one turn, no token budget): the last user message above
-/// index 0 that carries no function results. `None`: one exchange or none,
-/// so even a forced compaction has nothing to summarise.
-fn last_exchange_start(settled: &[(String, AgentMessage)]) -> Option<usize> {
+/// index 0 that carries no function results and is none of the `notices`.
+/// `None`: one exchange or none, so even a forced compaction has nothing to
+/// summarise.
+fn last_exchange_start(settled: &[(String, AgentMessage)], notices: &[usize]) -> Option<usize> {
     (1..settled.len())
         .rev()
         .find(|&index| match &settled[index].1 {
-            AgentMessage::User(user) => !user
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
+            AgentMessage::User(user) => {
+                !notices.contains(&index)
+                    && !user
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::FunctionResult { .. }))
+            }
             _ => false,
         })
 }
@@ -1693,10 +1744,13 @@ mod tests {
             ("r1", result("c1")),
             ("a3", reply("two")),
         ]);
-        assert_eq!(last_exchange_start(&rows), Some(2));
-        assert_eq!(last_exchange_start(&rows[..2]), None, "one exchange");
-        assert_eq!(last_exchange_start(&rows[..0]), None);
+        assert_eq!(last_exchange_start(&rows, &[]), Some(2));
+        assert_eq!(last_exchange_start(&rows[..2], &[]), None, "one exchange");
+        assert_eq!(last_exchange_start(&rows[..0], &[]), None);
         // A window a compaction opened mid-turn: no user message above 0.
-        assert_eq!(last_exchange_start(&rows[3..]), None);
+        assert_eq!(last_exchange_start(&rows[3..], &[]), None);
+        // Nobody sent the last one: the exchange before it is the last.
+        assert_eq!(last_exchange_start(&rows, &[2]), None);
+        assert_eq!(last_exchange_start(&rows, &[0]), Some(2));
     }
 }
