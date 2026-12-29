@@ -616,9 +616,18 @@ async fn fire(
 /// functions that do not exist yet. Returns the best-known delivered
 /// payload alongside the outcome so the fired record can carry it.
 async fn dispatch(deps: &Deps, binding: &Binding, event: &Value) -> (Value, Result<(), String>) {
+    let owner = &binding.owner.session_id;
     match binding.target.function_id.as_str() {
         crate::functions::SEND_ID => (event.clone(), notify_target(deps, binding, event).await),
-        other => call_target(deps, binding, other, project(binding, event)).await,
+        other => {
+            let payload = project(binding, event);
+            // The event can name the chat, and the person's setting may have
+            // changed since the agent observed.
+            match crate::own_chats::refusal(deps, other, &payload, owner).await {
+                Some(refusal) => (payload, Err(refusal)),
+                None => call_target(deps, binding, other, payload).await,
+            }
+        }
     }
 }
 
@@ -1287,6 +1296,27 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: an agent's observer changing a chat that is not the agent's own,
+    // named by the event or left from when the person let agents do that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delivery_changes_only_the_owners_chats() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        const PATCH: &str = "session::patch-meta";
+        let fake = Fake::with_conversation().await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+            "target": { "function_id": PATCH, "event_into": "" },
+        }))
+        .unwrap();
+        let event = |id: &str| json!({ "session_id": id, "metadata": { "k": 1 } });
+        let (_, outcome) = dispatch(&fake.deps, &binding, &event("s_other")).await;
+        assert!(outcome.unwrap_err().contains("s_other is another chat"));
+        assert_eq!(fake.calls_to(PATCH), Vec::<Value>::new());
+        let (_, outcome) = dispatch(&fake.deps, &binding, &event(MAIN)).await;
+        let refused = outcome.err().unwrap_or_default();
+        assert!(!refused.contains("another chat"), "{refused}");
     }
 
     // Prevents: a chat that its own call wakes, to call the same again, for as

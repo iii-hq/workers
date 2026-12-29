@@ -690,6 +690,7 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         crate::side_chat::consult::delete(deps, &id).await?;
         crate::limits::forget(deps, &id).await?;
         crate::said::forget(deps, &id).await?;
+        crate::own_chats::forget(deps, &id).await?;
         op.snapshot.deleted_session_ids.push(id);
         save(deps, op).await?;
     }

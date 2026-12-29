@@ -19,6 +19,7 @@ export const GENERAL_ANCHOR = {
   sendKey: 'settings-general-send-key',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
+  manageChats: 'settings-general-manage-chats',
   claudeAccounts: 'settings-general-claude-accounts',
   skipPermissions: 'settings-general-skip-permissions',
   autocompact: 'settings-general-autocompact',
@@ -155,6 +156,28 @@ const DESCRIPTION_FIELDS: SettingsSearchField[] = [
       'up to date',
     ],
     anchor: A.sessionDescriptions,
+  },
+]
+
+/** Chat › Let agents manage chats, on a harness that has the setting. */
+const MANAGE_CHATS_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'manage-chats',
+    label: 'Let agents manage chats',
+    trail: ['Chat'],
+    description: 'Agents may send to, start, stop and change other chats.',
+    keywords: [
+      'agent',
+      'other chats',
+      'send',
+      'start',
+      'stop',
+      'rename',
+      'archive',
+      'delete',
+      'agents_manage_chats',
+    ],
+    anchor: A.manageChats,
   },
 ]
 
@@ -341,14 +364,15 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
- * Auto-compact only when they render.
+ * Session descriptions, Let agents manage chats, Claude Code accounts, Skip
+ * permission prompts and Auto-compact only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
   chat: {
     projects?: boolean
     descriptions?: boolean
+    manageChats?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
     autocompact?: boolean
@@ -360,6 +384,7 @@ export function generalSearchFields(
     ...(chat.harnesses ? HARNESS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
+    ...(chat.manageChats ? MANAGE_CHATS_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),

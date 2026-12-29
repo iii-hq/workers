@@ -360,6 +360,11 @@ function ...: turn events are not agent-observable`. The two exceptions are
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
+An in-run agent changes only its own session and the sub-agents it spawned.
+Sending to another iii session, starting one with `harness::send`, or stopping,
+renaming or archiving one is refused (`other_chat`) unless the person lets agents
+manage chats (Settings, General). Spawn a sub-agent instead.
+
 To be notified when another iii session's turn ends (one you started with
 `harness::send`, not a child you spawn: its report notifies you), observe its
 status change from `working` to `done` or `error`, before the send; that

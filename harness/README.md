@@ -282,6 +282,7 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+agents_manage_chats: true        # agents may change chats that are neither their own nor their sub-agents' (harness::chat-settings::set changes it); absent: false
 ```
 
 ## Anonymous usage reporting
@@ -1550,15 +1551,33 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, agents_manage_chats }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `agents_manage_chats` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`agents_manage_chats` says which chats an agent may change. Off, the default:
+its own and those of the sub-agents it started, and theirs. A call that would
+change another one is refused with `other_chat`, in every permission mode and
+before a person is asked: sending to it, stopping, compacting or retrying it,
+renaming, archiving, forking or deleting it, writing into its history, moving it
+to a project, granting it a folder, or its side chats. So is a send that would
+start a new chat. On, all of that is decided like any other call, by the policy,
+the mode and the person. An observer's call goes by the setting at the moment it
+is delivered. Agents can't switch it on, whoever may write the settings.
+
+- The harness keeps a list of who started whom, written before a sub-agent's
+  first turn; one that can't be kept there doesn't start. Only `harness::spawn`
+  from a turn makes a sub-agent: a fork, a side chat, an import and a
+  `parent_session_id` in the metadata don't. A chat that isn't on the list, or
+  whose place there can't be read, is another chat. So are sub-agents made before
+  this version, or while an older harness ran in between.
+- It holds the calls an agent makes itself. Reading other chats is not covered.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its

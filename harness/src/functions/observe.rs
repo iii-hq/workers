@@ -434,6 +434,10 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
+    if let Some(refusal) = crate::own_chats::refusal(deps, function_id, arguments, session_id).await
+    {
+        return call::invocation_error_result(Some("other_chat".into()), refusal);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
@@ -1583,6 +1587,11 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            if let Some(refusal) =
+                crate::own_chats::refusal(deps, &target.function_id, &arguments, session_id).await
+            {
+                return Err(HarnessError::InvalidRequest(refusal));
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1617,6 +1626,11 @@ async fn authorize_conditions(
             "binding": { "id": null, "fires": 0 },
             "context": { "owner_session_id": session_id },
         });
+        if let Some(refusal) =
+            crate::own_chats::refusal(deps, &condition.function_id, &arguments, session_id).await
+        {
+            return Err(HarnessError::InvalidRequest(refusal));
+        }
         let id = &condition.function_id;
         approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await

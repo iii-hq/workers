@@ -29,11 +29,14 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `agents_manage_chats` (false by default) lets agents change chats that are neither their own nor \
+     their sub-agents'; it is always there on a harness that has it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, agents_manage_chats: true | false | \
+     null } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -68,6 +71,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Whether agents may change chats that are neither their own nor their
+    /// sub-agents', false by default. Always in the answer: clients hide its
+    /// switch on a harness whose answer has none.
+    #[serde(default)]
+    pub agents_manage_chats: bool,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +104,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            agents_manage_chats: cfg.agents_manage_chats,
         }
     }
 
@@ -328,10 +337,25 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            crate::own_chats::SETTING => match value {
+                Value::Bool(true) => {
+                    chat.insert(key.clone(), Value::Bool(true));
+                }
+                Value::Bool(false) | Value::Null => {
+                    chat.remove(key);
+                }
+                _ => {
+                    return Err(HarnessError::rejected(
+                        "bad_setting",
+                        "Let agents manage chats is true or false.",
+                        json!({ "field": key, "value": value }),
+                    ));
+                }
+            },
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, agents_manage_chats"
                 )));
             }
         }
@@ -384,7 +408,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let chat = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -403,7 +427,8 @@ pub async fn set(
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat.claude_code,
+            agents_manage_chats: chat.agents_manage_chats,
         },
     })
 }
@@ -933,6 +958,30 @@ mod tests {
                 "{patch}"
             );
             assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
+        }
+    }
+
+    #[test]
+    fn letting_agents_manage_chats_is_kept_only_while_it_is_on() {
+        let patch = |value: Value| json!({ "agents_manage_chats": value });
+        let on = merge_chat(&Value::Null, &patch(json!(true))).unwrap();
+        assert_eq!(on, json!({ "agents_manage_chats": true }));
+        assert!(ChatSettings::of(&with_chat(&on)).agents_manage_chats);
+        for off in [json!(false), Value::Null] {
+            let off = merge_chat(&on, &patch(off)).unwrap();
+            assert_eq!(off, json!({}));
+            assert!(!ChatSettings::of(&with_chat(&off)).agents_manage_chats);
+        }
+        let error = merge_chat(&on, &patch(json!("true"))).unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+        assert_eq!(
+            refused_field(&error).as_deref(),
+            Some("agents_manage_chats")
+        );
+        // What cannot be read is off.
+        for stored in [json!("true"), json!(1), json!({ "on": true })] {
+            let entry = json!({ "agents_manage_chats": stored });
+            assert!(!ChatSettings::of(&with_chat(&entry)).agents_manage_chats);
         }
     }
 

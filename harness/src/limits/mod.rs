@@ -227,6 +227,12 @@ pub async fn pre_call(
     description: Option<&str>,
     may_hold: bool,
 ) -> PreCallOutcome {
+    // Before a hook asks the person about what is refused either way.
+    if let Some(refusal) =
+        crate::own_chats::refusal(deps, function_id, arguments, &record.session_id).await
+    {
+        return PreCallOutcome::Deny(refusal);
+    }
     let hooked = consulted::pre_call(
         deps,
         record,
