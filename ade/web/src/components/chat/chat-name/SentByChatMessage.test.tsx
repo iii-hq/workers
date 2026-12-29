@@ -167,14 +167,14 @@ describe('a message another chat sent', () => {
     expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('copies the whole message while folded', async () => {
+  it('copies the whole message once it is open', async () => {
     await render()
-    const copy = row()?.querySelector<HTMLButtonElement>(
-      '[data-message-action="copy"]',
-    )
-    await act(async () => copy?.click())
+    const copy = () =>
+      row()?.querySelector<HTMLButtonElement>('[data-message-action="copy"]')
+    expect(copy()).toBeNull()
+    await act(async () => toggle()?.click())
+    await act(async () => copy()?.click())
     expect(copied).toHaveBeenCalledExactlyOnceWith(TEXT)
-    expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('says so when the chat wrote to itself, without a link to itself', async () => {
@@ -239,8 +239,8 @@ describe('a message a worker sent by itself', () => {
     const button = own()?.querySelector<HTMLButtonElement>(
       'button[aria-expanded]',
     )
-    expect(button?.textContent).toContain('Morning check')
-    expect(button?.textContent).toContain('Tests are green')
+    // The name, not the prompt: that is the same each time.
+    expect(button?.textContent).toBe('ScheduleMorning check')
     expect(own()?.querySelector('h3')?.textContent).toBe(
       'From the schedule Morning check',
     )
@@ -250,7 +250,7 @@ describe('a message a worker sent by itself', () => {
     expect(own()?.textContent).toContain('The branch is ready for you.')
   })
 
-  it('opens the schedule by its name, and only then', async () => {
+  it('leads to the schedule once it is open', async () => {
     const schedule = {
       kind: 'schedule',
       worker: 'cron',
@@ -261,23 +261,18 @@ describe('a message a worker sent by itself', () => {
       own()?.querySelector<HTMLButtonElement>('[aria-label^="Open schedule"]')
     panels.pages = [{ id: 'cron' }]
     await render({ messages: from(schedule) })
+    expect(link()).toBeNull()
+    await act(async () =>
+      own()?.querySelector<HTMLElement>('button[aria-expanded]')?.click(),
+    )
     expect(link()?.getAttribute('aria-label')).toBe(
       'Open schedule Morning check',
     )
-    expect(link()?.title).toBe('From the schedule Morning check')
     await act(async () => link()?.click())
     expect(panels.open).toHaveBeenCalledExactlyOnceWith({
       pageId: 'cron',
       context: { action: 'saved', id: 's1' },
     })
-    // The row beside it opens the message, not the schedule.
-    const toggle = own()?.querySelector<HTMLButtonElement>(
-      'button[aria-expanded]',
-    )
-    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
-    await act(async () => toggle?.click())
-    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
-    expect(panels.open).toHaveBeenCalledTimes(1)
 
     // Nothing to open: no id, another kind, or no page for schedules.
     await render({ messages: from({ ...schedule, id: undefined }) })
@@ -293,6 +288,10 @@ describe('a message a worker sent by itself', () => {
   it('names what it can without a name', async () => {
     await render({ messages: from({ kind: 'workflow', worker: 'workflow' }) })
     expect(own()?.querySelector('h3')?.textContent).toBe('From a workflow')
+    // Its first line then.
+    expect(own()?.querySelector('button[aria-expanded]')?.textContent).toBe(
+      'WorkflowTests are green',
+    )
     await render({ messages: from({ kind: 'worker', worker: 'slack' }) })
     expect(own()?.querySelector('h3')?.textContent).toBe(
       'From the worker slack',
@@ -322,7 +321,7 @@ describe('a message a worker sent by itself', () => {
   })
 
   it('names the file of a message without a word', async () => {
-    const [mine, theirs] = from({ kind: 'schedule', worker: 'cron', name: 'A' })
+    const [mine, theirs] = from({ kind: 'schedule', worker: 'cron' })
     await render({
       messages: [
         mine as Message,
@@ -343,5 +342,33 @@ describe('a message a worker sent by itself', () => {
     expect(
       own()?.querySelector('button[aria-expanded]')?.textContent,
     ).toContain('report.pdf')
+  })
+})
+
+describe("a standing rule's message", () => {
+  it('is one line that says the rule, with what happened inside', async () => {
+    const rule: UserMessage = {
+      id: 'e_fire_obs_1_3',
+      role: 'user',
+      notification: true,
+      content:
+        '[notification] pulls: {"number":412}\n[rule set up in this session: "Review it". Do what it asks for this event.]',
+      createdAt: 2,
+    }
+    await render({ messages: [messages[0] as Message, rule] })
+    const own = container.querySelector<HTMLElement>(
+      '[data-message-role="sent-by-rule"]',
+    )
+    const button = own?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )
+    expect(button?.textContent).toBe('RuleReview it')
+    expect(own?.querySelector('h3')?.textContent).toBe(
+      'From the rule Review it',
+    )
+    await act(async () => button?.click())
+    expect(button?.getAttribute('aria-expanded')).toBe('true')
+    expect(own?.textContent).toContain('pulls')
+    expect(own?.textContent).not.toContain('rule set up in this session')
   })
 })

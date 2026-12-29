@@ -12,11 +12,14 @@ import {
   Workflow,
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
+import type { ObserverRegistration } from '@/components/observer-activity/model'
+import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   fileMentionTitleText,
@@ -87,7 +90,11 @@ export function SentByChatMessage({
       fitLabel={self || !senderTitle}
       labelLink={
         self ? undefined : (
-          <ChatName sessionId={sender.sessionId} fallbackTitle={sender.title} />
+          <ChatName
+            sessionId={sender.sessionId}
+            fallbackTitle={sender.title}
+            quiet
+          />
         )
       }
     />
@@ -99,8 +106,12 @@ const WORKER_ICONS: Record<WorkerSender['kind'], LucideIcon> = {
   workflow: Workflow,
   worker: Blocks,
 }
+const WORKER_LABELS = { schedule: 'Schedule', workflow: 'Workflow' } as const
 
-/** A message a worker sent by itself: a schedule's prompt under its name. */
+/**
+ * A message a worker sent by itself. The prompt of a schedule or a workflow is
+ * the same each time, so its name stands in the prompt's place.
+ */
 export function SentByWorkerMessage({
   sender,
   ...props
@@ -119,24 +130,48 @@ export function SentByWorkerMessage({
       {...props}
       sentBy="worker"
       icon={WORKER_ICONS[kind]}
-      label={known ?? `A ${kind}`}
+      label={kind === 'worker' ? worker : WORKER_LABELS[kind]}
       heading={heading}
-      fitLabel={!known}
-      labelLink={
+      fitLabel={kind !== 'worker'}
+      summary={kind === 'worker' ? undefined : name}
+      action={
         // Without its id nothing says which one it was.
         schedule && schedulePage && known && sender.id ? (
           <Pressable
-            dir="auto"
             title={heading}
             aria-label={`Open schedule ${known}`}
             onClick={() => requestPanelOpen(schedule)}
-            className="inline-block min-w-0 max-w-full cursor-pointer truncate rounded-xs text-left align-bottom font-medium text-ink underline-offset-2 hover:underline focus-visible:underline"
+            className="cursor-pointer rounded-xs text-xs text-muted-foreground underline-offset-2 hover:underline focus-visible:underline"
           >
-            {known}
+            Open schedule
           </Pressable>
         ) : undefined
       }
     />
+  )
+}
+
+/** A message of a standing rule: the rule on the row, what happened inside. */
+export function SentByRuleMessage({
+  rule,
+  registration,
+  ...props
+}: SentMessageProps & { rule: string; registration?: ObserverRegistration }) {
+  return (
+    <SentMessage
+      {...props}
+      sentBy="rule"
+      icon={ObserverIcon}
+      label="Rule"
+      heading={`From the rule ${rule}`}
+      fitLabel
+      summary={rule}
+    >
+      <ObserverActivityCard
+        notification={props.message}
+        registration={registration}
+      />
+    </SentMessage>
   )
 }
 
@@ -153,12 +188,15 @@ function SentMessage({
   heading = label,
   fitLabel,
   labelLink,
+  summary,
+  action,
+  children,
   sessionId,
   folds,
   onFold,
   revealed = false,
 }: SentMessageProps & {
-  sentBy: 'chat' | 'worker'
+  sentBy: 'chat' | 'worker' | 'rule'
   icon: LucideIcon
   /** Who sent it, on the row. */
   label: string
@@ -166,6 +204,12 @@ function SentMessage({
   heading?: string
   fitLabel: boolean
   labelLink?: ReactNode
+  /** What stands on the row in place of the message's first line. */
+  summary?: string
+  /** Beside the time of an open message. */
+  action?: ReactNode
+  /** What an open message shows in place of its text. */
+  children?: ReactNode
 }) {
   const [expanded, setExpanded] = useState(
     () => folds?.get(message.id) ?? false,
@@ -203,20 +247,6 @@ function SentMessage({
     [message.content, blockRenderers],
   )
   const attachments = message.attachments ?? []
-  const copy = (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <CopyMessageButton
-            text={message.content}
-            attachments={attachments}
-            sessionId={sessionId}
-          />
-        }
-      />
-      <TooltipContent side="top">Copy message</TooltipContent>
-    </Tooltip>
-  )
 
   return (
     <article
@@ -236,20 +266,13 @@ function SentMessage({
           label={label}
           labelTitle={heading === label ? undefined : heading}
           fitLabel={fitLabel}
-          summary={foldedSummary(message, prose)}
+          summary={summary ?? foldedSummary(message, prose)}
           expanded={expanded}
           onToggle={() => {
             onFold?.()
             show(!expanded)
           }}
           labelLink={labelLink}
-          trailing={
-            expanded ? undefined : (
-              <span className={cn('flex', ACTIONS_REVEAL_CLASS_NAME)}>
-                {copy}
-              </span>
-            )
-          }
         />
         <div className="overflow-hidden rounded-b-2xl">
           {/* `until-found` hides what is inside, not the box's own padding. */}
@@ -269,7 +292,8 @@ function SentMessage({
                   ))}
                 </div>
               ) : null}
-              {prose.trim() ? (
+              {children}
+              {!children && prose.trim() ? (
                 <div className="chat-prose min-w-0 wrap-anywhere" dir="auto">
                   <Markdown>{prose}</Markdown>
                 </div>
@@ -292,6 +316,7 @@ function SentMessage({
             ACTIONS_REVEAL_CLASS_NAME,
           )}
         >
+          {action}
           <Tooltip>
             <TooltipTrigger
               render={
@@ -302,7 +327,18 @@ function SentMessage({
             />
             <TooltipContent side="top">When the message arrived</TooltipContent>
           </Tooltip>
-          {copy}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <CopyMessageButton
+                  text={message.content}
+                  attachments={attachments}
+                  sessionId={sessionId}
+                />
+              }
+            />
+            <TooltipContent side="top">Copy message</TooltipContent>
+          </Tooltip>
         </div>
       ) : null}
     </article>

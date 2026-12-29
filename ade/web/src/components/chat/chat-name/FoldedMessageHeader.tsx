@@ -20,8 +20,6 @@ export function FoldedMessageHeader(props: {
   onToggle: () => void
   /** `label` as a link, which then sits beside the toggle instead of in it. */
   labelLink?: ReactNode
-  /** What a folded message offers without opening it. */
-  trailing?: ReactNode
 }) {
   const Icon = props.icon
   const icon = (
@@ -71,16 +69,11 @@ export function FoldedMessageHeader(props: {
         <ChevronDown
           aria-hidden
           className={cn(
-            'size-4 shrink-0 text-muted-foreground transition-transform',
+            'size-3.5 shrink-0 text-muted-foreground transition-transform',
             props.expanded && 'rotate-180',
           )}
         />
       </Pressable>
-      {props.trailing ? (
-        <span className="relative z-1 mr-1 flex shrink-0">
-          {props.trailing}
-        </span>
-      ) : null}
     </div>
   )
 }

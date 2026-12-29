@@ -10,6 +10,8 @@ interface ChatNameProps {
   fallbackTitle?: string
   /** Layout only. */
   className?: string
+  /** In the grey of the words around it, until the pointer is on it. */
+  quiet?: boolean
 }
 
 /**
@@ -44,6 +46,7 @@ export function ChatName({
   sessionId,
   fallbackTitle,
   className,
+  quiet = false,
 }: ChatNameProps) {
   const { title: known, gone } = useChatTitle(sessionId, fallbackTitle)
   const title = known || (gone ? 'Deleted chat' : 'Chat')
@@ -85,7 +88,10 @@ export function ChatName({
         }}
         className={cn(
           nameClass,
-          'cursor-pointer font-medium text-ink underline-offset-2 hover:underline focus-visible:underline',
+          'cursor-pointer underline-offset-2 hover:underline focus-visible:underline',
+          quiet
+            ? 'text-muted-foreground hover:text-ink'
+            : 'font-medium text-ink',
         )}
       >
         {title}

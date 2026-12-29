@@ -49,11 +49,30 @@ const stringOf = (value: unknown): string | undefined =>
 const numberOf = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
+/** The last line of a notification whose observer keeps a rule (`rule_text` in
+ * `harness/src/functions/observer_deliver.rs`): the rule as a JSON string. */
+const RULE_LINE =
+  /(?:^|\n)\[rule set up in this session: ("(?:[^"\\\n]|\\.)*")\.[^\n]*\]\s*$/
+
+/** A notification without the rule behind it, and that rule. */
+export function splitRule(content: string): { event: string; rule?: string } {
+  const line = RULE_LINE.exec(content)
+  if (!line) return { event: content }
+  try {
+    const rule = String(JSON.parse(line[1])).trim()
+    return { event: content.slice(0, line.index), ...(rule ? { rule } : {}) }
+  } catch {
+    return { event: content }
+  }
+}
+
 /** Split the Harness notification envelope into its label and event object. */
 export function parseNotification(
   content: string,
 ): { name?: string; payload: unknown } | null {
-  const envelope = /^\[notification\]\s*([\s\S]+?)\s*$/.exec(content)
+  const envelope = /^\[notification\]\s*([\s\S]+?)\s*$/.exec(
+    splitRule(content).event,
+  )
   if (!envelope) return null
   const body = envelope[1]
   const labeled = /^([^:]+):\s*([\s\S]+)$/.exec(body)

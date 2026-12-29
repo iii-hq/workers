@@ -7,6 +7,7 @@ import type {
   SystemMessage,
   UserMessage,
 } from '@/types/chat'
+import { splitRule } from './model'
 
 export interface ObserverActivityRow {
   kind: 'observer-activity'
@@ -249,6 +250,17 @@ export function groupTimelineActivities(
     if (row.kind === 'message' && row.message.role === 'thought') {
       const thoughts = items.length === 0 ? leadingThoughts : trailingThoughts
       thoughts.push(row)
+      continue
+    }
+    // What a standing rule asks for is a message to the agent, like a
+    // schedule's: it stands in the chat, not among the calls.
+    if (
+      row.kind === 'observer-activity' &&
+      row.notification &&
+      splitRule(row.notification.content).rule
+    ) {
+      flush()
+      output.push({ kind: 'message', message: row.notification })
       continue
     }
     if (row.kind === 'observer-activity') {

@@ -141,6 +141,33 @@ describe('groupTimelineActivities', () => {
     createdAt: 1,
   })
 
+  it("puts a standing rule's message between the calls, not among them", () => {
+    const asked: UserMessage = {
+      ...notification('e_fire_obs_1_3'),
+      content:
+        '[notification] build: {"ok":true}\n[rule set up in this session: "Say so". Do what it asks for this event.]',
+    }
+    const calls = (id: string): MessageListRow => ({
+      kind: 'function-call-group',
+      id,
+      calls: [call(id)],
+    })
+    const grouped = groupTimelineActivities(
+      observerActivityRows([
+        calls('c1'),
+        row(asked),
+        row(fired('e_obsfired_obs_1_3')),
+        calls('c2'),
+      ]),
+    )
+    expect(grouped.map((r) => r.kind)).toEqual([
+      'activity-group',
+      'message',
+      'activity-group',
+    ])
+    expect(grouped[1]).toMatchObject({ message: { id: 'e_fire_obs_1_3' } })
+  })
+
   it('rolls a run of condition waits up into one group', () => {
     const hex = '0123456789abcdef0123456789abcdef'
     const grouped = groupTimelineActivities(
