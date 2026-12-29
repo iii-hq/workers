@@ -13,6 +13,10 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **A question from the agent takes the composer's place.** It sits on top of the message box, so it
   can't scroll away. Pick an option (the number keys work with the focus in the question, on a Mac
   with Option while you type) and the next question follows; the last one sends. What you type in
@@ -25,17 +29,11 @@
   answer. Files and pictures can go with an answer where the agent takes them. Questions from Claude
   Code and other agents show there too; a sub-agent's only once the agent above it has passed it on.
   The card in the chat stays as a record.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
-- **A chat whose agent goes on beside its question reads as working.** A card with
-  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +68,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A chat whose agent goes on beside its question reads as working.** A card with
+  `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -86,9 +86,9 @@
 
 ### Fixed
 
-- **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice
-  above the message box closed the question silently, and the agent waited for an answer for ever.
-  Where a question needs an answer, there is no X.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -121,6 +121,9 @@
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **Dismissing a question of Claude Code or another agent tells that agent.** The X in the notice
+  above the message box closed the question silently, and the agent waited for an answer for ever.
+  Where a question needs an answer, there is no X.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
