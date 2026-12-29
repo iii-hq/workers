@@ -67,7 +67,7 @@ impl Engine {
             .args(["call", "--engine", &self.url, function, "--json", "{}"])
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self._root.path())
+            .env("HOME", self.root.path())
             .env("III_TELEMETRY_ENABLED", "false")
             .stdin(Stdio::null());
         let ran = command.output().await.expect("the CLI runs");
