@@ -9,6 +9,8 @@
 //! VOICE_CLEANUP_URL=ws://127.0.0.1:<port> VOICE_CLEANUP_MODEL=<provider::model> \
 //!   cargo test --test cleanup -- --ignored --nocapture
 //! ```
+//!
+//! `fixtures/names.json` is for the person's own names, asked the same way.
 
 mod common;
 
@@ -192,4 +194,83 @@ async fn a_real_model_writes_the_table() {
         "{wrong} of {} differ",
         table.len()
     );
+}
+
+#[derive(Deserialize)]
+struct Misheard {
+    said: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct NameCases {
+    names: Vec<String>,
+    misheard: Vec<Misheard>,
+    nobody_named_one: Vec<String>,
+}
+
+/// How often each question is asked: a model doesn't answer the same each time.
+const ROUNDS: usize = 3;
+
+/// Whether the person's names help a real model, beside the same without them.
+/// Passes when it puts 8 of 10 misheard names right, more than without the
+/// names, writes none that nobody said, and tidies 8 of 10 of the other texts.
+/// A reply that the comparison refuses is no tidied text, and is printed: a
+/// name that the model made up may be the reason.
+#[tokio::test]
+#[ignore = "asks a real model: set VOICE_CLEANUP_URL and VOICE_CLEANUP_MODEL"]
+async fn a_real_model_puts_names_right_and_makes_none_up() {
+    let url = std::env::var("VOICE_CLEANUP_URL").expect("VOICE_CLEANUP_URL");
+    let model = std::env::var("VOICE_CLEANUP_MODEL").expect("VOICE_CLEANUP_MODEL");
+    let iii = register_worker(&url, InitOptions::default());
+    let cfg = cfg(&model);
+    let cases: NameCases = serde_json::from_str(include_str!("fixtures/names.json")).unwrap();
+    let mut right = [0, 0];
+    let mut tidied = [0, 0];
+    let mut made_up = [0, 0];
+    for (with, names) in [&[][..], &cases.names[..]].into_iter().enumerate() {
+        for _ in 0..ROUNDS {
+            for case in &cases.misheard {
+                let leave = Leave::default();
+                let text = polish_with(&iii, &cfg, &case.said, &[], names, &leave).await;
+                let good = text.as_ref().is_ok_and(|it| it.text.contains(&case.name));
+                right[with] += usize::from(good);
+                if with == 1 && !good {
+                    println!("[{}] {}\n  wrote: {text:?}", case.name, case.said);
+                }
+            }
+            for said in &cases.nobody_named_one {
+                let leave = Leave::default();
+                let text = polish_with(&iii, &cfg, said, &[], names, &leave).await;
+                let text = match text {
+                    Ok(it) => it.text,
+                    Err(error) => {
+                        println!("[refused] {said}\n  {error}");
+                        continue;
+                    }
+                };
+                tidied[with] += 1;
+                // "Deploy it" is said by many who mean no project.
+                let has = |name: &&String| {
+                    let name = name.to_lowercase();
+                    text.to_lowercase().contains(&name) && !said.to_lowercase().contains(&name)
+                };
+                if let Some(name) = cases.names.iter().find(has) {
+                    made_up[with] += 1;
+                    println!("[made up: {name}] {said}\n  wrote: {text}");
+                }
+            }
+        }
+    }
+    let (asked, others) = (
+        ROUNDS * cases.misheard.len(),
+        ROUNDS * cases.nobody_named_one.len(),
+    );
+    println!(
+        "{model}, without the names and with them: {right:?} of {asked} names right, \
+         {tidied:?} of {others} other texts tidied, {made_up:?} names made up"
+    );
+    assert!(right[1] * 10 >= asked * 8 && right[1] > right[0]);
+    assert_eq!(made_up[1], 0);
+    assert!(tidied[1] * 10 >= others * 8);
 }

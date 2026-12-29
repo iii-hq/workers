@@ -69,15 +69,16 @@ fn sendable<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-/// `None` for an answer of another shape.
+/// `None` for an answer of another shape, one without a single name too.
 fn projects_in(reply: &Value) -> Option<Vec<String>> {
-    let rows = reply["projects"].as_array()?.iter();
-    Some(sendable(rows.filter_map(|row| row["name"].as_str())))
+    let rows = reply["projects"].as_array()?;
+    let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
+    (rows.is_empty() || !names.is_empty()).then(|| sendable(names.into_iter()))
 }
 
-/// Only the phrases, the ones the person chose first: a skill's title is a heading of its text, and every worker
-/// brings skills that nobody calls by name. An iii-directory from before phrases
-/// has none.
+/// Only the phrases, the ones the person chose first: a skill's title is a
+/// heading of its text, and every worker brings skills that nobody calls by
+/// name. An iii-directory from before phrases has none.
 fn phrases_in(reply: &Value) -> Option<Vec<String>> {
     let mut rows: Vec<&Value> = reply["skills"].as_array()?.iter().collect();
     rows.sort_by_key(|row| row["phrases_by"] != "person");
@@ -127,18 +128,32 @@ fn kept(new: &Result<Vec<String>, Trouble>, before: &[String]) -> Vec<String> {
     }
 }
 
-/// What to say of a list, once for each change of how it goes. `last` is how it
-/// went before.
+/// How a list went lately, for the log.
+#[derive(Default)]
+struct Lately {
+    /// Without a list, one after the other.
+    misses: u32,
+    said: Option<Trouble>,
+}
+
+/// What to say of a list, once for each trouble with it. The first miss is
+/// nothing yet: at start Voice may be there before the other worker.
 fn news(
     function_id: &str,
     worker: &str,
     now: Option<Trouble>,
-    last: &mut Option<Trouble>,
+    lately: &mut Lately,
 ) -> Option<String> {
-    if std::mem::replace(last, now) == now {
+    let Some(trouble) = now else {
+        *lately = Lately::default();
+        return None;
+    };
+    lately.misses += 1;
+    if lately.misses < 2 || lately.said == now {
         return None;
     }
-    Some(match now? {
+    lately.said = now;
+    Some(match trouble {
         Trouble::NotThere => format!(
             "{function_id} isn't there, so Voice doesn't listen for its names: check that \
              {worker} runs in Voice's namespace"
@@ -149,7 +164,7 @@ fn news(
         ),
         Trouble::OtherShape => format!(
             "{function_id} answered in a shape Voice doesn't know, so it goes on with the names \
-             it had: update {worker} and voice to the same release"
+             it had: update {worker} and voice"
         ),
     })
 }
@@ -160,8 +175,8 @@ struct State {
     /// Until then nobody reads the lists again.
     fresh_until: Option<Instant>,
     reading: bool,
-    /// How the projects and the skills went last, for the log.
-    trouble: (Option<Trouble>, Option<Trouble>),
+    /// How the projects and the skills went lately.
+    lately: (Lately, Lately),
 }
 
 struct Source {
@@ -214,10 +229,10 @@ impl Source {
             projects: kept(&projects, &state.names.projects),
             phrases: kept(&skills, &state.names.phrases),
         });
-        let (last_projects, last_skills) = &mut state.trouble;
+        let (of_projects, of_skills) = &mut state.lately;
         for text in [
-            news(PROJECTS_FN, "harness", projects.err(), last_projects),
-            news(SKILLS_FN, "iii-directory", skills.err(), last_skills),
+            news(PROJECTS_FN, "harness", projects.err(), of_projects),
+            news(SKILLS_FN, "iii-directory", skills.err(), of_skills),
         ]
         .into_iter()
         .flatten()
@@ -344,6 +359,11 @@ mod tests {
         assert_eq!(phrases_in(&skills).unwrap(), ["clean house", "ship it"]);
         // An answer of another shape is not one without names.
         assert_eq!(projects_in(&json!({ "projects": "none" })), None);
+        assert_eq!(
+            projects_in(&json!({ "projects": [{ "title": "Acme" }] })),
+            None
+        );
+        assert_eq!(projects_in(&json!({ "projects": [] })), Some(Vec::new()));
         assert_eq!(phrases_in(&json!(null)), None);
     }
 
@@ -364,20 +384,19 @@ mod tests {
 
     #[test]
     fn what_is_wrong_with_a_list_is_said_once_with_what_to_check() {
-        let mut last = None;
-        let mut say = |now| news(PROJECTS_FN, "harness", now, &mut last);
-        assert_eq!(say(None), None);
-        let gone = say(Some(Trouble::NotThere)).unwrap();
-        assert!(gone.contains(PROJECTS_FN), "{gone}");
-        assert!(gone.contains("check that harness runs"), "{gone}");
-        assert_eq!(say(Some(Trouble::NotThere)), None);
-        assert!(
-            say(Some(Trouble::NoAnswer))
-                .unwrap()
-                .contains("log of harness")
-        );
+        let mut lately = Lately::default();
+        let mut say = |now| news(PROJECTS_FN, "harness", now, &mut lately);
+        let (gone, silent) = (Some(Trouble::NotThere), Some(Trouble::NoAnswer));
+        // The harness comes a little after Voice.
+        assert_eq!((say(gone), say(None)), (None, None));
+        assert_eq!(say(gone), None);
+        let text = say(gone).unwrap();
+        assert!(text.contains(PROJECTS_FN), "{text}");
+        assert!(text.contains("check that harness runs"), "{text}");
+        assert_eq!(say(gone), None);
+        assert!(say(silent).unwrap().contains("log of harness"));
         // Well again, and then the same trouble once more.
-        assert_eq!(say(None), None);
-        assert!(say(Some(Trouble::NoAnswer)).is_some());
+        assert_eq!((say(None), say(silent)), (None, None));
+        assert!(say(silent).is_some());
     }
 }
