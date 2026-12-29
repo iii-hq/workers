@@ -139,17 +139,16 @@ export function CronSchedulesPage({
 }: { host: Host } & Partial<PageRenderProps>) {
   const [view, setView] = useState<View>('tasks')
   const [instanceId] = useState(() => ++mountSequence)
-  // Conditions and filters can hold arbitrary values. Keep them only on this page.
-  const [conditions] = useState(() => new WeakMap<SessionCronTask, unknown[]>())
-  const [filters] = useState(() => new WeakMap<SystemCronObserver, SystemCronObserver['filters']>())
+  const [taskDetails] = useState(() => new WeakMap<object, SessionCronTask>())
+  const [observerDetails] = useState(() => new WeakMap<object, SystemCronObserver>())
   const taskList = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::cron_ui_observers_changed_${instanceId}`,
     sources: ['harness::on-observers-changed'],
     remember: ['cron:schedules', conversationId ?? null],
     fetch: async () => (await listAllSchedules(host, conversationId ?? undefined)).map((task) => {
-      const row = { ...task, conditions: [] }
-      conditions.set(row, task.conditions)
+      const { sessionTitle: _title, conditions: _conditions, ...row } = task
+      taskDetails.set(row, task)
       return row
     }),
   })
@@ -158,8 +157,9 @@ export function CronSchedulesPage({
     handlerId: `iii::cron_ui_system_${instanceId}`,
     sources: [],
     remember: ['engine::observers::list', ON_TICK_FN, 'system'],
-    fetch: async () => (await listSystemCronObservers(host)).map(({ filters: values, ...row }) => {
-      filters.set(row, values)
+    fetch: async () => (await listSystemCronObservers(host)).map((observer) => {
+      const { filters: _filters, state: _state, ...row } = observer
+      observerDetails.set(row, observer)
       return row
     }),
   })
@@ -172,12 +172,14 @@ export function CronSchedulesPage({
   const { refresh: refreshTasks, loading: tasksLoading, error: tasksError, fresh: tasksFresh } = taskList
   const { refresh: refreshObservers, loading: observersLoading, error: observersError, fresh: observersFresh } = observerList
   const { refresh: refreshFunctions } = catalog
-  const tasks = useMemo(() => (taskList.data ?? []).map((task) => ({
-    ...task, conditions: conditions.get(task) ?? [],
-  })), [taskList.data, conditions])
-  const observers = useMemo(() => (observerList.data ?? []).map((observer) => ({
-    ...observer, filters: filters.get(observer),
-  })), [observerList.data, filters])
+  const tasks = useMemo(() => (taskList.data ?? []).map((row): SessionCronTask =>
+    (tasksFresh && taskDetails.get(row)) || { ...row, conditions: [] },
+  ), [taskList.data, taskDetails, tasksFresh])
+  const observers = useMemo(() => (observerList.data ?? []).map((row): SystemCronObserver =>
+    (observersFresh && observerDetails.get(row)) || { ...row, state: 'unknown' },
+  ), [observerList.data, observerDetails, observersFresh])
+  const catalogReady = catalog.fresh && !catalog.loading && !catalog.error
+  const functions = catalogReady ? catalog.data ?? [] : []
   const [query, setQuery] = useState('')
   const [composer, setComposer] = useState('')
   const [sending, setSending] = useState(false)
@@ -456,6 +458,7 @@ export function CronSchedulesPage({
   }
 
   const sendManualTask = async (spec: ManualTaskSpec) => {
+    if (spec.delivery === 'call' && !functions.some((fn) => fn.functionId === spec.functionId)) return
     setFollowing(null)
     const request = ++sendRequest.current
     setSending(true)
@@ -690,7 +693,10 @@ export function CronSchedulesPage({
   const detailBody =
     inspector === null ? null : inspector.kind === 'new' ? (
       <ManualTaskForm
-        functions={catalog.data ?? []}
+        functions={functions}
+        catalogLoading={catalog.loading}
+        catalogError={catalog.error}
+        retryCatalog={refreshFunctions}
         sending={sending}
         onClose={closeInspector}
         onSubmit={(spec) => void sendManualTask(spec)}

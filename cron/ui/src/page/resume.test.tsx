@@ -11,7 +11,18 @@ vi.mock('@iii-dev/console-ui', () => {
     <button type="button" disabled={disabled} onClick={onClick}>{children}</button>
   )
   return {
-    PageShell: Box, PageHeader: Box, PageBody: Box, PageMain: Box, EmptyState: Box, Skeleton: Box, StatusPanel: Box,
+    PageShell: Box, PageHeader: Box, PageBody: Box, PageMain: Box, EmptyState: Box, Skeleton: Box,
+    PageSidebar: Box, Eyebrow: Box, Input: Box,
+    StatusPanel: ({ action }: { action: ReactNode }) => <div>{action}</div>,
+    Select: ({ onChange, 'aria-label': label }: { onChange(value: string): void; 'aria-label': string }) => (
+      <button type="button" onClick={() => onChange('call')}>{label}</button>
+    ),
+    Selector: ({ onChange }: { onChange(value: string): void }) => (
+      <button type="button" onClick={() => onChange('demo::run')}>Choose target</button>
+    ),
+    CodeEditor: ({ onChange, value }: { onChange(value: string): void; value: string }) => (
+      <button type="button" onClick={() => onChange('{"demo":1}')}>{value}</button>
+    ),
     ShadcnTabs: Box, ShadcnTabsContent: Box, ShadcnTabsList: Box, ShadcnTabsTrigger: Box, SegmentedControl: Box,
     SearchField: Box, IconButton: Button, Button, uiClasses: {}, TableViewport: Box, TableFrame: Box,
     Table: Box, TableHeader: Box, TableHead: Box, TableRow: Box, TableCell: Box, TableBody: Box, StatusDot: Box,
@@ -25,7 +36,12 @@ it('keeps the composer and checks the schedules before enabling removal on retur
   const node = document.createElement('div')
   const root = createRoot(node)
   let observers = 0
-  const sessions = { sessions: [{ session_id: 'chat' }] }
+  const sessions = { sessions: [{ session_id: 'chat', title: 'Morning reminder' }] }
+  const system = { observers: [{
+    id: 'sys', function_id: 'cron::on-tick', target: 'demo::run', state: 'suspended',
+    args: { expression: '0 0 9 * * *' },
+  }] }
+  let readSystem = () => Promise.resolve(system)
   let read = () => Promise.resolve(sessions)
   const host = {
     chat: { composerModel: () => 'test' },
@@ -37,6 +53,7 @@ it('keeps the composer and checks the schedules before enabling removal on retur
       },
       async call(id: string) {
         if (id === 'session::list') return read()
+        if (id === 'engine::observers::list') return readSystem()
         if (id === 'harness::observers::list') return { observers: [{
           observer_id: 'schedule', function_id: 'cron::on-tick', label: 'Daily report',
           args: { expression: '0 0 9 * * *' },
@@ -55,17 +72,70 @@ it('keeps the composer and checks the schedules before enabling removal on retur
     const draft = node.querySelector('textarea')!.value
     expect(draft).toContain('build')
     expect(button('Remove').disabled).toBe(false)
+    expect(node.textContent).toContain('Morning reminder')
+    expect(node.textContent).toContain('Suspended')
     await show('hidden')
     expect(observers).toBe(0)
     let finish!: (value: typeof sessions) => void
     read = () => new Promise((resolve) => { finish = resolve })
+    let finishSystem!: (value: typeof system) => void
+    const pending = new Promise<typeof system>((resolve) => { finishSystem = resolve })
+    readSystem = () => pending
     await show('visible')
     expect(node.querySelector('textarea')!.value).toBe(draft)
     expect(node.textContent).toContain('Daily report')
+    expect(node.textContent).not.toContain('Morning reminder')
+    expect(node.textContent).not.toContain('Suspended')
     expect(button('Remove').disabled).toBe(true)
     expect(observers).toBe(2)
-    await act(() => finish(sessions))
+    await act(() => {
+      finish(sessions)
+      finishSystem(system)
+    })
+    expect(node.textContent).toContain('Morning reminder')
+    expect(node.textContent).toContain('Suspended')
     expect(button('Remove').disabled).toBe(false)
+  } finally {
+    await act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it('checks the target again and keeps the payload through a catalog retry', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const node = document.createElement('div')
+  const root = createRoot(node)
+  const catalog = { functions: [{ function_id: 'demo::run' }] }
+  let read = () => Promise.resolve(catalog)
+  const call = vi.fn(async (id: string) => id === 'engine::functions::list' ? read() : {})
+  const host = {
+    chat: { composerModel: () => 'test' },
+    iii: { browserId: 'test', call, on: () => () => {}, observe: () => () => {} },
+  } as unknown as Host
+  const show = (mode: 'visible' | 'hidden') => act(() => root.render(
+    <Activity mode={mode}><CronSchedulesPage host={host} /></Activity>,
+  ))
+  const button = (label: string) => Array.from(node.querySelectorAll('button')).find((b) => b.textContent === label)!
+  try {
+    await show('visible')
+    for (const label of ['New schedule', 'Task delivery', 'Choose target', '{}']) {
+      await act(() => button(label).click())
+    }
+    expect(button('Create schedule').disabled).toBe(false)
+    await show('hidden')
+    let reject!: (cause: Error) => void
+    read = () => new Promise((_, fail) => { reject = fail })
+    await show('visible')
+    expect(button('Create schedule').disabled).toBe(true)
+    await act(() => reject(new Error('unavailable')))
+    expect(button('Create schedule').disabled).toBe(true)
+    read = async () => ({ functions: [] })
+    await act(() => button('Retry functions').click())
+    expect(button('Create schedule').disabled).toBe(true)
+    read = async () => catalog
+    await act(() => button('Retry functions').click())
+    expect(button('Create schedule').disabled).toBe(false)
+    expect(button('{"demo":1}')).toBeDefined()
   } finally {
     await act(() => root.unmount())
     vi.unstubAllGlobals()

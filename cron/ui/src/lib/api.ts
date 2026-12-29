@@ -178,6 +178,7 @@ async function listScheduleSessions(host: Host): Promise<ScheduleSession[]> {
 async function readSchedules(
   host: Host,
   sessions: ReadonlyMap<string, string | undefined>,
+  readTitle = false,
 ): Promise<SessionCronTask[]> {
   const pending = [...sessions]
   const collected: SessionCronTask[] = []
@@ -187,8 +188,10 @@ async function readSchedules(
       if (!entry) return
       const [sessionId, title] = entry
       try {
-        for (const task of await listSessionCronTasks(host, sessionId)) {
-          collected.push({ ...task, sessionTitle: title })
+        const tasks = await listSessionCronTasks(host, sessionId)
+        const sessionTitle = readTitle && tasks.length ? await sessionField(host, sessionId, 'title') : title
+        for (const task of tasks) {
+          collected.push({ ...task, sessionTitle })
         }
       } catch {
         // One unreadable session must not blank the whole list.
@@ -218,7 +221,7 @@ async function harnessScheduleIds(host: Host): Promise<Set<string>> {
 
 /** Observer id → owning chat, remembered across refreshes so a schedule made
     in an old chat is found again without re-scanning every session. */
-const knownOwners = new Map<string, { sessionId: string; title?: string }>()
+const knownOwners = new Map<string, string>()
 
 /** Find the chats that own `missing` schedules: most recently updated first
     (an agent's schedule lives in a chat someone just used), stopping as soon
@@ -231,18 +234,18 @@ async function findScheduleOwners(
   const found: SessionCronTask[] = []
   const take = (tasks: SessionCronTask[]) => {
     for (const task of tasks) {
-      knownOwners.set(task.observerId, { sessionId: task.sessionId, title: task.sessionTitle })
+      knownOwners.set(task.observerId, task.sessionId)
       if (missing.delete(task.observerId)) found.push(task)
     }
   }
-  // Remembered owners first: one read each.
+  // Only owner ids carry over to the next read.
   const remembered = new Map<string, string | undefined>()
   for (const id of missing) {
     const owner = knownOwners.get(id)
-    if (owner && !alreadyRead.has(owner.sessionId)) remembered.set(owner.sessionId, owner.title)
+    if (owner && !alreadyRead.has(owner)) remembered.set(owner, undefined)
   }
   for (const sessionId of remembered.keys()) alreadyRead.add(sessionId)
-  take(await readSchedules(host, remembered))
+  take(await readSchedules(host, remembered, true))
 
   const seenCursors = new Set<string>()
   let cursor: string | undefined
@@ -449,11 +452,11 @@ async function lastReply(host: Host, sessionId: string): Promise<string | undefi
   return undefined
 }
 
-async function sessionStatus(host: Host, sessionId: string): Promise<string | undefined> {
+async function sessionField(host: Host, sessionId: string, field: 'status' | 'title'): Promise<string | undefined> {
   try {
     const response = await host.iii.call('session::get', { session_id: sessionId })
     const meta = isRecord(response) && isRecord(response.meta) ? response.meta : response
-    return isRecord(meta) ? stringValue(meta.status) : undefined
+    return isRecord(meta) ? stringValue(meta[field]) : undefined
   } catch {
     return undefined
   }
@@ -486,7 +489,7 @@ export async function waitForSchedule(
     const task = newest(await listSessionCronTasks(host, sessionId).catch(() => []))
     if (cancelled()) return { status: 'pending' }
     if (task) return { status: 'created', task }
-    const status = await sessionStatus(host, sessionId)
+    const status = await sessionField(host, sessionId, 'status')
     if (cancelled()) return { status: 'pending' }
     if (status === 'done' || status === 'error') {
       // The observer may have landed between the two reads.

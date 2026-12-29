@@ -77,6 +77,7 @@ describe('allowScheduleCalls', () => {
 describe('listAllSchedules', () => {
   it('finds a schedule an agent made in an ordinary chat, with that chat as its owner', async () => {
     const { host } = fakeHost({
+      'session::get': () => ({ meta: { title: 'Renamed chat' } }),
       'session::list': (payload) =>
         payload.metadata
           ? { sessions: [{ session_id: 'page-1', title: 'Nightly' }] }
@@ -108,6 +109,8 @@ describe('listAllSchedules', () => {
     ])
     expect(tasks.find((task) => task.observerId === 'sub_agent')?.fromChat).toBe(true)
     expect(tasks.find((task) => task.observerId === 'sub_page')?.fromChat).toBeUndefined()
+    const again = await listAllSchedules(host)
+    expect(again.find((task) => task.observerId === 'sub_agent')?.sessionTitle).toBe('Renamed chat')
   })
 
   it('reads no other chat when every harness schedule is already accounted for', async () => {

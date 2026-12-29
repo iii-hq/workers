@@ -24,11 +24,17 @@ const PRESETS = [
 
 export function ManualTaskForm({
   functions,
+  catalogLoading,
+  catalogError,
+  retryCatalog,
   sending,
   onClose,
   onSubmit,
 }: {
   functions: FunctionSummary[]
+  catalogLoading: boolean
+  catalogError: string | null
+  retryCatalog: () => void
   sending: boolean
   onClose: () => void
   onSubmit: (spec: ManualTaskSpec) => void
@@ -87,6 +93,7 @@ export function ManualTaskForm({
       .map(([label, options]) => ({ label, options }))
   }, [functions])
 
+  const available = !catalogLoading && !catalogError && functions.some((fn) => fn.functionId === functionId)
   const submit = () => {
     if (!label.trim()) {
       setFormError('Describe what the task should do.')
@@ -97,7 +104,7 @@ export function ManualTaskForm({
       setFormError(cronError)
       return
     }
-    if (delivery === 'call' && !functionId) {
+    if (delivery === 'call' && !available) {
       setFormError('Choose the function that should receive each cron event.')
       return
     }
@@ -206,6 +213,14 @@ export function ManualTaskForm({
 
       {delivery === 'call' ? (
         <>
+          {catalogLoading ? <span>Updating functions…</span> : catalogError || (functionId && !available) ? (
+            <StatusPanel
+              variant="warn"
+              headline={catalogError ? 'Could not read functions' : 'Choose an available function'}
+              detail={catalogError ?? undefined}
+              action={<Button variant="ghost" size="sm" onClick={retryCatalog}>Retry functions</Button>}
+            />
+          ) : null}
           <Field label="Target function">
             <Selector
               value={functionId}
@@ -258,7 +273,7 @@ export function ManualTaskForm({
         <Button variant="ghost" size="sm" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
+        <Button variant="primary" size="sm" disabled={sending || (delivery === 'call' && !available)} onClick={submit}>
           {sending ? 'Creating…' : 'Create schedule'}
         </Button>
       </div>
