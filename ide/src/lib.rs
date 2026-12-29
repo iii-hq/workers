@@ -3,6 +3,7 @@
 //! share source files via Cargo's two-target compile.
 
 pub mod activities;
+pub mod background;
 pub mod calls;
 pub mod code;
 pub mod config;

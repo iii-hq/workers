@@ -88,9 +88,10 @@ const HOME_PERSONS: &[&str] = &[
     "home::on-session-deleted",
 ];
 
-/// What only the person does on the board: end a milestone, and say how many
-/// agents of a project work at once. A guest's call carries no agent's mark, so
-/// kanban would take it for the person's.
+/// What only the person does on the board, beside all of `kanban::team::*`: end a
+/// milestone, say how many agents of a project work at once, and say who shares
+/// it. A guest's call carries no agent's mark, so kanban would take it for the
+/// person's.
 const KANBAN_PERSONS: &[&str] = &[
     "kanban::question::answer",
     // What a card asks, and how it was answered, is what the harness says.
@@ -100,6 +101,14 @@ const KANBAN_PERSONS: &[&str] = &[
     "kanban::milestone::complete",
     "kanban::milestone::reopen",
     "kanban::milestone::delete",
+    "kanban::board::rekey",
+    "kanban::inbox::read",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::backup::create",
+    "kanban::backup::restore",
+    // Who is on the team is what the identity worker says.
+    "kanban::on-team-change",
     // Who works is what the session-manager and the harness say.
     "kanban::working::on-status-changed",
     "kanban::working::on-turn-completed",
@@ -295,6 +304,10 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             .any(|suffix| function_id.ends_with(suffix))
         || function_id == "harness::turn::report"
         || function_id == "harness::switch"
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id == "shell::kill-session-jobs"
+        || function_id.ends_with("::shell::kill-session-jobs")
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
@@ -325,6 +338,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "oauth::",
             // What a sign-in provider does for the identity worker: tokens.
             "identity-",
+            // Which team's board this machine opens, and what goes there.
+            "kanban::team::",
             // The code or token that lets a machine into the mesh.
             "mesh::join::",
             // The person's controls of any conversation, by its id.
@@ -345,6 +360,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: it puts a background command
+            // in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
@@ -371,9 +389,46 @@ fn validate_function(function_id: &str) -> Result<(), String> {
 /// Vet a guest observer. Observing an operator-only function would hand its
 /// inputs and outputs to a target the guest chose; targeting one would run
 /// it with every call the guest's source makes.
-pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String> {
+pub(crate) fn validate_observe(
+    source: &str,
+    target: &str,
+    metadata: Option<&Value>,
+) -> Result<(), String> {
     validate_function(source)?;
-    validate_observer_call(target)
+    validate_observer_call(target)?;
+    match metadata.and_then(harness_mark) {
+        Some(mark) => Err(format!(
+            "`{mark}` in an observer's metadata is the harness's alone to write, and is not \
+             available through code-runner"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A key of `metadata`, at any depth, that the harness marks its own calls and
+/// observers with: the session a call is for (`__harness_session`), what it
+/// checked of it (`__harness_…`), the binding an observer is of (`__binding`).
+/// The target of an observer gets its metadata as the call's, where the other
+/// workers believe those marks. A guest makes no other call with metadata.
+fn harness_mark(metadata: &Value) -> Option<&str> {
+    let mut left = vec![metadata];
+    while let Some(value) = left.pop() {
+        match value {
+            Value::Object(fields) => {
+                let mark = fields.keys().find(|key| {
+                    let key = key.trim().to_ascii_lowercase();
+                    key.starts_with("__harness") || key == "__binding"
+                });
+                if mark.is_some() {
+                    return mark.map(String::as_str);
+                }
+                left.extend(fields.values());
+            }
+            Value::Array(values) => left.extend(values),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Vet a guest's call through an observer, by the target its creator chose.

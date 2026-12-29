@@ -256,9 +256,9 @@ fn take_lease_to_release(h: &mut JobHandle) -> Option<String> {
 
 async fn snapshot(namespace: &str, since_ms: Option<i64>) -> SnapshotPage {
     let mut activities = Vec::new();
-    for handle in jobs::all_handles().await {
+    for handle in jobs::handles().await {
         let h = handle.lock().await;
-        let live = matches!(h.record.status, JobStatus::Pending | JobStatus::Running);
+        let live = h.record.status == JobStatus::Pending || h.runs();
         let recent = h
             .record
             .finished_at_ms
@@ -325,7 +325,11 @@ pub fn record_of(namespace: &str, h: &JobHandle) -> ActivityRecord {
     rec.process = a.process.clone();
     rec.created_at = r.started_at_ms as i64;
     rec.started_at = (r.status != JobStatus::Pending).then_some(r.started_at_ms as i64);
-    rec.finished_at = r.finished_at_ms.map(|at| at as i64);
+    // What its command left in the background is the job going on.
+    let runs = h.runs();
+    rec.finished_at = (h.ended_at_ms().or(r.finished_at_ms))
+        .filter(|_| !runs)
+        .map(|at| at as i64);
 
     let (state, reason, health) = match (&r.status, a.end_reason) {
         (JobStatus::Pending, _) => (
@@ -333,6 +337,7 @@ pub fn record_of(namespace: &str, h: &JobHandle) -> ActivityRecord {
             a.admission_reason.clone(),
             Health::Healthy,
         ),
+        _ if runs => (ObservedState::Running, None, Health::Healthy),
         (JobStatus::Running, _) => (ObservedState::Running, None, Health::Healthy),
         (JobStatus::Finished, _) => (ObservedState::Completed, None, Health::Healthy),
         (JobStatus::Failed, end) => (
@@ -364,7 +369,7 @@ pub fn record_of(namespace: &str, h: &JobHandle) -> ActivityRecord {
     } else {
         DesiredState::Running
     };
-    if matches!(r.status, JobStatus::Pending | JobStatus::Running) {
+    if r.status == JobStatus::Pending || runs {
         rec.capabilities = vec!["stop".into()];
     }
 
@@ -407,11 +412,12 @@ mod tests {
                 stderr: "SENTINEL-err".into(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             finalized: false,
             child: None,
             host_pid: None,
-            owner_session_id: Some("s_1".into()),
+            background: None,
             activity: JobActivity::default(),
         }
     }

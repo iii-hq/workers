@@ -16,7 +16,6 @@ use iii_activity::{
 use iii_kanban::config::KanbanConfig;
 use iii_kanban::dispatch::{DispatchProject, DispatchRule};
 use iii_kanban::functions::{self, Ctx};
-use iii_kanban::store::BoardStore;
 use iii_kanban::{activities, events};
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
@@ -126,14 +125,7 @@ async fn delegating_a_ticket_starts_a_session_under_it() {
     };
     let config = Arc::new(RwLock::new(config));
     events::register(&owner);
-    let ctx = Arc::new(Ctx {
-        iii: owner.clone(),
-        store: BoardStore::new(config.clone()),
-        config,
-        dispatch: Default::default(),
-        activities: Default::default(),
-        working: Default::default(),
-    });
+    let ctx = Arc::new(Ctx::new(owner.clone(), config));
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);
     activities::register(&ctx);

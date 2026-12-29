@@ -15,7 +15,7 @@ const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -28,6 +28,13 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The background jobs the shell worker has; `None`: it is not there, or
+    /// too old to answer.
+    pub(crate) shell: Option<Vec<Value>>,
 }
 
 impl Data {
@@ -78,6 +85,10 @@ impl Data {
             "state::delete" | "harness::state::delete" => {
                 self.state.remove(&(scope, key));
                 json!({})
+            }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
@@ -273,12 +284,48 @@ impl Data {
                     }
                 }
             }
+            shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
             // Its default mode, where the person left the asking to the limits.
             "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
+    }
+}
+
+impl Data {
+    fn shell_answers(&self, function: &str, p: &Value) -> Result<Value, (String, String)> {
+        let jobs = self.shell.as_ref().ok_or((
+            "function_not_found".to_string(),
+            format!("Function {function} not found"),
+        ))?;
+        let mut asked = jobs.iter().filter(|job| {
+            let sessions = p["session_ids"].as_array().unwrap();
+            sessions.contains(&job["session_id"])
+        });
+        if function == "shell::background::list" {
+            return Ok(json!({ "jobs": asked.collect::<Vec<_>>(), "now_ms": 1 }));
+        }
+        let job = asked.find(|job| job["id"] == p["id"]).ok_or((
+            "S211".to_string(),
+            format!("no such background job: {}", p["id"]),
+        ))?;
+        let state = job["state"].as_str().unwrap();
+        match function {
+            "shell::background::read" => {
+                let from = p["after"].as_u64().unwrap_or(0);
+                Ok(
+                    json!({ "id": job["id"], "state": state, "exit_code": job["exit_code"],
+                    "rev": job["rev"], "from": from, "next": 8, "text": "one\ntwo\n",
+                    "more": false, "truncated": false }),
+                )
+            }
+            _ if ["running", "stopping"].contains(&state) => {
+                Ok(json!({ "id": job["id"], "state": "stopping", "via": "signal" }))
+            }
+            _ => Err(("S210".into(), format!("already ended ({state})"))),
+        }
     }
 }
 
@@ -410,7 +457,8 @@ impl Fake {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
+                        .contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -423,7 +471,8 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = shared.lock().unwrap().silent.contains(function);
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",

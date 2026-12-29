@@ -2,18 +2,23 @@ use crate::exec::error::ExecError;
 use crate::functions::types::{
     KillRequest, KillResponse, KillSessionJobsRequest, KillSessionJobsResponse,
 };
-use crate::jobs::{self, JobStatus};
+use crate::jobs::{self, JobStatus, StoppedBy};
 
+/// `shell::kill`: the agent's.
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
+    kill(req, StoppedBy::Agent).await
+}
+
+async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError> {
     let job_id = req.job_id.clone();
-    let response = kill(req).await?;
+    let response = end(req, by).await?;
     if response.killed {
         crate::activities::changed(&job_id).await;
     }
     Ok(response)
 }
 
-async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
+async fn end(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError> {
     // Return the TYPED ExecError (not its JSON string): main.rs's
     // `.map_err(Error::from)` lifts it to `Error::Remote`, so the S-code
     // lands as the top-level wire `code` and an agent's single shell:: error
@@ -24,7 +29,7 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
         .ok_or_else(|| crate::functions::status::no_such_job(&req.job_id))?;
 
     let mut h = handle.lock().await;
-    if !matches!(h.record.status, JobStatus::Running | JobStatus::Pending) {
+    if !h.runs() && h.record.status != JobStatus::Pending {
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: false,
@@ -38,7 +43,10 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
     if h.record.status == JobStatus::Pending {
         h.activity.launch = None;
         h.record.status = JobStatus::Killed;
+        h.record.stopped_by = Some(by);
         h.record.finished_at_ms = Some(jobs::now_ms());
+        // Nothing ever ran: there is nothing for the person's Chat to show.
+        h.background = None;
         h.finalized = true;
         let finished = h.record.clone();
         drop(h);
@@ -63,8 +71,7 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
     if let Some(child) = h.child.as_mut() {
         crate::exec::host::kill_process_group(child.id());
         let _ = child.start_kill();
-        h.record.status = JobStatus::Killed;
-        h.record.finished_at_ms = Some(jobs::now_ms());
+        h.killed(Some(by));
         return Ok(KillResponse {
             job_id: req.job_id,
             killed: true,
@@ -82,11 +89,26 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
     // notify its kill-signal channel; the drain task, which still owns the
     // un-reaped Child, kills the process group safely while the pid is guaranteed
     // live, and its finalize-once guard preserves this Killed status + timestamp.
-    if h.host_pid.is_some() {
-        h.record.status = JobStatus::Killed;
-        h.record.finished_at_ms = Some(jobs::now_ms());
-        let status = h.record.status.clone();
+    if let Some(pid) = h.host_pid {
         let notify = jobs::kill_signal_for(&req.job_id);
+        // The command ended, and what still holds its output left its group:
+        // nothing here can be killed, and the job ends now.
+        if !crate::exec::host::group_runs(pid).await {
+            let status = h.record.status.clone();
+            drop(h);
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            return Ok(KillResponse {
+                job_id: req.job_id,
+                killed: false,
+                status,
+                reason: Some("its command has already ended; the job ends now".into()),
+            });
+        }
+        h.killed(Some(by));
+        let status = h.record.status.clone();
+        let left = status != JobStatus::Killed;
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
@@ -97,7 +119,8 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
             job_id: req.job_id,
             killed: true,
             status,
-            reason: None,
+            reason: left
+                .then(|| "its command had already ended; what it left running is killed".into()),
         });
     }
 
@@ -107,8 +130,7 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
     // the cancellation; the late call response captures stdout/stderr but won't
     // overwrite this status (see the `already_killed` guard in
     // functions::exec_bg::spawn_sandbox_job).
-    h.record.status = JobStatus::Killed;
-    h.record.finished_at_ms = Some(jobs::now_ms());
+    h.killed(Some(by));
     Ok(KillResponse {
         job_id: req.job_id,
         killed: true,
@@ -122,7 +144,8 @@ async fn kill(req: KillRequest) -> Result<KillResponse, ExecError> {
 }
 
 /// `shell::kill-session-jobs`: kill every running job the given harness
-/// sessions own, through the same per-job paths as `shell::kill`.
+/// sessions own, through the same per-job paths as `shell::kill`. The harness
+/// calls it when the person stops a conversation, so the stop is theirs.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {
@@ -130,7 +153,7 @@ pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsRespo
             continue;
         }
         // A job that finished or was pruned since the scan has nothing to kill.
-        if let Ok(resp) = handle(KillRequest { job_id }).await
+        if let Ok(resp) = kill(KillRequest { job_id }, StoppedBy::User).await
             && resp.killed
         {
             killed.push(resp.job_id);
@@ -204,6 +227,7 @@ mod sandbox_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -212,7 +236,7 @@ mod sandbox_kill_tests {
                 finalized: false,
                 child: None,
                 host_pid: None,
-                owner_session_id: None,
+                background: None,
                 activity: Default::default(),
             })),
         );
@@ -353,7 +377,10 @@ mod host_kill_tests {
         let cfg = Arc::new(cfg);
         let spawn = |owner: &str| {
             crate::functions::exec_bg::spawn_host_job(
-                Some(owner.to_string()),
+                Some(crate::background::Owner {
+                    session_id: owner.to_string(),
+                    ..Default::default()
+                }),
                 None,
                 cfg.clone(),
                 vec!["sleep".to_string(), "30".to_string()],
@@ -409,9 +436,15 @@ mod host_kill_tests {
         cfg.max_concurrent_jobs = 64;
         let cfg = Arc::new(cfg);
         let owner = format!("session-{}", uuid::Uuid::new_v4());
+        let owned = || crate::background::Owner {
+            session_id: owner.clone(),
+            function_call_id: None,
+            description: None,
+            vouched: true,
+        };
         let spawn = || {
             crate::functions::exec_bg::spawn_host_job(
-                Some(owner.clone()),
+                Some(owned()),
                 None,
                 cfg.clone(),
                 vec!["sleep".to_string(), "30".to_string()],
@@ -433,11 +466,18 @@ mod host_kill_tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stopped_by: None,
             },
             finalized: false,
             child: None,
             host_pid: None,
-            owner_session_id: Some(owner.clone()),
+            background: Some(crate::background::Background::new(
+                owned(),
+                &queued,
+                true,
+                jobs::now_ms(),
+                &[],
+            )),
             activity: Default::default(),
         })
         .await
@@ -512,6 +552,7 @@ mod host_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -520,7 +561,7 @@ mod host_kill_tests {
                 finalized: false,
                 child: Some(child),
                 host_pid: Some(pid),
-                owner_session_id: None,
+                background: None,
                 activity: Default::default(),
             })),
         );

@@ -7,6 +7,7 @@ use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
 mod activities;
+mod background;
 mod calls;
 mod code;
 mod config;
@@ -365,6 +366,9 @@ async fn main() -> Result<()> {
             "shell::exec_bg",
             RegisterFunction::new_async(move |req: functions::types::ExecBgRequest| {
                 let st = st.clone();
+                let call = iii_sdk::current_invocation();
+                let metadata = call.as_ref().and_then(|call| call.metadata.as_ref());
+                let req = functions::exec_bg::vouched(req, metadata);
                 telemetry::record_call("shell::exec_bg", async move {
                     let cfg = { st.runtime.read().await.config.clone() };
                     functions::exec_bg::handle(cfg, st.iii.clone(), req)
@@ -523,6 +527,8 @@ async fn main() -> Result<()> {
             Box::pin(async move { st.runtime.read().await.config.clone() })
         })
     });
+    // The jobs a harness session owns, for the person's Chat (H26).
+    background::register(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
@@ -550,7 +556,7 @@ async fn main() -> Result<()> {
     // then the sweep polls up to ~3s for the jobs to finalize so shutdown is
     // deterministic. kill_on_drop(true) on the spawned commands is the backstop
     // if a drain task does not finish within that window.
-    let killed = jobs::kill_running_host_jobs().await;
+    let killed = background::close().await;
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }
