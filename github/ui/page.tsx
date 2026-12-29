@@ -28,6 +28,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'github',
     title: 'github',
+    resumable: true,
     configurationId: 'github',
     render: (props) => <GithubPage host={host} {...props} />,
   })
