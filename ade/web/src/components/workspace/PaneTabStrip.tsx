@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { TAB_LABEL, tabIndexForKey } from '@/components/workspace/TabStrip'
+import { claimEscape } from '@/lib/claim-escape'
 import { cn } from '@/lib/utils'
 
 /** One tab as the strip draws it. */
@@ -221,7 +222,7 @@ export function PaneTabStrip({
   useEffect(() => {
     if (!dragging) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') endDrag(false)
+      if (claimEscape(event)) endDrag(false)
     }
     // Non-passive so a touch drag moves the tab, not the page.
     const onTouchMove = (event: TouchEvent) => event.preventDefault()

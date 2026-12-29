@@ -123,6 +123,10 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
+- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
+  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
+  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
+  method's composition no longer stops the agent.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
