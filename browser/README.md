@@ -1120,13 +1120,13 @@ browser:
   live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
   live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
   live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
-  recordings_max_days: 7    # recordings kept in the worker are deleted after this; 0 keeps them
-  recordings_max_mb: 2048   # and the oldest first past this; 0 is no limit
   allowed_schemes: [http, https, file]  # `file` lets browser::navigate open local files; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
   render_pdf_max_concurrent: 2  # slots held from decoding through disposal
   render_pdf_timeout_ms: 90000  # total time per page, including queueing and startup
   render_pdf_max_bytes: 49283072  # largest PDF browser::render-pdf-page takes, decoded (47 MiB)
+  recordings_max_days: 7    # recordings kept in the worker are deleted after this; 0 keeps them
+  recordings_max_mb: 2048   # and the oldest first past this; 0 is no limit
   default_origin_policy:    # omitted fields default to allow
     access: allow
     downloads: allow
