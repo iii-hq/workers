@@ -37,6 +37,11 @@ async fn told_at_once(stack: &Stack, turn: &str) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    assert_eq!(
+        stack.calls(ON_SESSION_FINISHED_FN).len(),
+        1,
+        "nothing told it"
+    );
     // Whatever else looks now finds that it was told.
     tell(&stack.deps, "s1", None).await;
     let told = stack.calls(ON_SESSION_FINISHED_FN);
