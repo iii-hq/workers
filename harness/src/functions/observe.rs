@@ -413,6 +413,13 @@ pub async fn invoke(
     if agents_never_call(function_id) {
         return call::denied_result(function_id);
     }
+    if let Some(reason) = crate::limits::persons_only(function_id, arguments) {
+        return ResultData {
+            content: vec![ContentBlock::text(reason)],
+            is_error: true,
+            details: json!({ "error": "policy_denied", "function_id": function_id }),
+        };
+    }
     // Every dispatch below is made for this session and says so.
     let engine = &engine.for_session(session_id);
     // A control this harness answers itself, named in another namespace, would
@@ -3627,6 +3634,41 @@ pub(crate) mod tests {
         .expect("the send was dispatched");
         assert!(result.is_error);
         assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
+    }
+
+    /// The last place every call of an agent goes through: also one that was
+    /// let go after a card, or changed by a hook.
+    #[tokio::test]
+    async fn invoke_refuses_what_only_a_person_changes() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let scope = json!({ "scope": "harness_turn", "key": "s2", "value": {} });
+        for (id, args) in [
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("harness::chat-settings::set", json!({ "yolo": true })),
+            ("harness::filesystem::grant", json!({ "root": "/" })),
+            ("configuration::set", gate),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            ("configuration::set", json!(["default-approval-gate", {}])),
+        ] {
+            for namespace in [None, Some("other")] {
+                // No engine is connected: a refusal must not wait on a dispatch.
+                let call = invoke(
+                    &deps, &engine, &policy, id, namespace, &args, "owner", false, None,
+                );
+                let result = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+                let result = result.await.unwrap_or_else(|_| panic!("{id} was called"));
+                assert!(result.is_error, "{id}");
+                assert_eq!(result.details["error"], "policy_denied", "{id}");
+                assert_eq!(result.details["function_id"], id);
+            }
+        }
     }
 
     #[test]
