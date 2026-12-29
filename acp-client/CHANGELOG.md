@@ -416,6 +416,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
   it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
   It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A Kilo turn no longer hangs when its model wants to ask something.** Kilo
+  offered the model a tool whose question reached no client, so the turn waited
+  until `turn_idle_timeout_s`. It is now started with `KILO_CLIENT=acp`, unless
+  its entry sets that itself, and asks in its reply.
 - **A whole number is checked and sent as typed.** In a question card's number field, digits
   past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
   whole-number field now takes only what can be sent as an integer, and a bound is the
