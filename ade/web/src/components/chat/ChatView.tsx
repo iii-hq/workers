@@ -4443,6 +4443,12 @@ export function ChatView({
       : null
   }, [agentProfileName])
   const working = conversation.status === 'working'
+  const usageShown = usageLimits.shown !== null
+  const forgetUsageLimits = usageLimits.close
+  const closeUsageLimits = useCallback(() => {
+    forgetUsageLimits()
+    requestComposerFocus(composerId)
+  }, [forgetUsageLimits, composerId])
   useEffect(() => {
     if (!commands) return
     const messageNodes = () =>
@@ -4580,6 +4586,17 @@ export function ChatView({
         run: handleOpenModelPicker,
       },
       {
+        // Before "Stop": of two on one key the first that can run does.
+        id: 'close-usage-limits',
+        title: 'Close usage limits',
+        detail: 'Close the panel above the composer',
+        keywords: ['hide', 'plan'],
+        shortcut: 'Escape',
+        firesWhileTyping: true,
+        enabled: () => usageShown,
+        run: closeUsageLimits,
+      },
+      {
         id: 'stop',
         title: 'Stop generating',
         detail: 'Interrupt the running response',
@@ -4643,6 +4660,8 @@ export function ChatView({
     handleStop,
     working,
     streamingIndicator,
+    usageShown,
+    closeUsageLimits,
     readOnly,
     asideEnabled,
     asideVisible,
@@ -5380,10 +5399,7 @@ export function ChatView({
                           runsOn === DEFAULT_HARNESS_ID,
                         )
                   }
-                  onClose={() => {
-                    usageLimits.close()
-                    requestComposerFocus(composerId)
-                  }}
+                  onClose={closeUsageLimits}
                 />
               ) : null}
               {limitCard ? (

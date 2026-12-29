@@ -86,7 +86,8 @@
 - **`/usage-limits` shows how much of the plan is used.** A panel above the composer has, per
   window, how much is used, whether that is faster than the time passes, and when it is back. This
   chat's account comes first, the others show where there is room. Nothing is sent and no agent
-  starts. It works for every agent whose accounts the harness knows (`harness::accounts`).
+  starts. It works for every agent whose accounts the harness knows (`harness::accounts`). Escape
+  closes the panel first; the next one stops the agent.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

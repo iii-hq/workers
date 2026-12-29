@@ -3,7 +3,13 @@
  * whether the command makes sense for it, and again with the figures each time
  * somebody opens them. Reading costs nothing and starts no agent.
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   type AccountFamily,
   familyOf,
@@ -133,12 +139,13 @@ export function useUsageLimits(
       )
     }
   }, [id])
+  const close = useCallback(() => setState(null), [])
   const shown = state && family?.id === state.id ? { ...state, family } : null
   return {
     shown,
     open,
     pending: asks && all === null,
-    close: () => setState(null),
+    close,
   }
 }
 
