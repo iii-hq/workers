@@ -40,13 +40,41 @@ export function forSession(session: string): ObserveSource {
 }
 
 /**
- * The RemoteScreen wire of the browser (design §6.7, exact): frames by an
- * observer of `browser::on-frame-event` with the tab as its args, a seed
- * read, a leased viewer that renews every 6 s, the resize that makes the tab
- * a phone the size of the view, and the input gestures (a person's own: the
- * worker draws no agent cursor for them).
+ * The RemoteScreen wire of the browser (design §6.7, exact): the tab as video
+ * (`stream`), and as pictures where there is no way for it: the host keeps
+ * `window` calls of `pull` waiting at the worker, each room for one picture,
+ * so a slow network never queues them. A host that knows neither observes
+ * `frames`, as before. Then a seed read, a leased viewer that renews every
+ * 6 s, the resize that makes the tab a phone the size of the view, and the
+ * input gestures of the pictures (a person's own: the worker draws no agent
+ * cursor for them); over the video, input goes on its own connection.
  */
 export const WIRE = {
+  stream: {
+    start: {
+      fn: 'browser::stream::start',
+      args: {
+        session_id: '$session',
+        viewer_id: '$viewer',
+        scale: '$scale',
+        lease_ms: 20000,
+        screen_width: '$sw',
+        screen_height: '$sh',
+      },
+      renewMs: 6000,
+    },
+    answer: { fn: 'browser::stream::answer', args: { session_id: '$session', viewer_id: '$viewer', sdp: '$sdp' } },
+    renew: {
+      fn: 'browser::stream::renew',
+      args: { session_id: '$session', viewer_id: '$viewer', scale: '$scale', lease_ms: 20000 },
+    },
+    stop: { fn: 'browser::stream::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+  },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000 },
+    window: 2,
+  },
   frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'browser::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
