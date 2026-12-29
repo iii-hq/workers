@@ -335,6 +335,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      registryAgents: chatCaps.harnesses && chatCaps.agentRegistry,
     }),
     [
       chatCaps.projects,
@@ -344,6 +345,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      chatCaps.agentRegistry,
     ],
   )
   const searchIndex = useMemo(() => {

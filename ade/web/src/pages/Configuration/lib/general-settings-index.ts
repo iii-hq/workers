@@ -24,6 +24,7 @@ export const GENERAL_ANCHOR = {
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
+  registryAgents: 'settings-general-registry-agents',
   permissions: 'settings-general-permissions',
   defaultMode: 'settings-general-default-mode',
   allowlist: 'settings-general-allowlist',
@@ -242,6 +243,18 @@ const HARNESS_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Agents from the registry, on an engine with `acp-client::registry::install`. */
+const REGISTRY_AGENT_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'registry-agents',
+    label: 'Agents from the registry',
+    trail: [],
+    description: 'Add, update and remove coding agents of the ACP registry.',
+    keywords: ['agent', 'install', 'acp', 'registry', 'harness', 'update'],
+    anchor: A.registryAgents,
+  },
+]
+
 const PERMISSION_FIELDS: SettingsSearchField[] = [
   {
     key: 'permissions',
@@ -340,7 +353,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 ]
 
 /**
- * The General page's searchable fields; Harnesses, Permissions, Projects,
+ * The General page's searchable fields; Harnesses, their agents, Permissions, Projects,
  * Session descriptions, Claude Code accounts, Skip permission prompts and
  * Auto-compact only when they render.
  */
@@ -353,11 +366,13 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    registryAgents?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.registryAgents ? REGISTRY_AGENT_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),

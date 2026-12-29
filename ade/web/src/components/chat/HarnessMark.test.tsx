@@ -21,6 +21,12 @@ test('Codex is OpenAI’s knot, black in light and white in dark', () => {
   }
 })
 
+test('an agent installed from the ACP registry has the logo of its id there', () => {
+  const goose = markup({ id: 'acp-reg-goose', name: 'goose' })
+  expect(goose).toContain('data-logo=')
+  expect(goose).toEqual(markup({ id: 'goose', name: 'goose' }))
+})
+
 test('the catalogue’s mark names the logo of a harness the console has no entry for', () => {
   expect(
     markup({

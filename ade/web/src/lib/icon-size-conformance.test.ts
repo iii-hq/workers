@@ -24,6 +24,17 @@ function sourceFiles(root: string): string[] {
   }
 }
 
+/** Taken over from T3 Code as they are (ade/NOTICE), small glyphs included. */
+const TAKEN_OVER = [
+  'ComposerControl',
+  'ComposerEffortColumn',
+  'ComposerOptionRows',
+  'ComposerPickerFooter',
+  'EffortGlyph',
+  'ModelListRow',
+  'describeComposerEffort',
+].map((name) => `/components/chat/model-picker/${name}.tsx`)
+
 describe('Console icon size contract', () => {
   it('keeps explicitly sized application icons at 16px or larger', () => {
     const offenders: string[] = []
@@ -38,6 +49,7 @@ describe('Console icon size contract', () => {
         path.includes('/traces-ui/src/ui/shadcn/')
       )
         continue
+      if (TAKEN_OVER.some((file) => path.endsWith(file))) continue
       const source = readFileSync(path, 'utf8')
       if (
         /<[A-Z][^>]*\bsize=(?:\{(?:[0-9]|1[0-5])\}|["'](?:[0-9]|1[0-5])["'])/.test(

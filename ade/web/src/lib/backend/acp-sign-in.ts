@@ -59,6 +59,8 @@ export interface AcpAgentRow {
   harness: string
   name: string
   state: string
+  /** What to do about the state. */
+  detail: string | null
   /** False when the worker leaves them out (an older acp-client). */
   canSignIn: boolean
   canSignOut: boolean
@@ -87,17 +89,17 @@ const PHASES: ReadonlySet<string> = new Set<AcpSignInPhase>([
 
 const UNREADABLE = 'The agent answered with a sign-in the ADE cannot read.'
 
-function record(raw: unknown): Record<string, unknown> {
+export function record(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
     : {}
 }
 
-function str(value: unknown): string | null {
+export function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-function num(value: unknown): number | null {
+export function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
@@ -174,6 +176,7 @@ function parseRow(raw: unknown): AcpAgentRow {
     harness: str(r.harness) ?? '',
     name: str(r.name) ?? '',
     state: str(r.state) ?? '',
+    detail: str(r.detail),
     canSignIn: r.can_sign_in === true,
     canSignOut: r.can_sign_out === true,
   }

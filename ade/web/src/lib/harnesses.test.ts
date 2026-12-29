@@ -247,6 +247,20 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     expect(harnessStateLabel(catalog.harnesses[0], '')).toBe('Ready')
   })
 
+  it('says Not ready, not Soon, of one that says why it can’t be used', () => {
+    const goose = { id: 'acp-reg-goose', name: 'goose', state: 'soon' }
+    const catalog = parseHarnessCatalog({
+      harnesses: [
+        { ...goose, detail: 'Install it again to go on.' },
+        { ...goose, id: 'acp-later' },
+      ],
+    })
+    const words = catalog.harnesses
+      .filter((h) => h.id !== 'iii')
+      .map((h) => harnessStateLabel(h, ''))
+    expect(words).toEqual(['Not ready', 'Soon'])
+  })
+
   it('reads a session’s harness as its own, else the agent that made it, else none (iii, D6)', () => {
     expect(sessionHarnessId({ harness: 'iii', metadata: { agent: 'x' } })).toBe(
       'iii',

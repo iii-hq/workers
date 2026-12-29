@@ -180,9 +180,6 @@
     }
   },
   "src/components/chat/ModelLibraryDialog.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 7
     }
@@ -190,17 +187,6 @@
   "src/components/chat/ModelNoteMarker.tsx": {
     "shadcn/no-restyle": {
       "count": 10
-    }
-  },
-  "src/components/chat/ModelPicker.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 2
-    },
-    "shadcn/require-static-classes": {
-      "count": 1
     }
   },
   "src/components/chat/NewChatDialog.tsx": {
@@ -211,11 +197,6 @@
   "src/components/chat/ObserverDetailDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 15
-    }
-  },
-  "src/components/chat/PinnedModelMenu.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
     }
   },
   "src/components/chat/ProviderSettingsForm.tsx": {

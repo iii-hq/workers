@@ -36,7 +36,9 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { add as addDialogTitle } from '@/lib/agent-registry-words'
 import { hideSideChats } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -251,6 +253,7 @@ export function PaletteHost({
     [live, searchableChats, openChat],
   )
 
+  const addsAgents = useChatCapabilities(live).agentRegistry
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
   const localEntries = useMemo((): PaletteEntry[] => {
     const platform = shortcutPlatform()
@@ -376,7 +379,7 @@ export function PaletteHost({
     }
 
     // Providers: each installed one opens its settings; each the registry
-    // offers that is not installed opens the Models dialog searched for it,
+    // offers that is not installed opens the Providers dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
       <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
@@ -484,18 +487,27 @@ export function PaletteHost({
       {
         id: 'action:models',
         kind: 'action',
-        title: 'Manage models',
-        detail: 'Pin and arrange models, configure providers',
-        keywords: ['models', 'favorites', 'pin', 'provider', 'llm'],
+        title: 'Model providers',
+        detail: 'Set up who serves the models',
+        keywords: ['models', 'provider', 'key', 'llm'],
         icon: LayoutGrid,
         run: () => requestModelLibrary(),
       },
       {
         id: 'action:add-provider',
         kind: 'action',
-        title: 'Add a provider',
-        detail: 'Install a provider worker from the registry',
-        keywords: ['provider', 'install', 'registry', 'llm', 'models'],
+        title: addDialogTitle(addsAgents),
+        detail: addsAgents
+          ? 'Such as OpenCode, or who serves the models'
+          : 'Install a provider worker from the registry',
+        keywords: [
+          'provider',
+          'install',
+          'registry',
+          'llm',
+          'models',
+          ...(addsAgents ? ['agent', 'harness'] : []),
+        ],
         icon: Plus,
         run: () => requestModelLibrary({ view: 'add-provider' }),
       },
@@ -533,6 +545,7 @@ export function PaletteHost({
 
     return [...actions, ...commands, ...workspaces, ...pages, ...chats]
   }, [
+    addsAgents,
     screenOptions,
     extPageTitles,
     workspace,

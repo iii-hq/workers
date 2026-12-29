@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AcpSignInDialog } from '@/components/chat/AcpSignInDialog'
+import { useAgentSignIns } from '@/components/chat/agent-sign-ins'
 import { HarnessMark } from '@/components/chat/HarnessMark'
+import { HarnessModelsDialog } from '@/components/chat/HarnessModelsDialog'
 import { Button } from '@/components/shadcn/button'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import * as W from '@/lib/acp-sign-in-words'
@@ -29,6 +30,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { RegistryAgentsSection } from './RegistryAgentsSection'
 
 function stateClass(entry: HarnessEntry): string {
   switch (entry.state) {
@@ -52,17 +54,16 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const caps = useChatCapabilities(getDefaultBackend().id === 'real')
   const catalog = useHarnessCatalog(caps.harnesses)
   const [agents, setAgents] = useState<AcpAgentRow[]>([])
-  // By agent, and kept after the window closes: each dialog reads on until
-  // its sign-in ends.
-  const [signIns, setSignIns] = useState<
-    Record<string, { agent: string; name: string }>
-  >({})
-  const [signInShown, setSignInShown] = useState<string | null>(null)
   // Per agent: two sign-outs can run at once.
   const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
   const [signOutErrors, setSignOutErrors] = useState<
     Record<string, string | undefined>
   >({})
+  const [modelsOf, setModelsOf] = useState<HarnessEntry | null>(null)
+  // Kept once it was there: a worker that starts anew takes the capability
+  // away for a moment, and must not take a running install's window with it.
+  const [registry, setRegistry] = useState(caps.agentRegistry)
+  if (caps.agentRegistry && !registry) setRegistry(true)
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
@@ -80,6 +81,17 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     },
     [caps.agentSignIn],
   )
+  const { signIn, dialogs: signIns } = useAgentSignIns((agent, done) => {
+    setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+    reload(true)
+    // Not done: the worker probes the agent now, and the read above may come
+    // first. The probe call waits for that one.
+    if (!done)
+      probeAcpAgent(agent).then(
+        () => reload(true),
+        () => {},
+      )
+  })
   useEffect(() => {
     if (caps.harnesses) reload()
   }, [caps.harnesses, reload])
@@ -110,7 +122,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     }
   }
 
-  return (
+  const harnesses = (
     <SettingsSection
       id={GENERAL_ANCHOR.harnesses}
       title="Harnesses"
@@ -166,13 +178,27 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
               control={
                 <span
                   className={cn(
-                    'text-sm',
+                    'flex items-center gap-2 text-sm',
                     agent?.canSignIn ? 'text-warn' : stateClass(entry),
                   )}
                 >
                   {agent?.canSignIn
                     ? 'Signed out'
                     : harnessStateLabel(entry, '')}
+                  {caps.harnessModels &&
+                  entry.id !== DEFAULT_HARNESS_ID &&
+                  entry.state === 'ready' &&
+                  entry.capabilities.model ? (
+                    <Button
+                      type="button"
+                      variant="quiet"
+                      size="sm"
+                      aria-label={`Models of ${entry.name}`}
+                      onClick={() => setModelsOf(entry)}
+                    >
+                      Models
+                    </Button>
+                  ) : null}
                 </span>
               }
               action={
@@ -181,11 +207,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     type="button"
                     variant="outline"
                     aria-label={`Sign in to ${entry.name}`}
-                    onClick={() => {
-                      const target = { agent: agent.agent, name: entry.name }
-                      setSignIns((s) => ({ ...s, [target.agent]: target }))
-                      setSignInShown(target.agent)
-                    }}
+                    onClick={() => signIn(agent.agent, entry.name)}
                   >
                     Sign in
                   </Button>
@@ -214,7 +236,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                       requestModelLibrary()
                     }}
                   >
-                    Models and providers
+                    Providers
                   </Button>
                 ) : undefined
               }
@@ -223,26 +245,25 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         })}
       </SettingsList>
       {dialog}
-      {/* Not under the capability: a worker restart must not unmount it. */}
-      {Object.values(signIns).map((target) => (
-        <AcpSignInDialog
-          key={target.agent}
-          target={target}
-          open={signInShown === target.agent}
-          onOpenChange={(open) => setSignInShown(open ? target.agent : null)}
-          onEnded={(done) => {
-            setSignOutErrors((e) => ({ ...e, [target.agent]: undefined }))
-            reload(true)
-            // Not done: the worker probes the agent now, and the read above
-            // may come first. The probe call waits for that one.
-            if (!done)
-              probeAcpAgent(target.agent).then(
-                () => reload(true),
-                () => {},
-              )
-          }}
+      {modelsOf ? (
+        <HarnessModelsDialog
+          harness={modelsOf}
+          onClose={() => setModelsOf(null)}
         />
-      ))}
+      ) : null}
+      {/* Not under the capability: a worker restart must not unmount it. */}
+      {signIns}
     </SettingsSection>
+  )
+  return (
+    <>
+      {harnesses}
+      {registry ? (
+        <RegistryAgentsSection
+          onChanged={() => reload(true)}
+          onSignIn={(row) => signIn(row.agent, row.name)}
+        />
+      ) : null}
+    </>
   )
 }

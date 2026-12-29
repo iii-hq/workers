@@ -126,8 +126,9 @@ export const EVERY_LOGO: readonly FoundLogo[] = Object.entries(LOGOS).map(
   ([name, logo]) => ({ name, logo }),
 )
 
+/** One installed from the ACP registry is `acp-reg-` and its id there. */
 function keyOf(id: string): string {
-  return id.startsWith('acp-') ? id.slice('acp-'.length) : id
+  return id.replace(/^acp-(reg-)?/, '')
 }
 
 function known(id: string | null | undefined): FoundLogo | null {

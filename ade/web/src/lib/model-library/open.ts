@@ -1,7 +1,8 @@
 /**
- * Anyone may ask for the Models dialog: ⌘K's provider rows open it on a
- * provider's settings, on the Add a provider page, or with its search filled
- * in so a provider not yet installed shows with its Add provider action.
+ * Anyone may ask for the Providers dialog: ⌘K's provider rows open it on a
+ * provider's settings, or with its search filled in so a provider not yet
+ * installed shows with its Add provider action. `add-provider` is the dialog
+ * for everything one can add, agents too.
  * `ModelLibraryHost` answers.
  */
 
