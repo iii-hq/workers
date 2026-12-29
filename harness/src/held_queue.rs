@@ -198,7 +198,7 @@ async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), HarnessErro
 
 /// The person wrote into an idle session: write its held messages to the
 /// transcript, ahead of the new one, so one turn answers them all and the
-/// newest has the last word.
+/// newest has the last word. The caller holds the session lock and seeds that turn.
 pub(crate) fn deliver_first<'a>(
     deps: &'a Deps,
     session_id: &'a str,
@@ -207,12 +207,81 @@ pub(crate) fn deliver_first<'a>(
     Box::pin(async move {
         drop_delivered(deps, session_id).await?;
         let released = release(deps, session_id, at).await?;
-        let written = write(deps, session_id, &released).await;
+        if released.is_empty() {
+            return Ok(());
+        }
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let last = match crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await {
+            Ok(last) => last,
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
+        };
+        // As in [`answer`]: a Resume can be releasing the first of them just now.
+        let rows = match list_queued(&deps.iii, session_id, timeout).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                hold_again(deps, released).await;
+                return Err(error);
+            }
+        };
+        let rows: Vec<_> = rows.into_iter().filter(|row| !row.held).collect();
+        let written = match last.filter(|last| !goes_on(last)) {
+            Some(last) => write_promised(deps, &last, at, &rows).await.1,
+            // The turn that goes on reads them, and a chat without one has none to promise.
+            None => write(deps, session_id, &rows).await,
+        };
         if written.is_err() {
             hold_again(deps, released).await;
         }
         written.map(|_| ())
     })
+}
+
+/// [`write`] `rows` for the turn that follows `last`, which is promised before anything
+/// is written, as a turn that ends does: should the harness die before the new turn is
+/// there, the orphan pass seeds it. Answers the promise, `None` when nothing was
+/// written and it was taken back. The caller holds the session lock.
+async fn write_promised(
+    deps: &Deps,
+    last: &TurnRecord,
+    at: i64,
+    rows: &[QueuedMessage],
+) -> (Option<TurnRecord>, Result<usize, HarnessError>) {
+    let session_id = last.session_id.as_str();
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut promise = TurnRecord {
+        continues: true,
+        exchange_finished: false,
+        written_at: Some(at),
+        updated_at: AgentMessage::now_ms(),
+        // A stopped turn answers none of its sends, and this does not make it.
+        sends: last.taken().to_vec(),
+        ..last.clone()
+    };
+    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+    if let Err(error) = crate::state::put_turn(&deps.iii, &promise, timeout).await {
+        // It may have landed.
+        let _ = crate::state::put_turn(&deps.iii, last, timeout).await;
+        return (None, Err(error));
+    }
+    // Before anything is written: without its prompt no turn can start.
+    let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
+    let written = match ready {
+        Ok(()) => write(deps, session_id, rows).await,
+        Err(error) => Err(error),
+    };
+    let to_answer = match &written {
+        Ok(count) => *count > 0,
+        // An append can land and only its answer be lost.
+        Err(_) => any_written(deps, session_id, rows).await,
+    };
+    if !to_answer {
+        let taken_back = crate::state::put_turn(&deps.iii, last, timeout).await;
+        return (None, taken_back.and(written));
+    }
+    (Some(promise), written)
 }
 
 /// The message that took `rows` along ([`deliver_first`]) did not get its turn.
@@ -226,14 +295,21 @@ pub(crate) fn answer_without<'a>(
     rows: &'a [QueuedMessage],
 ) -> BoxFuture<'a, ()> {
     Box::pin(async move {
-        if !any_written(deps, session_id, rows).await {
+        // What [`deliver_first`] promised is owed a turn whatever it wrote: that can be one
+        // another Resume had released.
+        let is_promise = |last: &TurnRecord| {
+            last.status.is_terminal() && last.continues && last.written_at == Some(at)
+        };
+        let promised = matches!(last_turn(deps, session_id).await, Ok(last) if is_promise(&last));
+        if !promised && !any_written(deps, session_id, rows).await {
             return;
         }
         let answered = async {
             crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
             let mut last = last_turn(deps, session_id).await?;
-            // One that goes on reads the transcript.
-            if goes_on(&last) {
+            // One that goes on reads the transcript. What [`deliver_first`] promised is
+            // this one.
+            if goes_on(&last) && !is_promise(&last) {
                 return Ok(());
             }
             let cfg = deps.cfg().await;
@@ -389,41 +465,22 @@ async fn answer(
     released: &mut Vec<QueuedMessage>,
 ) -> Result<usize, HarnessError> {
     let cfg = deps.cfg().await;
-    let timeout = cfg.session_timeout_ms;
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
     released.extend(release(deps, session_id, at).await?);
     if released.is_empty() || goes_on(&last) {
         return Ok(released.len());
     }
-    // Promised before anything is written, as a turn that ends does: should
-    // the harness die before the new turn is there, the orphan pass seeds it.
-    let mut promise = TurnRecord {
-        continues: true,
-        exchange_finished: false,
-        written_at: Some(at),
-        updated_at: AgentMessage::now_ms(),
-        ..last.clone()
-    };
-    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
-    crate::state::put_turn(&deps.iii, &promise, timeout).await?;
-    // Before anything is written: without its prompt no turn can start.
-    let ready = crate::state::hydrate(&deps.iii, &mut promise, timeout).await;
-    let written = match ready {
-        Ok(()) => write(deps, session_id, released).await,
-        Err(error) => Err(error),
-    };
-    let to_answer = match &written {
-        Ok(count) => *count > 0,
-        // An append can land and only its answer be lost.
-        Err(_) => any_written(deps, session_id, released).await,
-    };
-    if !to_answer {
-        crate::state::put_turn(&deps.iii, &last, timeout).await?;
+    // All that waits, in the order of the queue: another Resume can be releasing the
+    // first of them just now, and these must not go before it.
+    let mut rows = list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    rows.retain(|row| !row.held);
+    let (promise, written) = write_promised(deps, &last, at, &rows).await;
+    let Some(promise) = promise else {
         let taken = written?;
         hold_again(deps, released.clone()).await;
         return Ok(taken);
-    }
+    };
     // One that could not be written still waits: the turn's first step reads
     // the queue.
     let opening = Opening {
@@ -443,6 +500,26 @@ async fn answer(
     )
     .await?;
     Ok(released.len())
+}
+
+/// Those of `rows` the chat does not have yet. A row can outlive its message's way into
+/// the chat ([`drop_delivered`]), and then that message has its turn. Unreadable counts
+/// as not there.
+pub(crate) fn not_in_chat<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    rows: Vec<QueuedMessage>,
+) -> BoxFuture<'a, Vec<QueuedMessage>> {
+    Box::pin(async move {
+        let session = deps.session().await;
+        let mut fresh = Vec::new();
+        for row in rows {
+            if !matches!(session.entry(session_id, &row.entry_id).await, Ok(Some(_))) {
+                fresh.push(row);
+            }
+        }
+        fresh
+    })
 }
 
 /// Whether the transcript has any of `rows`. Unreadable counts as yes, since

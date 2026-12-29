@@ -179,20 +179,44 @@ async fn a_message_written_without_an_answer_from_the_store_gets_its_turn() {
 // next start must find that one is owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_is_promised_before_anything_is_written() {
+    for writes in [false, true] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let promised = Arc::new(Mutex::new(None));
+        let seen = promised.clone();
+        let look: Meanwhile = Box::new(move |data| {
+            *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
+        });
+        stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        let record = promised.lock().unwrap().take().unwrap();
+        assert_eq!(record["turn_id"], "t-s", "{writes}");
+        assert_eq!(record["status"], "completed", "{writes}");
+        assert_eq!(record["continues"], true, "{writes}");
+        let next = turn(&stack).await;
+        assert_ne!(next.turn_id, "t-s", "{writes}");
+        assert!(!next.continues, "{writes}");
+    }
+}
+
+// Prevents: a promised turn that comes although nothing was written for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_whose_held_ones_cannot_be_written_promises_nothing() {
     let stack = restarted(TurnStatus::Completed).await;
-    let promised = Arc::new(Mutex::new(None));
-    let seen = promised.clone();
-    let look: Meanwhile = Box::new(move |data| {
-        *seen.lock().unwrap() = Some(data.get(crate::state::TURN_SCOPE, "s"));
-    });
-    stack.data.lock().unwrap().meanwhile = Some(("session::append", look));
+    stack.data.lock().unwrap().fail_appends = 1;
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
 
-    resumed(&stack).await.unwrap();
+    assert!(handle_call(&stack.deps, req).await.is_err());
 
-    let record = promised.lock().unwrap().take().unwrap();
-    assert_eq!(record["turn_id"], "t-s");
-    assert_eq!(record["status"], "completed");
-    assert_eq!(record["continues"], true);
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    let last = turn(&stack).await;
+    assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
 }
 
 // Prevents: messages stranded when the turn ends just as they are released.
@@ -210,6 +234,118 @@ async fn a_turn_that_ends_during_resume_is_followed_by_theirs() {
 
     assert_ne!(turn(&stack).await.turn_id, "t-s");
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+}
+
+// Prevents: a message that is edited while the queue is written into the chat landing
+// behind the one after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_edited_while_the_queue_is_written_keeps_its_place() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    write(&stack, "first", "k1").await;
+    write(&stack, "second", "k2").await;
+    let read_before = rows(&stack).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        let first = (data.state.iter_mut())
+            .find(|((scope, _), row)| {
+                scope == crate::state::QUEUE_SCOPE && row["entry_id"] == "e_idem_k1"
+            })
+            .unwrap();
+        first.1["message"]["content"] = json!([{ "type": "text", "text": "edited" }]);
+    }
+    let session = stack.deps.session().await;
+    let mut delivered = Vec::new();
+
+    crate::turn_loop::drain_these(
+        &stack.deps,
+        &session,
+        "s",
+        "t-s",
+        None,
+        read_before,
+        &mut delivered,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
+    let first = &stack.data.lock().unwrap().messages["s"][0];
+    assert!(first.to_string().contains("edited"), "{first}");
+}
+
+// Prevents: the second message before the first in the chat, when two Resumes overlap or
+// the person writes during one: the first had released it and was not done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_another_resume_is_releasing_goes_first() {
+    for writes in [false, true] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let first = rows(&stack).await.remove(0);
+        let released = QueuedMessage {
+            held: false,
+            ..first.clone()
+        };
+        let swapped = crate::state::swap_queued(&stack.deps.iii, &first, Some(&released), 1000);
+        assert!(swapped.await.unwrap());
+
+        if writes {
+            write(&stack, "third", "k3").await;
+        } else {
+            resumed(&stack).await.unwrap();
+        }
+
+        assert_eq!(transcript(&stack)[..2], ["e_idem_k1", "e_idem_k2"]);
+    }
+}
+
+// Prevents: a chat that waits for the orphan pass, because the message this send took
+// along that did get into the chat was one another Resume had released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_another_resume_released_gets_its_turn_when_the_rest_fails() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let first = rows(&stack).await.remove(0);
+    let released = QueuedMessage {
+        held: false,
+        ..first.clone()
+    };
+    let swapped = crate::state::swap_queued(&stack.deps.iii, &first, Some(&released), 1000);
+    assert!(swapped.await.unwrap());
+    // Once the first is in the chat and leaves the queue.
+    let fails: Meanwhile = Box::new(|data| data.fail_appends = 1);
+    stack.data.lock().unwrap().meanwhile = Some(("state::delete", fails));
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+
+    assert!(handle_call(&stack.deps, req).await.is_err());
+
+    assert_eq!(transcript(&stack), ["e_idem_k1"]);
+    assert_eq!(held(&stack).await, ["e_idem_k2"]);
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+}
+
+// Prevents: a second answer to a message whose row had outlived its delivery, because the
+// next message could not be written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_fails_gives_no_turn_to_one_answered_before() {
+    let stack = restarted(TurnStatus::Completed).await;
+    let mut waiting = rows(&stack).await;
+    let second = waiting.remove(1);
+    let gone = crate::state::swap_queued(&stack.deps.iii, &second, None, 1000);
+    assert!(gone.await.unwrap());
+    let session = stack.deps.session().await;
+    let first = &waiting[0];
+    session
+        .append("s", &first.message, Some(&first.entry_id), None, None)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().fail_appends = 1;
+    let mut req = request("s", "third", Some("k3"), None);
+    req.options.as_mut().unwrap().hold_on_restart = true;
+
+    assert!(handle_call(&stack.deps, req).await.is_err());
+
+    assert_eq!(turn(&stack).await.turn_id, "t-s");
+    assert!(rows(&stack).await.is_empty());
 }
 
 // Prevents: the person's correction read before what it corrects, and an
@@ -320,7 +456,7 @@ async fn resume_does_not_wait_for_the_step_that_runs() {
 // find, because the message that took them along could not be written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_that_cannot_be_written_leaves_the_held_ones_an_answer() {
-    // With a folder the append runs under the session lock, without one not.
+    // A folder is checked before the held ones are written.
     for folder in [None, Some("/tmp")] {
         let stack = restarted(TurnStatus::Completed).await;
         stack.data.lock().unwrap().fail_append_of = Some("e_idem_k3");
@@ -363,6 +499,27 @@ async fn an_answer_to_a_card_leaves_them_held() {
         // Any other message takes them along.
         write(&stack, "What about the hedge?", "k4").await;
         assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}
+
+// Prevents: what is paused sending itself because the open card the message may answer
+// cannot be read. One of another chat, or one that is closed, says nothing here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_open_card_leaves_them_held() {
+    for (session, state, stays) in [
+        ("s", "open", true),
+        ("s", "answered", false),
+        ("other", "open", false),
+    ] {
+        let stack = restarted(TurnStatus::Completed).await;
+        let broken = json!({ "session_id": session, "state": state, "questions": "?" });
+        let key = (crate::ask_store::SCOPE.to_string(), "broken".to_string());
+        stack.data.lock().unwrap().state.insert(key, broken);
+
+        write(&stack, "What about the hedge?", "k3").await;
+
+        let still = held(&stack).await.len();
+        assert_eq!(still, if stays { 2 } else { 0 }, "{session} {state}");
     }
 }
 

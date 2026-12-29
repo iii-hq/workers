@@ -2282,8 +2282,13 @@ pub(crate) async fn deliver(
         None => (0, Vec::new()),
     };
     let held_first = (!held.is_empty()).then_some(at);
+    // Only what this send brings into the chat is owed a turn should it fail.
+    let held = match held_first {
+        Some(_) => crate::held_queue::not_in_chat(deps, session_id, held).await,
+        None => held,
+    };
     let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
-    if delivered.is_err() && !held.is_empty() {
+    if delivered.is_err() && held_first.is_some() {
         Box::pin(with_delivery_guard(
             &deps.locks,
             session_id,
@@ -2308,9 +2313,11 @@ fn append_and_seed<'a>(
 ) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
     Box::pin(async move {
         // These checks read the turn under the lock its seed or merge takes, so
-        // the message never lands on a turn they did not see.
+        // the message never lands on a turn they did not see. What was held promises
+        // that turn on the record, which only the lock's holder writes.
         let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
-        if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
+        let checks = d.skills_explicit || d.budget_ledger.is_some() || names_a_folder;
+        if checks || held_first.is_some() {
             return with_delivery_guard(
                 &deps.locks,
                 session_id,
@@ -2354,9 +2361,6 @@ fn append_and_seed<'a>(
         }
         let topology = deps.topology.lock().await;
         super::delete_session_tree::ensure_live(deps, session_id).await?;
-        if let Some(at) = held_first {
-            crate::held_queue::deliver_first(deps, session_id, at).await?;
-        }
         let appended = deps
             .session()
             .await

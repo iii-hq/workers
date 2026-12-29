@@ -1333,12 +1333,28 @@ pub(crate) async fn start_turn_locked(
     origin: Option<&Value>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, origin).await?;
-    let (turn_id, failed) =
-        launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
+    let (turn_id, failed) = launch(
+        deps,
+        target,
+        session_id,
+        Some((&message, &entry_id)),
+        None,
+        opts,
+    )
+    .await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
     Ok(turn_id)
+}
+
+async fn in_transcript(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    Ok(session.entry(session_id, entry_id).await?.is_some())
 }
 
 async fn append_user(
@@ -1363,12 +1379,15 @@ async fn append_user(
 /// gets the turn's Claude Code account; the `claude-code` harness gets
 /// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
 /// the worker did not take, or that has no account it can run on, comes
-/// back with how it ends.
+/// back with how it ends. `waited` is the message's row in the queue: once the record is
+/// there, the message is appended and the row goes. A launch that fails before that leaves
+/// the row alone, and the message out of the chat.
 async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
     message: Option<(&AgentMessage, &str)>,
+    waited: Option<(&QueuedMessage, crate::locks::LockGuard)>,
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
@@ -1440,10 +1459,47 @@ async fn launch(
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
     }
-    if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
+    let started = match swap_record(deps, previous.as_ref(), Some(&record)).await {
+        Ok(swapped) => swapped,
+        // The write may have landed, and only its answer was lost.
+        Err(error) => match get_record(deps, session_id).await {
+            Ok(Some(stored)) if stored.turn_id == turn_id => true,
+            _ => {
+                end_unstarted_later(deps, target, session_id, &turn_id);
+                return Err(error);
+            }
+        },
+    };
+    if !started {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
         )));
+    }
+    if let Some((row, claim)) = waited {
+        let origin = row.origin.as_ref();
+        if let Err(error) =
+            append_user(deps, session_id, &row.message, &row.entry_id, origin).await
+            // It may have landed, and only its answer was lost.
+            && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
+        {
+            // Nobody heard of this turn yet.
+            if swap_record(deps, Some(&record), previous.as_ref())
+                .await
+                .is_err()
+            {
+                end_unstarted_later(deps, target, session_id, &turn_id);
+            }
+            return Err(error);
+        }
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let delete = || crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout);
+        // Not `?`: the turn is there. [`start_queued`] knows the message by it.
+        if delete().await.is_err()
+            && let Err(error) = delete().await
+        {
+            tracing::warn!(session_id, %error, "could not take a started message out of the queue");
+        }
+        drop(claim);
     }
     // Only Claude Code's folders are removed through the harness: another
     // family's owner refuses a removal while its CLI runs there.
@@ -1514,6 +1570,68 @@ async fn launch(
         crate::said::told(deps, session_id).await;
     }
     Ok((turn_id, failed))
+}
+
+/// The first wait before [`end_unstarted_later`] looks; each next one doubles, up to
+/// [`UNSTARTED_MAX`].
+#[cfg(not(test))]
+const UNSTARTED_FIRST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const UNSTARTED_FIRST: Duration = Duration::from_millis(100);
+const UNSTARTED_MAX: Duration = Duration::from_secs(10);
+/// So often it looks for a record that is not there: a write can land late.
+const UNSTARTED_LOOKS: usize = 3;
+
+/// The launch of `turn_id` failed, and nobody could tell whether its record is stored:
+/// the write or its undoing can have landed with only the answer lost. No worker has that
+/// turn, so nothing would ever end it. It ends as one that did not start once the store
+/// answers, and what was queued behind it goes on.
+// ponytail: in-process. After a harness that died here too, a Stop ends the turn.
+fn end_unstarted_later(deps: &Deps, target: &ForeignTarget, session_id: &str, turn_id: &str) {
+    let (deps, target) = (deps.clone(), target.clone());
+    let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        let mut wait = UNSTARTED_FIRST;
+        let mut looks = 0;
+        while looks < UNSTARTED_LOOKS {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(UNSTARTED_MAX);
+            match end_unstarted(&deps, &target, &session_id, &turn_id).await {
+                Ok(true) => return,
+                Ok(false) => looks += 1,
+                Err(error) => {
+                    tracing::warn!(%session_id, %turn_id, %error, "could not end a turn that no worker has; trying again");
+                }
+            }
+        }
+    });
+}
+
+/// One look of [`end_unstarted_later`]: `false` when the turn is not the session's
+/// running one.
+async fn end_unstarted(
+    deps: &Deps,
+    target: &ForeignTarget,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<bool, HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    let stored = get_record(deps, session_id).await?;
+    if let Some(stored) = stored.filter(|stored| stored.turn_id == turn_id) {
+        // The Stop's deadline ends it, and says what becomes of the queue.
+        if stored.stopping || holds_queue(&stored) {
+            return Ok(true);
+        }
+        // An earlier look ended it, and only the answer was lost: the queue still waits.
+        if stored.status == TurnStatus::Failed {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = waiting(deps, session_id, timeout).await?;
+            start_or_hold(deps, &stored, queued).await?;
+            return Ok(true);
+        }
+    }
+    let end = not_started(target, "it could not be saved".into());
+    finalize_locked(deps, session_id, turn_id, end).await
 }
 
 /// An error, a timeout or an answer without `accepted: true` means the
@@ -1899,8 +2017,24 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
-    start_queued(deps, &finished, queued).await?;
+    start_or_hold(deps, &finished, queued).await?;
     Ok(true)
+}
+
+/// [`start_queued`]. When it fails, what a client can show as held is held, so that it
+/// has a Resume. The rest goes on after the session's next turn.
+async fn start_or_hold(
+    deps: &Deps,
+    last: &ExtTurnRecord,
+    queued: Vec<QueuedMessage>,
+) -> Result<(), HarnessError> {
+    let mut written = queued.clone();
+    written.retain(|row| row.hold_on_restart);
+    let started = start_queued(deps, last, queued).await;
+    if started.is_err() {
+        crate::held_queue::hold_again(deps, written).await;
+    }
+    started
 }
 
 /// Start the first of `queued` in the harness of `last`, the session's ended
@@ -1913,32 +2047,41 @@ async fn start_queued(
     let session_id = last.session_id.as_str();
     let target = last.target();
     let timeout = deps.cfg().await.session_timeout_ms;
+    // Not one that `last` never handed over.
+    let mut started = last
+        .user_entry_id
+        .clone()
+        .filter(|_| last.undelivered_entry_id.is_none());
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
-        // Appended before the row goes, so a failed append keeps the message.
-        append_user(
-            deps,
-            session_id,
-            &row.message,
-            &row.entry_id,
-            row.origin.as_ref(),
-        )
-        .await?;
-        crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+        // Its turn was there, and only the row could not go.
+        if started.as_ref() == Some(&row.entry_id)
+            && in_transcript(deps, session_id, &row.entry_id).await?
+        {
+            crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+            continue;
+        }
+        // Nobody edits, holds or removes it from here until its turn is there.
+        let Some(claim) = crate::state::claim_queued(&deps.iii, &row, timeout).await? else {
+            queued = waiting(deps, session_id, timeout).await?;
+            continue;
+        };
         let opts = row.turn_opts.clone().unwrap_or_else(|| last.opts());
         let (next, failed) = launch(
             deps,
             &target,
             session_id,
             Some((&row.message, &row.entry_id)),
+            Some((&row, claim)),
             opts,
         )
         .await?;
         if row.channel == Some(DeliveryChannel::Notification) {
             mark_launched(deps, session_id, &row.entry_id, &next).await;
         }
+        started = Some(row.entry_id);
         let Some(end) = failed else { break };
         queued = match settle(deps, session_id, &next, end).await? {
             Some((_, rows)) => rows,
@@ -2236,7 +2379,7 @@ async fn relaunch_locked(
         person: failed.person,
         ..failed.opts()
     };
-    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
+    let (turn_id, refused) = launch(deps, target, session_id, message, None, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
