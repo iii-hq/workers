@@ -117,7 +117,8 @@ describe('chat file navigation', () => {
     )
     await click()
     expectFile('/repo/README.md', 12, 40)
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('')
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.textContent).toContain('unsafe')
   })
 
   it('keeps the directory of each chat and follows directory changes', async () => {

@@ -395,7 +395,10 @@ function LinkTarget({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
-  const storage = href ? parseStorageLink(href) : null
+  // An empty address, or one the console doesn't open (`obsidian://…`, see
+  // `urlTransform`): as a link it would open this page a second time.
+  if (!href) return <span className={className}>{children}</span>
+  const storage = parseStorageLink(href)
   if (storage) {
     return (
       <StorageLinkButton link={storage} look="link" className={className}>
@@ -403,8 +406,8 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = href ? parseMarkdownFileLink(href) : null
-  const problem = href ? markdownFileLinkError(href) : null
+  const ref = parseMarkdownFileLink(href)
+  const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
       <FileReferenceButton
