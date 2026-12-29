@@ -80,8 +80,12 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { takeLaunchShortcut } from '@/lib/launch-shortcuts'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import {
+  onPaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -226,6 +230,9 @@ function focusedPaneId(tab: WorkspaceTab): string | null {
     tabPaneIds(tab).find((paneId) => paneRoot(paneId)?.contains(active)) ?? null
   )
 }
+
+/** A layout that could not be read is asked for again every 5 seconds. */
+const SHORTCUT_WAIT_MS = 8_000
 
 export function App({
   injectableUiRuntime,
@@ -643,6 +650,25 @@ export function App({
       if (tab) workspaceRef.current.activateTab(tab.id)
     },
   })
+
+  // A shortcut on the installed console's icon. The chat pane opens once the
+  // layout is there; the request waits for it. A phone that just woke up may
+  // reach the engine a moment later, and its layout would replace the pane: it
+  // gets that long, and an engine that keeps no layout is then taken as it is.
+  useEffect(() => {
+    if (layoutSource === 'pending') return
+    const open = () => {
+      const shortcut = takeLaunchShortcut()
+      // `@` lists the chats alone.
+      if (shortcut === 'search') requestPaletteOpen({ query: '@' })
+      if (shortcut !== 'new-chat') return
+      openWorkspaceScreen(CHAT_SCREEN)
+      requestChatDialog('new-chat')
+    }
+    if (layoutSource === 'server') return open()
+    const timer = window.setTimeout(open, SHORTCUT_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [layoutSource, openWorkspaceScreen])
 
   return (
     <ConversationsProvider
