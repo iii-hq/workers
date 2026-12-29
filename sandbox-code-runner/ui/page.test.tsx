@@ -218,3 +218,44 @@ it('resumes from the stored history plus only edits made during that read', asyn
     vi.unstubAllGlobals()
   }
 })
+
+it('saves queued edits with the original sandbox history after switching', async () => {
+  const first = Promise.withResolvers<unknown>()
+  const retry = Promise.withResolvers<unknown>()
+  const getA = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
+  const save = vi.fn()
+  const host = {
+    iii: {
+      call: async (id: string, args: { key: string }) => {
+        if (id === 'state::set') return save(args)
+        return args.key === 'A' ? getA() : [{ id: 'b', cmd: 'other' }]
+      },
+    },
+  } as unknown as Host
+  let timeline!: ExecRecords
+  function History({ vm }: { vm: string }) {
+    timeline = useExecRecords(host, vm)
+    return null
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(<History vm="A" />))
+    act(() => timeline.append(parseRecords([{ id: 'local', cmd: 'second' }])[0]))
+    await act(async () => root.render(<History vm="B" />))
+    await act(async () => first.reject(new Error('Unavailable')))
+    expect(getA).toHaveBeenCalledTimes(2)
+    expect(save).not.toHaveBeenCalled()
+    await act(async () => retry.resolve([{ id: 'a', cmd: 'first' }]))
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledWith({
+      scope: 'sandbox-ui',
+      key: 'A',
+      value: parseRecords([{ id: 'a', cmd: 'first' }, { id: 'local', cmd: 'second' }]),
+    })
+    expect(timeline.records.map((row) => row.cmd)).toEqual(['other'])
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
