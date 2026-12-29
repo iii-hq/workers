@@ -165,7 +165,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
         if (manifest.allowed_workers) {
           const names = manifest.allowed_workers.join(', ')
           setAllowed(
-            `This ADE loads ${names ? `only what these workers add: ${names}` : 'nothing workers add'}. ` +
+            `This ADE loads ${names ? `only what these workers add: ${names}` : 'only its own pages'}. ` +
               `That is set at its start, with ${manifest.allowed_workers_set_with}.`,
           )
         }
@@ -432,14 +432,15 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
         {rows && rows.length > 0 ? (
           <SettingsList>
             {rows.map((row) => {
-              const enabled = !disabled.includes(row.worker)
+              const refused = row.refused !== undefined && row.assets === 0
+              const enabled = !refused && !disabled.includes(row.worker)
               return (
                 <SettingsRow
                   key={row.worker}
                   label={row.title}
                   description={row.description || 'Adds to the ADE'}
                   meta={
-                    row.refused && row.assets === 0
+                    refused
                       ? `Not loaded here: ${row.refused}`
                       : row.assets > 0
                         ? `${row.assets} asset${row.assets === 1 ? '' : 's'}`
@@ -448,7 +449,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
                   control={
                     <Switch
                       checked={enabled}
-                      disabled={row.refused !== undefined && row.assets === 0}
+                      disabled={refused}
                       onChange={(event) => toggleWorker(row.worker, event.currentTarget.checked)}
                       aria-label={`${enabled ? 'Disable' : 'Enable'} ${row.title}`}
                     />
