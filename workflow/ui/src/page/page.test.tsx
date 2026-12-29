@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+
+import type { Host, PageRegistration } from '@iii-dev/console-ui'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { act, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import setup from '../../page'
+import { resetWorkflowReads, WORKFLOW_DETAILS_MS, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
+import { BATCH, LIVE } from '../lib/__tests__/run-fixtures'
+import type { Summary } from './use-page'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('@iii-dev/console-ui', () => ({
+  Badge: 'span',
+  Button: 'button',
+  List: 'div',
+  PageShell: 'section',
+  PageBody: 'div',
+  PageMain: 'main',
+  PageHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  StatusDot: () => null,
+  StatusPanel: ({ headline, action }: { headline: string; action: ReactNode }) => (
+    <div role="alert">{headline}{action}</div>
+  ),
+  EmptyState: ({ title, description }: { title: string; description: string }) => (
+    <div>{title} {description}</div>
+  ),
+}))
+
+const live: Summary = {
+  run_id: 'r_live', title: 'Check the report', status: 'awaiting_nodes', caller_session_id: 'chat',
+  created_at: BATCH.created_at, done: 3, steps: 5, paused: false, waiting_approval: true,
+}
+const ended: Summary = {
+  ...live, run_id: BATCH.run_id, title: 'Run tests', caller_session_id: null, waiting_approval: false,
+  status: 'completed', done: 2, steps: 2,
+}
+const list = vi.fn()
+const status = vi.fn()
+const openConversation = vi.fn()
+const offObserver = vi.fn()
+const offHandler = vi.fn()
+const observe = vi.fn(() => offObserver)
+const removePage = vi.fn()
+let complete: () => Promise<void>
+let registration: PageRegistration
+let root: Root
+let container: HTMLElement
+let hidden: boolean
+let remove: () => void
+const call = vi.fn((id: string, payload: Record<string, unknown>) => {
+  if (id === 'workflow::list-all') return list(payload)
+  if (id === 'workflow::status') return status(payload)
+  if (id === 'session::get') return Promise.resolve({ meta: { title: 'Drafts' } })
+  throw new Error(id)
+})
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+  resetWorkflowReads()
+  hidden = false
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  list.mockReset().mockResolvedValue({ runs: [live], total: 1 })
+  status.mockReset().mockResolvedValue(BATCH)
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  remove = setup({
+    pages: { register: (page: PageRegistration) => { registration = page; return removePage } },
+    functionCalls: { register: () => () => {} },
+    chat: { openConversation },
+    iii: {
+      call, observe, browserId: 'tab',
+      on: (_: string, handler: typeof complete) => { complete = handler; return offHandler },
+    },
+  } as unknown as Host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  remove()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+async function render(visible = true) {
+  const Page = registration.render
+  await act(async () => root.render(<Page visible={visible} panelSide="left" tabId="tab" />))
+}
+
+const text = () => container.textContent
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const click = async (label: string) => {
+  const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label))
+  expect(button, label).toBeDefined()
+  await act(async () => button?.click())
+}
+
+it('registers and removes the page and shows loading before the empty chat prompt', async () => {
+  expect(registration).toMatchObject({ id: 'workflow', title: 'Workflows' })
+  let finish!: (page: unknown) => void
+  list.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+  await render()
+  expect(text()).toContain('Loading workflows')
+  expect(text()).not.toContain('No workflow runs')
+  await act(async () => finish({ runs: [], total: 0 }))
+  expect(text()).toContain('No workflow runs yet')
+  expect(text()).toContain('Run a workflow')
+  expect(container.querySelector('button')).toBeNull()
+  remove()
+  expect(removePage).toHaveBeenCalledOnce()
+  remove = () => {}
+})
+
+it('retries an unreadable page without mistaking it for no runs', async () => {
+  list.mockResolvedValueOnce({ error: 'unavailable' })
+  await render()
+  expect(text()).toContain('Could not load workflows')
+  await click('Try again')
+  expect(text()).toContain('Check the report')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('explains a missing call on an older worker and stops polling', async () => {
+  list.mockRejectedValueOnce({ code: 'function_not_found', message: 'not registered' })
+  await render()
+  expect(text()).toContain('Update the workflow worker')
+  await advance(60_000)
+  expect(list).toHaveBeenCalledOnce()
+})
+
+it('shows progress, times, chat, failure and paused and cancelled outcomes in worker order', async () => {
+  list.mockResolvedValueOnce({
+    runs: [
+      live,
+      { ...live, run_id: 'r2', waiting_approval: false, paused: true, title: 'Write' },
+      { ...ended, status: 'failed', result_error: 'Out of time' },
+      { ...ended, run_id: 'r3', status: 'cancelled', title: 'Old report' },
+    ], total: 4,
+  })
+  await render()
+  const rows = [...container.querySelectorAll('button[aria-expanded]')].map((b) => b.textContent)
+  expect(rows).toEqual(['Needs approval', 'Paused', 'Failed', 'Cancelled'].map((s) => expect.stringContaining(s)))
+  expect(rows[0]).toContain('3 of 5 steps done')
+  expect(rows[0]).toContain(formatDateTime(live.created_at))
+  expect(rows[2]).toContain('Out of time')
+  expect(text()).toContain('Started outside chat')
+  await click('Review in chat · Drafts')
+  expect(openConversation).toHaveBeenCalledWith('chat')
+  expect(status).not.toHaveBeenCalled()
+  expect(call.mock.calls.filter(([id]) => id === 'session::get')).toHaveLength(1)
+})
+
+it('pages both ways without mixing pages or requesting folded details', async () => {
+  list.mockImplementation(async ({ offset }: { offset: number }) => ({
+    runs: offset ? [ended] : [live], total: 2,
+  }))
+  await render()
+  await click('Next')
+  expect(text()).toContain('Run tests')
+  expect(text()).not.toContain('Check the report')
+  await click('Previous')
+  expect(text()).toContain('Check the report')
+  expect(list.mock.calls.map(([p]) => p.offset)).toEqual([0, 1, 0])
+  expect(status).not.toHaveBeenCalled()
+})
+
+it('opens shared steps read-only, including one step, and stops reading on collapse', async () => {
+  status.mockResolvedValue({
+    run_id: live.run_id, status: 'running', nodes: { check: 'running' },
+    node_details: {
+      check: { label: 'Review draft', state: 'running', started_at: 1, session_id: 'node', waiting_approval: true },
+    },
+  })
+  await render()
+  await click('Check the report')
+  expect(status).toHaveBeenCalledWith({ run_id: live.run_id, details: true })
+  expect(container.querySelector('[aria-expanded="true"]')).toBeTruthy()
+  expect(container.querySelector('[aria-label^="Open Review draft"]')?.textContent).toContain('Needs approval')
+  expect(container.querySelector('[aria-label^="Skip"], [aria-label^="Pause"]')).toBeNull()
+  await click('Review draft')
+  expect(openConversation).toHaveBeenCalledWith('node')
+  await advance(WORKFLOW_REFRESH_MS)
+  expect(status).toHaveBeenCalledOnce()
+  await click('Check the report')
+  await advance(WORKFLOW_DETAILS_MS)
+  expect(status).toHaveBeenCalledOnce()
+  expect(text()).not.toContain('Review draft')
+})
+
+it('refreshes on completion and reads the final steps once', async () => {
+  list.mockResolvedValueOnce({ runs: [{ ...ended, status: 'running' }], total: 1 })
+    .mockResolvedValue({ runs: [ended], total: 1 })
+  status.mockResolvedValueOnce({ ...BATCH, status: 'running' })
+  await render()
+  expect(observe).toHaveBeenCalledWith('workflow::on-run-completed', expect.stringMatching(/::tab$/))
+  await click('Run tests')
+  expect(text()).toContain('Running')
+  await act(async () => complete())
+  expect(text()).toContain('Completed')
+  expect(text()).toContain('2 of 2 steps done')
+  expect(container.querySelectorAll('[data-workflow-phase]')).toHaveLength(2)
+  await advance(60_000)
+  expect(status).toHaveBeenCalledTimes(2)
+})
+
+it('does no reads in a hidden pane or document, including on focus or a stale event', async () => {
+  status.mockResolvedValue(LIVE)
+  await render(false)
+  expect(call).not.toHaveBeenCalled()
+  await render()
+  await click('Check the report')
+  await render(false)
+  expect(offObserver).toHaveBeenCalledOnce()
+  expect(offHandler).toHaveBeenCalledOnce()
+  call.mockClear()
+  await act(async () => complete())
+  await advance(60_000)
+  expect(call).not.toHaveBeenCalled()
+  await render()
+  expect(call.mock.calls.map(([id]) => id).sort()).toEqual(['workflow::list-all', 'workflow::status'])
+  hidden = true
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  call.mockClear()
+  window.dispatchEvent(new Event('focus'))
+  await advance(60_000)
+  expect(call).not.toHaveBeenCalled()
+  hidden = false
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(call.mock.calls.map(([id]) => id).sort()).toEqual(['workflow::list-all', 'workflow::status'])
+})

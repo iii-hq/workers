@@ -1348,10 +1348,24 @@ These targets and the queued `workflow::tick` are registered with
 
 ## Console UI
 
-The worker ships its console UI into any running console (the injectable-UI
-protocol): a Workflow section in the chat's Context panel, which lists the
-chat's runs with `workflow::list` and follows each with `workflow::status`, and
-the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
+Open **Workflows** to see runs across chats, including runs started outside a
+chat. Runs waiting for approval come first, then active runs, then ended runs,
+newest first in each group. Each row shows when the run started, how many
+steps are done and why it failed, if it did. Expand a run to see its steps.
+Choose **Review in chat** to decide on a request there. Runs stay on the page
+until the worker collects them, 24 hours after they end.
+
+The page reads 16 runs at a time with the internal `workflow::list-all { offset }`.
+It checks approval holds once for the list, with the same limits as
+`workflow::status`. If that check fails, waiting runs appear as running.
+Only expanded runs request live step details. While visible, the page observes
+`workflow::on-run-completed` and refreshes every five seconds with an active
+run on the page or every 30 seconds otherwise. The order can change between
+pages. The harness and `fp` refuse agent access to the cross-chat list.
+
+The Workflow section in the chat's Context panel lists the chat's runs with
+`workflow::list` and follows each with `workflow::status`. The worker also
+ships chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
 `workflow::node-result`. A running run's row has a Pause button (Resume while it
 is paused, marked `paused`), and each running or pending node row of it a Skip
 button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,

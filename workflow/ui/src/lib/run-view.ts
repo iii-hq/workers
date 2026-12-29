@@ -47,6 +47,7 @@ const nodeDetailSchema = z
     harness_status: z.string().nullish(),
     /** The session is observing: it waits on an observer's notification. */
     observing: z.boolean().nullish(),
+    waiting_approval: z.boolean().nullish(),
     /** Deprecated alias of `observing`, sent by workers built before the rename. */
     expects_wake: z.boolean().nullish(),
     /** The longest `depends_on` path from a source: orders waiting nodes. */
@@ -148,6 +149,7 @@ export interface WorkflowNodeView {
   lastGenerateAt?: number
   /** Running, its session observing (waiting on an observer's notification). */
   parked: boolean
+  waitingApproval?: boolean
   /** Running, its turn waiting on deferred calls: quiet, not idle. */
   awaitingFunctions: boolean
   tokens: number | null
@@ -249,6 +251,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         finishedAt: detail.finished_at ?? undefined,
         lastGenerateAt: detail.last_generate_at ?? undefined,
         parked: detail.state === 'running' && (detail.observing === true || detail.expects_wake === true),
+        waitingApproval: detail.waiting_approval === true,
         awaitingFunctions: detail.harness_status === 'awaiting_functions',
         tokens: usageTokens(detail.usage),
         costUsd: detail.usage?.cost_usd ?? null,
@@ -361,6 +364,7 @@ export function nodeMark(node: WorkflowNodeView, now: number): WorkflowMark {
   if (node.state === 'cancelled') return { tone: 'warn', text: 'cancelled' }
   if (node.state === 'skipped') return { tone: 'ghost', text: 'skipped' }
   if (node.state === 'pending') return { tone: 'ghost', text: 'pending' }
+  if (node.waitingApproval) return { tone: 'warn', text: 'Needs approval' }
   if (node.parked) return { tone: 'ink', text: 'parked' }
   if (!node.awaitingFunctions && node.lastGenerateAt !== undefined && now - node.lastGenerateAt >= IDLE_AFTER_MS)
     return {

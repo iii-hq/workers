@@ -279,7 +279,7 @@ pub(crate) fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
 /// Pending. An expanded fanout is listed only through its items (none for an
 /// empty array) or its failed-expansion checkpoint; in a loop, an unexpanded pass
 /// of a fanout is listed once under its group uid `<id>#it<k>`.
-fn node_states(
+pub(super) fn node_states(
     record: &WorkflowRunRecord,
     def: Option<&WorkflowDef>,
 ) -> BTreeMap<String, NodeState> {
