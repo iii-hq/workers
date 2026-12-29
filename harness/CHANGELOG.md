@@ -47,6 +47,9 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **An agent knows which device a message was written on.** `harness::send` takes
   `options.from: { device: { name, form }, system, app }`, and "here" in the person's words
   means that device. The model is told in one line when the device changes, in iii and in
