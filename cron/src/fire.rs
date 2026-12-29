@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Authority, Definition, FunctionWork, Work};
+use crate::log::Log;
 
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
@@ -96,17 +97,24 @@ pub struct Firing<'a> {
 }
 
 /// The chat of a schedule that starts an agent: the one it names, or its own,
-/// which the run `chat_from` made anew if one was deleted.
-pub fn chat_of(definition: &Definition, chat_from: Option<&str>) -> Option<String> {
-    match &definition.target {
-        Work::Agent { agent } => {
-            Some(agent.session_id.clone().unwrap_or_else(|| match chat_from {
-                Some(run) => format!("cron-{}-{run}", definition.id),
-                None => format!("cron-{}", definition.id),
-            }))
-        }
-        Work::Function(_) => None,
-    }
+/// which is where its newest run went.
+pub fn chat_of(definition: &Definition, log: &Log) -> Option<String> {
+    let Work::Agent { agent } = &definition.target else {
+        return None;
+    };
+    let chosen = agent.session_id.clone();
+    Some(chosen.unwrap_or_else(|| {
+        let first = format!("cron-{}", definition.id);
+        let later = format!("{first}-new-");
+        let went_to = log.newest_chat(|chat| chat == first || chat.starts_with(&later));
+        went_to.map(str::to_string).unwrap_or(first)
+    }))
+}
+
+/// The schedule's own chat from the run `run_id` on, when the one before was
+/// deleted: no chat gets the id of a deleted one again.
+pub fn new_chat_of(definition: &Definition, run_id: &str) -> String {
+    format!("cron-{}-new-{run_id}", definition.id)
 }
 
 /// Whether a chat was deleted. `false` when nobody can say.
@@ -479,7 +487,7 @@ mod tests {
             definition,
             authority: None,
             run_id: "r1",
-            chat: chat_of(definition, None).as_deref(),
+            chat: chat_of(definition, &Log::default()).as_deref(),
             scheduled_at: 1000,
         }
         .run(harness)

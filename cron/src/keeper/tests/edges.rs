@@ -1259,7 +1259,7 @@ async fn a_schedule_whose_own_chat_was_deleted_makes_a_new_one() {
                 chosen.into(),
             ],
             None => {
-                let third = format!("{own}-{}", went_to[2].1);
+                let third = format!("{own}-new-{}", went_to[2].1);
                 [own.clone(), own, third.clone(), third]
             }
         };

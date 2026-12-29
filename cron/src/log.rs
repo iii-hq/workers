@@ -271,10 +271,6 @@ pub struct Log {
     pub runs: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hours: Vec<Hour>,
-    /// The run that made the schedule's own chat anew, since the one before
-    /// was deleted: no chat gets the id of a deleted one again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_from: Option<String>,
 }
 
 /// Fires nothing ran.
@@ -365,11 +361,13 @@ impl Log {
         self.runs.len() >= KEPT_RUNS
     }
 
-    /// Whether a run it still knows of went to the chat `session_id`.
-    pub fn went_to(&self, session_id: &str) -> bool {
+    /// The chat the newest run went to, of the runs that went to one `of_these`.
+    pub fn newest_chat(&self, of_these: impl Fn(&str) -> bool) -> Option<&str> {
         let runs = self.active.iter().chain(&self.latest).chain(&self.runs);
-        runs.filter_map(|run| run.session_id.as_deref())
-            .any(|chat| chat == session_id)
+        runs.filter_map(|run| Some((run.started_at, run.session_id.as_deref()?)))
+            .filter(|(_, chat)| of_these(chat))
+            .max_by_key(|(started_at, _)| *started_at)
+            .map(|(_, chat)| chat)
     }
 
     /// Whether the run `id` is in it, answered or not.

@@ -218,8 +218,17 @@ fn the_chat_a_schedule_makes_is_not_one_that_was_chosen() {
         agent(json!({ "session_id": "s-7" })),
         json!({ "model": "m", "chat": "s-7", "session_id": "s-7" })
     );
-    let made_anew = agent_after(json!({}), json!({ "chat_from": "r2" }));
-    assert_eq!(made_anew, json!({ "model": "m", "chat": "cron-s1-r2" }));
+    // Where its newest run went, of those that went to a chat of its own.
+    let run = |id: &str, started_at: i64, chat: &str| json!({ "id": id, "status": "ok", "started_at": started_at, "session_id": chat });
+    let runs = [
+        run("r3", 3, "s-7"),
+        run("r2", 2, "cron-s1-new-r2"),
+        run("r1", 1, "cron-s1"),
+    ];
+    assert_eq!(
+        agent_after(json!({}), json!({ "runs": runs })),
+        json!({ "model": "m", "chat": "cron-s1-new-r2" })
+    );
 }
 
 /// The five times it shows are not the five it could clash at.

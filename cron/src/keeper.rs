@@ -35,7 +35,9 @@ use crate::cadence::Cadence;
 use crate::definition::{
     self, AgentWork, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work,
 };
-use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_gone, target_is_there};
+use crate::fire::{
+    Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_gone, new_chat_of, target_is_there,
+};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
@@ -1287,7 +1289,7 @@ impl Keeper {
         Ok(())
     }
 
-    /// The schedule's own chat, when somebody deleted it after a run.
+    /// The schedule's own chat, when it was deleted.
     async fn deleted_chat(&self, entry: &Entry) -> Option<String> {
         let (definition, log) = (entry.definition(), entry.log());
         let Work::Agent {
@@ -1298,8 +1300,10 @@ impl Keeper {
         else {
             return None;
         };
-        let chat = chat_of(&definition, log.chat_from.as_deref())?;
-        (log.went_to(&chat) && is_gone(self.bus.as_ref(), &chat).await).then_some(chat)
+        let chat = chat_of(&definition, &log)?;
+        // Before its first run it has none yet.
+        let had_one = log.newest_chat(|it| it == chat).is_some();
+        (had_one && is_gone(self.bus.as_ref(), &chat).await).then_some(chat)
     }
 
     /// Writes down that the run starts, before it does. A claim State may
@@ -1329,15 +1333,13 @@ impl Keeper {
             let held = self.as_stored(entry).await;
             let started_at = Some(now_ms());
             let decide = |definition: &Definition, log: &Log| {
-                let chat = chat_of(definition, log.chat_from.as_deref());
-                let with_new_chat = (deleted_chat.is_some() && chat == deleted_chat).then(|| Log {
-                    chat_from: Some(run.id.clone()),
-                    ..log.clone()
-                });
-                let log = with_new_chat.as_ref().unwrap_or(log);
+                let mut chat = chat_of(definition, log);
+                if deleted_chat.is_some() && chat == deleted_chat {
+                    chat = Some(new_chat_of(definition, &run.id));
+                }
                 let run = Run {
                     started_at,
-                    session_id: chat_of(definition, log.chat_from.as_deref()),
+                    session_id: chat,
                     ..run.clone()
                 };
                 // Also the one an earlier try wrote: the last fire of a

@@ -1066,7 +1066,7 @@ fn target_row(Kept { definition, log }: &Kept, whole: bool) -> RowTarget {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
                 session_id: agent.session_id.clone(),
-                chat: chat_of(definition, log.chat_from.as_deref()),
+                chat: chat_of(definition, log),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
             },
