@@ -68,8 +68,8 @@ async fn a_sign_in_is_in_its_own_profile_only_and_stays_there() {
     sessions.stop(&incognito.id, "stopped").await;
 
     everything_asleep(&sessions).await;
-    let woken = sessions.activate(&tab.id).await.expect("wake the tab");
-    assert_eq!(title(&woken).await, "anna", "after sleep");
+    let reopened = sessions.activate(&tab.id).await.expect("wake the tab");
+    assert_eq!(title(&reopened).await, "anna", "after sleep");
     assert_eq!(who(&sessions, None, &site).await, "nobody", "after sleep");
 
     sessions.stop_all().await;
@@ -79,8 +79,8 @@ async fn a_sign_in_is_in_its_own_profile_only_and_stays_there() {
     let named = sessions.profile_of(&restored).expect("with its profile");
     assert_eq!(named.id, work.id);
     assert_eq!(named.name.as_deref(), Some("Work"));
-    let woken = sessions.activate(&tab.id).await.expect("wake the tab");
-    assert_eq!(title(&woken).await, "anna", "after a restart");
+    let reopened = sessions.activate(&tab.id).await.expect("wake the tab");
+    assert_eq!(title(&reopened).await, "anna", "after a restart");
     assert_eq!(who(&sessions, Some("Private"), &site).await, "otto");
 
     // Signed in to the default one too, then only "Work" is cleared.
@@ -246,8 +246,8 @@ async fn a_crash_puts_only_its_own_tabs_to_sleep() {
     assert_eq!(crashed.tab.asleep_because(), Some(AsleepBecause::Crashed));
     assert!(sessions.get(&crashed.id).is_none());
     assert_eq!(title(&other).await, "nobody", "the other browser runs on");
-    let woken = sessions.activate(&crashed.id).await.expect("wake it");
-    assert_eq!(title(&woken).await, "nobody");
+    let reopened = sessions.activate(&crashed.id).await.expect("wake it");
+    assert_eq!(title(&reopened).await, "nobody");
     sessions.stop_all().await;
 }
 
