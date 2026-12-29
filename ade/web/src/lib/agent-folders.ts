@@ -27,7 +27,7 @@ const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
 const RUNS = /^(?:time|timeout|env|sudo|nohup|nice)$/
 const SHELL = /^(?:ba|da|z|k)?sh$/
 /** A command in the middle of a text: only the shell sees where it ends. */
-const WITHIN = /(?:\$\(|`)[^)`]*\b(?:cd|pushd|git\s+-C)\s/
+const WITHIN = /\$\([^)]*\b(?:cd|pushd|git\s+-C)\s/
 
 const nameOf = (program = '') => program.slice(program.lastIndexOf('/') + 1)
 
@@ -73,7 +73,9 @@ class Trail {
   command(argv: string[], at: string | null): string | null {
     let start = argv.findIndex((word) => !BEFORE.test(word))
     if (RUNS.test(nameOf(argv[start])))
-      start = argv.findIndex((word) => /^(?:git|\w*sh)$/.test(nameOf(word)))
+      start = argv.findIndex((word) =>
+        /^(?:git|cd|pushd|\w*sh)$/.test(nameOf(word)),
+      )
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
     if (name === 'cd' || name === 'pushd') {
@@ -97,6 +99,7 @@ class Trail {
   }
 
   script(script: string, from: string | null): void {
+    if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
     let at = from
     /** Where the shell is again after a `)`. */
     const outer: (string | null)[] = []
