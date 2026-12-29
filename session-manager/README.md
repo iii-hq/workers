@@ -149,18 +149,21 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 whatever map it is given, and `session::fork` drops it.
 
 A conversation is asleep while its root session has `metadata.snoozed: { at,
-until? }` (epoch ms) and `until` lies ahead; without `until` it sleeps until
-somebody wakes it. `session::snooze { session_id, until? }` sets it (again: the
-new time counts) and `session::unsnooze { session_id, since? }` removes it,
-both as the archive does: a root only, under the session's write lock, without
-bumping `updated_at`. An archived conversation can't be snoozed; a snoozed one
-can be archived and sleeps on when it comes back. Nothing fires when the time
-comes: `session::list` compares it with now, so a restart misses nothing, and
-a client sets its own timer. `since` (epoch ms) is for a caller that wakes a
-conversation because of something that happened: a snooze that began later
-stays. No status ends a snooze by itself; the harness wakes a conversation that
-needs the person. Sub-agents and side chats sleep with their root, and
-`session::fork` drops the key.
+until?, woke_at? }` (epoch ms) and `until` lies ahead; without `until` it sleeps
+until somebody wakes it. `session::snooze { session_id, until? }` sets it
+(again: the new time counts) and `session::unsnooze { session_id, since? }`
+removes it, both as the archive does: a root only, under the session's write
+lock, without bumping `updated_at`. An archived conversation can't be snoozed; a
+snoozed one can be archived and sleeps on when it comes back. `session::list`
+compares the time with now, so nothing has to run for a conversation to be
+awake. When the time has come and somebody observes `session::on-meta-updated`,
+that is called once more, with `snoozed.woke_at` (when it was told) set and
+`until` kept; a time that passed while the worker was down is told of when it is
+back. `since` (epoch ms) is for a caller that wakes a conversation because of
+something that happened: a snooze that began later stays. No status ends a
+snooze by itself; the harness wakes a conversation that needs the person.
+Sub-agents and side chats sleep with their root, and `session::fork` drops the
+key.
 
 A chat group is a label the person puts on root conversations, whatever their
 project. Every member carries it whole, `metadata.chat_group: { id, name,

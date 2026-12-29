@@ -50,6 +50,7 @@ mod reseed_parked_message;
 mod router_midstream_terminal_error;
 mod set_description_ends_turn;
 mod side_chat_same_prefix;
+mod snoozed_wakes;
 mod spawn_reuse_guard;
 mod standing_observer_delivery;
 mod state_worker_sidecar;
@@ -124,6 +125,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         router_midstream_terminal_error::scenario(),
         set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
+        snoozed_wakes::scenario(),
         spawn_reuse_guard::scenario(),
         stop_cancel_cascade::scenario(),
         stop_parked::quiet_deadlines(),
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 67);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
