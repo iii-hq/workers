@@ -12,6 +12,8 @@ use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork,
 use crate::log::Reason;
 use crate::quiet;
 
+mod fresh;
+
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
 const HARNESS_SEND_FN: &str = "harness::send";
@@ -332,6 +334,14 @@ impl Firing<'_> {
         let Some(session_id) = chat_of(self.definition, Some(self.run_id)) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
+        let queued_clear = if agent.each_run == EachRun::FreshSession {
+            match fresh::start(bus, &session_id, self, time.up).await {
+                Ok(entry) => entry,
+                Err(outcome) => return outcome,
+            }
+        } else {
+            None
+        };
         let asked_at = Utc::now().timestamp_millis();
         // One that waited for its model says nothing of that.
         let planned = if self.waited {
@@ -497,6 +507,11 @@ impl Firing<'_> {
                 },
                 None => Some(false),
             };
+            if taken_back == Some(true)
+                && let Some(entry) = queued_clear.as_deref()
+            {
+                let _ = take_back(bus, &session_id, entry).await;
+            }
             return Outcome::Failed(match (taken_back, why) {
                 (Some(true), Some(why)) => format!("the prompt was not started: {why}"),
                 (Some(true), None) => {
@@ -903,6 +918,8 @@ async fn disconnected(bus: &dyn Bus) {
 
 #[cfg(test)]
 mod tests {
+    mod fresh_sessions;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -913,6 +930,10 @@ mod tests {
     /// A harness that answers each `harness::status` from a list, the last
     /// one over and over.
     struct Harness {
+        info: Option<Value>,
+        chat: Option<Value>,
+        clear: Result<Value, &'static str>,
+        before: Vec<Value>,
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
         calls: Mutex<Vec<Outgoing>>,
@@ -952,6 +973,12 @@ mod tests {
     impl Harness {
         fn with(statuses: &[Value]) -> Self {
             Self {
+                info: Some(json!({
+                    "function_id": fresh::START, "namespace": "jobs",
+                })),
+                chat: Some(json!({ "meta": { "session_id": "cron-s1", "harness": "iii" } })),
+                clear: Ok(json!({ "cleared": true })),
+                before: Vec::new(),
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
                 calls: Mutex::default(),
@@ -1001,14 +1028,22 @@ mod tests {
                 .iter()
                 .filter(|call| call.function_id == HARNESS_SEND_FN)
                 .collect();
-            assert_eq!(sent.len(), 1, "one message a run");
+            assert_eq!(sent.len(), 1, "one prompt a run");
             sent[0].payload.clone()
         }
     }
 
     impl Bus for Harness {
+        fn namespace(&self) -> String {
+            "jobs".into()
+        }
+
         fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
-            let answer = if call.function_id == HARNESS_STATUS_FN {
+            let answer = if call.function_id == FUNCTION_INFO_FN {
+                self.info.clone().ok_or(Error::Timeout)
+            } else if call.function_id == "session::get" {
+                self.chat.clone().ok_or(Error::Timeout)
+            } else if call.function_id == HARNESS_STATUS_FN {
                 let mut statuses = self.statuses.lock().unwrap();
                 let next = statuses.front().cloned().unwrap_or(Value::Null);
                 if statuses.len() > 1 {
@@ -1032,7 +1067,8 @@ mod tests {
                 Ok(json!({ "entries": asks.collect::<Vec<_>>() }))
             } else if call.function_id == MESSAGES_FN {
                 let sent = self.sent()["message"].clone();
-                let mut messages = vec![says("user", sent.as_str().unwrap())];
+                let mut messages = self.before.clone();
+                messages.push(says("user", sent.as_str().unwrap()));
                 messages.extend(self.after.iter().cloned());
                 Ok(json!({ "messages": messages, "has_more": true }))
             } else if call.function_id == CHATS_FN {
@@ -1042,7 +1078,10 @@ mod tests {
                 let below = below.map(|chats| json!({ "sessions": chats }));
                 below.ok_or(Error::Timeout)
             } else if call.function_id == HARNESS_UNQUEUE_FN {
-                let removed = self.removed.map(|removed| json!({ "removed": removed }));
+                let removed = self
+                    .removed
+                    .filter(|_| call.payload["entry_id"] != "clear")
+                    .map(|removed| json!({ "removed": removed }));
                 removed.ok_or(Error::Timeout)
             } else if call.function_id == GET_MESSAGE_FN {
                 let mut in_chat = self.in_chat.lock().unwrap();
@@ -1060,7 +1099,12 @@ mod tests {
                     stacktrace: None,
                 })
             } else {
-                self.sends.clone().map_err(|message| Error::Remote {
+                let send = if call.function_id == fresh::START {
+                    &self.clear
+                } else {
+                    &self.sends
+                };
+                send.clone().map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
                     message: message.to_string(),
                     stacktrace: None,

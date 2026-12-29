@@ -51,6 +51,11 @@ impl Outgoing {
 }
 
 pub trait Bus: Send + Sync + 'static {
+    /// The namespace a call goes to when it names none.
+    fn namespace(&self) -> String {
+        "default".into()
+    }
+
     /// Calls a function and waits for its answer.
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>>;
 
@@ -81,6 +86,10 @@ fn traceparent(trace_id: &str) -> String {
 }
 
 impl Bus for EngineBus {
+    fn namespace(&self) -> String {
+        self.iii.namespace().unwrap_or_else(|| "default".into())
+    }
+
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
         Box::pin(async move {
             // The SDK would hold the call until there is a connection, and

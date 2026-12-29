@@ -245,7 +245,8 @@ pub struct AgentRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     /// `new_chat` when each run starts one: then there is no `chat`, and each
-    /// run in `cron::runs::list` names its own. Absent for the same one.
+    /// run in `cron::runs::list` names its own. `fresh_session` starts fresh in
+    /// the same chat. Absent when the conversation continues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub each_run: Option<EachRun>,
     /// A run that finds nothing is `quiet`.

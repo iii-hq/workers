@@ -39,10 +39,13 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
      { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
-     model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     model?, profile?, harness?, session_id?, each_run?: 'same_chat' | 'fresh_session' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
+     fresh_session keeps the schedule's own chat and starts each run without its earlier conversation. \
+     Omit session_id. Replies continue the latest run. Use a prompt without a slash command. The harness must support harness::schedules::start_fresh. \
+     If it refuses a queued /clear, the run continues with the earlier conversation. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
@@ -52,7 +55,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
      the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
-     since it was read.";
+     since it was read. Set target.agent.each_run to fresh_session to start fresh each time in \
+     the schedule's own chat.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but for one that waits for its model: that one ends.";

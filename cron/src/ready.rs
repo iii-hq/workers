@@ -118,7 +118,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
             runs.filter(|run| run.started_at >= Some(definition.updated_at))
                 .find_map(|run| run.session_id.clone())
         }
-        EachRun::SameChat => chat_of(definition, None),
+        EachRun::SameChat | EachRun::FreshSession => chat_of(definition, None),
     };
     say("session_id", chat.as_deref());
     say("harness", agent.other_harness());
@@ -257,6 +257,10 @@ mod tests {
                 "session_id": "cron-s1-codex", "harness": "codex", "provider": "acme",
                 "model": "small",
             })
+        );
+        assert_eq!(
+            asks(json!({ "each_run": "fresh_session" }), &new),
+            asks(json!({}), &new)
         );
         // A new chat each time: what the latest run met is the next one's too.
         let each = json!({ "each_run": "new_chat" });
