@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, ObserveRejection, Observer, RegisterFunction, Source};
 use oauth::api::ids;
-use oauth::callers::Callers;
+use oauth::callers::{Callers, Directory};
 use oauth::config::Live;
 use oauth::error::codes;
 use oauth::functions::{self, Ctx};
@@ -263,6 +263,13 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
     let list = call(&terminal, ids::LIST, json!({})).await.unwrap();
     assert_eq!(list["tokens"][0]["state"], "works", "{list}");
     assert!(!list.to_string().contains(MARK), "{list}");
+
+    // The engine says so when it knows no such name. No answer is something else.
+    let who = |name: &str| probe.ask("engine::workers::info", json!({ "name": name }));
+    assert!(matches!(who("browser:0a1b2c3d").await, Ok(None)));
+    assert!(matches!(who("email").await, Ok(Some(_))));
+    let nothing = probe.ask("made-up::nobody", json!({})).await;
+    assert!(nothing.is_err(), "{nothing:?}");
 
     // `iii call` without telemetry has no name, and is the terminal all the same. A program without one that offers
     // functions is a worker: it neither removes a sign-in nor starts one.
