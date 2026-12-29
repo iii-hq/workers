@@ -96,6 +96,9 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
+  address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
+  send it.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

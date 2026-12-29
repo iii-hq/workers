@@ -36,6 +36,7 @@ import {
   waitLabel,
   wordsOf,
 } from './allowed-actions'
+import { ChatActions } from './chat/ChatActions'
 import { REVIEW, useDraft } from './drafts'
 import { useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
@@ -282,6 +283,7 @@ export function HeaderActions({
       <ApproveAction onFinishReview={onFinishReview} />
       <WaitsBadge />
       <PrimaryAction method={method} />
+      <ChatActions />
       <ActionsMenu method={method} onRefresh={onRefresh} />
       <IconButton label="Close" size="xs" onClick={onClose}>
         <X />
