@@ -81,6 +81,9 @@
 - **A worktree that has to stay gives back its packages and builds.** The daily
   clean-up asks the `ide` worker for it (`shell::worktree::free`) when nobody used
   the worktree for the days that are set. Unsaved files, `.env` and commits stay.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
