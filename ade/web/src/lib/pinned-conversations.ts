@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
+import { savedState, useSavedState } from '@/hooks/use-saved-state'
 
 /**
  * Pinned chats: a per-browser list of conversation ids the reader keeps at
@@ -7,34 +8,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
  */
 export const PINNED_CONVERSATIONS_KEY = 'iii-chat-pinned'
 
-export function loadPinnedConversationIds(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(PINNED_CONVERSATIONS_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed)
-      ? parsed.filter((id): id is string => typeof id === 'string')
-      : []
-  } catch {
-    return []
-  }
-}
-
-export function savePinnedConversationIds(ids: readonly string[]): void {
-  if (typeof window === 'undefined') return
-  try {
-    if (ids.length === 0)
-      window.localStorage.removeItem(PINNED_CONVERSATIONS_KEY)
-    else
-      window.localStorage.setItem(
-        PINNED_CONVERSATIONS_KEY,
-        JSON.stringify([...new Set(ids)]),
-      )
-  } catch {
-    /* Private mode or a full store: pins simply do not persist. */
-  }
-}
+const SAVED_PINS = savedState<readonly string[]>({
+  key: PINNED_CONVERSATIONS_KEY,
+  parse(raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw ?? '[]')
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : []
+    } catch {
+      return []
+    }
+  },
+  format: (ids) =>
+    ids.length === 0 ? null : JSON.stringify([...new Set(ids)]),
+})
 
 /** Toggle one id; newest pins go first so the Pinned section reads newest-first. */
 export function togglePinnedId(ids: readonly string[], id: string): string[] {
@@ -66,20 +54,16 @@ export function usePinnedConversations(): {
   togglePin: (id: string) => void
   movePin: (id: string, targetId: string, place: 'before' | 'after') => void
 } {
-  const [pinnedIds, setPinnedIds] = useState<readonly string[]>(
-    loadPinnedConversationIds,
+  const [pinnedIds, setPinnedIds] = useSavedState(SAVED_PINS)
+  const togglePin = useCallback(
+    (id: string) => setPinnedIds((current) => togglePinnedId(current, id)),
+    [setPinnedIds],
   )
-  useEffect(() => {
-    savePinnedConversationIds(pinnedIds)
-  }, [pinnedIds])
-  const togglePin = useCallback((id: string) => {
-    setPinnedIds((current) => togglePinnedId(current, id))
-  }, [])
   const movePin = useCallback(
     (id: string, targetId: string, place: 'before' | 'after') => {
       setPinnedIds((current) => movePinnedId(current, id, targetId, place))
     },
-    [],
+    [setPinnedIds],
   )
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds])
   return { pinnedIds, pinned, togglePin, movePin }

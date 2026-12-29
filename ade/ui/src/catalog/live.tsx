@@ -90,6 +90,9 @@ export function useLiveActivity(host: Host): LiveActivity {
   useEffect(
     () => () => {
       for (const timer of timers.current.values()) window.clearTimeout(timer)
+      timers.current.clear()
+      // The page may come back with its state: nothing else would end these.
+      setPulsing(new Set())
     },
     [],
   )

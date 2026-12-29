@@ -26,6 +26,7 @@ import {
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -828,6 +829,8 @@ export function ModelPicker({
         if (!mobileSheet) keepKeysInTextFields(event)
       }}
       className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
+      // Leaving ends a sign-in on these pages, and drops a key typed there.
+      {...(activePage === 'models' ? null : UNMOUNT_WHEN_LEFT)}
     >
       <div
         data-active={activePage === 'models'}

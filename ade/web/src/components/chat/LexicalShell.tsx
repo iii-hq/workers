@@ -538,8 +538,11 @@ function ArrowOutOfCodePlugin({
  */
 function ClearOnDemandPlugin({ token }: { token: number }) {
   const [editor] = useLexicalComposerContext()
+  // Once for each: an effect may run again with nothing asked for since.
+  const cleared = useRef(0)
   useEffect(() => {
-    if (token === 0) return
+    if (token === cleared.current) return
+    cleared.current = token
     editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
   }, [editor, token])
   return null

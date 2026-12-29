@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
+import { savedState, useSavedState } from '@/hooks/use-saved-state'
 
 /**
  * How the reader arranged the chat list, beyond pins: what they archived and
@@ -51,27 +52,17 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
-function load(): ChatListArrangement {
-  if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
-  try {
-    const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
-    return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
-  } catch {
-    return EMPTY_ARRANGEMENT
-  }
-}
-
-function save(arrangement: ChatListArrangement): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(
-      CHAT_LIST_ARRANGEMENT_KEY,
-      JSON.stringify(arrangement),
-    )
-  } catch {
-    /* Private mode or a full store: the arrangement lasts this visit. */
-  }
-}
+const SAVED_ARRANGEMENT = savedState<ChatListArrangement>({
+  key: CHAT_LIST_ARRANGEMENT_KEY,
+  parse(raw) {
+    try {
+      return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
+    } catch {
+      return EMPTY_ARRANGEMENT
+    }
+  },
+  format: (arrangement) => JSON.stringify(arrangement),
+})
 
 /**
  * `items` in the saved order: anything the saved list does not name yet (a
@@ -135,24 +126,7 @@ export function useChatListArrangement(): {
     place: 'before' | 'after',
   ) => void
 } {
-  const [arrangement, setArrangement] = useState(load)
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) setArrangement(load())
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  const update = useCallback(
-    (change: (current: ChatListArrangement) => ChatListArrangement) => {
-      setArrangement((current) => {
-        const next = change(current)
-        if (next !== current) save(next)
-        return next
-      })
-    },
-    [],
-  )
+  const [arrangement, update] = useSavedState(SAVED_ARRANGEMENT)
   const toggleArchiveChat = useCallback(
     (id: string) =>
       update((a) => ({ ...a, archivedChats: toggled(a.archivedChats, id) })),

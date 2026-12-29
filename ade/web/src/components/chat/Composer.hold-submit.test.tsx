@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { LexicalEditor } from 'lexical'
-import { act } from 'react'
+import { Activity, act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -24,23 +24,31 @@ afterEach(async () => {
 
 async function render(
   onSubmit: () => void,
-  { submitBlocked = false, holdSubmit = false } = {},
+  {
+    submitBlocked = false,
+    holdSubmit = false,
+    hidden = false,
+    more = {} as Partial<ComponentProps<typeof Composer>>,
+  } = {},
 ) {
   await act(async () =>
     root?.render(
-      <Composer
-        model="anthropic::claude-sonnet-5-5"
-        modelOptions={[]}
-        permissionMode="manual"
-        thinkingLevel="default"
-        onModelChange={vi.fn()}
-        onThinkingLevelChange={vi.fn()}
-        onPermissionModeChange={vi.fn()}
-        onSubmit={onSubmit}
-        initialText={PROMPT}
-        submitBlocked={submitBlocked}
-        holdSubmit={holdSubmit}
-      />,
+      <Activity mode={hidden ? 'hidden' : 'visible'}>
+        <Composer
+          model="anthropic::claude-sonnet-5-5"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={vi.fn()}
+          onThinkingLevelChange={vi.fn()}
+          onPermissionModeChange={vi.fn()}
+          onSubmit={onSubmit}
+          initialText={PROMPT}
+          submitBlocked={submitBlocked}
+          holdSubmit={holdSubmit}
+          {...more}
+        />
+      </Activity>,
     ),
   )
 }
@@ -61,14 +69,18 @@ async function pressEnter() {
   })
 }
 
-/** The person changes the draft to `text`. */
-async function edit(text: string) {
+function lexical() {
   const editor = document.querySelector('[contenteditable="true"]') as
     | (HTMLElement & { __lexicalEditor: LexicalEditor })
     | null
   if (!editor) throw new Error('no editor')
+  return editor.__lexicalEditor
+}
+
+/** The person changes the draft to `text`. */
+async function edit(text: string) {
   await act(async () => {
-    loadEditorText(editor.__lexicalEditor, text)
+    loadEditorText(lexical(), text)
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
@@ -111,6 +123,17 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('is forgotten when the person goes to another workspace', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { ...loading, hidden: true })
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+    // The text is still there for them to send.
+    expect(document.body.textContent).toContain(PROMPT)
+  })
 
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()
@@ -173,5 +196,54 @@ describe('an Enter while the chat cannot send yet', () => {
       text: 'Tree: Pear',
       attachments: [],
     })
+  })
+})
+
+describe('going to another workspace and back', () => {
+  it('keeps what is written after a message was sent', async () => {
+    const onSubmit = vi.fn()
+    const onTextChange = vi.fn()
+    const more = { onTextChange }
+    await render(onSubmit, { more })
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    await edit('And the next')
+    onTextChange.mockClear()
+    await render(onSubmit, { hidden: true, more })
+    await render(onSubmit, { more })
+    expect(document.body.textContent).toContain('And the next')
+    // Nor is the draft the chat keeps emptied.
+    expect(onTextChange).not.toHaveBeenCalledWith('')
+  })
+
+  it('leaves a draft from another device alone when it only takes the caret', async () => {
+    const onTextChange = vi.fn()
+    await render(vi.fn(), { more: { initialText: undefined, onTextChange } })
+    // An empty editor somebody has been in; the first change is never reported.
+    await edit('')
+    onTextChange.mockClear()
+    await act(async () => {
+      lexical().focus()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(onTextChange).not.toHaveBeenCalled()
+    // jsdom cannot place a caret in text.
+    await act(async () => lexical().blur())
+    await edit('My own')
+    expect(onTextChange).toHaveBeenLastCalledWith('My own')
+  })
+
+  it('cannot wait with a queued message in the editor', async () => {
+    const onSubmit = vi.fn()
+    const queuedForEdit = [{ id: 'q1', text: 'Queued', attachments: [] }]
+    const cantWait = () => document.querySelector('[data-unmount-when-left]')
+    await render(onSubmit, { more: { queuedForEdit } })
+    await edit('')
+    expect(cantWait()).toBeNull()
+    await render(onSubmit, {
+      more: { queuedForEdit, editQueuedRequest: { id: 'q1', nonce: 1 } },
+    })
+    expect(document.body.textContent).toContain('Queued')
+    expect(cantWait()).not.toBeNull()
   })
 })
