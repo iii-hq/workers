@@ -135,3 +135,39 @@ async fn a_queue_a_chosen_chat_and_a_silent_harness_keep_nothing_back() {
     until("the next is sent", || sent(&world) >= 2).await;
     keeper.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_or_deleting_stops_the_late_runs_status_checks() {
+    for delete in [false, true] {
+        let world = World::new();
+        stands(&world, "awaiting_functions");
+        world.serves(SEND, Duration::ZERO, Ok(Value::Null));
+        let once = Wanted {
+            missed: Some(Missed::RunOnce),
+            expression: Some(HOURLY.into()),
+            ..asking()
+        };
+        let id = left_behind(&world, once, TimeDelta::hours(2), None);
+        tamper(&world, &runs_of(&id), &id, |record| {
+            record["latest"] =
+                json!({"id": "old", "status": "failed", "session_id": format!("cron-{id}")});
+        });
+        let keeper = start(&world).await;
+        let entry = keeper.entry(&id).unwrap();
+        until("the late run asks", || !world.calls_of(STATUS).is_empty()).await;
+        if delete {
+            keeper.delete(&id).await.unwrap();
+        } else {
+            keeper.pause(&id).await.unwrap();
+        }
+        // The wait ends without sleeping until the next poll.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            until("the wait ends", || lock(&entry.late).is_none()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent(&world), 0);
+        keeper.shutdown();
+    }
+}

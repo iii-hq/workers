@@ -428,6 +428,11 @@ sub-agent is not seen: that run says that the agent was still working.
 
 ### A late run
 
+A catch-up run waiting for an earlier agent checks its status every five
+seconds until it can run or the schedule is paused or deleted. A turn ending
+doesn't say whether sub-agents or observers are done, and a completion event
+missed during a restart could leave the schedule waiting forever.
+
 Every run says at the end of its prompt which day and time it is, on the
 schedule's clock: an agent may not know which day "today" is. One that starts in
 another minute than it was planned for says that too. From five minutes on (it
@@ -508,11 +513,19 @@ now and answers with that run, but an agent gets `ALREADY_RUNNING`; `pause` and 
 fails. A turn that had written something before its provider went away is not run
 again by itself: its failure is the run's.
 
-**An older cron worker** does not read the runs of a schedule that waits. It lists
-that one as `broken` and does not run it; a newer one goes on from there. What
-waits for nothing is read by both. So before you go back to an older one, `pause`
-and `resume` each schedule that has a `waiting`: that ends the wait, and the run it
-owed is not made.
+### Going back to an older version
+
+An older worker still runs ordinary schedules, including `at` (saved as an
+expression). It lists a schedule as `broken` and leaves it alone if its agent
+has `harness`, `each_run` or `quiet` saved, or its log has a pending `waiting`.
+Nothing is deleted by reading it. Upgrade again and it picks up where it left off.
+
+Before going back, pause schedules whose chat was replaced after deletion.
+The older worker uses the original chat id. It also drops `quiet` and
+`waited_for` from past runs and `answered_at` from hourly counts when it
+rewrites a log. Back up State first. To stay on the older version, use the
+newer one to end pending waits by pausing and save the schedules again
+without the new settings. Resume only those you want to run.
 
 ### A run that fails before its agent starts
 
