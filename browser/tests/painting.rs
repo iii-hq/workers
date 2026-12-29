@@ -1,12 +1,14 @@
 //! The first picture after a rest must show what changed during it.
 #![cfg(unix)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use browser::events::EventKind;
 use browser::session::Session;
+use chromiumoxide::cdp::browser_protocol::browser::{GetWindowForTargetParams, WindowState};
 use chromiumoxide::page::ScreenshotParams;
 use tokio::time::{advance, pause, resume, sleep, timeout};
 
@@ -16,43 +18,72 @@ mod private_home;
 mod profile_worker;
 #[path = "support/profile_world.rs"]
 mod profile_world;
+#[path = "support/required.rs"]
+mod required;
 
 use profile_worker::{open, title, worker};
 use profile_world::{Scratch, serve_site};
 
 // Only the worker's clock moves. Chromium's timers and frames run in real time.
 async fn two_minutes() {
-    tokio::task::yield_now().await;
+    // Let the timer see the last caller leave before moving past its deadline.
+    sleep(Duration::from_millis(20)).await;
     pause();
     advance(Duration::from_secs(121)).await;
     resume();
 }
 
-async fn counters(tab: &Session) -> (bool, u64, u64) {
+async fn minimized(tab: &Session) -> bool {
     tab.page
-        .evaluate_expression("[document.hidden, draws, ticks]")
+        .execute(GetWindowForTargetParams::default())
         .await
         .unwrap()
-        .into_value()
-        .unwrap()
+        .bounds
+        .window_state
+        == Some(WindowState::Minimized)
 }
 
 async fn rest(tab: &Session) {
     two_minutes().await;
     timeout(Duration::from_secs(5), async {
-        while !counters(tab).await.0 {
+        while !minimized(tab).await {
             sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the page went into the background");
-    let (_, frames, ticks) = counters(tab).await;
-    sleep(Duration::from_millis(350)).await;
-    let (hidden, after, now) = counters(tab).await;
-    assert!(hidden);
-    assert_eq!(frames, after, "animation stopped");
-    assert!(now > ticks, "the timer kept running");
+    .expect("the window was minimized");
     assert!(tab.latest_frame.lock().unwrap().is_none(), "no stale seed");
+}
+
+async fn visible(tab: &Session) {
+    let (hidden, changes) = tab
+        .page
+        .evaluate_expression("[document.hidden, changes]")
+        .await
+        .unwrap()
+        .into_value::<(bool, u64)>()
+        .unwrap();
+    assert!(!hidden);
+    assert_eq!(changes, 0, "no visibilitychange for a rest");
+}
+
+async fn change_during_rest(tab: &Session, color: &str) {
+    rest(tab).await;
+    visible(tab).await;
+    // Only an animation frame can draw the color the timer chooses.
+    let ticks = tab
+        .page
+        .evaluate_expression(format!(
+            "new Promise(resolve => {{
+            const start = ticks;
+            setTimeout(() => {{ next = '{color}'; resolve(ticks - start) }}, 250)
+        }})"
+        ))
+        .await
+        .unwrap()
+        .into_value::<u64>()
+        .unwrap();
+    assert!(ticks > 0, "the interval kept running");
 }
 
 fn pixel(bytes: &[u8]) -> [u8; 3] {
@@ -75,17 +106,11 @@ async fn first_screenshot_and_first_live_frame_show_the_timer_change() {
     tab.page
         .evaluate_expression(
             r#"(() => {
-                window.draws = window.ticks = 0;
-                let next = 'red', rests = 0;
-                document.addEventListener('visibilitychange', () => {
-                    if (document.hidden) rests++;
-                });
-                setInterval(() => {
-                    ticks++;
-                    if (document.hidden) next = rests === 1 ? 'lime' : 'blue';
-                }, 50);
+                window.changes = window.ticks = 0;
+                window.next = 'red';
+                document.addEventListener('visibilitychange', () => changes++);
+                setInterval(() => ticks++, 50);
                 function draw() {
-                    draws++;
                     document.body.style.background = next;
                     requestAnimationFrame(draw);
                 }
@@ -95,7 +120,7 @@ async fn first_screenshot_and_first_live_frame_show_the_timer_change() {
         .await
         .unwrap();
 
-    rest(&tab).await;
+    change_during_rest(&tab, "lime").await;
     let work = sessions.begin_call(&tab.id).await.unwrap();
     let shot = work
         .page
@@ -103,11 +128,10 @@ async fn first_screenshot_and_first_live_frame_show_the_timer_change() {
         .await
         .unwrap();
     assert_eq!(pixel(&shot), [0, 255, 0]);
-    two_minutes().await;
-    assert!(!counters(&tab).await.0, "an ongoing call keeps drawing");
+    visible(&tab).await;
     drop(work);
 
-    rest(&tab).await;
+    change_during_rest(&tab, "blue").await;
     sessions.join_anonymous_viewer(&tab, false).await.unwrap();
     let first = timeout(Duration::from_secs(2), async {
         loop {
@@ -129,7 +153,112 @@ async fn first_screenshot_and_first_live_frame_show_the_timer_change() {
     let [r, g, b] = pixel(&STANDARD.decode(first).unwrap());
     assert!(r < 10 && g < 10 && b > 245, "the first JPEG is blue");
     two_minutes().await;
-    assert!(!counters(&tab).await.0, "a viewer keeps drawing");
+    assert!(!minimized(&tab).await, "a viewer keeps drawing");
+    visible(&tab).await;
     sessions.leave_anonymous_viewer(&tab, false).await;
+    rest(&tab).await;
+    sessions.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_long_call_and_a_download_each_prevent_rest_and_sleep() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let site = serve_site();
+    let tab = open(&sessions, None, site.clone()).await;
+    let call = sessions.begin_call(&tab.id).await.unwrap();
+    let (send, receive) = tokio::sync::oneshot::channel::<()>();
+    let waiting = tokio::spawn(async move {
+        receive.await.unwrap();
+        drop(call);
+    });
+    two_minutes().await;
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_some());
+    assert!(!minimized(&tab).await, "still in the call");
+    send.send(()).unwrap();
+    waiting.await.unwrap();
+
+    tab.tab.download_begin("file", "example", &site);
+    two_minutes().await;
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_some());
+    assert!(!minimized(&tab).await, "still downloading");
+    tab.tab.download_progress("file", 10, 10, "completed");
+    rest(&tab).await;
+    sessions.stop_all().await;
+}
+
+#[tokio::test]
+async fn the_idle_timer_can_ask_a_resting_tab_without_using_it() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |cfg| cfg.inactive_after_ms = 0);
+    let tab = open(&sessions, None, serve_site()).await;
+    tab.page.evaluate_expression(
+        "window.asked = false; onbeforeunload = () => { window.asked = true; return 'draft'; }; true"
+    ).await.unwrap();
+    let last = tab.last_used_ms();
+    rest(&tab).await;
+    let mut config = (*sessions.config.load_full()).clone();
+    config.inactive_after_ms = 250;
+    sessions.config.store(Arc::new(config));
+    sessions.config_changed();
+    timeout(Duration::from_secs(10), async {
+        while !tab
+            .page
+            .evaluate_expression("window.asked")
+            .await
+            .unwrap()
+            .into_value::<bool>()
+            .unwrap()
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert!(minimized(&tab).await, "the veto left it resting");
+        assert_eq!(tab.last_used_ms(), last);
+        tab.page
+            .evaluate_expression("onbeforeunload = null")
+            .await
+            .unwrap();
+        while sessions.get(&tab.id).is_some() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the idle timer asked again and closed the page");
+    sessions.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_recording_restores_a_resting_page_and_keeps_it_drawing() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none()
+        || !private_home::in_child()
+    {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let tab = open(&sessions, None, serve_site()).await;
+    rest(&tab).await;
+    sessions
+        .start_recording(&tab, Some("webm"), None, None)
+        .await
+        .unwrap();
+    assert!(tab.watched());
+    // The recorder skips missed ticks. Even across a long gap its next
+    // picture must still come from a window that draws.
+    two_minutes().await;
+    assert!(!minimized(&tab).await);
+    sessions.sleep(&tab.id, "idle").await;
+    assert!(sessions.get(&tab.id).is_some());
+    let film = sessions.stop_recording(&tab.id).await.unwrap().unwrap();
+    assert!(film.frames > 0);
+    rest(&tab).await;
     sessions.stop_all().await;
 }

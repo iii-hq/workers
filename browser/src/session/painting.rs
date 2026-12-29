@@ -1,5 +1,5 @@
-//! Each of our Chromium tabs has a window of its own. Minimizing that
-//! window stops animation frames, but leaves the page and its timers alive.
+//! A headless Chromium window can draw less often between calls without
+//! telling the site it went into the background.
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use chromiumoxide::cdp::browser_protocol::browser::{
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 
-use super::{Session, cdp_page, runtime};
+use super::{BrowserEngine, Session, SessionKind, Sessions, cdp_emulation, cdp_page, runtime};
 
 // Leave enough time between two steps of an agent to avoid waking the page
 // for every screenshot or click.
@@ -47,38 +47,41 @@ impl Drop for ActiveSession {
     }
 }
 
+pub(super) fn can_rest(kind: SessionKind, headless: bool, engine: BrowserEngine) -> bool {
+    headless && kind == SessionKind::Launched && engine == BrowserEngine::Chromium
+}
+
 impl Painting {
-    fn idle(&self, watched: bool) -> bool {
-        !watched && self.working.load(Ordering::Acquire) == 0
+    pub(super) fn busy(&self) -> bool {
+        self.working.load(Ordering::Acquire) != 0
     }
 }
 
 impl Session {
-    pub(super) fn working(self: &Arc<Self>) -> ActiveSession {
-        self.painting.working.fetch_add(1, Ordering::AcqRel);
-        ActiveSession(self.clone())
-    }
-
-    pub(super) async fn rest_when_idle(self: Arc<Self>) {
-        let painting = &self.painting;
+    pub(super) async fn rest_when_idle(self: Arc<Self>, sessions: Arc<Sessions>) {
+        let changed = &self.painting.changed;
         loop {
-            if !painting.idle(self.watched()) {
-                painting.changed.notified().await;
+            if self.watched() || self.painting.busy() {
+                changed.notified().await;
                 continue;
             }
-            if timeout(REST_AFTER, painting.changed.notified())
-                .await
-                .is_err()
-            {
-                self.rest().await;
-                painting.changed.notified().await;
+            if timeout(REST_AFTER, changed.notified()).await.is_ok() {
+                continue;
+            }
+            self.rest(&sessions).await;
+            // A download or sound can start without anyone calling the tab.
+            while self.painting.minimized.lock().await.is_some() {
+                if sessions.held(&self) && self.resume_painting().await.is_ok() {
+                    break;
+                }
+                changed.notified().await;
             }
         }
     }
 
-    async fn rest(&self) {
+    async fn rest(&self, sessions: &Sessions) {
         let mut minimized = self.painting.minimized.lock().await;
-        if minimized.is_some() || !self.painting.idle(self.watched()) {
+        if minimized.is_some() || sessions.held(self) {
             return;
         }
         let Ok(Ok(window)) = timeout(
@@ -89,10 +92,18 @@ impl Session {
         else {
             return;
         };
-        // Leave a person's fullscreen, maximized or already minimized window alone.
-        if window.bounds.window_state != Some(WindowState::Normal)
-            || !self.painting.idle(self.watched())
+        if window.bounds.window_state != Some(WindowState::Normal) || sessions.held(self) {
+            return;
+        }
+
+        // Focus emulation belongs to a CDP session. This is its only user
+        // on our connection. Turning it off leaves any other client's on.
+        if !matches!(
+            timeout(WAKE_LIMIT, self.emulate_focus(true)).await,
+            Ok(Ok(()))
+        ) || sessions.held(self)
         {
+            let _ = timeout(WAKE_LIMIT, self.emulate_focus(false)).await;
             return;
         }
         // If Chromium took the command but its answer was lost, restore it too.
@@ -102,6 +113,7 @@ impl Session {
         )
         .await
         {
+            let _ = timeout(WAKE_LIMIT, self.emulate_focus(false)).await;
             tracing::debug!(session_id = %self.id, %error, "leaving the window open");
             return;
         }
@@ -109,6 +121,14 @@ impl Session {
         // A viewer's seed read must never get the picture from before the rest.
         *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.frames.send_replace(None);
+    }
+
+    async fn emulate_focus(&self, enabled: bool) -> Result<(), String> {
+        self.page
+            .execute(cdp_emulation::SetFocusEmulationEnabledParams::new(enabled))
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("could not change focus emulation: {e}"))
     }
 
     async fn window_state(&self, id: WindowId, state: WindowState) -> Result<(), String> {
@@ -124,13 +144,20 @@ impl Session {
     }
 
     pub(super) async fn start_work(self: &Arc<Self>) -> Result<ActiveSession, String> {
-        let work = self.working();
+        self.painting.working.fetch_add(1, Ordering::AcqRel);
+        let work = ActiveSession(self.clone());
+        self.resume_painting().await?;
+        Ok(work)
+    }
+
+    async fn resume_painting(&self) -> Result<(), String> {
         let mut minimized = self.painting.minimized.lock().await;
         if let Some(id) = *minimized {
             // On timeout or cancellation leave the marker for the next caller.
             timeout(WAKE_LIMIT, async {
                 self.window_state(id, WindowState::Normal).await?;
-                // A visibility handler can reload and destroy the first context.
+                self.emulate_focus(false).await?;
+                // A navigation can destroy the first context.
                 if self.wait_for_paint().await.is_err() {
                     self.wait_for_paint().await?;
                 }
@@ -140,7 +167,7 @@ impl Session {
             .map_err(|_| "the browser window did not resume painting in time")??;
             *minimized = None;
         }
-        Ok(work)
+        Ok(())
     }
 
     async fn wait_for_paint(&self) -> Result<(), String> {
@@ -175,12 +202,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_unwatched_page_with_no_work_can_rest() {
-        let painting = Painting::default();
-        assert!(painting.idle(false));
-        assert!(!painting.idle(true));
-        painting.working.store(1, Ordering::Release);
-        assert!(!painting.idle(false));
-        assert!(!painting.idle(true));
+    fn only_our_headless_chromium_windows_can_rest() {
+        use BrowserEngine::{Chromium, Lightpanda, Obscura};
+        use SessionKind::{Attached, Launched};
+
+        assert!(can_rest(Launched, true, Chromium));
+        assert!(!can_rest(Launched, false, Chromium));
+        assert!(!can_rest(Attached { owns_page: false }, true, Chromium));
+        assert!(!can_rest(Attached { owns_page: true }, true, Chromium));
+        assert!(!can_rest(Launched, true, Lightpanda));
+        assert!(!can_rest(Launched, true, Obscura));
     }
 }

@@ -5468,8 +5468,10 @@ async fn spawn_event_pumps(
         tasks.extend(sleep::watch_audio(&session).await);
     }
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
-    if session.kind == SessionKind::Launched && session.engine() == BrowserEngine::Chromium {
-        tasks.push(tokio::spawn(session.clone().rest_when_idle()));
+    if painting::can_rest(session.kind, session.headless, session.engine()) {
+        tasks.push(tokio::spawn(
+            session.clone().rest_when_idle(sessions.clone()),
+        ));
     }
 
     // A title the page sets once it parsed, or later: the title watcher
@@ -5919,6 +5921,7 @@ async fn spawn_event_pumps(
                     } else {
                         s.tab
                             .download_begin(&event.guid, &event.suggested_filename, &event.url);
+                        s.painting.changed.notify_one();
                     }
                     // A navigation waiting on this frame ends here: the url
                     // was a file, not a page.
@@ -5961,6 +5964,9 @@ async fn spawn_event_pumps(
                     );
                     if !recorded {
                         continue;
+                    }
+                    if state != "in_progress" {
+                        s.painting.changed.notify_one();
                     }
                     if state != "in_progress" || last_emit.elapsed().as_millis() >= 250 {
                         last_emit = std::time::Instant::now();

@@ -77,9 +77,10 @@ pub(super) async fn watch_audio(session: &Arc<Session>) -> Option<tokio::task::J
                 Some(event) = gone.next() => { running.remove(&event.context_id); }
                 else => break,
             }
-            session
-                .playing_audio
-                .store(!running.is_empty(), Ordering::Relaxed);
+            let playing = !running.is_empty();
+            if session.playing_audio.swap(playing, Ordering::Relaxed) != playing {
+                session.painting.changed.notify_one();
+            }
         }
     }))
 }
@@ -170,6 +171,8 @@ impl Ready {
 impl Sessions {
     pub(super) fn held(&self, session: &Session) -> bool {
         session.watched()
+            || (session.painting.busy()
+                && super::painting::can_rest(session.kind, session.headless, session.engine()))
             || session.tab.opening.try_lock().is_err()
             || session.playing_audio.load(Ordering::Relaxed)
             || !session
