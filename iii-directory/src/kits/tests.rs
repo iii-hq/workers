@@ -906,6 +906,35 @@ async fn replacing_what_a_person_wrote_needs_an_answer() {
     assert!(kit.files["agents/mine.md"].skipped && !kit.files["agents/reviewer.md"].skipped);
 }
 
+/// A plan an earlier version saved, whose default was to replace the person's
+/// profile, asks too once this version reads it.
+#[tokio::test]
+async fn a_plan_saved_by_an_earlier_version_asks_too() {
+    let p = project();
+    publish_v1(&p);
+    compose_declares(&p, "^1.4", "1.6.1");
+    let mine = p.env.agents_folder.join("planner.md");
+    write(&mine, MINE);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let mut record = store::load(&p.env.plans_dir, &plan.plan_id)
+        .unwrap()
+        .unwrap();
+    let saved = |f: &&mut super::plan::PlanFile| f.path == "agents/planner.md";
+    record.plan.files.iter_mut().find(saved).unwrap().default = Some(Decision::Overwrite);
+    record.plan.counts.decisions_required = 0;
+    store::save(&p.env.plans_dir, &record).unwrap();
+
+    let listed = store::for_kit(&p.env.plans_dir, KIT, chrono::Utc::now());
+    assert_eq!(file_of(&listed[0].plan, "agents/planner.md").default, None);
+    assert_eq!(listed[0].plan.counts.decisions_required, 1);
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(e.contains("agents/planner.md needs a decision"), "{e}");
+    assert_eq!(read(&mine), MINE);
+    let keep = choice("agents/planner.md", Decision::Keep);
+    apply(&p, &plan.plan_id, keep).await.unwrap();
+    assert_eq!(read(&mine), MINE);
+}
+
 /// An update that adds a file asks the same.
 #[tokio::test]
 async fn an_update_asks_before_it_replaces_a_persons_file() {

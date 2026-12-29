@@ -771,6 +771,13 @@ fn holds_own_words(c: &Collision) -> bool {
     c.owner == SourceKind::Local || c.modified == Some(true)
 }
 
+/// Would this file's default replace what a person wrote? No plan made here
+/// says so; one saved by an earlier version may.
+pub(super) fn replaces_own_words(file: &PlanFile) -> bool {
+    file.default == Some(Decision::Overwrite)
+        && file.collision.as_ref().is_some_and(holds_own_words)
+}
+
 /// Warning for a collision, worded by owner — the local case is the strongest.
 fn collision_issue(path: &str, c: &Collision) -> Issue {
     let version = c
