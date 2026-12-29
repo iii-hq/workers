@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::{EmptyInput, FunctionSpec, bool_at, register_fn, run_json, run_text, spec, string_at};
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const LOCK_STATUS_ID: &str = "tailscale::lock::status";
 pub const ACCOUNTS_LIST_ID: &str = "tailscale::accounts::list";
@@ -191,6 +192,7 @@ async fn accounts_switch(
     config: &WorkerConfig,
     input: AccountSwitchInput,
 ) -> Result<AccountsOutput, String> {
+    guard::allow(config, NodeAction::AccountSwitch)?;
     let account = input.account.trim().to_string();
     if account.is_empty() || account.starts_with('-') || account.chars().any(char::is_whitespace) {
         return Err("account must be an id, tailnet, login name, or nickname".to_string());
@@ -203,6 +205,7 @@ async fn update(config: &WorkerConfig, input: UpdateInput) -> Result<TextOutput,
     let output = if input.dry_run {
         run_text(config, &["update", "--dry-run"]).await?
     } else {
+        guard::allow(config, NodeAction::Update)?;
         run_text(config, &["update", "--yes"]).await?
     };
     Ok(TextOutput { output })
@@ -212,6 +215,7 @@ async fn bugreport(
     config: &WorkerConfig,
     input: BugreportInput,
 ) -> Result<BugreportOutput, String> {
+    guard::allow(config, NodeAction::Bugreport)?;
     let mut args = vec!["bugreport".to_string()];
     if input.diagnose {
         args.push("--diagnose".to_string());
@@ -269,5 +273,26 @@ mod tests {
         assert_eq!(accounts[0].id, "d5a5");
         assert!(accounts[0].nickname.is_none());
         assert!(accounts[0].selected);
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_what_it_does_not_name() {
+        let config = WorkerConfig::guarded(&[], &[]);
+        let switch = AccountSwitchInput {
+            account: "other".into(),
+        };
+        let error = accounts_switch(&config, switch).await.unwrap_err();
+        assert!(error.contains("`account-switch`"), "{error}");
+        let report = BugreportInput {
+            note: None,
+            diagnose: false,
+        };
+        let error = bugreport(&config, report).await.unwrap_err();
+        assert!(error.contains("`bugreport`"), "{error}");
+        let error = update(&config, UpdateInput { dry_run: false }).await;
+        assert!(error.unwrap_err().contains("`update`"));
+        // A dry run changes nothing, so it reaches the CLI.
+        let error = update(&config, UpdateInput { dry_run: true }).await;
+        assert!(error.unwrap_err().contains("could not start"));
     }
 }
