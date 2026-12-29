@@ -6,8 +6,9 @@
  * The rules are those of the harness's side chats
  * (`harness/src/side_chat/consult/mask.rs`). Both are tested with the cases in
  * `mask.cases.json` beside them: a new rule starts with its case there.
- * Every repeat has an end here, because these patterns try again from each
- * letter where the harness's don't, and a long text must not hold up the page.
+ * These patterns try again from each letter where the harness's don't, and a
+ * long text must not hold up the page. So a repeat has an end here, except for a
+ * value itself, which is masked however long it is.
  */
 
 const MASK = '[masked]'
@@ -18,10 +19,10 @@ const SHAPES = [
   /-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----(?:[\s\S](?!-----END [A-Z ]{0,20}PRIVATE KEY))*(?:[\s\S]-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----)?/g,
   // `https://token@host`, `https://user:password@host`: whoever is named
   // there may be a token. Elsewhere (`ssh://git@host`) only a long one.
-  /(\bhttps?:\/\/)[^\s"'/@?\\#<>]{1,500}@/gi,
-  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/@?\\#<>:]{20,500}@/gi,
+  /(\bhttps?:\/\/)[^\s"'/@?\\#<>]+@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/@?\\#<>:]{20,}@/gi,
   // `scheme://user:password@host`, `user:password@tcp(host)`.
-  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']{0,200}:)[^\s"'/@]{1,500}@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']{0,200}:)[^\s"'/@]+@/gi,
   /(?<![^\s:/@"'])[^\s:/@"']{1,200}:[^\s@"']{1,200}@(?:tcp|unix)\(/g,
   // A signed address, and one that is a key itself.
   /((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s"'`<>()[\]]+/gi,
@@ -39,7 +40,7 @@ const SHAPES = [
   /(\bmysql[a-z]{0,10}\b[^\r\n]{0,300}?\s-p)["']?[^\s"']+/gi,
 ]
 
-const VALUE = String.raw`(\\?"[^"\r\n]{4,500}"|\\?'[^'\r\n]{4,500}'|[^\s"'\x60,;()<>{}]{6,})`
+const VALUE = String.raw`(\\?"[^"\r\n]{4,}(?:"|$|(?=[\r\n]))|\\?'[^'\r\n]{4,}(?:'|$|(?=[\r\n]))|[^\s"'\x60,;()<>{}]{6,})`
 const GIVEN_A_VALUE = String.raw`\\?["'\x60]?\]?\s{0,20}(?:=>|:=|[:=])\s{0,20}`
 const named = (name: string, flags: string) =>
   new RegExp(`(${name})${VALUE}`, flags)
@@ -104,13 +105,17 @@ export function masked(text: string): string {
   return out
 }
 
+/** The end of a database address that still shows its password. */
+const STILL_SHOWN = /(?<=:[^\s@"']+)@(?:tcp|unix)\(/
+
 /** `text` as it may be kept, or nothing when its secrets can't be told. */
 export function maskedOrNothing(
   text: string,
   mask: typeof masked = masked,
 ): string | undefined {
   try {
-    return mask(text)
+    const kept = mask(text)
+    return STILL_SHOWN.test(kept) ? undefined : kept
   } catch {
     return undefined
   }

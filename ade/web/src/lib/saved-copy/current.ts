@@ -28,6 +28,7 @@ const RETRY_MS = 1_000
 /** The first id anybody said on this page. */
 let page: string | null = null
 let doubt = false
+const doubters = new Set<() => void>()
 /** Counts every change of the engine connection. */
 let connection = 0
 /** Whether the current connection is this page's, once it has said so. */
@@ -35,6 +36,22 @@ let mine: Promise<boolean> = Promise.resolve(false)
 let undecided = false
 let watching = false
 let opened: SavedCopy | null = null
+
+/** Nobody can tell any more whose chats this page holds: what it shows of the
+ *  copy goes. */
+function startDoubt(): void {
+  if (doubt) return
+  doubt = true
+  for (const listener of [...doubters]) listener()
+}
+
+/** Run `listener` once the copy that is shown may be somebody else's. */
+export function onSavedCopyInDoubt(listener: () => void): () => void {
+  doubters.add(listener)
+  return () => {
+    doubters.delete(listener)
+  }
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -47,7 +64,7 @@ function isHome(): boolean {
 function heard(id: unknown): boolean {
   if (typeof id !== 'string' || !id) return false
   page ??= id
-  if (id !== page) doubt = true
+  if (id !== page) startDoubt()
   return !doubt
 }
 
@@ -102,18 +119,18 @@ export function watchSavedCopy(): void {
           if (here !== connection) return false
           if (!said) continue
           undecided = false
-          if (!heard(said.id)) doubt = true
+          if (!heard(said.id)) startDoubt()
           return !doubt
         }
         if (here === connection) {
           undecided = false
-          doubt = true
+          startDoubt()
         }
         return false
       }
       client.addConnectionStateListener((state) => {
         connection += 1
-        if (undecided) doubt = true
+        if (undecided) startDoubt()
         undecided = state === 'connected'
         mine = undecided ? ask(connection) : Promise.resolve(false)
       })
@@ -125,29 +142,34 @@ export function watchSavedCopy(): void {
 
 /**
  * Run `write` on the copy, if everything this page holds is sure to be this
- * engine's. Says whether it did.
+ * engine's. Says whether it is stored now.
  */
 export async function writeSavedCopy(
-  write: (copy: SavedCopy) => Promise<void>,
+  write: (copy: SavedCopy) => Promise<boolean>,
 ): Promise<boolean> {
   const here = connection
   const sure = await mine
   if (!sure || here !== connection || !isSavedCopyOn()) return false
   const copy = pageCopy()
   if (!copy) return false
-  await write(copy)
+  const stored = await write(copy)
+  if (isSavedCopyOn()) return stored
   // Turned off meanwhile: nothing of it stays.
-  if (!isSavedCopyOn()) await forgetSavedCopy()
-  return true
+  await forgetSavedCopy()
+  return false
 }
 
 /**
- * A deleted chat leaves the copy at once, for every open tab. Its id is its
- * own on every engine, so this needs no certainty about whose copy it is.
+ * A deleted chat leaves the copy at once, for every open tab, also when this
+ * page is not sure whose copy it is. A page that is sure leaves another
+ * engine's alone: a chat there can have the same id.
  */
 export function forgetSavedChats(sessionIds: readonly string[]): void {
   if (!isSavedCopyOn() || !isHome()) return
-  void (opened ?? openSavedCopy('')).deleteChats(sessionIds, Date.now())
+  const at = Date.now()
+  void mine.then((sure) =>
+    ((sure && pageCopy()) || openSavedCopy('')).deleteChats(sessionIds, at),
+  )
 }
 
 /** Off, but still there: turned off while another tab was writing. */
@@ -159,6 +181,7 @@ export function tidySavedCopy(): void {
 export function resetSavedCopyForTests(): void {
   page = null
   doubt = false
+  doubters.clear()
   connection += 1
   mine = Promise.resolve(false)
   undecided = false

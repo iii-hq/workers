@@ -9,6 +9,7 @@ vi.mock('../iii-client', () => ({ getIiiClient }))
 
 import {
   forgetSavedChats,
+  onSavedCopyInDoubt,
   resetSavedCopyForTests,
   savedCopyToShow,
   watchSavedCopy,
@@ -181,10 +182,11 @@ it('waits for an ADE worker that is back later than the page', async () => {
 it('is gone once it is turned off, also under a write', async () => {
   await open()
   await save(bean)
-  await writeSavedCopy(async (copy) => {
+  const stored = await writeSavedCopy(async (copy) => {
     await setSavedCopyOn(false)
-    await copy.writeList([bean, pan], Date.now())
+    return copy.writeList([bean, pan], Date.now())
   })
+  expect(stored).toBe(false)
   expect(memory.dump()).toEqual({})
   expect(await savedCopyToShow()).toBeNull()
 
@@ -217,6 +219,19 @@ it('is for the engine of this ADE worker alone', async () => {
     expect(await save(bean)).toBe(false)
   }
   expect(getIiiClient).not.toHaveBeenCalled()
+})
+
+it('says once that it is in doubt whose copy it is', async () => {
+  await open()
+  const doubt = vi.fn()
+  const off = onSavedCopyInDoubt(doubt)
+  engine = 'kitchen'
+  setState('connected')
+  await vi.waitFor(() => expect(doubt).toHaveBeenCalledOnce())
+  setState('connected')
+  await save(bean)
+  expect(doubt).toHaveBeenCalledOnce()
+  off()
 })
 
 it('forgets a deleted chat, however unsure it is whose copy it is', async () => {
