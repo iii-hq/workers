@@ -15,6 +15,7 @@ import {
   type LexicalNode,
   mergeRegister,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -1055,11 +1056,15 @@ export function Composer({
       list.map((a, i) => (i === at ? next : a)),
       { reason: 'replace' },
     )
+    // The caret goes back into the box, but no phone's keyboard opens by itself.
+    const touch = window.matchMedia?.('(pointer: coarse)').matches
     // At once: a send that waited for the dialog reads the editor next.
     lexicalEditorRef.current?.update(
       () => $replaceAttachmentNode(old.id, next),
-      { discrete: true },
+      { discrete: true, tag: touch ? SKIP_DOM_SELECTION_TAG : undefined },
     )
+    // Once the dialog is gone: until then nothing behind it takes the focus.
+    if (!touch) requestAnimationFrame(() => lexicalEditorRef.current?.focus())
   }
 
   // The chips in the editor and the list here are one thing seen twice.

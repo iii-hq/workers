@@ -31,17 +31,28 @@ const picture = (id: string, name: string): Attachment => ({
   file: new File([name], name, { type: 'image/png' }),
   attachmentId: `a_${id}`,
 })
-const shot = picture('shot', 'image.png')
-const other = picture('other', 'other.png')
+/** New ones for every test: marks are kept by the file they are on. */
+let shot: Attachment
+let other: Attachment
 
 type ComposerProps = ComponentProps<typeof Composer>
 
 let root: Root
+let touch = false
 const onAttachmentsChange = vi.fn()
 const onSubmit = vi.fn()
 
 beforeEach(async () => {
+  shot = picture('shot', 'image.png')
+  other = picture('other', 'other.png')
+  touch = false
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: touch && media.includes('coarse'),
+    media,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
   for (const spy of [onAttachmentsChange, onSubmit]) spy.mockReset()
   draw.shown = null
   draw.paint
@@ -234,6 +245,27 @@ it('changes nothing in a composer that is gone when the painting ends', async ()
     await later()
   })
   expect(onAttachmentsChange).not.toHaveBeenCalled()
+})
+
+// Prevents: a phone's keyboard over the chat, and on a computer the next
+// letters written nowhere.
+it('takes the caret after closing, unless it is a phone', async () => {
+  for (const phone of [false, true]) {
+    touch = phone
+    await act(async () => root.unmount())
+    shot = picture('shot', 'image.png')
+    await mount()
+    const editor = document.querySelector('[contenteditable=true]') as unknown
+    const asked = vi.spyOn(
+      (editor as { __lexicalEditor: LexicalEditor }).__lexicalEditor,
+      'focus',
+    )
+    draw.shown = null
+    const props = await open()
+    props.onChange(marks)
+    await close(props)
+    expect(asked).toHaveBeenCalledTimes(phone ? 0 : 1)
+  }
 })
 
 // Prevents: a send that waited for the chat going out under the dialog.
