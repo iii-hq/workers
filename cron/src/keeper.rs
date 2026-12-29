@@ -391,6 +391,22 @@ impl Entry {
         .put_right()
     }
 
+    /// Has a wait that is not over compare the change that comes with the
+    /// schedule as it was right `before` it: the change before that one may not
+    /// have been written there. Not stored: the change that comes does that.
+    fn wait_goes_on_under(&self, before: &Definition) {
+        let (log, stored) =
+            Entry::read(&self.log, |held| (held.value.clone(), held.stored.clone()));
+        let mut log = Log::clone(&log);
+        if let Some(waiting) = &mut log.waiting
+            && !waiting.is_over(before)
+        {
+            waiting.revision = before.revision;
+            waiting.armed_at = before.armed_at;
+            Entry::write(&self.log, log, stored);
+        }
+    }
+
     /// What it waits for, unless a pause ended that.
     fn waiting(&self) -> Option<Waiting> {
         current(&self.definition(), &self.log()).waiting.clone()
@@ -1776,6 +1792,7 @@ impl Keeper {
             let from_now = !next.enabled || next.armed_at != before.armed_at;
             let stops = before.enabled && !next.enabled || what == "paused";
             let resumes = !before.enabled && next.enabled;
+            entry.wait_goes_on_under(&before);
             Entry::write(&entry.definition, next, value);
             if before.enabled && from_now {
                 self.write_off_late(&no_claim, &entry, &before).await;
