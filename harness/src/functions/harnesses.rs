@@ -276,7 +276,7 @@ pub struct HarnessCapabilities {
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
     /// four are listed. This harness keeps the flag and passes it on; iii's
-    /// own loop has none.
+    /// own are the jobs of `shell::exec_bg` ([`crate::background`]).
     #[serde(default)]
     pub background: bool,
     /// The permission rules its conversations use, listed and removed in
@@ -424,7 +424,7 @@ pub fn iii_entry() -> HarnessEntry {
             retry: true,
             steer: true,
             said: true,
-            background: false,
+            background: true,
             permissions: false,
             delegation: false,
             side_chats: true,
@@ -1588,12 +1588,12 @@ mod tests {
             ("claude-code::harness::describe", claude),
             ("codex::harness::describe", codex("ready")),
         ]);
-        // iii's own loop has none.
-        assert!(!list.harnesses[0].capabilities.background);
+        // iii's own are the jobs of shell::exec_bg (chat-activity D8).
+        assert!(list.harnesses[0].capabilities.background);
         assert!(list.harnesses[1].capabilities.background);
         assert!(!list.harnesses[2].capabilities.background);
         let wire = serde_json::to_value(&list).unwrap();
-        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["background"], true);
         assert_eq!(wire["harnesses"][2]["capabilities"]["background"], false);
         assert!(LIST_DESC.contains("`<id>::background::list|read|stop|on-changed`"));

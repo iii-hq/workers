@@ -124,7 +124,11 @@ const onQueuedMessage = (_id: string, listener: () => void) => {
   return noop
 }
 /** The chat, once per view on screen. */
-async function open(draft = '', views = ['a']) {
+async function open(
+  draft = '',
+  views = ['a'],
+  status: 'working' | 'idle' = 'working',
+) {
   mocks.draft = draft
   await act(async () =>
     root.render(
@@ -138,7 +142,7 @@ async function open(draft = '', views = ['a']) {
               model: 'openai::gpt-6-astra',
               started: true,
               hydrated: true,
-              status: 'working',
+              status,
               messages: [],
               createdAt: 1,
               updatedAt: 2,
@@ -202,7 +206,8 @@ const stop = async () => {
 }
 const pressStop = () =>
   act(async () => {
-    for (const { id, run } of commands) if (id === 'stop') run?.()
+    for (const { id, run, enabled } of commands)
+      if (id === 'stop' && enabled?.() !== false) run?.()
   })
 const cameBack = () => {
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', PLUMS.id)
@@ -449,27 +454,55 @@ it.each([
   },
 )
 
-it('a second Escape takes back the Enter that waits for the Stop', async () => {
-  let back: () => void = () => {}
-  connected = () =>
-    new Promise<void>((resolve) => {
-      back = resolve
-    })
-  await open('No, the pears')
-  await read('fail')
+it.each(['working', 'idle'] as const)(
+  'a second Escape takes back the Enter that waits for the Stop, with the agent %s by then',
+  async (by) => {
+    let back: () => void = () => {}
+    connected = () =>
+      new Promise<void>((resolve) => {
+        back = resolve
+      })
+    await open('No, the pears')
+    await read('fail')
+    await pressStop()
+    await pass()
+    await enter()
+    await open(mocks.draft, ['a'], by)
+    await pressStop()
+    await pass()
+    reads = []
+    await act(async () => back())
+    await pass()
+    while (reads.length > 0) await read([])
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('No, the pears')
+  },
+)
+
+it('a second Stop of a turn leaves the next turn its own', async () => {
+  await open()
+  await read([])
   await pressStop()
-  await pass()
-  await enter()
-  await pressStop()
-  await pass()
-  reads = []
-  await act(async () => back())
   await pass()
   while (reads.length > 0) await read([])
   await pass()
-  expect(abortRun).toHaveBeenCalledOnce()
-  expect(queueMessage).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('No, the pears')
+  // Out, and the agent works still.
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  const before = abortRun.mock.calls.length
+  await open(mocks.draft, ['a'], 'idle')
+  await pass()
+  await open(mocks.draft, ['a'], 'working')
+  await pass()
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(abortRun.mock.calls.length).toBe(before + 1)
 })
 
 it.each([

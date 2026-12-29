@@ -485,6 +485,10 @@ iii-cloud::values::skip  asks
 iii-cloud::version::changes  read
 iii-cloud::version::file  asks
 iii-cloud::watch  asks
+iii::background::list  asks
+iii::background::on-changed  asks
+iii::background::read  asks
+iii::background::stop  asks
 memory-consolidate::alias-undo  asks
 memory-consolidate::run  each time
 memory-consolidate::status  asks

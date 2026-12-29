@@ -83,6 +83,29 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # chat-client: who may read a person's private messages (machines, keys, the
+  # recovery code, the team) is that person's to say; the worker refuses an
+  # agent's call by itself, too. Reading and writing messages has no rule, so it
+  # waits for the person. chat-server's doors are for the members' machines.
+  - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
+  - '!chat-client::on-config-change'
+  - '!chat-client::on-team-change'
+  - '!chat-client::typing'
+  - '!chat-client::setup::*'
+  - '!chat-client::machine::*'
+  - '!chat-client::recovery::*'
+  - '!chat-client::person::verify'
+  - '!chat-client::person::trust'
+  - '!chat-client::team::*'
+  - chat-client::status
+  - chat-client::person::list
+  - '!chat-server::team::*'
+  - '!chat-server::host::*'
+  - '!chat-server::on-config-change'
+  - '!chat-server::on-team-change'
+  - chat-server::status
   # identity: who comes into a team and who goes is the person's to say, and an
   # invite or a token opens the team to whoever reads it. The two reads name
   # people and servers, no token and no code.
@@ -145,6 +168,13 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  # The person's background commands (chat-harnesses H26): their output and
+  # stop, for the apps through the harness. `shell::list` leaves command lines
+  # out because one can hold a secret; these carry them. The harness, fp and
+  # code-runner refuse them whatever a policy says.
+  - '!shell::background::*'
+  - '!iii::background::*'
+  - '!harness::background::*'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -1095,6 +1125,7 @@ rules:
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the

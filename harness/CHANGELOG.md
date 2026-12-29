@@ -4,6 +4,17 @@
 
 ### Added
 
+- **The Chat shows what an iii agent left running** (chat-activity D8). iii's
+  row of `harness::harnesses::list` says `capabilities.background: true`, and
+  `iii::background::list|read|stop|on-changed` (internal) give the commands of
+  `shell::exec_bg`, a conversation's and its sub-agents', in the wire Claude
+  Code's already have (chat-harnesses H26): the apps show them, their output as
+  it comes, and stop them. A job whose shell worker restarted is `lost`, not
+  running for ever. An older shell worker, or none, is an empty list. Agents
+  cannot call these, nor the shell worker's `shell::background::*` behind them.
+  A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
+  its conversation's too: the person sees it, and `harness::stop` ends it.
+
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

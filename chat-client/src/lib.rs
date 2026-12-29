@@ -1,0 +1,57 @@
+//! `chat-client`: the team chat on a person's machine.
+//!
+//! - [`store`]: what this machine keeps.
+//! - [`core`]: whom and what it believes, from signatures.
+//! - [`session`]: one team's chat: comes in, keeps up, sends.
+//! - [`link`]: the connection to the engine the chat is on.
+//! - [`vault`]: this machine's keys, in the `secrets` worker.
+//! - [`chat`]: which team is open, and the task that keeps it connected.
+//! - [`view`], [`functions`], [`events`]: what the pages, the app and agents
+//!   see, call and observe.
+//! - [`ui`]: the page in the ADE.
+
+// A lock taken in the head of an `if let` or a `match` is held to its end: what asks for it inside waits for ever.
+#![warn(clippy::significant_drop_in_scrutinee)]
+
+pub mod chat;
+pub mod config;
+pub mod configuration;
+pub mod core;
+pub mod events;
+pub mod functions;
+pub mod link;
+pub mod native_ui;
+pub mod session;
+pub mod store;
+pub mod ui;
+pub mod vault;
+pub mod view;
+
+use std::sync::Arc;
+
+pub const WORKER_NAME: &str = "chat-client";
+
+/// Registers everything this worker offers.
+pub fn start(chat: &Arc<chat::Chat>) {
+    events::register(&chat.iii);
+    functions::register(chat);
+    ui::register(&chat.iii);
+    native_ui::register(&chat.iii);
+}
+
+/// Milliseconds since 1970.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The SDK writes what every function takes and gives into the traces. Here that is people's private messages, so
+/// this worker never does.
+///
+/// # Safety
+/// The process must still have one thread.
+pub unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller says so.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}

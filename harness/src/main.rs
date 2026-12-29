@@ -12,7 +12,8 @@
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
 //!      events, restore the Needs-you index's revision and hold the messages
-//!      queued before the restart (both required).
+//!      queued before the restart (both required), and follow the shells'
+//!      background jobs.
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -173,6 +174,10 @@ async fn main() -> Result<()> {
     // Before a Stop or a status asks for them, and before `harness::turn` is there
     // to end or start a turn of theirs.
     held.extend(harness::limit_wait::recover(&deps).await);
+    // The shells' background jobs, in their conversations: their notices, and
+    // what they answer at boot and on each engine worker change. Before
+    // harness::turn, as the turns it releases may start some.
+    harness::background::register(&deps);
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -285,7 +290,6 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
-
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
     iii.shutdown_async().await;
