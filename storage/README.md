@@ -636,9 +636,11 @@ older than five minutes (or than ten times what it took), and `refresh` does so
 at once. Nothing is read while nobody asks.
 
 What this worker writes, copies, moves or deletes enters at once, and so does
-what a [notifications source](#wiring-notifications) reports. What somebody
-else sends straight to a cloud bucket without one, a signed upload included,
-shows at the next reading.
+what a [notifications source](#wiring-notifications) reports, by the time it
+happened: a message that comes late, or twice, changes nothing newer. What
+somebody else sends straight to a cloud bucket without one, a signed upload
+included, shows at the next reading. So does the end of a file whose last
+version was deleted by its id: a delete of an old version looks the same.
 
 **Runs.** More than 24 pictures and videos in a row from one folder, or more
 than 4 of anything else, become the first 23 (or 3) and one more whose `rest`
@@ -673,8 +675,12 @@ or 1280, and never more than the picture's own.
 - The copy is upright (the EXIF orientation is applied) and in sRGB, and has
   none of the original's metadata: no position, no camera, no profile.
 - `THUMBNAIL_UNSUPPORTED {bucket, key, reason}` when there is none to make: not
-  such a picture, broken, over 40 MB or 64 megapixels. Asking again for the same
-  `etag` changes nothing.
+  such a picture, broken, over 40 MB or 64 megapixels, or one that takes more
+  memory than it may. Asking again for the same `etag` changes nothing.
+- The pictures being made take 640 MB together at most. What one needs is read
+  from its headers before anything of it is opened, and counted while it is: a
+  small file that opens to hundreds of megabytes (a compressed colour profile
+  over 4 MB, a frame larger than its picture) is refused.
 - Two are made at a time. A call that waited 8 seconds for its turn is
   `THUMBNAIL_BUSY {retry_after_seconds}`; one that took over 20 seconds is
   `THUMBNAIL_TIMEOUT`. The same picture asked for by many is made once.
@@ -692,13 +698,14 @@ or 1280, and never more than the picture's own.
 
 Both functions are private: only this worker calls them, once per event its
 notifications source reports, and any worker may observe them. An observer
-names one worker bucket in `args.bucket`; `handler_timeout_ms` (default
-60000) bounds how long its target may take per event. An observer of a bucket
-without a running notifications source is rejected with `CONFIG_ERROR`. A
-configuration change that removes a bucket, or its `notifications:`, rejects
-the observers of that bucket with `CONFIG_ERROR` as well; observers of a bucket
-whose source is configured but fails to start stay, and receive events once it
-runs again.
+names one worker bucket in `args.bucket`; `handler_timeout_ms` (default 60000)
+bounds how long its target may take per event. `created_at` and `deleted_at`
+are when it happened, by the provider's clock, not when the worker heard of
+it. An observer of a bucket without a running notifications source is rejected
+with `CONFIG_ERROR`. A configuration change that removes a bucket, or its
+`notifications:`, rejects the observers of that bucket with `CONFIG_ERROR` as
+well; observers of a bucket whose source is configured but fails to start
+stay, and receive events once it runs again.
 
 Delivery is custom and at-least-once. For each event, the worker calls the
 target of every observer of its bucket whose filters match, concurrently, and

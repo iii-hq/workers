@@ -22,6 +22,8 @@
 ### Changed
 
 - Listing a local bucket for the newest files goes through its folder once, not once a page.
+- `created_at` and `deleted_at` of the events of GCS and R2 buckets are when it happened, as the
+  provider says and as in S3's, no longer when the worker read the message.
 
 ## 0.3.1
 
