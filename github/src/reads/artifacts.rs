@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::facts::{Person, cut, lead, nodes, some, text};
+use super::facts::{Person, cut, host_of, lead, nodes, some, text};
 use super::gh::{Problem, Repo, failure, graphql, rest};
 use super::item::CommitRef;
 use super::kept::Kept;
@@ -45,6 +45,10 @@ pub struct ArtifactsRequest {
 /// `github::pr::artifacts` response.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ArtifactsResponse {
+    /// Who gh is signed in as.
+    pub viewer: Person,
+    /// The GitHub host that answered, where `viewer` is signed in.
+    pub host: String,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,
     /// Why this is an older answer, when GitHub did not give a new one.
@@ -113,6 +117,10 @@ pub struct ArtifactRequest {
 /// `github::pr::artifact` response.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ArtifactResponse {
+    /// Who gh is signed in as.
+    pub viewer: Person,
+    /// The GitHub host that answered, where `viewer` is signed in.
+    pub host: String,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,
     /// Why this is an older answer, when GitHub did not give a new one.
@@ -182,13 +190,35 @@ impl Commits {
 }
 
 pub(crate) const COMMITS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  viewer { __typename login name url }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     url commits(last: 100) { nodes { commit { oid messageHeadline } } }
   } }
 }";
 
-/// The pull request's page and its last commits.
-async fn commits(cfg: &Config, repo: &Repo, number: u64) -> Result<(String, Commits), Error> {
+/// Who reads, and on which host.
+#[derive(Debug, Clone)]
+pub(crate) struct Reader {
+    viewer: Person,
+    host: String,
+}
+
+impl Reader {
+    /// Says of the pictures how large they are: this one's that are here.
+    async fn measure<'a>(&self, cfg: &Config, all: impl Iterator<Item = &'a mut Media>) {
+        // They are read as whoever is signed in there.
+        if self.host == media::TOKEN_HOST {
+            media::measure(cfg, &self.viewer.login, all).await;
+        }
+    }
+}
+
+/// The pull request's page and its last commits, and who read them.
+async fn commits(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+) -> Result<(String, Commits, Reader), Error> {
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": number });
     let answer = graphql(cfg, repo.host.as_deref(), COMMITS_QUERY, vars).await?;
     let pull = &answer.data["repository"]["pullRequest"];
@@ -210,7 +240,11 @@ async fn commits(cfg: &Config, repo: &Repo, number: u64) -> Result<(String, Comm
             )
         })
         .collect();
-    Ok((text(&pull["url"]), Commits(commits)))
+    let reader = Reader {
+        viewer: Person::read(&answer.data["viewer"]),
+        host: host_of(&answer.data["viewer"]),
+    };
+    Ok((text(&pull["url"]), Commits(commits), reader))
 }
 
 /// Somebody of a REST answer: an app's login ends in `[bot]`.
@@ -277,6 +311,7 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
 
 #[derive(Debug, Clone)]
 pub(crate) struct List {
+    reader: Reader,
     available: bool,
     why: Option<String>,
     head_sha: String,
@@ -284,7 +319,7 @@ pub(crate) struct List {
 }
 
 pub(crate) static LISTS: LazyLock<Kept<List>> = LazyLock::new(Kept::new);
-pub(crate) static WHOLE: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
+pub(crate) static WHOLE: LazyLock<Kept<(Whole, Reader)>> = LazyLock::new(Kept::new);
 const NEW_FOR: Duration = Duration::from_secs(20);
 
 pub(crate) async fn artifacts(
@@ -295,15 +330,17 @@ pub(crate) async fn artifacts(
     let host = repo.host.as_deref();
     let of = json!([repo.full(), r.number]);
     let got = answered(&LISTS, cfg, host, &of, r.fresh == Some(true), || async {
-        // First: a pull request that is not there is that, and not a preview
-        // that is off.
-        let (page, commits) = commits(cfg, &repo, r.number).await?;
         let path = repo.path(&format!(
             "pulls/{}/artifacts?commit_oid=all&per_page=100",
             r.number
         ));
-        let list = match rest(cfg, host, &path).await {
+        let (known, list) = tokio::join!(commits(cfg, &repo, r.number), rest(cfg, host, &path));
+        // First: a pull request that is not there is that, and not a preview
+        // that is off.
+        let (page, commits, reader) = known?;
+        let list = match list {
             Ok(list) => List {
+                reader,
                 available: true,
                 why: None,
                 head_sha: commits.head(),
@@ -313,6 +350,7 @@ pub(crate) async fn artifacts(
                 if matches!(code.as_str(), "not_found" | "forbidden") =>
             {
                 List {
+                    reader,
                     available: false,
                     why: Some(message),
                     head_sha: commits.head(),
@@ -324,8 +362,12 @@ pub(crate) async fn artifacts(
         Ok((list, NEW_FOR))
     })
     .await?;
-    let list = (*got.value).clone();
+    let mut list = (*got.value).clone();
+    let all = list.cards.iter_mut().flat_map(|a| &mut a.media);
+    list.reader.measure(cfg, all).await;
     Ok(ArtifactsResponse {
+        viewer: list.reader.viewer,
+        host: list.reader.host,
         read_at: got.read_at(),
         late: got.late,
         available: list.available,
@@ -407,16 +449,16 @@ pub(crate) async fn whole(
     number: u64,
     artifact: u64,
     fresh: bool,
-) -> Result<super::kept::Got<Whole>, Error> {
+) -> Result<super::kept::Got<(Whole, Reader)>, Error> {
     let host = repo.host.as_deref();
     let of = json!([repo.full(), number, artifact]);
     answered(&WHOLE, cfg, host, &of, fresh, || async {
-        let (page, commits) = commits(cfg, repo, number).await?;
         let path = repo.path(&format!("pulls/{number}/artifacts/{artifact}?per_page=100"));
-        let answer = rest(cfg, host, &path).await?;
-        let whole = assess(&answer, format!("{page}/artifacts/{artifact}"), &commits)
+        let (known, answer) = tokio::join!(commits(cfg, repo, number), rest(cfg, host, &path));
+        let (page, commits, reader) = known?;
+        let whole = assess(&answer?, format!("{page}/artifacts/{artifact}"), &commits)
             .ok_or_else(|| failure("not_found", format!("no artifact {artifact} there")))?;
-        Ok((whole, NEW_FOR))
+        Ok(((whole, reader), NEW_FOR))
     })
     .await
 }
@@ -424,7 +466,7 @@ pub(crate) async fn whole(
 pub(crate) async fn artifact(cfg: &Config, r: &ArtifactRequest) -> Result<ArtifactResponse, Error> {
     let repo = Repo::from(&r.repo);
     let got = whole(cfg, &repo, r.number, r.artifact, r.fresh == Some(true)).await?;
-    let whole = &got.value;
+    let (whole, reader) = &*got.value;
     let (version, name, body) = whole.version(r.version).ok_or_else(|| {
         failure(
             "not_found",
@@ -439,8 +481,11 @@ pub(crate) async fn artifact(cfg: &Config, r: &ArtifactRequest) -> Result<Artifa
     };
     let more_media = media.len().saturating_sub(MEDIA) as u64;
     media.truncate(MEDIA);
+    reader.measure(cfg, media.iter_mut()).await;
     let (said, cut) = super::item::body(&json!(body));
     Ok(ArtifactResponse {
+        viewer: reader.viewer.clone(),
+        host: reader.host.clone(),
         read_at: got.read_at(),
         late: got.late.clone(),
         number: r.artifact,

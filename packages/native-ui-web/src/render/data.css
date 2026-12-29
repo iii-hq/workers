@@ -217,6 +217,40 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+/* The way ahead (catalogue 8): dashes, thinner and shorter for a line to compare with. */
+.nui-root .nui-chart-ahead {
+  stroke-dasharray: 6 5;
+  stroke-linecap: butt;
+}
+.nui-root .nui-chart-ahead[data-toned] {
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 5;
+  stroke-opacity: 0.75;
+}
+.nui-root .nui-chart-cone {
+  fill-opacity: 0.2;
+}
+.nui-root .nui-chart-now {
+  stroke: var(--nui-text);
+  stroke-width: 1.5px;
+}
+.nui-root .nui-chart-day {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.nui-root .nui-chart-words,
+.nui-root .nui-chart-value {
+  position: absolute;
+  color: var(--nui-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.nui-root .nui-chart-value {
+  transform: translateX(-50%);
+  color: var(--nui-muted);
+  font-variant-numeric: tabular-nums;
+}
 .nui-root .nui-chart-threshold line {
   stroke-width: 1px;
   stroke-dasharray: 4 3;
@@ -324,7 +358,6 @@
 .nui-root .nui-meter-bar {
   position: relative;
   overflow: hidden;
-  border-radius: 999px;
 }
 .nui-root .nui-meter-piece {
   position: absolute;
