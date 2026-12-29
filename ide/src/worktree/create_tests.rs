@@ -479,6 +479,29 @@ async fn a_hook_that_breaks_the_settings_does_not_lose_the_worktree() {
     assert!(Path::new(&made.path).join("base.txt").exists());
 }
 
+// Prevents: git's bare words about a setting, while a whole worktree is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_breaks_the_settings_and_fails_leaves_a_folder_that_is_named() {
+    let r = repos();
+    let config = r.repo.join(".git/config");
+    let before = std::fs::read(&config).unwrap();
+    let breaks = format!("echo '[broken' >> '{}'\nexit 1", config.display());
+    after_checkout(&r, &breaks);
+    let error = create(ask(&r.repo, Some("a")), cfg(), None)
+        .await
+        .unwrap_err();
+    let folder = r.repo.with_file_name("repo.a");
+    assert_eq!(error.code, "S216");
+    let named = format!("{} is there", folder.display());
+    assert!(error.message.contains(&named), "{}", error.message);
+    assert!(folder.join("base.txt").exists());
+    // Git can be asked again, and still has all of it.
+    std::fs::write(&config, before).unwrap();
+    assert_eq!(sh(&folder, &["branch", "--show-current"]), "a");
+    assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+}
+
 /// An empty `core.hooksPath` turns hooks off, and is no reason to refuse.
 #[cfg(unix)]
 #[tokio::test]
@@ -693,6 +716,72 @@ async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
     assert_eq!(refused.unwrap_err().code, "S216");
     assert!(!folder.exists());
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
+}
+
+// Prevents: a worktree over something that is there already, an empty folder
+// too, which git by itself would take.
+#[cfg(unix)]
+#[tokio::test]
+async fn whatever_has_the_name_already_stays_as_it_is() {
+    let r = repos();
+    let elsewhere = r.repo.with_file_name("elsewhere");
+    let at = |branch: &str| r.repo.with_file_name(format!("repo.{branch}"));
+    for dir in [&elsewhere, &at("full"), &at("empty")] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(at("full").join("theirs.txt"), "theirs").unwrap();
+    std::fs::write(at("file"), "a file").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, at("link")).unwrap();
+    std::os::unix::fs::symlink("no/such/folder", at("dangling")).unwrap();
+    for branch in ["full", "empty", "file", "link", "dangling"] {
+        let error = create(ask(&r.repo, Some(branch)), cfg(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "S213", "{branch}: {}", error.message);
+    }
+    let theirs = std::fs::read_to_string(at("full").join("theirs.txt"));
+    assert_eq!(theirs.unwrap(), "theirs");
+    assert_eq!(std::fs::read_to_string(at("file")).unwrap(), "a file");
+    for empty in [&elsewhere, &at("empty")] {
+        assert_eq!(std::fs::read_dir(empty).unwrap().count(), 0);
+    }
+    assert!(at("link").is_symlink() && at("dangling").is_symlink());
+    let branches = sh(&r.repo, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches, "main");
+}
+
+// Prevents: a branch's name that leads the folder somewhere else.
+#[tokio::test]
+async fn it_is_always_right_beside_the_main_checkout() {
+    let r = repos();
+    let beside = r.repo.parent().unwrap().to_path_buf();
+    for name in [
+        "a/b/c",
+        "a.b",
+        "~x",
+        "a\\b",
+        "../x",
+        "a/../../x",
+        "/etc/x",
+        "C:x",
+    ] {
+        match create(ask(&r.repo, Some(name)), cfg(), None).await {
+            Ok(made) => {
+                let folder = PathBuf::from(&made.path);
+                assert_eq!(folder.parent(), Some(&*beside), "{name}: {}", made.path);
+                let last = folder.file_name().unwrap().to_string_lossy().into_owned();
+                assert!(last.starts_with("repo."), "{name}: {last}");
+            }
+            Err(error) => assert_eq!(error.code, "S210", "{name}: {}", error.message),
+        }
+    }
+    // Also when it is asked for from inside another worktree.
+    let first = create(ask(&r.repo, Some("one")), cfg(), None)
+        .await
+        .unwrap();
+    let second = ask(Path::new(&first.path), Some("two"));
+    let second = create(second, cfg(), None).await.unwrap();
+    assert_eq!(PathBuf::from(second.path), beside.join("repo.two"));
 }
 
 /// Git makes the branch first and finds the folder taken after that.
