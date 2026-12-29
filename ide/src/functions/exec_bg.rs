@@ -16,11 +16,10 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-/// Grace for joining a host job's stdout/stderr drain tasks after the child has
-/// exited. A process-group kill closes the pipes so the drains finish at once;
-/// this only bounds the pathological case where the direct child exited but a
-/// grandchild inherited and still holds the pipe — there the job finalizes
-/// (freeing its slot) instead of wedging forever.
+/// How long a host job outlives its command, and then a kill, while something
+/// still holds its output. A process-group kill closes the pipes at once; this
+/// bounds what the command left behind out of the group's reach, or of anyone's
+/// interest: the job ends (freeing its slot) instead of wedging forever.
 const DRAIN_GRACE_MS: u64 = if cfg!(test) { 2_000 } else { 10_000 };
 
 /// Slack added to a sandbox job's in-VM `timeout_ms` to form the client-side RPC

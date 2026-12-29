@@ -839,7 +839,8 @@ async fn a_deleted_sub_agent_takes_only_its_jobs() {
     }
 }
 
-/// Deleting a conversation stops its jobs, which say so after it is gone.
+/// Its jobs may outlive a deleted conversation, and their shell speaks of them
+/// after it is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_conversation_stays_deleted() {
     let fake = fake(Some(vec![job("a", ROOT, "running", 1)])).await;

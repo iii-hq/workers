@@ -237,8 +237,8 @@ pub struct ReadAnswer {
 pub enum Via {
     /// The command's process group was signalled.
     Signal,
-    /// A stop asked before is still on its way, or the command runs in a
-    /// sandbox until its timeout.
+    /// A stop asked before is still on its way, the command runs in a sandbox
+    /// until its timeout, or it had already ended and the item ends now.
     Pending,
 }
 

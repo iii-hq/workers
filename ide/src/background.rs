@@ -186,8 +186,8 @@ pub struct StopRequest {
 pub enum Via {
     /// The job's process group is being signalled.
     Signal,
-    /// Nothing to signal: a stop is on its way, or the job runs in a sandbox
-    /// until its timeout.
+    /// Nothing to signal: a stop is on its way, the job runs in a sandbox until
+    /// its timeout, or its command had already ended and the job ends now.
     Pending,
 }
 
