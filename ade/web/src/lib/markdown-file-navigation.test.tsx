@@ -119,6 +119,9 @@ describe('chat file navigation', () => {
     expectFile('/repo/README.md', 12, 40)
     expect(container.querySelector('a')).toBeNull()
     expect(container.textContent).toBe('file unsafe')
+    // An element of its own, so its text can be found and has no address.
+    const label = container.querySelector('p > span')
+    expect(label?.outerHTML).toBe('<span>unsafe</span>')
   })
 
   it('opens a file named in a link whose address is not supported', async () => {

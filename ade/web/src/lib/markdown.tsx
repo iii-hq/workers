@@ -404,7 +404,7 @@ function LinkTarget({
   const openFile = useOpenMessageFile()
   // `urlTransform` drops an address it doesn't support. An empty one would open
   // this page again, and a file named in the label can still open.
-  if (!href) return children
+  if (!href) return <span className={className}>{children}</span>
   const storage = parseStorageLink(href)
   if (storage) {
     return (
