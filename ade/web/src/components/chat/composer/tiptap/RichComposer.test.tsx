@@ -317,6 +317,19 @@ it.each([
   },
 )
 
+// Prevents: Enter that picks a skill instead of sending the pasted prompt.
+it('opens no menu for a sign at the end of a pasted prompt', async () => {
+  stored.mockResolvedValue([plan])
+  skills.mockResolvedValue([{ id: 'review', title: 'review', description: '' }])
+  const rows = () => document.querySelectorAll('[role="option"]').length
+  await render()
+  await act(async () => editor().view.focus())
+  await paste('see it and /rev', 4)
+  expect(rows()).toBe(0)
+  await type(' /rev')
+  await vi.waitFor(() => expect(rows()).toBe(1))
+})
+
 it('takes the place of a pasted file out when the file is gone', async () => {
   stored.mockResolvedValue([null])
   await render()
