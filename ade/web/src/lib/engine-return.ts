@@ -78,8 +78,9 @@ export const isNotConnected = (error: unknown): boolean =>
   (error as { code?: unknown } | null)?.code === 'NOT_CONNECTED'
 
 /**
- * `ask`, and again after each break that kept it from going out. For what a
- * person did that has to happen all the same, and may happen late.
+ * `ask`, and again after each break that kept it from going out. For what may
+ * happen late without harm. Where nobody watches the connection, every try
+ * waits a few seconds for it by itself.
  */
 export async function askOnReturn<T>(ask: () => Promise<T>): Promise<T> {
   for (;;) {
@@ -87,8 +88,10 @@ export async function askOnReturn<T>(ask: () => Promise<T>): Promise<T> {
       return await ask()
     } catch (error) {
       if (!isNotConnected(error)) throw error
+      if (!gone) continue
       await new Promise<void>((resolve) => {
-        const off = onEngineReturned(() => {
+        const off = watchConnectionGone(() => {
+          if (gone) return
           off()
           resolve()
         })

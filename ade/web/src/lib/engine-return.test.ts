@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   adeWorkerIds,
+  askOnReturn,
   askTwice,
   connectionLostError,
   engineReturned,
@@ -10,6 +11,7 @@ import {
   nothingRestarted,
   onceSaved,
   onEngineReturned,
+  setConnectionGone,
 } from './engine-return'
 
 const list = (...workers: [name: string | null, id: string][]) =>
@@ -96,4 +98,34 @@ it('onceSaved waits while the browser would ask', () => {
 it('knows a call that was never made', () => {
   expect(isNotConnected(notConnectedError())).toBe(true)
   expect(isNotConnected(connectionLostError())).toBe(false)
+})
+
+describe('askOnReturn', () => {
+  it('asks again once the connection is back, also before a reload', async () => {
+    setConnectionGone(true)
+    const ask = vi
+      .fn()
+      .mockRejectedValueOnce(notConnectedError())
+      .mockResolvedValue('saved')
+    const answer = askOnReturn(ask)
+    await Promise.resolve()
+    expect(ask).toHaveBeenCalledOnce()
+    // The engine was started anew: nobody calls `engineReturned`.
+    setConnectionGone(false)
+    expect(await answer).toBe('saved')
+  })
+
+  it('does not wait for word where nobody watches the connection', async () => {
+    const ask = vi
+      .fn()
+      .mockRejectedValueOnce(notConnectedError())
+      .mockResolvedValue('saved')
+    expect(await askOnReturn(ask)).toBe('saved')
+  })
+
+  it('gives up on any other error', async () => {
+    const ask = vi.fn().mockRejectedValue(new Error('disk full'))
+    await expect(askOnReturn(ask)).rejects.toThrow('disk full')
+    expect(ask).toHaveBeenCalledOnce()
+  })
 })

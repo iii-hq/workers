@@ -44,7 +44,7 @@ beforeEach(() => {
       return connection
     },
     call,
-    addConnectionStateListener: (listener: typeof setState) => {
+    addSocketStateListener: (listener: typeof setState) => {
       setState = listener
       listener('connecting')
       return off
@@ -343,6 +343,20 @@ describe('engine disconnect overlay', () => {
     expect(call).toHaveBeenCalledTimes(3)
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('asks at once on a new socket when the old one took the question with it', async () => {
+    await mount()
+    await change('connected')
+    await change('disconnected')
+    await advance(ENGINE_LOST_GRACE_MS)
+    // Nobody is behind this socket yet, and it closes again.
+    call.mockReturnValue(new Promise(() => {}))
+    await change('connected')
+    await change('disconnected')
+    call.mockResolvedValue({ workers: [] })
+    await change('connected')
+    expect(overlay()?.textContent).toContain('Engine is back')
   })
 
   it('steps aside for the engine list, and offers no reload that takes words with it', async () => {

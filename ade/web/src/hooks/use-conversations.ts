@@ -73,7 +73,7 @@ import {
 } from '@/lib/conversation-details'
 import type { DraftContent } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
-import { askOnReturn } from '@/lib/engine-return'
+import { isConnectionGone } from '@/lib/engine-return'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
@@ -4047,16 +4047,14 @@ export function useConversations(
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
           const full = metadataForWrite(conv)
-          const patch = {
-            session_id: id,
-            ...(title ? { title } : {}),
-            ...(conv.sessionMetadata?.read_only === true
-              ? {}
-              : consoleMetadataPatch(full, entry?.keys)),
-          }
           const written = getChatCapabilities().patchMeta
-            ? // It names only what was changed, so it can go out later, too.
-              askOnReturn(() => patchSessionMeta(patch))
+            ? patchSessionMeta({
+                session_id: id,
+                ...(title ? { title } : {}),
+                ...(conv.sessionMetadata?.read_only === true
+                  ? {}
+                  : consoleMetadataPatch(full, entry?.keys)),
+              })
             : setSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
@@ -4087,6 +4085,10 @@ export function useConversations(
       title?: string,
       keys?: readonly string[],
     ) => {
+      // Without a connection it would only look changed: the engine's own
+      // answer comes back with it.
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (isConnectionGone() && chat && !chat.draft) return
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )

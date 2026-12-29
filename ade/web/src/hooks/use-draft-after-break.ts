@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import {
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -276,7 +277,12 @@ export function useDraftAfterBreak(drafts: {
         })
         // Only now: a send that waited must not take the old composer's words.
         forget(id)
-        if (step !== 'save' && step !== 'join') return
+        // A file attached in the break has not been stored: it went with it.
+        const isOwed =
+          step === 'save' ||
+          step === 'join' ||
+          hasUnstoredDraftAttachments(draft.attachments)
+        if (!isOwed) return
         for (let tries = 1; tries <= SAVE_TRIES; tries++) {
           await latest.current.save(id)
           if (offline.current || latest.current.attempts(id).length === 0)

@@ -73,15 +73,15 @@ const SDK_ID = `${FN}::${BROWSER_ID}`
 describe('a call whose connection breaks', () => {
   /** An SDK that never answers, and whose connection the test holds. */
   function hanging() {
-    let state: (state: IIIConnectionState) => void = () => {}
+    const listeners: ((state: IIIConnectionState) => void)[] = []
     const sent: string[] = []
     const sdk = Object.assign(fakeSdk().sdk, {
       call: ({ function_id }: { function_id: string }) => {
         sent.push(function_id)
         return new Promise(() => {})
       },
-      addConnectionStateListener: (listener: typeof state) => {
-        state = listener
+      addConnectionStateListener: (listener: (typeof listeners)[number]) => {
+        listeners.push(listener)
         listener('connected')
         return () => {}
       },
@@ -89,7 +89,9 @@ describe('a call whose connection breaks', () => {
     return {
       client: wrapSdk(sdk, BROWSER_ID),
       sent: () => sent,
-      state: (s: IIIConnectionState) => state(s),
+      state: (s: IIIConnectionState) => {
+        for (const listener of listeners) listener(s)
+      },
     }
   }
 
@@ -132,6 +134,20 @@ describe('a call whose connection breaks', () => {
     setConnectionGone(false)
     await vi.waitFor(() => expect(sent()).toContain('session::list'))
     expect(sent()).not.toContain('session::delete')
+    await client.dispose()
+  })
+
+  it('is connected for its readers only once the engine is behind the socket', async () => {
+    const { client, state } = hanging()
+    const seen: string[] = []
+    const off = client.addConnectionStateListener((s) => void seen.push(s))
+    state('disconnected')
+    setConnectionGone(true)
+    state('connected')
+    expect(seen).toEqual(['connected', 'disconnected', 'reconnecting'])
+    setConnectionGone(false)
+    expect(seen.at(-1)).toBe('connected')
+    off()
     await client.dispose()
   })
 

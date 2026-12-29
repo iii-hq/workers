@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConsoleConfigValue } from '@/lib/console-config'
-import { engineReturned, notConnectedError } from '@/lib/engine-return'
+import { notConnectedError, setConnectionGone } from '@/lib/engine-return'
 import { SerializedConfigWriter } from './serialized-config-writer'
 
 function deferred<T>() {
@@ -218,6 +218,7 @@ describe('SerializedConfigWriter', () => {
     let cache: ConsoleConfigValue = { count: 0 }
     let remote: ConsoleConfigValue = { count: 0 }
     let gone = true
+    setConnectionGone(true)
     const ask = () => {
       if (gone) throw notConnectedError()
     }
@@ -247,7 +248,7 @@ describe('SerializedConfigWriter', () => {
     gone = false
     // Everything is read again now, and must not undo it.
     const read = writer.readForQuery()
-    engineReturned()
+    setConnectionGone(false)
     await writer.whenIdle()
     expect(remote).toMatchObject({ count: 2 })
     expect(await read).toMatchObject({ count: 2 })

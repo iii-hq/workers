@@ -10,7 +10,11 @@ import {
   removeAlwaysAllow as rpcRemoveAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
-import { isNotConnected, onEngineReturned } from '@/lib/engine-return'
+import {
+  isConnectionLost,
+  isNotConnected,
+  onEngineReturned,
+} from '@/lib/engine-return'
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
@@ -97,10 +101,10 @@ export function useApprovalSettings(
         setLoaded(true)
       } catch (err) {
         if (cancelled) return
-        if (isNotConnected(err)) {
-          isOwed.current = true
-          return
-        }
+        // Never asked, or the answer is lost and the connection is back.
+        if (isNotConnected(err)) isOwed.current = true
+        if (isConnectionLost(err)) setReads((n) => n + 1)
+        if (isNotConnected(err) || isConnectionLost(err)) return
         console.error(
           '[approval-settings] load failed — is approval-gate running with the new handlers? mode picker will default to "manual" and writes will fail.',
           err,

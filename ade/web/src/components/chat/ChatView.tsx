@@ -144,6 +144,7 @@ import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import {
   CONNECTION_LOST,
+  isConnectionGone,
   isConnectionLost,
   isNotConnected,
   onEngineReturned,
@@ -366,6 +367,9 @@ function isAbortError(err: unknown): boolean {
     (err.name === 'AbortError' || err.code === DOMException.ABORT_ERR)
   )
 }
+
+const STOP_NOT_SENT =
+  'Stop could not go out without a connection. Press it again once it is back.'
 
 function makeSystemNotice(
   content: string,
@@ -3768,6 +3772,10 @@ export function ChatView({
 
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
+    if (isConnectionGone()) {
+      onAppendMessage(conversation.id, makeSystemNotice(STOP_NOT_SENT, 'warn'))
+      return
+    }
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -3785,10 +3793,7 @@ export function ChatView({
         if (isNotConnected(error))
           onAppendMessage(
             conversation.id,
-            makeSystemNotice(
-              'Stop could not go out without a connection. Press it again once it is back.',
-              'warn',
-            ),
+            makeSystemNotice(STOP_NOT_SENT, 'warn'),
           )
         stopRequestedRef.current = false
         setStopping(false)

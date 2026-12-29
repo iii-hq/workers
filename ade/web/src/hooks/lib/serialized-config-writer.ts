@@ -1,4 +1,5 @@
 import { askOnReturn } from '@/lib/engine-return'
+import { holdReload } from '@/lib/reload-hold'
 
 /**
  * Any server-held JSON object that is replaced wholesale on write — the
@@ -95,7 +96,9 @@ export class SerializedConfigWriter {
   private async commit(entry: PendingConfigWrite): Promise<void> {
     try {
       // Changed without a connection: it counts once that is back.
-      const committed = await askOnReturn(() => this.write(entry.transform))
+      const write = askOnReturn(() => this.write(entry.transform))
+      holdReload(write)
+      const committed = await write
 
       this.removePending(entry.revision)
       this.settledRevision = entry.revision

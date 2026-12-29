@@ -173,7 +173,13 @@ export interface IiiClient {
     target: string,
     options?: ObserverOptions,
   ): () => void
+  /** `connected` only once the engine answers again, after a break of a second
+   *  or more (`isConnectionGone`). */
   addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void
+  /** The socket's own state: open does not say that the engine is behind it. */
+  addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void
   dispose(): Promise<void>
@@ -589,10 +595,33 @@ export function wrapSdk(
     return disposeObserver
   }
 
-  function addConnectionStateListener(
+  function addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void {
     return sdk.addConnectionStateListener(handler)
+  }
+
+  function addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void {
+    let socket: IIIConnectionState = 'connecting'
+    let told: IIIConnectionState | undefined
+    const tell = () => {
+      const state =
+        socket === 'connected' && isConnectionGone() ? 'reconnecting' : socket
+      if (state === told) return
+      told = state
+      handler(state)
+    }
+    const offSocket = sdk.addConnectionStateListener((state) => {
+      socket = state
+      tell()
+    })
+    const offWatch = watchConnectionGone(tell)
+    return () => {
+      offSocket()
+      offWatch()
+    }
   }
 
   async function dispose(): Promise<void> {
@@ -616,6 +645,7 @@ export function wrapSdk(
     on,
     observe,
     addConnectionStateListener,
+    addSocketStateListener,
     dispose,
   }
 }

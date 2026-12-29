@@ -94,6 +94,8 @@ export function EngineDisconnectOverlay({
     let reloadTimer: number | undefined
     let clientTimer: number | undefined
     let probing = false
+    /** Which question counts: one that went with its socket gets no answer. */
+    let asked = 0
     // The engine answered during this outage: no more probes until the next.
     let recovered = false
     /** The ADE's workers when the engine last answered. */
@@ -182,6 +184,7 @@ export function EngineDisconnectOverlay({
     const probe = () => {
       if (cancelled || !client || probing || !lost || recovered) return
       probing = true
+      const mine = ++asked
       void client
         .call(
           PROBE_FUNCTION,
@@ -190,6 +193,7 @@ export function EngineDisconnectOverlay({
         )
         .then(
           (answer) => {
+            if (mine !== asked) return
             probing = false
             if (cancelled || !lost || recovered) return
             window.clearTimeout(probeTimer)
@@ -211,6 +215,7 @@ export function EngineDisconnectOverlay({
             reloadSoon()
           },
           () => {
+            if (mine !== asked) return
             probing = false
             if (cancelled || !lost || recovered || state !== 'connected') {
               return
@@ -256,6 +261,8 @@ export function EngineDisconnectOverlay({
         else confirmReached()
         return
       }
+      asked++
+      probing = false
       // Gone again after it came back: a fresh outage, a fresh recovery.
       if (lost) {
         recovered = false
@@ -280,7 +287,7 @@ export function EngineDisconnectOverlay({
           if (cancelled) return
           client = c
           setInfo(c.connection)
-          off = c.addConnectionStateListener(onState)
+          off = c.addSocketStateListener(onState)
         })
         .catch(() => {
           // Bootstrap failure: ConnectionNotice shows it. Keep asking, so a
@@ -359,6 +366,7 @@ export function EngineDisconnectOverlay({
     <div
       data-engine-overlay={phase}
       role="alert"
+      aria-live="assertive"
       className="fixed top-14 left-1/2 z-[70] flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge max-sm:top-28 max-sm:py-2"
     >
       <div className="min-w-0 flex-1">
