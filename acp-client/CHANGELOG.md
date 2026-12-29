@@ -234,7 +234,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   "Antigravity's usage limit is reached." and the time it resets, when
   Antigravity recorded that, and the harness gets both as `llm.usage_limit` with
   `resets_at_ms`. For the time the worker reads Antigravity's own database of the
-  conversation, read-only; without it the sentence names no time.
+  conversation, read-only; without it the sentence names no time. An error there
+  that is another one fails the turn with the server's sentence instead.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
