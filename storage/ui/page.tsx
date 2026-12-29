@@ -7,6 +7,7 @@ export default function setup(host: Host) {
   registerStoragePalette(host)
   host.pages.register({
     id: 'storage-manager',
+    resumable: true,
     title: 'storage',
     configurationId: 'storage',
     render: (props) => <StoragePage host={host} {...props} />,

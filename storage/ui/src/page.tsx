@@ -25,46 +25,28 @@ import {
 import { copyText, formatBytes } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, ChevronRight, Database, Download, File, Folder, RefreshCw, Trash2, Upload } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { stageLabel } from './configuration/bucket'
 import { BucketIcon } from './lib/bucket-icons'
 import { bucketUnavailable, errorText } from './lib/errors'
 import {
   attachmentDisposition,
-  type BucketSummary,
-  bucketProviderLabel,
   encodeBase64,
   INLINE_CAP,
-  parseBucketList,
   RELAY_UPLOAD_TOO_LARGE,
   readThroughWorker,
 } from './lib/objects'
 import { ObjectPreview } from './ObjectPreview'
 import { parseStoragePanelContext } from './panel-context'
+import { useBuckets, useFolder } from './useListings'
 import { leafName, parentPrefix } from './widgets'
 
 const NARROW_BELOW = 760
-const LIST_LIMIT = 250
-
-interface StorageObject {
-  key: string
-  etag: string
-  size: number
-  last_modified: string
-  content_type?: string | null
-}
-
 interface ObjectMetadata {
   content_type: string
   etag: string
   last_modified: string
   size: number
-}
-
-interface Listing {
-  objects: StorageObject[]
-  common_prefixes: string[]
-  next_cursor?: string | null
 }
 
 interface PersistedState {
@@ -128,17 +110,14 @@ function StorageExplorer({
   narrow: boolean
 }) {
   const persisted = useMemo(() => readPersisted(tabId), [tabId])
-  const [buckets, setBuckets] = useState<BucketSummary[] | null>(null)
-  const [bucketError, setBucketError] = useState<string | null>(null)
+  const { data: buckets, error: bucketError, fresh: bucketsFresh, refresh: loadBuckets } = useBuckets(host)
   const { confirm, dialog } = useConfirm()
   const [bucketName, setBucketName] = useState<string | null>(persisted.bucket ?? null)
   const [prefix, setPrefix] = useState(persisted.prefix ?? '')
-  const [listing, setListing] = useState<Listing | null>(null)
-  const [listingError, setListingError] = useState<CallError | null>(null)
   const [objectKey, setObjectKey] = useState<string | null>(persisted.objectKey ?? null)
-  const [metadata, setMetadata] = useState<ObjectMetadata | null>(null)
+  const [head, setHead] = useState<{ bucket: string; key: string; data: ObjectMetadata } | null>(null)
+  const metadata = head && head.bucket === bucketName && head.key === objectKey ? head.data : null
   const [metadataError, setMetadataError] = useState<CallError | null>(null)
-  const [loadingMore, setLoadingMore] = useState(false)
   const [transfer, setTransfer] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -152,6 +131,26 @@ function StorageExplorer({
   const selectedBucket = buckets?.find((bucket) => bucket.name === bucketName) ?? null
   // Listed but not built: its calls would only fail with BUCKET_UNAVAILABLE.
   const bucketBroken = Boolean(selectedBucket?.error)
+  const {
+    listing,
+    error: listingError,
+    refresh: loadListing,
+    fresh: folderFresh,
+    hasMore,
+    loadMore,
+    loadingMore,
+  } = useFolder(host, selectedBucket && !bucketBroken ? bucketName : null, prefix)
+  const canUpload = bucketsFresh && folderFresh && !bucketBroken && transfer === null
+  const canAct = canUpload && metadata !== null
+  const updating = (buckets && !bucketsFresh) || (listing && !folderFresh)
+
+  useEffect(() => {
+    if (bucketsFresh && bucketName && !selectedBucket) {
+      setBucketName(null)
+      setPrefix('')
+      setObjectKey(null)
+    }
+  }, [bucketsFresh, bucketName, selectedBucket])
 
   useEffect(() => {
     if (!tabId) return
@@ -162,80 +161,16 @@ function StorageExplorer({
     }
   }, [tabId, bucketName, prefix, objectKey])
 
-  const loadBuckets = useCallback(() => {
-    setBucketError(null)
-    host.iii
-      .call<unknown>('storage::listBuckets', {})
-      .then((response) => {
-        const list = parseBucketList(response)
-        setBuckets(list)
-        setBucketError(null)
-        if (bucketRef.current && !list.some((bucket) => bucket.name === bucketRef.current)) {
-          setBucketName(null)
-          setPrefix('')
-          setObjectKey(null)
-        }
-      })
-      .catch((error: unknown) => {
-        setBuckets([])
-        setBucketError(errorText(error))
-      })
-  }, [host])
-
-  useEffect(loadBuckets, [loadBuckets])
-
-  const loadListing = useCallback(
-    (cursor?: string, append = false) => {
-      const currentBucket = bucketRef.current
-      const currentPrefix = prefixRef.current
-      if (!currentBucket) return
-      if (append) setLoadingMore(true)
-      else setListing(null)
-      setListingError(null)
-      host.iii
-        .call<Listing>('storage::listObjects', {
-          bucket: currentBucket,
-          prefix: currentPrefix,
-          delimiter: '/',
-          limit: LIST_LIMIT,
-          ...(cursor ? { cursor } : {}),
-        })
-        .then((response) => {
-          if (bucketRef.current !== currentBucket || prefixRef.current !== currentPrefix) return
-          setListing((previous) =>
-            append && previous
-              ? {
-                  objects: [...previous.objects, ...response.objects],
-                  common_prefixes: [...previous.common_prefixes, ...response.common_prefixes],
-                  next_cursor: response.next_cursor,
-                }
-              : response,
-          )
-        })
-        .catch((error: unknown) => {
-          if (bucketRef.current !== currentBucket || prefixRef.current !== currentPrefix) return
-          setListingError(describeError(error))
-          if (!append) setListing({ objects: [], common_prefixes: [] })
-        })
-        .finally(() => setLoadingMore(false))
-    },
-    [host],
-  )
-
   useEffect(() => {
-    if (bucketName && !bucketBroken) loadListing()
-    else setListing(null)
-  }, [bucketName, prefix, bucketBroken, loadListing])
-
-  useEffect(() => {
-    if (!bucketName || !objectKey || bucketBroken) {
-      setMetadata(null)
+    if (!bucketName || !objectKey || bucketBroken || !bucketsFresh) {
+      setHead(null)
       setMetadataError(null)
       return
     }
+    let active = true
     const currentBucket = bucketName
     const currentObject = objectKey
-    setMetadata(null)
+    setHead(null)
     setMetadataError(null)
     host.iii
       .call<ObjectMetadata>('storage::headObject', {
@@ -243,16 +178,19 @@ function StorageExplorer({
         key: currentObject,
       })
       .then((response) => {
-        if (bucketRef.current === currentBucket && objectRef.current === currentObject) {
-          setMetadata(response)
+        if (active) {
+          setHead({ bucket: currentBucket, key: currentObject, data: response })
         }
       })
       .catch((error: unknown) => {
-        if (bucketRef.current === currentBucket && objectRef.current === currentObject) {
+        if (active) {
           setMetadataError(describeError(error))
         }
       })
-  }, [host, bucketName, objectKey, bucketBroken])
+    return () => {
+      active = false
+    }
+  }, [host, bucketName, objectKey, bucketBroken, bucketsFresh])
 
   // A context from the palette source (or another worker's "inspect this
   // object" affordance) selects a bucket/prefix/object once the bucket list
@@ -265,7 +203,7 @@ function StorageExplorer({
       appliedContextRef.current = panelContext.id
       return
     }
-    if (buckets === null || bucketError) return
+    if (!bucketsFresh || buckets === null || bucketError) return
     if (!buckets.some((b) => b.name === context.bucket)) {
       appliedContextRef.current = panelContext.id
       return
@@ -275,7 +213,7 @@ function StorageExplorer({
     setPrefix(context.prefix ?? '')
     setObjectKey(context.objectKey ?? null)
     setActionError(null)
-  }, [panelContext, buckets, bucketError])
+  }, [panelContext, buckets, bucketError, bucketsFresh])
 
   const openBucket = (name: string) => {
     setBucketName(name)
@@ -301,7 +239,7 @@ function StorageExplorer({
   }
 
   const upload = async (file: File) => {
-    if (!bucketName || !selectedBucket) return
+    if (!canUpload || !bucketName || !selectedBucket) return
     const key = `${prefix}${file.name}`
     if (
       listing?.objects.some((object) => object.key === key) &&
@@ -356,8 +294,10 @@ function StorageExplorer({
         })
         if (!response.ok) throw new Error(`upload failed with HTTP ${response.status}`)
       }
-      loadListing()
-      setObjectKey(key)
+      if (bucketRef.current === bucketName && prefixRef.current === prefix) {
+        loadListing()
+        setObjectKey(key)
+      }
     } catch (error) {
       setActionError(describeError(error).detail)
     } finally {
@@ -393,7 +333,7 @@ function StorageExplorer({
   }
 
   const download = async () => {
-    if (!bucketName || !objectKey) return
+    if (!canAct || !bucketName || !objectKey) return
     if (selectedBucket?.direct_downloads === false) {
       await downloadThroughWorker(bucketName, objectKey)
       return
@@ -421,6 +361,7 @@ function StorageExplorer({
 
   const remove = async () => {
     if (
+      !canAct ||
       !bucketName ||
       !objectKey ||
       !(await confirm({
@@ -438,8 +379,10 @@ function StorageExplorer({
         bucket: bucketName,
         key,
       })
-      setObjectKey(null)
-      loadListing()
+      if (bucketRef.current === bucketName && objectRef.current === key) {
+        setObjectKey(null)
+        loadListing()
+      }
     } catch (error) {
       setActionError(errorText(error))
     } finally {
@@ -457,8 +400,10 @@ function StorageExplorer({
           title: 'Upload a file',
           detail: 'Choose a file to upload into the current folder',
           keywords: ['file', 'add'],
-          enabled: () => bucketName !== null && transfer === null,
-          run: () => fileInputRef.current?.click(),
+          enabled: () => canUpload,
+          run: () => {
+            if (canUpload) fileInputRef.current?.click()
+          },
         },
         {
           id: 'refresh',
@@ -471,7 +416,7 @@ function StorageExplorer({
           },
         },
       ]),
-    [commands, bucketName, transfer, loadBuckets, loadListing],
+    [commands, bucketName, canUpload, loadBuckets, loadListing],
   )
 
   const showBuckets = !narrow || bucketName === null
@@ -482,6 +427,7 @@ function StorageExplorer({
   return (
     <>
       {dialog}
+      {updating ? <StatusBar role="status">{bucketError || listingError ? 'Not updated' : 'Updating…'}</StatusBar> : null}
       <PageBody side={panelSide}>
         {showBuckets ? (
           <PageSidebar
@@ -505,13 +451,7 @@ function StorageExplorer({
             }
           >
             <div className="storage-ui-scroll">
-              {buckets === null ? (
-                <div className="storage-ui-skeleton" role="status" aria-label="Loading buckets">
-                  <Skeleton />
-                  <Skeleton />
-                  <Skeleton />
-                </div>
-              ) : bucketError ? (
+              {bucketError ? (
                 <StatusPanel
                   variant="alert"
                   headline="Could not load buckets"
@@ -523,6 +463,13 @@ function StorageExplorer({
                     </Button>
                   }
                 />
+              ) : null}
+              {bucketError && !buckets ? null : buckets === null ? (
+                <div className="storage-ui-skeleton" role="status" aria-label="Loading buckets">
+                  <Skeleton />
+                  <Skeleton />
+                  <Skeleton />
+                </div>
               ) : buckets.length === 0 ? (
                 <EmptyState
                   compact
@@ -539,9 +486,7 @@ function StorageExplorer({
                       aria-current={bucket.name === bucketName ? 'true' : undefined}
                       leading={<BucketIcon name={bucket.display?.icon} color={bucket.display?.color} />}
                       label={bucket.name}
-                      description={
-                        bucket.error ? `${bucketProviderLabel(bucket)} · unavailable` : bucketProviderLabel(bucket)
-                      }
+                      description={bucket.error ? `${bucket.label} · unavailable` : bucket.label}
                       title={bucket.error}
                       trailing={
                         bucket.error ? (
@@ -587,7 +532,7 @@ function StorageExplorer({
                       <Button
                         variant="primary"
                         size="sm"
-                        disabled={transfer !== null || bucketBroken}
+                        disabled={!canUpload}
                         onClick={() => fileInputRef.current?.click()}
                       >
                         <Upload /> upload
@@ -621,6 +566,7 @@ function StorageExplorer({
                     ref={fileInputRef}
                     className="storage-ui-file-input"
                     type="file"
+                    disabled={!canUpload}
                     name="storage-upload"
                     aria-label="Choose a file to upload"
                     onChange={(event) => {
@@ -652,13 +598,6 @@ function StorageExplorer({
                         </Button>
                       }
                     />
-                  ) : listing === null ? (
-                    <div className="storage-ui-skeleton listing" role="status" aria-label="Loading objects">
-                      <Skeleton />
-                      <Skeleton />
-                      <Skeleton />
-                      <Skeleton />
-                    </div>
                   ) : listingError ? (
                     <StatusPanel
                       variant="alert"
@@ -671,6 +610,14 @@ function StorageExplorer({
                         </Button>
                       }
                     />
+                  ) : null}
+                  {bucketBroken || (!listing && (listingError || bucketError)) ? null : listing === null ? (
+                    <div className="storage-ui-skeleton listing" role="status" aria-label="Loading objects">
+                      <Skeleton />
+                      <Skeleton />
+                      <Skeleton />
+                      <Skeleton />
+                    </div>
                   ) : rowCount === 0 ? (
                     <EmptyState
                       compact
@@ -678,10 +625,7 @@ function StorageExplorer({
                       title="This folder is empty"
                       description="Upload a file here, or choose another bucket or folder."
                       className="storage-ui-status"
-                      action={{
-                        label: 'upload file',
-                        onClick: () => fileInputRef.current?.click(),
-                      }}
+                      action={canUpload ? { label: 'upload file', onClick: () => fileInputRef.current?.click() } : undefined}
                     />
                   ) : (
                     <List className="storage-ui-list">
@@ -711,13 +655,13 @@ function StorageExplorer({
                       ))}
                     </List>
                   )}
-                  {listing?.next_cursor ? (
+                  {hasMore ? (
                     <div className="storage-ui-load-more">
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={loadingMore}
-                        onClick={() => loadListing(listing.next_cursor ?? undefined, true)}
+                        disabled={loadingMore || !folderFresh}
+                        onClick={() => void loadMore()}
                       >
                         {loadingMore ? 'loading…' : 'load more'}
                       </Button>
@@ -754,7 +698,7 @@ function StorageExplorer({
                   </div>
                 </header>
                 <Toolbar aria-label="Object actions" className="storage-ui-inspector-actions">
-                  <Button variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void download()}>
+                  <Button variant="ghost" size="sm" disabled={!canAct} onClick={() => void download()}>
                     <Download /> download
                   </Button>
                   <Button
@@ -765,7 +709,7 @@ function StorageExplorer({
                   >
                     copy key
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void remove()}>
+                  <Button variant="ghost" size="sm" disabled={!canAct} onClick={() => void remove()}>
                     <Trash2 /> delete
                   </Button>
                 </Toolbar>
@@ -779,11 +723,12 @@ function StorageExplorer({
                 ) : null}
                 {metadata && selectedBucket ? (
                   <ObjectPreview
+                    key={JSON.stringify([bucketName, objectKey, metadata.etag])}
                     host={host}
                     bucket={selectedBucket}
                     objectKey={objectKey}
                     metadata={metadata}
-                    busy={transfer !== null}
+                    busy={!canAct}
                     onDownload={() => void download()}
                   />
                 ) : null}
@@ -821,7 +766,7 @@ function StorageExplorer({
                     </div>
                     <div>
                       <dt>Provider</dt>
-                      <dd>{selectedBucket ? bucketProviderLabel(selectedBucket) : 'unknown'}</dd>
+                      <dd>{selectedBucket ? selectedBucket.label : 'unknown'}</dd>
                     </div>
                   </dl>
                 )}
