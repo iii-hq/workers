@@ -16,12 +16,14 @@ pub mod encoder;
 pub mod keep;
 pub mod library;
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -166,32 +168,53 @@ impl Recording {
         library.follow(&info.session_id, outcome.clone());
         let keeper = library.clone();
         tokio::spawn(async move {
-            let written = AtomicU64::new(0);
-            let left = || {
-                let encoded = encoded.load(Ordering::Relaxed);
-                written.load(Ordering::Relaxed).saturating_sub(encoded)
-            };
-            let mut pictures = TabPictures::new(frames);
-            let filmed = tokio::select! {
-                end = clock::run(&mut feed, &mut pictures, picture, stopped.clone(), &written) => {
-                    end.is_ok()
+            let mut released = Some(released);
+            let filming = async {
+                let written = AtomicU64::new(0);
+                let left = || {
+                    let encoded = encoded.load(Ordering::Relaxed);
+                    written.load(Ordering::Relaxed).saturating_sub(encoded)
+                };
+                let mut pictures = TabPictures::new(frames);
+                let filmed = tokio::select! {
+                    end = clock::run(&mut feed, &mut pictures, picture, stopped.clone(), &written) => {
+                        end.is_ok()
+                    }
+                    // Asked to stop, and ffmpeg does not even take the picture
+                    // it is being given.
+                    _ = overdue(stopped.clone(), &left) => false,
+                };
+                // The end of its input is what tells ffmpeg to finish.
+                drop(feed);
+                if let Some(released) = released.take() {
+                    released.await;
                 }
-                // Asked to stop, and ffmpeg does not even take the picture
-                // it is being given.
-                _ = overdue(stopped.clone(), &left) => false,
+                let cut = if filmed {
+                    encoding.finish(finish_budget(left())).await.err()
+                } else {
+                    Some(encoding.broken().await)
+                };
+                if let Some(why) = &cut {
+                    tracing::warn!(recording_id = %id, %why, "recording cut short");
+                }
+                library.develop(&ffmpeg, &id, cut).await
             };
-            // The end of its input is what tells ffmpeg to finish.
-            drop(feed);
-            released.await;
-            let cut = if filmed {
-                encoding.finish(finish_budget(left())).await.err()
-            } else {
-                Some(encoding.broken().await)
+            // Whatever goes wrong in there, the recording is over, its place
+            // is free and the screencast is let go.
+            let ended = AssertUnwindSafe(filming).catch_unwind().await;
+            let result = match ended {
+                Ok(result) => result,
+                Err(_) => {
+                    if let Some(released) = released.take() {
+                        released.await;
+                    }
+                    library.abandon(&id);
+                    Err(format!(
+                        "the recorder broke down; what it filmed is being finished, and \
+                         browser::recording::list then has it as {id}"
+                    ))
+                }
             };
-            if let Some(why) = &cut {
-                tracing::warn!(recording_id = %id, %why, "recording cut short");
-            }
-            let result = library.develop(&ffmpeg, &id, cut).await;
             let _ = done.send(Some(result));
         });
         Ok(Self {
@@ -243,7 +266,7 @@ async fn overdue(mut stop: clock::Stop, left: &(dyn Fn() -> u64 + Sync)) {
 }
 
 /// `path` with nothing in it that has two names: whatever `..` and links
-/// lead to its folder.
+/// lead to its folder, and A.mp4 is a.mp4, as some file systems have it.
 fn place_of(path: &Path) -> Result<PathBuf, String> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!(
@@ -257,7 +280,7 @@ fn place_of(path: &Path) -> Result<PathBuf, String> {
             folder.display()
         )
     })?;
-    Ok(folder.join(name))
+    Ok(folder.join(name.to_string_lossy().to_lowercase()))
 }
 
 /// The place a caller asks for, checked before anything is recorded, so a

@@ -654,33 +654,48 @@ async fn a_film_that_no_video_can_be_made_of_is_kept_and_finished_later() {
         assert!(error.contains("is not lost"), "{error}");
     }
 
-    // Another worker over the same folder still knows it.
+    // Another worker over the same folder still knows it, clears what the
+    // last one left half done, and puts the video where it was asked for.
     let after = Dir::new();
     let copy = after.0.join("recordings");
     std::fs::create_dir(&copy).unwrap();
     for name in [format!("{id}.json"), format!("{id}.part.mkv")] {
         std::fs::copy(library.dir().join(&name), copy.join(&name)).unwrap();
     }
+    let half = format!(".{id}.partial");
+    std::fs::write(copy.join(&half), "half a copy").unwrap();
+    std::fs::write(copy.join(format!(".{id}.json.partial")), "half").unwrap();
+    std::fs::write(dir.0.join(&half), "half a copy").unwrap();
     let (next, _) = library_with(&after, WorkerConfig::default());
     assert_eq!(next.get(&id).unwrap().state, RecordingState::Unfinished);
     next.spawn_keeper();
-    let recovered = || next.get(&id).unwrap().state == RecordingState::Recovered;
-    wait_until(recovered).await;
-    assert_true_to(&next.get(&id).unwrap());
-    assert!(!next.film_path(&id).exists());
+    wait_until(|| next.get(&id).unwrap().state != RecordingState::Unfinished).await;
+    let info = next.get(&id).unwrap();
+    assert_eq!(info.path, mine.display().to_string());
+    assert_eq!((info.state, &info.note), (RecordingState::Ready, &None));
+    assert_true_to(&info);
+    wait_until(|| !next.film_path(&id).exists()).await;
+    let left: Vec<_> = std::fs::read_dir(&copy).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "its record: {left:?}");
+    assert!(!dir.0.join(&half).exists());
 
-    // And so does this one, as soon as something else is deleted.
+    // This one tries as soon as something else is deleted, and leaves the
+    // file alone that came there meanwhile.
+    let video = std::fs::read(&mine).unwrap();
     assert!(library.delete("rec-other").unwrap());
-    let recovered = || library.get(&id).unwrap().state == RecordingState::Recovered;
-    wait_until(recovered).await;
+    wait_until(|| library.get(&id).unwrap().state != RecordingState::Unfinished).await;
     let info = library.get(&id).unwrap();
-    assert!(info.note.as_ref().unwrap().contains("No space left"));
+    assert_eq!(info.state, RecordingState::Recovered);
+    let note = info.note.as_ref().unwrap();
+    assert!(note.contains("was there before"), "{note}");
+    assert!(!note.contains("No space left"), "{note}");
+    assert_eq!(std::fs::read(&mine).unwrap(), video);
     assert_eq!(
         info.path,
         library.own_path(&id, Format::Mp4).display().to_string()
     );
     assert_true_to(&info);
-    assert!(!film.exists() && !mine.exists());
+    assert!(!film.exists());
     assert_eq!(
         changes.first(4).await,
         ["started", "finished", "deleted", "finished"]
@@ -701,9 +716,75 @@ async fn an_unfinished_film_can_be_deleted() {
     let id = recording.info.recording_id.clone();
     sleep(Duration::from_millis(700)).await;
     assert!(recording.stop().await.is_err());
+    // What a worker that ended during another try leaves.
+    for half in [format!(".{id}.partial"), format!(".{id}.json.partial")] {
+        std::fs::write(library.dir().join(half), "half").unwrap();
+    }
     assert_eq!(library.delete(&id), Ok(true));
     let left: Vec<_> = std::fs::read_dir(library.dir()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn why_a_film_was_cut_outlasts_why_it_could_not_be_finished() {
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let ffmpeg = ffmpeg_on_a_full_disk(&dir).await;
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    film_something(&library, &recording).await;
+    kill_ffmpeg(&recording).await;
+    let error = recording.stop().await.unwrap_err();
+    assert!(error.contains("signal: 9"), "{error}");
+    assert!(error.contains("No space left on device"), "{error}");
+
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    next.spawn_keeper();
+    wait_until(|| next.get(&id).unwrap().state != RecordingState::Unfinished).await;
+    let info = next.get(&id).unwrap();
+    assert_eq!(info.state, RecordingState::Recovered);
+    let note = info.note.as_ref().unwrap();
+    assert!(note.contains("signal: 9"), "{note}");
+    assert!(!note.contains("No space left"), "{note}");
+    assert_true_to(&info);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorder_that_breaks_down_is_over_and_its_film_is_finished() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    library.spawn_keeper();
+    let page = Page::new((640, 480));
+    let asked = || plan(Format::Mp4, Some(dir.0.join("take.mp4")));
+    let recording = Recording::start(
+        library.clone(),
+        ffmpeg.clone(),
+        asked(),
+        page.frames.subscribe(),
+        Box::pin(async { panic!("on purpose") }),
+    )
+    .await
+    .expect("the recording starts");
+    let id = recording.info.recording_id.clone();
+    film_something(&library, &recording).await;
+    let error = recording.stop().await.unwrap_err();
+    assert!(error.contains("broke down"), "{error}");
+    let finished = || library.get(&id).is_ok_and(|info| info.ended_ms.is_some());
+    wait_until(finished).await;
+    let info = library.get(&id).unwrap();
+    assert_eq!(info.state, RecordingState::Recovered);
+    assert_eq!(info.note.as_deref(), Some("the recorder broke down"));
+    assert_true_to(&info);
+    // Its place is free.
+    let recording = start(&library, &ffmpeg, asked(), &page).await;
+    sleep(Duration::from_millis(300)).await;
+    recording.stop().await.expect("a whole video");
 }
 
 /// Record for 3 s, and longer on a machine so busy that nothing is on disk
@@ -787,22 +868,25 @@ async fn two_recordings_never_share_a_path_nor_touch_other_files() {
     .await;
     let first = recording.info.recording_id.clone();
 
-    // The same file by another way.
+    // The same file by another way, and what is the same file where small
+    // and capital letters are.
     std::fs::create_dir(dir.0.join("sub")).unwrap();
-    let again = checked(&dir.0.join("sub/../take.mp4")).unwrap();
-    let mut rival = plan(Format::Mp4, Some(again));
-    rival.session_id = "b2".to_string();
-    let refused = Recording::start(
-        library.clone(),
-        ffmpeg.clone(),
-        rival,
-        page.frames.subscribe(),
-        Box::pin(async {}),
-    )
-    .await
-    .err()
-    .expect("refused");
-    assert!(refused.contains(&first), "{refused}");
+    for other in ["sub/../take.mp4", "TAKE.mp4"] {
+        let again = checked(&dir.0.join(other)).unwrap();
+        let mut rival = plan(Format::Mp4, Some(again));
+        rival.session_id = "b2".to_string();
+        let refused = Recording::start(
+            library.clone(),
+            ffmpeg.clone(),
+            rival,
+            page.frames.subscribe(),
+            Box::pin(async {}),
+        )
+        .await
+        .err()
+        .expect("refused");
+        assert!(refused.contains(&first), "{refused}");
+    }
     assert_eq!(library.list(None).len(), 1, "nothing is left of it");
     assert!(library.take_outcome("b2").is_none());
 

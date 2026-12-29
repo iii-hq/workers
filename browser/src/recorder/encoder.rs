@@ -485,7 +485,7 @@ fn put_in_place(partial: &Path, output: &Path, replace: bool) -> Result<(), Stri
             Ok(_) => held = true,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(format!(
-                    "{} was there before, and only a whole video replaces it",
+                    "{} was there before, and only a whole video replaces it, at its stop",
                     output.display()
                 ));
             }

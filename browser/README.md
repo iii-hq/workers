@@ -575,7 +575,9 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   played is kept. `state: "recovered"` with a `note` is a video cut short or
   not at the path asked for. `state: "unfinished"` is a film no video could be
   made of yet, as on a full disk: `path` is the film itself, and the worker
-  tries again when a recording is added or deleted and when it starts.
+  tries again when a recording is added or deleted and when it starts. The
+  video still goes to the path it was asked for, unless a file is there by
+  then.
 
 Without a `path`, a recording stays in the worker, under
 `<data_dir>/recordings`, until somebody decides about it:
@@ -599,6 +601,7 @@ answers `{ data, size, mime }`, the shape a worker's native app plays as it is:
 `recordings_max_days` (7) and `recordings_max_mb` (2048) limit that folder:
 what is too old goes first, then the oldest until the rest fits. The newest
 recording is never deleted for its size, and one being recorded never at all.
+An unfinished film counts like a video.
 `browser::clear-browser-data` leaves recordings alone.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
