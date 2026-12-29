@@ -181,6 +181,37 @@ impl Runtime {
         })
     }
 
+    /// Load the embedded model ahead of a transcription. One that is on its way
+    /// loads it by itself, and a program of the person's own loads its own.
+    pub(crate) async fn prepare(&self, cfg: &WorkerConfig) -> Result<(), String> {
+        if external_command(cfg).is_some() {
+            return Ok(());
+        }
+        let Ok(permit) = EMBEDDED_INFERENCE.clone().try_acquire_owned() else {
+            return Ok(());
+        };
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(cfg.stt.whisper_cpp.timeout_secs))
+            .ok_or_else(|| "stt.whisper_cpp.timeout_secs is too large".to_string())?;
+        let (cfg, loaded, used) = (cfg.clone(), self.loaded.clone(), self.used.clone());
+        used.touch();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _used = Used(used);
+            check_embedded_cpu()?;
+            let file = check_model(&cfg)?;
+            let cancellation = Cancellation {
+                deadline,
+                cancelled: AtomicBool::new(false),
+            };
+            let device = cfg.stt.whisper_cpp.device;
+            let (_, state) = prepare_model(&loaded, file, device, &cancellation)?;
+            save_state(&loaded, state)
+        })
+        .await
+        .map_err(|e| format!("Whisper task failed: {e}"))?
+    }
+
     /// Transcribe normalized samples through the selected runtime. The deadline
     /// includes time spent waiting for the inference slot.
     pub(crate) async fn transcribe(

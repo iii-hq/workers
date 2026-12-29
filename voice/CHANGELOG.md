@@ -21,6 +21,10 @@
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.
+- **The first words of a dictation don't wait for the model.** The console has it
+  loaded when you point at the microphone, or when the caret is in the message box
+  of a browser you dictated in during the last day. `voice::dictation::prepare` does it for other
+  apps. A model still leaves memory after `unload_after_minutes` without use.
 - **A talk in a conversation itself, not only in a side chat.** `voice::talk::options`
   and `start` take `conversation`: what to send with each request, what the voice knows
   as it begins and the names for the question. A request goes once the person has

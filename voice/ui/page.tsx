@@ -18,6 +18,7 @@ import { installDictationKeys } from './src/keys'
 import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
 import { DictationNotice, MicHelp } from './src/lib/mic-help'
+import { installReady } from './src/lib/ready'
 import type { ComposerCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
@@ -28,6 +29,7 @@ export default function setup(host: Host) {
   // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
   const asSaid = new AsSaid()
   const keys = installDictationKeys(host, controller, asSaid)
+  const ready = installReady(host, controller)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -58,7 +60,7 @@ export default function setup(host: Host) {
   ])
 
   const inComposer = typeof chat?.registerComposerAction === 'function'
-  if (inComposer) chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
+  if (inComposer) chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys, ready))
   else chat?.registerSessionChip(createVoiceSessionChip(host, controller))
   chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer))
   chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
@@ -76,6 +78,7 @@ export default function setup(host: Host) {
 
   return () => {
     keys.dispose()
+    ready.dispose()
     asSaid.end()
     void controller.cancel()
   }

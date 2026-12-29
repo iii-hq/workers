@@ -1056,6 +1056,24 @@ impl Engine {
         Ok(Some(loaded))
     }
 
+    /// Load what a dictation in `language` works with, ahead of it: with a
+    /// service that is at most the model for the live words. Like a dictation it
+    /// downloads nothing.
+    pub async fn prepare(&self, cfg: &WorkerConfig, language: Option<&str>) -> Result<(), String> {
+        if cfg.stt.backend == SttBackend::Off {
+            return Err(Problem::off(Side::Listening).into());
+        }
+        let language_choice::Plan { live, cfg } = self.plan(cfg, language).await?;
+        if live {
+            self.ensure_loaded(&cfg).await?;
+        }
+        match cfg.stt.backend {
+            SttBackend::Local => self.ensure_final_loaded(&cfg).await.map(drop),
+            SttBackend::WhisperCpp => self.whisper.prepare(&cfg).await,
+            SttBackend::Off | SttBackend::Router | SttBackend::Openai => Ok(()),
+        }
+    }
+
     /// Transcribe a whole buffer on the configured backend: with the second
     /// pass when its model is present, else with the live one.
     /// `language` as the caller sent it: with a local model it is a tag, and
@@ -1256,6 +1274,28 @@ mod tests {
         // Nobody near: all of it, in pieces.
         let all = sentences(&WorkerConfig::default(), &far(68.7).collect::<Vec<_>>());
         assert_eq!(secs(&all), [(0.0, 30.0), (30.0, 60.0), (60.0, 70.0)]);
+    }
+
+    #[tokio::test]
+    async fn getting_ready_downloads_nothing_and_needs_nothing_for_a_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = WorkerConfig {
+            models_dir: dir.path().to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let engine = Engine::new();
+        let missing = engine.prepare(&cfg, None).await.unwrap_err();
+        assert!(missing.contains("model"), "{missing}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        for service in [SttBackend::Router, SttBackend::Openai] {
+            cfg.stt.backend = service;
+            assert_eq!(engine.prepare(&cfg, None).await, Ok(()));
+        }
+        cfg.stt.backend = SttBackend::Off;
+        let off = engine.prepare(&cfg, None).await.unwrap_err();
+        assert!(off.contains("listening_off"), "{off}");
+        assert!(engine.in_memory().await.is_empty());
     }
 
     /// The page asks every few seconds, and a model may leave all the same.

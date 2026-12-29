@@ -24,6 +24,7 @@ import { setDictationStartedByTouch } from '../lib/focus-target'
 import { dictationShortcutLabel, MicButton, toggleDictation, useMicPointer } from '../lib/mic'
 import { MicHelp } from '../lib/mic-help'
 import { type DictationKeys, useFnAvailable } from '../keys'
+import type { Ready } from '../lib/ready'
 import type { ComposerActionProps, ComposerActionRegistration } from '../lib/types'
 import { RecordingBar } from './RecordingBar'
 
@@ -38,6 +39,7 @@ export function createVoiceComposerAction(
   host: Host,
   controller: DictationController,
   keys: DictationKeys,
+  ready: Ready,
 ): ComposerActionRegistration {
   const finish = keys.finish
   let lastRunAt = 0
@@ -103,7 +105,13 @@ export function createVoiceComposerAction(
     // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
     const recording = active || tail
     return (
-      <span className={className} data-status={state.status} data-recording={recording || undefined}>
+      <span
+        className={className}
+        data-status={state.status}
+        data-recording={recording || undefined}
+        onPointerEnter={ready.soon}
+        onFocus={ready.soon}
+      >
         {recording ? (
           <RecordingBar
             key={run}

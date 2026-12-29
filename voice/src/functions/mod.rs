@@ -152,6 +152,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             dictation::LIST_ID,
             dictation::LIST_DESC,
         ),
+        spec::<dictation::PrepareRequest, dictation::PrepareResponse>(
+            dictation::PREPARE_ID,
+            dictation::PREPARE_DESC,
+        ),
         spec::<call::StartRequest, call::StartResponse>(call::START_ID, call::START_DESC),
         spec::<call::PushRequest, call::PushResponse>(call::PUSH_ID, call::PUSH_DESC),
         spec::<call::CutRequest, call::CutResponse>(call::CUT_ID, call::CUT_DESC),
@@ -376,6 +380,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         dictation::LIST_DESC,
         dictation::list,
         title("List the dictations still open")
+    );
+    register!(
+        iii,
+        state,
+        dictation::PREPARE_ID,
+        dictation::PREPARE_DESC,
+        dictation::prepare,
+        title("Get ready for a dictation")
     );
     register!(
         iii,
