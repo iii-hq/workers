@@ -232,6 +232,10 @@ const NAV_CAP: usize = 100;
 /// dropped past this, like the other per-session buffers.
 const DOWNLOADS_CAP: usize = 100;
 
+/// How many downloads a tab remembers that ended before it heard of them.
+/// Regular tabs hear of each other's downloads, so most are another tab's.
+const EARLY_ENDS_CAP: usize = 16;
+
 /// How many upload staging directories a session retains while the page may
 /// still read their files.
 const UPLOAD_DIRS_CAP: usize = 16;
@@ -533,6 +537,9 @@ pub struct Tab {
     /// Downloads Chromium started in this tab, by CDP guid. Empty for
     /// attached tabs, where the worker does not own the download policy.
     pub downloads: Mutex<Vec<DownloadRecord>>,
+    /// Downloads whose end came before their beginning: Chromium's two events
+    /// arrive on streams of their own, in no order between them.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Where `allowAndName` writes this tab's files (named by guid): the
     /// shared `data_dir/downloads` for regular tabs (the profile's own folder
     /// in one that is not the default), a private temp dir for incognito ones,
@@ -542,6 +549,14 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+}
+
+/// How a download ended that this tab has not heard the beginning of.
+struct EarlyEnd {
+    guid: String,
+    received_bytes: u64,
+    total_bytes: u64,
+    state: String,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -713,19 +728,29 @@ impl Tab {
         }
     }
 
-    /// Note a download beginning; later progress updates it by guid.
+    /// Note a download beginning; later progress updates it by guid. One that
+    /// already ended is noted as that.
     pub fn download_begin(&self, guid: &str, file_name: &str, url: &str) {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if downloads.iter().any(|d| d.guid == guid) {
             return;
         }
+        let ended = {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            let at = early.iter().position(|end| end.guid == guid);
+            at.and_then(|at| early.remove(at))
+        };
+        let (state, received_bytes, total_bytes) = match ended {
+            Some(end) => (end.state, end.received_bytes, end.total_bytes),
+            None => ("in_progress".to_string(), 0, 0),
+        };
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
             url: url.to_string(),
-            state: "in_progress".to_string(),
-            received_bytes: 0,
-            total_bytes: 0,
+            state,
+            received_bytes,
+            total_bytes,
             started_ms: now_ms(),
         });
         if downloads.len() > DOWNLOADS_CAP {
@@ -739,18 +764,32 @@ impl Tab {
         }
     }
 
-    /// Update a download's progress and state by guid. False when the guid
-    /// is not this tab's (another tab in the same browser context).
+    /// Update a download's progress and state by guid. False when this tab has
+    /// not recorded the guid: it is another tab's in the same browser context,
+    /// or its beginning is still to come, so an end is kept for that.
     pub fn download_progress(&self, guid: &str, received: u64, total: u64, state: &str) -> bool {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = downloads.iter_mut().find(|d| d.guid == guid) {
             record.received_bytes = received;
             record.total_bytes = total.max(received);
             record.state = state.to_string();
-            true
-        } else {
-            false
+            return true;
         }
+        // Still under the lock of `downloads`, so a beginning noted at the same
+        // time finds the end, or is found above.
+        if state != "in_progress" {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if early.len() == EARLY_ENDS_CAP {
+                early.pop_front();
+            }
+            early.push_back(EarlyEnd {
+                guid: guid.to_string(),
+                received_bytes: received,
+                total_bytes: total.max(received),
+                state: state.to_string(),
+            });
+        }
+        false
     }
 
     pub fn remove_download_file(&self, guid: &str) {
@@ -2305,6 +2344,7 @@ impl Sessions {
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
+                early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir),
                 proxy: None,
             }));
@@ -2428,6 +2468,7 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir,
             proxy: request.proxy,
         });
@@ -3113,6 +3154,7 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         });
@@ -5891,8 +5933,9 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    // Progress events carry no frame; a guid this tab never
-                    // recorded belongs to another tab (or was refused).
+                    // Progress events carry no frame; a guid this tab has not
+                    // recorded belongs to another tab, was refused, or begins
+                    // only after this.
                     let recorded = s.tab.download_progress(
                         &event.guid,
                         event.received_bytes as u64,
@@ -6550,9 +6593,53 @@ mod tests {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         }
+    }
+
+    #[test]
+    fn a_download_that_ended_before_it_began_is_not_in_progress() {
+        let tab = tab("https://a.test/", "A");
+        assert!(!tab.download_progress("g-1", 12, 12, "completed"));
+        assert!(!tab.download_progress("g-2", 3, 0, "canceled"));
+        assert!(!tab.download_progress("g-3", 1, 9, "in_progress"));
+        assert!(tab.downloads.lock().unwrap().is_empty());
+
+        for guid in ["g-1", "g-2", "g-3"] {
+            tab.download_begin(guid, "a.txt", "https://a.test/a.txt");
+        }
+        let seen: Vec<_> = tab
+            .downloads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|d| (d.state.clone(), d.received_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("completed".to_string(), 12, 12),
+                ("canceled".to_string(), 3, 3),
+                ("in_progress".to_string(), 0, 0),
+            ]
+        );
+        assert!(tab.early_ends.lock().unwrap().is_empty());
+        // The usual order still works.
+        assert!(tab.download_progress("g-3", 9, 9, "completed"));
+        assert_eq!(tab.downloads.lock().unwrap()[2].state, "completed");
+    }
+
+    #[test]
+    fn only_the_last_downloads_of_other_tabs_are_remembered() {
+        let tab = tab("https://a.test/", "A");
+        for n in 0..=EARLY_ENDS_CAP {
+            assert!(!tab.download_progress(&format!("g-{n}"), 1, 1, "completed"));
+        }
+        assert_eq!(tab.early_ends.lock().unwrap().len(), EARLY_ENDS_CAP);
+        tab.download_begin("g-0", "a.txt", "https://a.test/a.txt");
+        assert_eq!(tab.downloads.lock().unwrap()[0].state, "in_progress");
     }
 
     #[test]
