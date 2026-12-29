@@ -6,9 +6,10 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
-- **After a break the console asks only which chats changed.** It reads those, and the open chat
-  only if it is one of them, instead of the whole list and every open chat. It needs a
-  session-manager with `session::changes`; with an older one it reads the list as before.
+- **After a break the chat list asks only which chats changed.** It reads those, and the open chat
+  only if it is one of them, instead of the whole list and every open chat. The clean-up of answered
+  side chats still lists everything. It needs a session-manager with `session::changes`; with an
+  older one the list is read as before.
 - **A break in the connection no longer reloads the console.** After a network change or a sleeping
   laptop the page stays, with what was written, the open dialog and the place in the chat, and
   reads again what it may have missed; workers' pages open anew after a break of a second or more.
