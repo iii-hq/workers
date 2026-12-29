@@ -12,14 +12,11 @@ import {
   Workflow,
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
-import type { ObserverRegistration } from '@/components/observer-activity/model'
-import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import {
   fileMentionTitleText,
@@ -136,10 +133,10 @@ export function SentByWorkerMessage({
       summary={kind === 'worker' ? undefined : name}
       action={
         // Without its id nothing says which one it was.
-        schedule && schedulePage && known && sender.id ? (
+        schedule && schedulePage && sender.id ? (
           <Pressable
             title={heading}
-            aria-label={`Open schedule ${known}`}
+            aria-label={name ? `Open schedule ${name}` : undefined}
             onClick={() => requestPanelOpen(schedule)}
             className="cursor-pointer rounded-xs text-xs text-muted-foreground underline-offset-2 hover:underline focus-visible:underline"
           >
@@ -148,30 +145,6 @@ export function SentByWorkerMessage({
         ) : undefined
       }
     />
-  )
-}
-
-/** A message of a standing rule: the rule on the row, what happened inside. */
-export function SentByRuleMessage({
-  rule,
-  registration,
-  ...props
-}: SentMessageProps & { rule: string; registration?: ObserverRegistration }) {
-  return (
-    <SentMessage
-      {...props}
-      sentBy="rule"
-      icon={ObserverIcon}
-      label="Rule"
-      heading={`From the rule ${rule}`}
-      fitLabel
-      summary={rule}
-    >
-      <ObserverActivityCard
-        notification={props.message}
-        registration={registration}
-      />
-    </SentMessage>
   )
 }
 
@@ -190,13 +163,12 @@ function SentMessage({
   labelLink,
   summary,
   action,
-  children,
   sessionId,
   folds,
   onFold,
   revealed = false,
 }: SentMessageProps & {
-  sentBy: 'chat' | 'worker' | 'rule'
+  sentBy: 'chat' | 'worker'
   icon: LucideIcon
   /** Who sent it, on the row. */
   label: string
@@ -208,8 +180,6 @@ function SentMessage({
   summary?: string
   /** Beside the time of an open message. */
   action?: ReactNode
-  /** What an open message shows in place of its text. */
-  children?: ReactNode
 }) {
   const [expanded, setExpanded] = useState(
     () => folds?.get(message.id) ?? false,
@@ -292,8 +262,7 @@ function SentMessage({
                   ))}
                 </div>
               ) : null}
-              {children}
-              {!children && prose.trim() ? (
+              {prose.trim() ? (
                 <div className="chat-prose min-w-0 wrap-anywhere" dir="auto">
                   <Markdown>{prose}</Markdown>
                 </div>
@@ -309,38 +278,38 @@ function SentMessage({
           </div>
         </div>
       </div>
-      {expanded ? (
-        <div
-          className={cn(
-            'flex w-full max-w-[80%] justify-end gap-2 pe-1',
-            ACTIONS_REVEAL_CLASS_NAME,
-          )}
-        >
-          {action}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {formatReplyClock(message.createdAt)}
-                </span>
-              }
-            />
-            <TooltipContent side="top">When the message arrived</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <CopyMessageButton
-                  text={message.content}
-                  attachments={attachments}
-                  sessionId={sessionId}
-                />
-              }
-            />
-            <TooltipContent side="top">Copy message</TooltipContent>
-          </Tooltip>
-        </div>
-      ) : null}
+      {/* Folded, the "Copy message" command still finds its button here. */}
+      <div
+        hidden={!expanded}
+        className={cn(
+          'flex w-full max-w-[80%] justify-end gap-2 pe-1',
+          ACTIONS_REVEAL_CLASS_NAME,
+        )}
+      >
+        {action}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {formatReplyClock(message.createdAt)}
+              </span>
+            }
+          />
+          <TooltipContent side="top">When the message arrived</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <CopyMessageButton
+                text={message.content}
+                attachments={attachments}
+                sessionId={sessionId}
+              />
+            }
+          />
+          <TooltipContent side="top">Copy message</TooltipContent>
+        </Tooltip>
+      </div>
     </article>
   )
 }

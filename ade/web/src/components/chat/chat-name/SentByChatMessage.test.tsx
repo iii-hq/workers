@@ -89,6 +89,9 @@ describe('a message another chat sent', () => {
     expect(row()?.querySelector('[data-chat-name]')?.textContent).toBe(
       'Fix login bug',
     )
+    expect(row()?.querySelector('[data-chat-name]')?.className).toContain(
+      'text-muted-foreground',
+    )
     expect(toggle()?.textContent).toBe('Tests are green')
     expect(toggle()?.getAttribute('aria-expanded')).toBe('false')
     // Hidden, but still there for find in page.
@@ -167,14 +170,17 @@ describe('a message another chat sent', () => {
     expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('copies the whole message once it is open', async () => {
+  it('answers the commands for the focused message, folded too', async () => {
     await render()
-    const copy = () =>
-      row()?.querySelector<HTMLButtonElement>('[data-message-action="copy"]')
-    expect(copy()).toBeNull()
-    await act(async () => toggle()?.click())
-    await act(async () => copy()?.click())
+    const action = (name: string) =>
+      row()?.querySelector<HTMLButtonElement>(`[data-message-action="${name}"]`)
+    // Nothing behind the arrow: Copy shows once it is open.
+    expect(action('copy')?.closest('[hidden]')).not.toBeNull()
+    await act(async () => action('copy')?.click())
     expect(copied).toHaveBeenCalledExactlyOnceWith(TEXT)
+    await act(async () => action('toggle')?.click())
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+    expect(action('copy')?.closest('[hidden]')).toBeNull()
   })
 
   it('says so when the chat wrote to itself, without a link to itself', async () => {
@@ -261,10 +267,11 @@ describe('a message a worker sent by itself', () => {
       own()?.querySelector<HTMLButtonElement>('[aria-label^="Open schedule"]')
     panels.pages = [{ id: 'cron' }]
     await render({ messages: from(schedule) })
-    expect(link()).toBeNull()
+    expect(link()?.closest('[hidden]')).not.toBeNull()
     await act(async () =>
       own()?.querySelector<HTMLElement>('button[aria-expanded]')?.click(),
     )
+    expect(link()?.closest('[hidden]')).toBeNull()
     expect(link()?.getAttribute('aria-label')).toBe(
       'Open schedule Morning check',
     )
@@ -342,33 +349,5 @@ describe('a message a worker sent by itself', () => {
     expect(
       own()?.querySelector('button[aria-expanded]')?.textContent,
     ).toContain('report.pdf')
-  })
-})
-
-describe("a standing rule's message", () => {
-  it('is one line that says the rule, with what happened inside', async () => {
-    const rule: UserMessage = {
-      id: 'e_fire_obs_1_3',
-      role: 'user',
-      notification: true,
-      content:
-        '[notification] pulls: {"number":412}\n[rule set up in this session: "Review it". Do what it asks for this event.]',
-      createdAt: 2,
-    }
-    await render({ messages: [messages[0] as Message, rule] })
-    const own = container.querySelector<HTMLElement>(
-      '[data-message-role="sent-by-rule"]',
-    )
-    const button = own?.querySelector<HTMLButtonElement>(
-      'button[aria-expanded]',
-    )
-    expect(button?.textContent).toBe('RuleReview it')
-    expect(own?.querySelector('h3')?.textContent).toBe(
-      'From the rule Review it',
-    )
-    await act(async () => button?.click())
-    expect(button?.getAttribute('aria-expanded')).toBe('true')
-    expect(own?.textContent).toContain('pulls')
-    expect(own?.textContent).not.toContain('rule set up in this session')
   })
 })

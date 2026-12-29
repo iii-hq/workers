@@ -40,8 +40,7 @@
   as another chat's message is. A sender this console doesn't know changes nothing.
 - **What nobody typed is one quiet line.** A message from another chat, a schedule or a workflow
   shows who it is from in grey and what it is about behind it: "Schedule Morning check". The prompt
-  is inside, with a way to the schedule. A standing rule's message is such a line too, "Rule When a
-  pull request opens, review it", with what happened inside.
+  is inside, with a way to the schedule.
 - **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
   chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
   started it. A click opens it, and it folds to "…" when there is no room. The project starts a new

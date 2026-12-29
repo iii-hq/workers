@@ -14,7 +14,6 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import {
-  type ComponentProps,
   type RefObject,
   useContext,
   useEffect,
@@ -24,10 +23,7 @@ import {
   useState,
 } from 'react'
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
-import {
-  type ObserverRegistration,
-  splitRule,
-} from '@/components/observer-activity/model'
+import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { Button } from '@/components/shadcn/button'
@@ -78,7 +74,6 @@ import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import {
   SentByChatMessage,
-  SentByRuleMessage,
   SentByWorkerMessage,
 } from './chat-name/SentByChatMessage'
 import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
@@ -225,14 +220,10 @@ function MessageBody({
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <NotificationMessage
-          message={message}
+        <ObserverActivityCard
+          notification={message}
           registration={registration}
           defaultOpen={defaultOpenCalls}
-          sessionId={sessionId}
-          folds={messageFolds}
-          onFold={onMessageFold}
-          revealed={revealed}
         />
       ) : message.reaction ? (
         <ReactionTaskMessage message={message} />
@@ -446,32 +437,6 @@ function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
 }
 
 export { parseNotification } from '@/components/observer-activity/model'
-
-/** What an observer told the chat; that of a standing rule is a message of its own. */
-function NotificationMessage({
-  message,
-  registration,
-  defaultOpen,
-  ...row
-}: Omit<ComponentProps<typeof SentByRuleMessage>, 'rule'> & {
-  defaultOpen?: boolean
-}) {
-  const { rule } = splitRule(message.content)
-  return rule ? (
-    <SentByRuleMessage
-      {...row}
-      message={message}
-      registration={registration}
-      rule={rule}
-    />
-  ) : (
-    <ObserverActivityCard
-      notification={message}
-      registration={registration}
-      defaultOpen={defaultOpen}
-    />
-  )
-}
 
 /**
  * The one-line hint for a reaction's collapsed payload: the firing session

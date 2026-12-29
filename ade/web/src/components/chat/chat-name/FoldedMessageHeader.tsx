@@ -33,7 +33,12 @@ export function FoldedMessageHeader(props: {
     props.fitLabel !== true && 'max-w-1/2 truncate',
   )
   return (
-    <div className="relative flex w-full min-w-0 items-center gap-1.5 pl-3 text-sm">
+    <div
+      className={cn(
+        'relative flex w-full min-w-0 items-center gap-1.5 text-sm',
+        props.labelLink && 'pl-3',
+      )}
+    >
       {props.labelLink ? (
         <>
           {icon}
@@ -43,12 +48,16 @@ export function FoldedMessageHeader(props: {
         </>
       ) : null}
       <Pressable
+        data-message-action="toggle"
         aria-expanded={props.expanded}
         // A message without a summary has its name in the link beside this.
         aria-label={props.labelLink && !props.summary ? props.label : undefined}
         onClick={props.onToggle}
         // Beside a link, it still takes clicks anywhere else on the row.
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm before:absolute before:inset-0"
+        className={cn(
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-2xl py-2 pr-3 text-left text-sm',
+          props.labelLink ? 'before:absolute before:inset-0' : 'pl-3',
+        )}
       >
         {props.labelLink ? null : (
           <>
