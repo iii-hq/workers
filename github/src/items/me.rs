@@ -146,6 +146,11 @@ pub(super) async fn me(cfg: &Config, host: Option<&str>) -> Result<Arc<Me>, Erro
     Ok(me)
 }
 
+/// What gh's own host is called.
+pub(crate) async fn own_host(cfg: &Config) -> Result<String, Error> {
+    Ok(me(cfg, None).await?.host.clone())
+}
+
 /// One of the hosts this worker reads: gh's own, or one a person listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Host {

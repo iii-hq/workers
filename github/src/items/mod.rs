@@ -76,6 +76,7 @@ use crate::reads::register;
 pub(crate) use change::{wrote, wrote_in};
 use choices::ChoiceOf;
 use format::Kind;
+pub(crate) use me::own_host;
 
 /// Something was written to GitHub: every list is read again, with the checks
 /// that can have moved.

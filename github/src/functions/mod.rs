@@ -35,6 +35,7 @@ use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
 use crate::items::format::Kind;
 use crate::titles;
+use crate::webhooks::merged;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
 const OK: &[i32] = &[0];
@@ -311,14 +312,45 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
     );
 }
 
-/// `github::pr::merge` is hand-registered: what the caller saw, the commit and
-/// the branch it goes into, is looked at before gh runs.
+/// `github::pr::merge`. What the caller saw, the commit and the branch it goes
+/// into, is looked at right before gh runs: with a watch only once nothing else
+/// happens to that.
+pub(crate) async fn merge(
+    cfg: &Arc<Config>,
+    mut req: pr::MergeRequest,
+) -> Result<pr::MergeResponse, Error> {
+    if req.head_sha.is_none() {
+        return Err(writes::head_needed(cfg, &req).await);
+    }
+    req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
+    pulls::takes_message(&req)?;
+    let watch = req.watch_id.take();
+    let watch = watch.map(|id| (id, req.repo.clone(), req.number));
+    let cfg = cfg.clone();
+    let merge = async move {
+        writes::may_go_in(&cfg, &req).await?;
+        let args = pr::merge_args(&req);
+        let out = gh::run(&cfg, &args, None, None)
+            .await
+            .map_err(Error::from)?;
+        crate::items::wrote(&args, &out.stdout);
+        let out = expect_ok(pr::MERGE_ID, out, OK)?;
+        Ok::<_, Error>(TextResponse::of(&out))
+    };
+    let (text, watch) = match watch {
+        Some(watch) => merged::through(watch, merge).await?,
+        None => (merge.await?, None),
+    };
+    Ok(pr::MergeResponse { text, watch })
+}
+
+/// It is hand-registered, since it can refuse.
 fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     let cell = cell.clone();
     let emitter = emitter.clone();
     iii.register_function(
         pr::MERGE_ID,
-        RegisterFunction::new_async(move |mut req: pr::MergeRequest| {
+        RegisterFunction::new_async(move |req: pr::MergeRequest| {
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
@@ -333,18 +365,7 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     true,
                     async move {
                         let cfg = cell.read().await.clone();
-                        if req.head_sha.is_none() {
-                            return Err(writes::head_needed(&cfg, &req).await);
-                        }
-                        req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
-                        pulls::takes_message(&req)?;
-                        writes::may_go_in(&cfg, &req).await?;
-                        let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
-                            .await
-                            .map_err(Error::from)?;
-                        crate::items::wrote(&args, &out.stdout);
-                        let out = expect_ok(pr::MERGE_ID, out, OK)?;
-                        Ok::<_, Error>(TextResponse::of(&out))
+                        merge(&cfg, req).await
                     },
                 )
                 .await
@@ -946,7 +967,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<pr::ViewRequest, ValueResponse>(pr::VIEW_ID, pr::VIEW_DESC),
         spec::<pr::CreateRequest, TextResponse>(pr::CREATE_ID, pr::CREATE_DESC),
         spec::<pr::EditRequest, TextResponse>(pr::EDIT_ID, pr::EDIT_DESC),
-        spec::<pr::MergeRequest, TextResponse>(pr::MERGE_ID, pr::MERGE_DESC),
+        spec::<pr::MergeRequest, pr::MergeResponse>(pr::MERGE_ID, pr::MERGE_DESC),
         spec::<pr::CommentRequest, TextResponse>(pr::COMMENT_ID, pr::COMMENT_DESC),
         spec::<pr::ReviewRequest, TextResponse>(pr::REVIEW_ID, pr::REVIEW_DESC),
         spec::<pr::DiffRequest, DiffResponse>(pr::DIFF_ID, pr::DIFF_DESC),

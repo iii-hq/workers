@@ -21,6 +21,8 @@ mod edits_tests;
 mod issue;
 #[cfg(test)]
 mod issue_tests;
+#[cfg(test)]
+mod merged_tests;
 pub(crate) mod read;
 mod remarks;
 pub(crate) mod required;
@@ -342,6 +344,21 @@ impl Service {
         }
         let _ = self.publish_pending().await;
         Ok(untold)
+    }
+
+    /// Looks at a pull request that was just merged, also when nobody observes its
+    /// watch. Whether it is: one that only waits for its merge stays as it was.
+    pub(super) async fn look_at_a_merge(&self, spec: &WatchSpec) -> Result<bool> {
+        let thing = (spec.topic, spec.repo.clone(), spec.number);
+        let cfg = self.cell.read().await.clone();
+        let mut looks = read::look(&cfg, std::slice::from_ref(&thing), true).await?;
+        let look = looks.found.remove(0);
+        let merged = matches!(&look, Ok(Found::PullRequest(look)) if look.pr["merged"] == true);
+        if merged {
+            self.absorb(&[(thing, look)], true, Some(&spec.watch_id))
+                .await?;
+        }
+        Ok(merged)
     }
 
     /// Brings `looks` into the watches they are for and commits what they

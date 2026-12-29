@@ -32,6 +32,9 @@
 
 - `was` in `github::pr::edit` and `github::issue::edit`: a new body is refused
   with `changed` when somebody else changed the old one meanwhile.
+- `watch_id` in `github::pr::merge`: your own watch of the pull request ends with
+  the merge and tells no event about it. What it had found and nobody was told is
+  in the answer.
 - Working on a pull request and on comments, reading files and commits, and
   lists for a page: see the README.
 - `job_id` in `github::run::failed-log` and `github::run::rerun`, in place of

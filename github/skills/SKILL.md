@@ -216,6 +216,11 @@ needs an agent action, as one `kind: "digest"` payload per watch:
 - A conflict and a needed rebase, once per commit.
 - `merged` / closed lifecycle, delivered immediately with anything pending.
 
+When you merge it yourself, give `github::pr::merge` your `watch_id`: the watch ends
+with the merge, nobody who observes that `watch_id` gets an event about it, and
+`watch.untold` in the answer has what you were not told yet. Without `watch` in the
+answer the watch goes on and tells the merge: observe again.
+
 Observe again, with the same `watch_id`, at the end of each turn.
 
 Never delivered: CI success (unless your `notifications` ask for it with

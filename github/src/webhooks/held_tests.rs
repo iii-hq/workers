@@ -378,3 +378,29 @@ async fn what_is_held_is_told_before_the_next_delivery() {
     assert_eq!(waiting(&s)[0].0, "20 %");
     s.iii.shutdown_async().await;
 }
+
+// Prevents: with webhooks, a turn about one's own merge, or a comment lost with it.
+#[tokio::test]
+async fn with_webhooks_too_the_watch_ends_with_the_merge_of_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    comment(&s, 1, &policy);
+    let pull = ((None, "owner", "repo"), 1);
+    // A queue has it, and the watch goes on.
+    let queued = s.while_merging("w1", pull, async { Ok(()) }).await;
+    assert!(queued.unwrap().1.is_none());
+    assert!(s.store().unwrap().read().unwrap().watches["w1"].live());
+    let merge = async {
+        let pr = json!({ "head": { "sha": "current" }, "state": "closed", "merged": true });
+        let github = json!({ "pr": pr }).to_string();
+        std::fs::write(dir.path().join("mock.json"), github).unwrap();
+        Ok(())
+    };
+    let ended = s.while_merging("w1", pull, merge).await.unwrap().1.unwrap();
+    assert_eq!(ended.stopped_because, Some(ends::StoppedBecause::Done));
+    assert_eq!(ended.untold.len(), 1);
+    assert_eq!(ended.untold[0].kind, "issue_comment:created");
+    s.maintain().await.unwrap();
+    assert!(s.store().unwrap().read().unwrap().jobs.is_empty());
+    s.iii.shutdown_async().await;
+}

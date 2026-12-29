@@ -232,6 +232,12 @@ async fn a_merge_names_its_commit_and_waits_for_github() {
         "{words}"
     );
     merge["head_sha"] = json!(HEAD);
+    // Prevents: a merge whose caller believes that its watch ended with it.
+    let mut watched = merge.clone();
+    watched["watch_id"] = json!("not-there");
+    let (code, words) = day.refused("github::pr::merge", watched).await;
+    assert_eq!(code, "watch_not_found");
+    assert!(words.ends_with("Nothing was merged."), "{words}");
     day.change(|s| the(s, 482)["merge_state"] = json!("UNKNOWN"));
     let (code, _) = day.refused("github::pr::merge", merge.clone()).await;
     assert_eq!(code, "merge_unknown");

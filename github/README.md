@@ -245,16 +245,28 @@ stand in for the observer of a chat.
 ### When it ends
 
 `stopped_because` says why, in the answers and on the last event. There is one
-last event for each reason but two, where nobody is left to hear it.
+last event for each reason but two, where nobody is left to hear it. A merge of
+your own has none either when you name this watch in it.
 
 | `stopped_because` | `status` | When | Last event |
 |---|---|---|---|
-| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed` |
+| `done` | `completed` | Merged, or closed with `stop_on: closed` | `merged` or `closed`; none when you merged it with this `watch_id` |
 | `expired` | `expired` | `expires_at` has passed | `expired` |
 | `unreadable` | `stopped` | Eight looks in a row failed, as when the login lost access. Of several within a minute one counts. What passes by itself does not count: a lost connection, a rate limit, trouble at GitHub, a secrets worker that is down or a `gh` that did not start. Only without webhooks | `unreadable` |
 | `no_progress` | `stopped` | Ten digests in a row had nothing but comments and reviews, as when two bots answer each other. A push starts the count over, and so does a digest with anything else in it: a failed check, a run that waits for an approval, a conflict or a needed rebase. Checks that pass do not, unless `notify_all_passed` tells them | `no_progress`, with the tenth |
 | `no_observer` | `stopped` | No observer that names it was there for `webhooks.orphan_grace_minutes`. With webhooks a watch that never had an observer does not end this way | none |
 | `unwatched` | `stopped` | `github::pr::unwatch` was called | none |
+
+When you merge the pull request yourself, give `github::pr::merge` the
+`watch_id` of your own watch: an event about it would tell you nothing new. The
+watch ends with the merge as `done`, no event follows for anybody who observes
+that `watch_id`, and `watch` in the answer has what it had found and nobody was
+told as `untold`, also what was written right before the merge when the worker
+looks itself. Other watches of the pull request are told as always. When GitHub
+only queued the merge or turned auto-merge on, or when the worker cannot read
+whether it is merged, there is no `watch` in the answer: it goes on and tells
+the merge later. An unknown id is refused with `watch_not_found`, the watch of
+another pull request with `other_watch`, before anything is merged.
 
 `no_progress` is for observers of digests. One observer whose policy is `all` or
 `review_assistant` keeps the watch going, however many comments come. Each

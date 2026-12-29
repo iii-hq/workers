@@ -250,6 +250,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         #[cfg(test)]
         bus: None,
     });
+    merged::install(&service);
     // Both on-event functions: hooks by id first, so they see every observer.
     for (function, topic) in [
         (ON_EVENT_FN, Topic::PullRequest),

@@ -706,6 +706,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),
             "github::pr::review" => by_number(&mut full),
+            // Only who watches it has one.
+            "github::pr::merge" => {
+                full.as_object_mut().unwrap().remove("watch_id");
+            }
             _ => {}
         }
         full
