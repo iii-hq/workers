@@ -4542,6 +4542,22 @@ async fn a_message_taken_back_leaves_the_held_one_before_it() {
     assert_eq!(turns[0]["message"]["content"][0]["text"], "the person's");
 }
 
+/// How often `function` was asked for the queued messages' scope.
+fn queue_asked(stack: &Stack, function: &str) -> usize {
+    let data = stack.data.lock().unwrap();
+    let asked = data.calls.iter().filter(|(called, sent)| {
+        called.ends_with(function) && sent["scope"] == crate::state::QUEUE_SCOPE
+    });
+    asked.count()
+}
+
+/// Until `function` was asked for it once more than `before`.
+async fn queue_asked_again(stack: &Stack, function: &str, before: usize) {
+    while queue_asked(stack, function) == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// The end of a turn the person stopped.
 fn stopped() -> TurnEnd {
     TurnEnd {
@@ -4567,11 +4583,10 @@ async fn a_message_about_to_start_is_not_taken_back() {
     let run = send_for_now(&stack, "a run").await;
     // The end of the turn stops here before it writes the message down.
     let topology = stack.deps.topology.clone().lock_owned().await;
+    let claims = queue_asked(&stack, "state::get");
     let take = async {
-        while stack.record("s1").await.status == TurnStatus::Running {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A claim reads the row once it has it.
+        queue_asked_again(&stack, "state::get", claims).await;
         let mut taking = std::pin::pin!(take_back(&stack, run.entry_id.clone()));
         let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
         assert!(early.is_err(), "answered while the message starts");
@@ -4638,9 +4653,12 @@ async fn a_message_that_changes_while_it_is_taken_back_is_taken_back() {
         .remove(0);
     let claim = crate::state::claim_queued(iii, &row, 1000).await.unwrap();
     assert!(claim.is_some());
+    let lists = queue_asked(&stack, "state::list");
     let mut taking = std::pin::pin!(take_back(&stack, run.entry_id));
-    let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
-    assert!(early.is_err(), "answered while somebody has the message");
+    tokio::select! {
+        _ = &mut taking => panic!("answered while somebody has the message"),
+        () = queue_asked_again(&stack, "state::list", lists) => {}
+    }
 
     row.queued_at += 1;
     crate::state::enqueue_message(iii, &row, 1000)
@@ -4669,12 +4687,10 @@ async fn a_turns_end_leaves_a_message_that_is_being_taken_back() {
         .remove(0);
     let claim = crate::state::claim_queued(iii, &row, 1000).await.unwrap();
     assert!(claim.is_some());
+    let lists = queue_asked(&stack, "state::list");
     let take = async {
-        // The turn's end has the row on its list by then.
-        while stack.record("s1").await.status == TurnStatus::Running {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The turn's end has the row on its list.
+        queue_asked_again(&stack, "state::list", lists).await;
         crate::state::delete_queued(iii, "s1", &row.id, 1000)
             .await
             .unwrap();
