@@ -520,6 +520,7 @@ pub(crate) struct Live {
     pub(crate) named: Named,
     /// Where the steps of this process begin, for an agent that keeps them.
     pub(crate) steps_since: Option<i64>,
+    pub(crate) checklist: crate::antigravity::Checklist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

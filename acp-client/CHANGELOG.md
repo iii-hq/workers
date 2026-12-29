@@ -174,6 +174,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `resets_at_ms`. For the time the worker reads Antigravity's own database of the
   conversation, read-only; without it the sentence names no time. An error there
   that is another one fails the turn with the server's sentence instead.
+- **Antigravity's steps show as one checklist.** Each `update_steps` call
+  updates the plan in the chat. An unfamiliar input stays a tool card.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.

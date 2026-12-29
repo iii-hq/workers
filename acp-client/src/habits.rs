@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::antigravity::Watch;
+use crate::antigravity::{Checklist, Watch};
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
@@ -32,6 +32,8 @@ pub(crate) struct Habits {
     /// It keeps the steps of a conversation in a database of its own, which
     /// says more about a prompt's end than its answer does ([`Watch`]).
     keeps_steps: bool,
+    /// It sends its plan as calls of `update_steps`.
+    update_steps: bool,
     pub(crate) modes: Modes,
 }
 
@@ -89,6 +91,7 @@ const NONE: Habits = Habits {
     drops_early_cancel: false,
     after_stop: AfterStop::Keep,
     keeps_steps: false,
+    update_steps: false,
     modes: CODEX,
 };
 
@@ -97,6 +100,7 @@ const ANTIGRAVITY: Habits = Habits {
     writes: &[OptionKind::Model],
     after_stop: AfterStop::Restart,
     keeps_steps: true,
+    update_steps: true,
     ..NONE
 };
 
@@ -143,6 +147,10 @@ impl Habits {
             "kiro-cli" => &KIRO,
             _ => &NONE,
         }
+    }
+
+    pub(crate) fn checklist(&self) -> Checklist {
+        Checklist::new(self.update_steps)
     }
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {

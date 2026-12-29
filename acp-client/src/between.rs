@@ -374,6 +374,9 @@ pub(crate) async fn handle(
             .await;
         return;
     }
+    let Some(update) = live.checklist.read(update) else {
+        return;
+    };
     let written = live.between.has_call(&update);
     let mut writes = Vec::new();
     let mapper = &mut live.between.mapper;

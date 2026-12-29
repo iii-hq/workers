@@ -771,6 +771,7 @@ impl Turn {
                     between,
                     named: Named::default(),
                     steps_since: None,
+                    checklist: Habits::of(&self.entry).checklist(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -2422,6 +2423,7 @@ impl Turn {
                 .await;
             return None;
         }
+        let update = live.checklist.read(update)?;
         let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
         let mut writes = Vec::new();
         let update = live.subagents.launched(
