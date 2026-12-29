@@ -355,6 +355,14 @@ async fn a_worktree_whose_folder_is_gone_goes_too() {
     assert_eq!(err.code, "S224", "{}", err.message);
     assert!(err.message.contains("staged changes"), "{}", err.message);
     assert_eq!(branches(&r.repo), "b\nmain");
+
+    // And a submodule's repository, with the commits in it.
+    let folder = made(&r, "c").await;
+    fs::create_dir(admin(&folder).join("modules")).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    let err = remove(take(&folder, false), cfg(), None).await.unwrap_err();
+    let why = "the repository of a submodule";
+    assert!(err.message.contains(why), "{}", err.message);
 }
 
 #[cfg(unix)]

@@ -53,10 +53,11 @@ pub struct Kept {
 }
 
 struct Rule {
-    /// As [`comparable`] gives them.
     in_use: Vec<PathBuf>,
     unused_days: u32,
     now: SystemTime,
+    /// See [`on_the_way`].
+    led_to: Vec<PathBuf>,
     remotes: Remotes,
     terminals: Option<PtyManager>,
     dry_run: bool,
@@ -83,8 +84,9 @@ async fn sweep_at(
             "in_use: {folder:?} is not an absolute path"
         )));
     }
-    let rule = Rule {
+    let mut rule = Rule {
         in_use: req.in_use.iter().map(PathBuf::from).collect(),
+        led_to: Vec::new(),
         unused_days: req.unused_days.get(),
         now,
         remotes: Remotes::default(),
@@ -102,6 +104,8 @@ async fn sweep_at(
     }
     let common = mark::common_dir(repo).await?;
 
+    // As they lead now: once a worktree went, those through it lead nowhere.
+    rule.led_to = on_the_way(&rule.in_use).collect();
     let mut answer = SweepResponse::default();
     for wt in &all {
         let folder = real(&wt.path);
@@ -147,8 +151,9 @@ async fn look_at(
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.
     // Looked up only now: a link into this one leads nowhere while it is aside.
-    let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
-    let in_use = || rule.in_use.iter().any(is_here);
+    let is_here = |folder: &PathBuf| folder.starts_with(&here);
+    let in_use =
+        || rule.led_to.iter().any(is_here) || on_the_way(&rule.in_use).any(|f| is_here(&f));
     if in_use() {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
@@ -190,6 +195,13 @@ async fn look_at(
     };
     let fate = take_away(repo, &all, wt, &marked, &order).await?;
     Ok(Some(fate))
+}
+
+/// Where these lead, and every folder on the way there: one of them can be in
+/// one worktree and lead into another.
+fn on_the_way(in_use: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    let on_the_way = in_use.iter().flat_map(|used| used.ancestors());
+    on_the_way.map(comparable)
 }
 
 /// Without links, and in lower case: on many disks two spellings are the same
