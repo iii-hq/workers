@@ -2,6 +2,7 @@
    the rest. */
 
 [data-iii-ui='usage'] .usage-ui-main {
+  container: usage-ui / inline-size;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -322,7 +323,7 @@
   height: 100%;
 }
 
-@media (max-width: 480px) {
+@container usage-ui (max-width: 480px) {
   [data-iii-ui='usage'] .usage-ui-share {
     display: none;
   }
