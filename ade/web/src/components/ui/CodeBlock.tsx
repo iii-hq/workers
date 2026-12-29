@@ -1,6 +1,8 @@
 import { Check, Copy, Eye, WrapText } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { languageIcon } from '@/lib/inline-code-kind'
 import { CodeHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
@@ -62,6 +64,18 @@ interface CodeBlockProps {
   className?: string
 }
 
+/** The language's own symbol, as on its files; its name where it has none. */
+function Language({ name }: { name: string }) {
+  const icon = languageIcon(name)
+  if (!icon) return <span>{name}</span>
+  return (
+    <span title={name}>
+      <InlineFileMark icon={icon} />
+      <span className="sr-only">{name}</span>
+    </span>
+  )
+}
+
 /**
  * A fenced code block: a header that names the language and stays in view for
  * as long as the code is, with a switch for the line wrap and a copy button,
@@ -96,7 +110,7 @@ export function CodeBlock({
     >
       <div className="chat-code-block__head">
         <span className="chat-code-block__lang">
-          {file ?? language ?? (shell ? 'shell' : '')}
+          {file ?? (language ? <Language name={language} /> : '')}
         </span>
         {result === undefined ? null : (
           <IconButton

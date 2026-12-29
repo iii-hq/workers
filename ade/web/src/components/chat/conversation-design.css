@@ -287,7 +287,7 @@
 }
 
 .chat-prose strong {
-  font-weight: var(--font-weight-semibold);
+  font-weight: 700;
 }
 
 /* Lines under the rows and no frame: the first column starts where the text
@@ -325,7 +325,8 @@
 }
 
 .chat-prose [data-slot="table"] tr {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--color-edge) 60%, transparent);
 }
 
 .chat-prose [data-slot="table"] thead tr {
@@ -358,97 +359,37 @@
   margin-bottom: 0;
 }
 
-/* Inline code, the shadcn typography recipe: a muted fill and a small
-   corner, no border, in both themes. Medium, not shadcn's semibold: the
-   console's weights stop at medium for running text. */
+/* Inline code: a tenth of the text's own colour behind it, on the page as in
+   the bubble. */
 .chat-prose :not(pre) > code {
   padding: 0.1em 0.35em;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 0.25rem;
-  background: var(--muted);
+  box-decoration-break: clone;
+  background: color-mix(in srgb, currentColor 10%, transparent);
   font-family: var(--font-geist-mono);
   font-size: 0.85em;
-  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 
-/* The bubble has the same fill as the code would have. */
-.chat-user-bubble.chat-prose :not(pre) > code {
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-
-.chat-prose .chat-prose-link {
-  color: var(--color-ink);
-  text-decoration-color: color-mix(in srgb, var(--color-ink) 35%, transparent);
-  text-decoration-thickness: 1px;
-  transition: text-decoration-color 160ms ease-out;
-}
-
-@media (hover: hover) {
-  .chat-prose .chat-prose-link:hover {
-    text-decoration-color: var(--color-ink);
-  }
-}
-
-/* Inline code that is a web address: a link opening in a new tab. The pill
-   stays a pill (no underline); the ↗ after it says it is a link. */
 .chat-prose .chat-inline-code-link {
-  color: inherit;
+  color: var(--color-accent-ink);
   text-decoration: none;
 }
+
 .chat-prose .chat-inline-code-link:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
+
 @media (hover: hover) {
-  .chat-prose .chat-inline-code-link:hover {
-    text-decoration-color: var(--color-ink);
-  }
-  /* The chip already rests on a fill, so hover takes the next step. */
-  .chat-prose .chat-inline-code-link:hover code,
-  .chat-prose .chat-inline-file-button:hover code {
-    background: var(--color-surface-active);
+  .chat-prose .chat-inline-code-link:hover code {
+    background: color-mix(in srgb, currentColor 18%, transparent);
   }
 }
 
-/* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
-   link is hovered, and never underlined with the text. */
-.chat-prose .chat-link-arrow {
-  display: inline-block;
-  margin-left: 2px;
-  vertical-align: -3px;
-  color: var(--color-ink-faint);
-  transition:
-    color 160ms ease-out,
-    translate 160ms ease-out;
-}
-@media (hover: hover) {
-  .chat-prose a:hover > .chat-link-arrow {
-    color: var(--color-ink);
-    translate: 1px -1px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-prose .chat-link-arrow {
-    transition: none;
-  }
-}
-
-/* Inline code that is a file name: its language mark leads it, the way the
-   IDE tree shows it; it opens the file when the chat has an IDE. */
-.chat-prose .chat-inline-file {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  vertical-align: -3px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.chat-prose .chat-inline-file-mark {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
+/* A file name in a sentence is a chip (`ContextChip`); it opens the file when
+   the chat has an IDE. */
 .chat-prose .chat-inline-file-button {
   display: inline;
   padding: 0;
@@ -465,8 +406,12 @@
 }
 
 .chat-prose .chat-prose-quote {
-  padding-left: 0.8rem;
-  border-left: 2px solid color-mix(in srgb, var(--color-ink) 22%, transparent);
+  margin: 0.65rem 0;
+  padding-block: 0;
+  padding-inline: 0.8rem 0;
+  border-inline-start: 2px solid
+    color-mix(in srgb, currentColor 35%, transparent);
+  color: inherit;
   font-style: normal;
 }
 

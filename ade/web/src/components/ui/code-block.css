@@ -8,9 +8,34 @@
   /* Not hidden: that would make it the header's scroller, and the header stay
      in view of nothing. */
   overflow: clip;
-  border: 1px solid var(--color-edge);
+  border: 1px solid color-mix(in srgb, var(--color-edge) 70%, transparent);
   border-radius: 0.5rem;
-  background: var(--color-surface);
+  background: color-mix(in srgb, var(--color-surface) 60%, var(--color-bg));
+}
+
+/* T3 Code's colours for code. A theme brings its own (`lib/theme/code.ts`). */
+:root:not([data-theme-id]) .chat-code-block {
+  --syntax-plain: #0a0a0a;
+  --syntax-punctuation: #4b4b4b;
+  --syntax-comment: #5c5c5c;
+  --color-syntax-keyword: #b12251;
+  --color-syntax-function: #693acf;
+  --color-syntax-constant: #0b5267;
+  --color-syntax-string: #106a2b;
+  --color-syntax-type: #912ba7;
+  --color-syntax-attribute: #8f4e17;
+}
+
+:root[data-theme="dark"]:not([data-theme-id]) .chat-code-block {
+  --syntax-plain: #fafafa;
+  --syntax-punctuation: #8f8f8f;
+  --syntax-comment: #8b8b8b;
+  --color-syntax-keyword: #ff678d;
+  --color-syntax-function: #9d6afb;
+  --color-syntax-constant: #68cdf2;
+  --color-syntax-string: #5ecc71;
+  --color-syntax-type: #d568ea;
+  --color-syntax-attribute: #ffa359;
 }
 
 .chat-code-block__head {
@@ -27,7 +52,7 @@
   font-size: 12px;
   line-height: 16px;
   font-weight: var(--font-weight-medium);
-  color: var(--color-ink-faint);
+  color: color-mix(in srgb, var(--color-ink) 72%, transparent);
 }
 
 [data-theme="dark"] .chat-code-block {
@@ -39,7 +64,6 @@
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  letter-spacing: 0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -123,6 +147,11 @@
 .chat-code-block__result :not(pre) > code {
   line-height: inherit;
   letter-spacing: normal;
+}
+
+/* The keys of an object, which Prism calls properties. */
+.chat-code-block .token.property:not(.macro) {
+  color: var(--color-syntax-attribute);
 }
 
 /* Shell: the `$` is a pseudo-element, so it is never selected or copied. */

@@ -487,6 +487,20 @@
   --color-glyph-amber-deep: oklch(0.65 0.125 72);
   --color-glyph-rose: oklch(0.64 0.226 14);
   --color-glyph-rose-deep: oklch(0.55 0.198 14);
+  /* ── Chip tones ───────────────────────────────────────────────────────
+     Text and symbol of a thing named in a message (`ContextChip`): a file, a
+     skill, a chat. Each at least 5:1 on the page, a card and the bubble. */
+  --color-chip-file: #006d80;
+  --color-chip-skill: #92439f;
+  --color-chip-blue: #2361be;
+  --color-chip-purple: #6c51ba;
+  --color-chip-teal: #006f6b;
+  --color-chip-green: #00724f;
+  --color-chip-amber: #8c5800;
+  --color-chip-rose: #b23649;
+  /* A word that was searched for, and its ink. */
+  --color-find: oklch(0.915 0.11 85);
+  --color-find-ink: oklch(0.216 0.028 77.4);
   /* ── Project colours ─────────────────────────────────────────────────
      The twelve project swatches (chat-projects §0.6), each a top-to-bottom
      gradient painted on the folder mark. The first six ids are the
@@ -818,6 +832,17 @@
   --color-glyph-amber-deep: oklch(0.67 0.132 72);
   --color-glyph-rose: oklch(0.7 0.179 14);
   --color-glyph-rose-deep: oklch(0.6 0.221 14);
+  /* Chip tones, readable on the dark bubble. */
+  --color-chip-file: #1ea2bb;
+  --color-chip-skill: #c875d4;
+  --color-chip-blue: #5594f6;
+  --color-chip-purple: #9c83f2;
+  --color-chip-teal: #00a69f;
+  --color-chip-green: #1ea978;
+  --color-chip-amber: #ca8624;
+  --color-chip-rose: #ec6b78;
+  --color-find: oklch(0.55 0.1 85);
+  --color-find-ink: oklch(0.97 0 0);
   /* Project colours: the lighter dark-theme pair of each swatch. */
   --color-project-blue-top: #b0e2ff; /* Sky */
   --color-project-blue-bottom: #56b6ef;
@@ -1006,7 +1031,7 @@
 
   /* A passage the side chat holds a quote of (lib/chat-aside.ts). */
   ::highlight(side-chat-quote) {
-    background-color: var(--color-surface-selected);
+    background-color: color-mix(in oklab, var(--primary) 30%, transparent);
   }
 
   /* Tailwind v4's preflight leaves buttons on `cursor: default`, so every

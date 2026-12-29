@@ -31,6 +31,41 @@ const AMBIGUOUS_EXT = new Set([
   'db',
 ])
 
+/** A language as people write it after a fence, and the ending of its files. */
+const LANGUAGE_ENDINGS: Record<string, string> = {
+  bash: 'sh',
+  console: 'sh',
+  csharp: 'cs',
+  dockerfile: 'dockerfile',
+  elixir: 'ex',
+  haskell: 'hs',
+  javascript: 'js',
+  kotlin: 'kt',
+  markdown: 'md',
+  powershell: 'ps1',
+  python: 'py',
+  ruby: 'rb',
+  rust: 'rs',
+  shell: 'sh',
+  terminal: 'sh',
+  typescript: 'ts',
+  yaml: 'yml',
+  zsh: 'sh',
+}
+
+/** The Material mark for a fence's language, or null when it has none. */
+export function languageIcon(language: string): string | null {
+  const name = language.toLowerCase()
+  const ending = Object.hasOwn(LANGUAGE_ENDINGS, name)
+    ? LANGUAGE_ENDINGS[name]
+    : name
+  if (Object.hasOwn(INLINE_FILE_ICON_BY_EXT, ending))
+    return INLINE_FILE_ICON_BY_EXT[ending]
+  return Object.hasOwn(INLINE_FILE_ICON_BY_NAME, ending)
+    ? INLINE_FILE_ICON_BY_NAME[ending]
+    : null
+}
+
 /** The Material mark for a file name or path, or null when none fits. */
 export function inlineFileIcon(token: string): string | null {
   if (token.length > 200 || !FILE_TOKEN_RE.test(token)) return null

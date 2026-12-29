@@ -1,6 +1,6 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
 import {
-  ArrowUpRight,
+  Globe,
   ChevronRight,
   CircleAlert,
   Flag,
@@ -35,9 +35,14 @@ import remarkGfm from 'remark-gfm'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
+import {
+  ContextChip,
+  ContextChipLabel,
+} from '@/components/chat/mentions/ContextChip'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import { Kbd } from '@/components/ui/Kbd'
 import {
   MermaidDiagram,
@@ -56,16 +61,13 @@ import {
   TableViewport,
 } from '@/components/ui/Table'
 import { fenceTitle, LINES } from '@/lib/fence-title'
+import { fileLabel } from '@/lib/file-label'
 import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { useOpenMessageFile } from '@/lib/file-navigation'
-import {
-  inlineCodeKind,
-  inlineFileIcon,
-  inlineFileIconSvg,
-} from '@/lib/inline-code-kind'
+import { inlineCodeKind, inlineFileIcon } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
@@ -240,8 +242,7 @@ function splitMention(value: string): Array<Text | Element> {
   return out
 }
 
-const linkClassName =
-  'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
+const linkClassName = 'chat-prose-link'
 
 /**
  * Open a validated local reference and announce recoverable failures beside
@@ -271,7 +272,7 @@ function FileReferenceButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
           look === 'code-head' &&
             'min-w-0 cursor-pointer text-left hover:text-ink',
@@ -334,7 +335,7 @@ function StorageLinkButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
           className,
         )}
@@ -482,8 +483,10 @@ function LinkTarget({
       target="_blank"
       rel="noopener noreferrer"
     >
+      <span aria-hidden className="chat-link-mark text-ink-faint">
+        <Globe className="size-4" />
+      </span>
       {children}
-      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
 }
@@ -509,7 +512,7 @@ function Note({ kind, children }: { kind: NoteKind; children: ReactNode }) {
       <p
         data-markdown-note-title=""
         className={cn(
-          'mb-1 flex items-center gap-1.5 font-mono text-sm font-medium',
+          'mb-1 flex items-center gap-1.5 text-sm font-medium',
           color,
         )}
       >
@@ -523,26 +526,6 @@ function Note({ kind, children }: { kind: NoteKind; children: ReactNode }) {
 
 const INLINE_CODE_CLASS =
   'font-code text-xs rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
-
-/** A file's language mark (Material, as the IDE tree draws it), 16px. */
-function InlineFileMark({ icon }: { icon: string }) {
-  const svg = inlineFileIconSvg(icon)
-  if (!svg) return null
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox={svg.viewBox}
-      // Intrinsic size: worker pages render this Markdown outside `.chat-prose`,
-      // where the sizing rule doesn't reach and the svg would fill the column.
-      width={16}
-      height={16}
-      className="chat-inline-file-mark inline-block size-4 shrink-0"
-      // Generated from the bundled Material set, never from message content.
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: static, generated icon markup
-      dangerouslySetInnerHTML={{ __html: svg.body }}
-    />
-  )
-}
 
 /**
  * Inline code that is more than code: a bare web address becomes a link
@@ -589,28 +572,22 @@ function InlineCode({
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
       </a>
     )
   }
   if (kind.kind === 'file') {
-    const code = (
-      <code
-        // Laid out here, not in `.chat-prose`: worker pages (skill reader,
-        // previews) render this outside chat, where preflight's block svg
-        // would drop the mark onto a line of its own and split the chip.
-        className={cn(
-          INLINE_CODE_CLASS,
-          'chat-inline-file inline-flex max-w-full items-center gap-1 align-[-3px] wrap-anywhere',
-          className,
-        )}
-        {...rest}
+    const ref = text ? parseMarkdownFileLink(text) : null
+    // Its short name; the path is in the tooltip.
+    const chip = (
+      <ContextChip
+        kind="file"
+        className={cn('chat-inline-file', className)}
+        title={openFile && ref ? undefined : (text ?? undefined)}
       >
         <InlineFileMark icon={kind.icon} />
-        {children}
-      </code>
+        <ContextChipLabel>{ref ? fileLabel(ref) : children}</ContextChipLabel>
+      </ContextChip>
     )
-    const ref = text ? parseMarkdownFileLink(text) : null
     if (openFile && ref) {
       return (
         <FileReferenceButton
@@ -618,11 +595,11 @@ function InlineCode({
           look="inline-file"
           title={`open ${ref.path} in the IDE (current file on disk)`}
         >
-          {code}
+          {chip}
         </FileReferenceButton>
       )
     }
-    return code
+    return chip
   }
   return (
     <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
@@ -976,7 +953,7 @@ const components: Components = {
     return (
       <blockquote
         className={cn(
-          'chat-prose-quote border-l-2 border-edge pl-4 my-3 text-ink-faint',
+          'chat-prose-quote border-s-2 border-edge ps-4 my-3',
           className,
         )}
         {...rest}
@@ -1005,7 +982,7 @@ const components: Components = {
   ),
   b: ({ children }) => <b className="font-semibold text-ink">{children}</b>,
   mark: ({ children }) => (
-    <mark className="rounded-xs bg-warn/20 px-0.5 text-ink">{children}</mark>
+    <mark className="rounded-xs bg-find px-0.5 text-find-ink">{children}</mark>
   ),
   kbd: ({ children }) => <Kbd className="select-text">{children}</Kbd>,
   details: ({ open, children }) => (
