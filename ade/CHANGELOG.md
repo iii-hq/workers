@@ -6,11 +6,10 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- A new file in the chat has the same colours as every other diff.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
-- **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
-  they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
-  It only looked past the start and the end of a line before.
+- A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -18,11 +17,17 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
-- A new file in the chat has the same colours as every other diff.
+- **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
+  they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
+  It only looked past the start and the end of a line before.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -31,8 +36,19 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **The code of a pull request comes back where you left it**: all commits together and each one
+  alone have a line of their own, also after another pull request was open.
+- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
+  the keyboard; they wait until you send them. After a push they stay, say that they were written on
+  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
+  conversations where they stand, and tick files as viewed, on the service as well.
+- **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
+  address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
+  send it.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
@@ -42,38 +58,15 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **The pull requests and issues pages hear of changes instead of asking.** A worker that watches its
+  service says so, and the pages have no timer for it: a comment, a check or a merge shows by itself.
+  Nobody looks while you are in another tab; coming back shows what you missed.
+- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
+  came since, and the text of a report. It is there where the service has some.
 - **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
-- **`#123`, `@name` and a commit are links** in what people write on a pull request or an issue, as
-  on GitHub's and GitLab's own pages.
-- **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
-  assigned to you, on every connected service, in one list: grouped, searchable, in the order you
-  choose, with one word for what holds a pull request up. A service that can't be read says why above
-  the list and keeps its last rows. A row opens beside the list: description, people, labels, checks
-  and the conversation, as the service has them; an address pasted into the search opens the same
-  way. The code has its files, their diffs in your diff settings, the conversations at their lines
-  and one commit at a time. When somebody pushes meanwhile, the commit you read stays until you load
-  the new one.
-  The pages show whatever a worker
-  offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
-  are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
-  same in every browser. What a service can't filter by is grey and says so.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
-- **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
-  came since, and the text of a report. It is there where the service has some.
-- **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
-  Settings, with the other diff settings.
-- **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
-  the keyboard; they wait until you send them. After a push they stay, say that they were written on
-  an earlier commit, and go to the same lines again while those say the same. Answer and resolve
-  conversations where they stand, and tick files as viewed, on the service as well.
-- **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
-  out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
-- **A comment asks who reads it, where that matters.** On a request of a service desk you choose
-  between an internal note and a reply to the customer, and the button says which one it sends.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -84,7 +77,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- Newest or oldest comment first: what you choose on one pull request or issue holds for all.
 - **Doing what a pull request or an issue needs, on its page.** Comment, answer, review, approve,
   close, change title, text, labels and people, turn auto-merge on or off, and merge: with a second
   click that names the commit, the branch and the method. Only that commit goes in; when somebody has
@@ -92,21 +84,9 @@
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
   began is kept on this device until it is sent.
-- **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
-  address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
-  send it.
-- **The pull requests and issues pages hear of changes instead of asking.** A worker that watches its
-  service says so, and the pages have no timer for it: a comment, a check or a merge shows by itself.
-  Nobody looks while you are in another tab; coming back shows what you missed.
-- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
-  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
-  message before you merge. On by default, in Settings under "Repositories", or per project.
 - **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
   search, one with a word in the title and another in its branch or author comes before what was only
   found in the text.
-- **Why a check failed, beside the pull request.** "Log" opens the end of what it printed, with its
-  errors in red, and "Run again" runs this check alone, after a click that names it. The checks are
-  unfolded when one needs somebody. Where a service offers neither, the link stays.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -125,16 +105,41 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
-  default): off makes the built-in Codex speak version 1, as every other agent does.
-- **The code of a pull request comes back where you left it**: all commits together and each one
-  alone have a line of their own, also after another pull request was open.
-- **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
-  selected last on this device. A project can have its own, in its dialog; the row names the projects
-  that differ. A method the repository doesn't allow is never offered.
 - **Pull requests and issues open beside the chat**, from a link in a reply and from the side panel,
   where a connected service has them. Cmd or Ctrl and a click opens the website; "Open pull requests
   and issues here" in Settings turns it off.
+- **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
+  assigned to you, on every connected service, in one list: grouped, searchable, in the order you
+  choose, with one word for what holds a pull request up. A service that can't be read says why above
+  the list and keeps its last rows. A row opens beside the list: description, people, labels, checks
+  and the conversation, as the service has them; an address pasted into the search opens the same
+  way. The code has its files, their diffs in your diff settings, the conversations at their lines
+  and one commit at a time. When somebody pushes meanwhile, the commit you read stays until you load
+  the new one.
+  The pages show whatever a worker
+  offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
+  are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
+  same in every browser. What a service can't filter by is grey and says so.
+- **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
+  default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
+  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
+  message before you merge. On by default, in Settings under "Repositories", or per project.
+- **`#123`, `@name` and a commit are links** in what people write on a pull request or an issue, as
+  on GitHub's and GitLab's own pages.
+- **A comment asks who reads it, where that matters.** On a request of a service desk you choose
+  between an internal note and a reply to the customer, and the button says which one it sends.
+- **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
+  Settings, with the other diff settings.
+- **Why a check failed, beside the pull request.** "Log" opens the end of what it printed, with its
+  errors in red, and "Run again" runs this check alone, after a click that names it. The checks are
+  unfolded when one needs somebody. Where a service offers neither, the link stays.
+- **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
+  out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
+- **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
+  selected last on this device. A project can have its own, in its dialog; the row names the projects
+  that differ. A method the repository doesn't allow is never offered.
+- Newest or oldest comment first: what you choose on one pull request or issue holds for all.
 - **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
   tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in
   the order of a review: source, then tests, then lock files and what else is generated.
@@ -152,6 +157,9 @@
 
 ### Fixed
 
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -161,6 +169,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
@@ -169,6 +179,7 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
@@ -176,20 +187,28 @@
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
-- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
-  opened again.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -198,6 +217,9 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
@@ -219,6 +241,12 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
