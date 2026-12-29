@@ -59,6 +59,15 @@ describe('foldersOfCall', () => {
       { command: 'nohup setsid sh -c "cd /a"; sudo ionice -c 3 git -C /b gc' },
       ['/a', '/b'],
     ],
+    // Through a program that isn't known, but not onto another disk.
+    [{ command: 'timeout 600 slot bash -c "cd /a && make"' }, ['/a']],
+    [
+      { command: 'ls | sudo xargs git -C /a add; sudo flock /l git -C /b gc' },
+      ['/a', '/b'],
+    ],
+    [{ command: 'time { timeout 5 git -C /a pull; }' }, ['/a']],
+    [{ command: 'sudo ionice --class idle git -C /a gc' }, ['/a']],
+    [{ command: 'timeout 9 docker run x sh -c "cd /srv"', cwd: '/a' }, ['/a']],
     [{ command: 'env; timeout; sudo -u; nice -n 5' }, []],
     // Options of the program that they run.
     [{ command: 'timeout 60 curl -D - http://x', cwd: '/a' }, ['/a']],

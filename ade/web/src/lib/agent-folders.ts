@@ -27,8 +27,7 @@ const TOKEN =
 /** What may stand before a command, and changes nothing about where it runs. */
 const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
 /** Programs that run the one they are given, after options of their own. */
-const RUNS =
-  /^(?:time|timeout|env|sudo|nohup|nice|ionice|setsid|stdbuf|command)$/
+const RUNS = /^(?:time|timeout|env|sudo|nohup|nice|ionice|setsid|stdbuf)$/
 /** Which of their options go to a folder first, and which have a value in the
     next word. */
 const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
@@ -47,6 +46,10 @@ const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
   stdbuf: { valued: /^-[ioe]$/ },
   time: { valued: /^-[fo]$/ },
 }
+/** The programs whose words name a folder. */
+const GOES = /^(?:git|cd|pushd|(?:ba|da|z|k)?sh)$/
+/** Programs that run what they are given on another disk. */
+const ELSEWHERE = /^(?:docker|podman|nerdctl|kubectl|ssh|chroot)$/
 const SHELL = /^(?:ba|da|z|k)?sh$/
 /** A command in the middle of a text: only the shell sees where it ends. */
 const WITHIN = /\$\([^)]*\b(?:cd|pushd|git\s+-C)\s/
@@ -127,6 +130,11 @@ class Trail {
     if (RUNS.test(nameOf(argv[start]))) {
       ;({ from, start } = this.wrapped(argv, start, from))
       start = argv.findIndex(isProgram)
+      // Another program that runs one, like `xargs`, or an option not known here.
+      if (start >= 0 && !ELSEWHERE.test(nameOf(argv[start])))
+        start = argv.findIndex(
+          (word, i) => i >= start && GOES.test(nameOf(word)),
+        )
     }
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
