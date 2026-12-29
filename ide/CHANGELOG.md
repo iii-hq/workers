@@ -296,26 +296,11 @@
 - **An undo no longer writes through a link.** What is behind a link that the turn made, led
   elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
   unless the file it leads to is on the list too.
-- **Undoing a turn no longer deletes a file that was there before.** What the
-  snapshot from before a turn lacked, `shell::turns::revert` took for new and
-  removed. But a snapshot has nothing of files in a repository inside the folder
-  (also a submodule or a worktree), of ignored ones and of those over the size cap,
-  a file a command moved is there under its old name only, and with less than 2 GiB
-  free there is no snapshot. Undo now removes a file only when a file function made it
-  where there was none, and it holds exactly what the last of them says it wrote. **New
-  files that a command made, changed or moved there always stay,** also the new name of
-  one that it only renamed: a copy from another disk looks as new as what the agent wrote,
-  and can be the only one. So do new files that `shell::fs::sed` or a stream wrote last.
-  `left` in the answer and the note on the timeline name them, and that counts as no
-  failure. Without a snapshot from before the turn nobody knows that they are new, and they
-  are listed as not undone; an ignored one that a command made is on no list. An older text doesn't replace what was last written
-  before the agent's first step or about then, nor what came after something like that was
-  seen there. Files that a snapshot leaves out only get their old text back while they are
-  as the file function left them. What still can't be told is a file from elsewhere over
-  one of the project when it has a new time by the time it is looked at: copied there
-  without its times, or moved and changed at once. The project's text is written over it.
-  In a turn that an older
-  version recorded, texts go back and nothing is removed.
+- **Undoing a turn no longer deletes a file that was there before.** New files that a
+  command made, changed or moved there stay, and the answer (`left`) and the timeline name
+  them. A file goes only when a file function made it and nobody has changed it since.
+  What still can't be told is a file from elsewhere over one of the project that has a new
+  time by then: the project's text is written over it.
 - **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
   With Git LFS set up, undoing a turn could write a pointer into the file.
 - **A folder that is slow to open no longer takes the worker down.**
