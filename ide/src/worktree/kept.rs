@@ -72,13 +72,15 @@ pub async fn keep(repo: At<'_>, folder: &Path, branch: &str, commit: &str) -> Re
         return Err(FsError::new("S216", "the folder has no name git can take"));
     };
     let full = format!("{prefix}/{}", part(branch));
-    let out = git(repo, &["update-ref", &full, commit], QUICK).await?;
+    // Never the ref it leads to, should it be a symbolic one.
+    let args = ["update-ref", "--no-deref", &full, commit];
+    let out = git(repo, &args, QUICK).await?;
     if !out.ok() {
         return Err(out.failure());
     }
     for (name, old) in refs(repo, folder).await? {
         if name != full {
-            git(repo, &["update-ref", "-d", &name, &old], QUICK).await?;
+            drop_ref(repo, &name, &old).await?;
         }
     }
     // An older one that would not go hides this one, and on some disks two
@@ -119,14 +121,40 @@ pub async fn of(repo: At<'_>, folder: &Path) -> Result<Option<Kept>, FsError> {
 
 pub async fn forget(repo: At<'_>, folder: &Path) -> Result<(), FsError> {
     for (name, commit) in refs(repo, folder).await? {
-        git(repo, &["update-ref", "-d", &name, &commit], QUICK).await?;
+        drop_ref(repo, &name, &commit).await?;
     }
     Ok(())
 }
 
+async fn drop_ref(repo: At<'_>, name: &str, commit: &str) -> Result<(), FsError> {
+    let args = ["update-ref", "--no-deref", "-d", name, commit];
+    git(repo, &args, QUICK).await.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::testing::{cfg, repos, sh};
     use super::*;
+
+    // Prevents: a branch going with a note that somebody made lead to it.
+    #[tokio::test]
+    async fn a_note_goes_without_the_branch_it_leads_to() {
+        let r = repos();
+        let config = cfg();
+        let repo = At {
+            dir: &r.repo,
+            cfg: &config,
+        };
+        let folder = r.repo.with_file_name("repo.a");
+        let tip = sh(&r.repo, &["rev-parse", "main"]);
+        keep(repo, &folder, "a", &tip).await.unwrap();
+        let note = sh(&r.repo, &["for-each-ref", "--format=%(refname)", PREFIX]);
+        sh(&r.repo, &["branch", "theirs"]);
+        sh(&r.repo, &["symbolic-ref", &note, "refs/heads/theirs"]);
+        forget(repo, &folder).await.unwrap();
+        assert_eq!(sh(&r.repo, &["for-each-ref", PREFIX]), "");
+        assert_eq!(sh(&r.repo, &["rev-parse", "theirs"]), tip);
+    }
 
     #[test]
     fn any_name_is_one_part_of_a_ref_and_comes_back() {
