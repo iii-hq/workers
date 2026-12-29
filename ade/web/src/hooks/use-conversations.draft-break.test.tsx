@@ -35,7 +35,14 @@ let connect: (state: string) => void
 const refilled = vi.fn()
 let off: () => void
 
-const session = (draft?: string): SessionMeta => ({
+/** What the session holds: its draft, and the messages, oldest first. */
+let draft: string
+let files: string[]
+let messages: { id: string; text: string }[]
+/** A save arrives, but its answer doesn't: or it does not even arrive. */
+let losing: 'nothing' | 'answers' | 'saves'
+
+const session = (): SessionMeta => ({
   session_id: 's_1',
   title: 'Garden',
   description: '',
@@ -45,19 +52,25 @@ const session = (draft?: string): SessionMeta => ({
   updated_at: 1,
   message_count: 1,
   ...(draft ? { draft } : {}),
+  ...(files.length > 0
+    ? {
+        draft_attachments: files.map((attachment_id) => ({
+          attachment_id,
+          name: attachment_id,
+          mime: 'text/plain',
+          size: 1,
+          session_id: 's_1',
+          sha256: 'made-up',
+          created_at: 1,
+        })),
+      }
+    : {}),
 })
-const sent = (...messages: string[]) =>
-  vi.mocked(fetchTranscriptTail).mockResolvedValue({
-    items: messages.map((text, n) => ({
-      entry_id: `m_${n}`,
-      message: {
-        role: 'user',
-        content: [{ type: 'text', text }],
-        timestamp: n + 1,
-      },
-    })),
-    hasMore: false,
-  } as never)
+/** Another device sends its draft of the chat. */
+const sendElsewhere = (text: string) => {
+  messages.push({ id: `phone-${messages.length}`, text })
+  draft = ''
+}
 
 function Probe() {
   api = useConversations(undefined, false, true)
@@ -73,14 +86,37 @@ const text = () => api.getDraftText('s_1') ?? ''
 const goes = () => act(async () => connect('disconnected'))
 const comes = async () => {
   await act(async () => connect('connected'))
-  await wait(600)
+  await wait(4_000)
+}
+const open = () =>
+  act(async () => {
+    close = api.watchConversation('s_1')
+  })
+
+/** The session takes a moment to answer. */
+const answersSlowly = () =>
+  vi.mocked(getSession).mockImplementation(async () => {
+    await new Promise((done) => setTimeout(done, 900))
+    return session()
+  })
+
+/** The console opens, and the chat. */
+async function start() {
+  root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<Probe />))
+  await open()
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   vi.clearAllMocks()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
+  draft = ''
+  files = []
+  messages = [{ id: 'old', text: 'What grows here?' }]
+  losing = 'nothing'
   vi.mocked(getIiiClient).mockResolvedValue({
     addConnectionStateListener: (listener: typeof connect) => {
       connect = listener
@@ -88,15 +124,30 @@ beforeEach(async () => {
       return () => {}
     },
   } as never)
-  vi.mocked(listSessions).mockResolvedValue([session()])
-  vi.mocked(getSession).mockResolvedValue(session())
-  vi.mocked(setSessionDraft).mockResolvedValue({ draft: null } as never)
-  sent('What grows here?')
-  root = createRoot(document.createElement('div'))
-  await act(async () => root.render(<Probe />))
-  await act(async () => {
-    close = api.watchConversation('s_1')
+  vi.mocked(listSessions).mockImplementation(async () => [session()])
+  vi.mocked(getSession).mockImplementation(async () => session())
+  vi.mocked(setSessionDraft).mockImplementation(async (_id, text, ids) => {
+    if (losing !== 'saves') {
+      draft = text ?? ''
+      if (ids) files = ids
+    }
+    if (losing !== 'nothing') throw new Error('lost')
+    return { draft: null } as never
   })
+  vi.mocked(fetchTranscriptTail).mockImplementation(
+    async (_id, { limit }) =>
+      ({
+        items: messages.slice(-limit).map(({ id, text }, n) => ({
+          entry_id: id,
+          message: {
+            role: id.startsWith('agent') ? 'assistant' : 'user',
+            content: [{ type: 'text', text }],
+            timestamp: n + 1,
+          },
+        })),
+        hasMore: messages.length > limit,
+      }) as never,
+  )
   off = onDraftReplaced('s_1', refilled)
 })
 afterEach(async () => {
@@ -104,74 +155,195 @@ afterEach(async () => {
   await act(async () => close())
   await act(async () => root.unmount())
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 it.each(['open', 'closed'])(
   'drops a draft that another device sent in the break, %s',
   async (chat) => {
+    await start()
     await type('water the beds')
     if (chat === 'closed') await act(async () => close())
-    vi.mocked(setSessionDraft).mockClear()
     await goes()
-    sent('What grows here?', 'water the beds')
+    sendElsewhere('water the beds')
     await comes()
     expect(text()).toBe('')
+    expect(draft).toBe('')
     expect(refilled).toHaveBeenCalled()
-    expect(setSessionDraft).not.toHaveBeenCalled()
   },
 )
 
+it('drops one that was loaded and never touched', async () => {
+  draft = 'water the beds'
+  await start()
+  await goes()
+  sendElsewhere('water the beds')
+  await comes()
+  expect(text()).toBe('')
+  expect(refilled).toHaveBeenCalled()
+})
+
+it('drops one that was sent long before the newest messages', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  sendElsewhere('water the beds')
+  for (let n = 0; n < 40; n++)
+    messages.push({ id: `agent-${n}`, text: 'Done.' })
+  await comes()
+  expect(text()).toBe('')
+})
+
+it('keeps one that was only emptied over there', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await comes()
+  expect(text()).toBe('water the beds')
+})
+
+it('does not bring back what was sent from here when emptying the draft was lost', async () => {
+  await start()
+  await type('water the beds')
+  losing = 'saves'
+  await type('')
+  expect(draft).toBe('water the beds')
+  await goes()
+  losing = 'nothing'
+  await comes()
+  expect(text()).toBe('')
+  expect(draft).toBe('')
+  expect(refilled).not.toHaveBeenCalled()
+})
+
 it('saves nothing while the connection is gone, and once it is back', async () => {
+  await start()
   await goes()
   await type('water the beds')
   expect(setSessionDraft).not.toHaveBeenCalled()
   await act(async () => connect('connected'))
   // A page that loads anew waits until it is saved.
-  await reloadReady()
-  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith(
-    's_1',
-    'water the beds',
-    [],
-  )
+  const ready = reloadReady()
+  await wait(4_000)
+  await ready
+  expect(draft).toBe('water the beds')
+  expect(setSessionDraft).toHaveBeenCalledOnce()
 })
 
-it('drops what was typed in the break and sent from another device', async () => {
-  await goes()
+it('drops what arrived without its answer, and was sent from another device', async () => {
+  await start()
+  losing = 'answers'
   await type('water the beds')
-  sent('What grows here?', 'water the beds')
+  await goes()
+  losing = 'nothing'
+  sendElsewhere('water the beds')
   await comes()
   expect(text()).toBe('')
-  expect(setSessionDraft).not.toHaveBeenCalled()
+  expect(draft).toBe('')
+})
+
+it('keeps words that only repeat an older message', async () => {
+  messages.push({ id: 'older', text: 'continue' })
+  await start()
+  losing = 'answers'
+  await type('continue')
+  await goes()
+  losing = 'nothing'
+  draft = ''
+  await comes()
+  expect(text()).toBe('continue')
+  expect(draft).toBe('continue')
 })
 
 it('joins what both devices wrote in the break', async () => {
+  await start()
   await goes()
   await type('water the beds')
-  vi.mocked(getSession).mockResolvedValue(session('buy seeds'))
+  draft = 'buy seeds'
   await comes()
   expect(text()).toBe('buy seeds\n\nwater the beds')
-  expect(refilled).toHaveBeenCalled()
-  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith(
-    's_1',
-    'buy seeds\n\nwater the beds',
-    [],
-  )
+  expect(draft).toBe('buy seeds\n\nwater the beds')
+  expect(refilled).toHaveBeenCalledOnce()
 })
 
-it('keeps what is written on while the session is asked', async () => {
+it('joins what is written on while the session is asked', async () => {
+  await start()
   await type('water the beds')
   await goes()
-  sent('What grows here?', 'water the beds')
-  let answer = (_meta: SessionMeta) => {}
-  vi.mocked(getSession).mockReturnValue(
-    new Promise((resolve) => {
-      answer = resolve
-    }),
-  )
+  draft = 'please water the beds'
+  answersSlowly()
   await act(async () => connect('connected'))
-  await type('water the beds tomorrow')
-  await act(async () => answer(session()))
+  await act(async () => api.setDraftText('s_1', 'water the beds tomorrow'))
+  await wait(4_000)
+  expect(text()).toBe('please water the beds tomorrow')
+  expect(draft).toBe('please water the beds tomorrow')
+})
+
+it('is not kept from it by a caret that moves', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  sendElsewhere('water the beds')
+  answersSlowly()
+  await act(async () => connect('connected'))
+  // The editor reports its text on every click.
+  await act(async () => api.setDraftText('s_1', 'water the beds'))
+  await wait(4_000)
+  expect(text()).toBe('')
+  expect(draft).toBe('')
+})
+
+it('leaves a composer alone where nothing changed', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  await comes()
+  expect(refilled).not.toHaveBeenCalled()
+  expect(setSessionDraft).toHaveBeenCalledOnce()
+  expect(fetchTranscriptTail).toHaveBeenCalledTimes(2)
+})
+
+it('asks again when the session does not answer, and saves nothing until then', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = 'buy seeds'
+  vi.mocked(getSession).mockRejectedValue(new Error('not there yet'))
+  await comes()
+  await type('water the beds')
+  expect(draft).toBe('buy seeds')
+  vi.mocked(getSession).mockImplementation(async () => session())
+  await wait(10_000)
+  expect(text()).toBe('buy seeds')
+})
+
+it('remembers over a second break what was there before the first', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  sendElsewhere('water the beds')
+  vi.mocked(getSession).mockRejectedValue(new Error('gone again'))
+  await act(async () => connect('connected'))
+  await goes()
+  vi.mocked(getSession).mockImplementation(async () => session())
+  await comes()
+  expect(text()).toBe('')
+})
+
+it('keeps a file that is not stored yet', async () => {
+  await start()
+  await type('water the beds')
+  await act(async () =>
+    api.setDraftAttachments('s_1', [
+      { id: 'chip', name: 'plan.txt', type: 'text/plain', size: 1 },
+    ]),
+  )
   await wait(600)
-  expect(text()).toBe('water the beds tomorrow')
+  await goes()
+  draft = 'buy seeds'
+  await comes()
+  expect(text()).toBe('buy seeds')
+  expect(api.getDraftAttachments('s_1')?.map((a) => a.id)).toEqual(['chip'])
 })

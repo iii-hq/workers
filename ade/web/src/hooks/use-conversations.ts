@@ -69,7 +69,7 @@ import {
   buildDetailsPatch,
   type ConversationDetailsDraft,
 } from '@/lib/conversation-details'
-import { draftAfterBreak, sentMessages } from '@/lib/draft-after-break'
+import type { DraftContent } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
@@ -86,7 +86,6 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
-import { holdReload } from '@/lib/reload-hold'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -166,6 +165,7 @@ import {
   type ThinkingLevel,
   type ThoughtMessage,
 } from '@/types/chat'
+import { useDraftAfterBreak } from './use-draft-after-break'
 
 function uid(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
@@ -2576,13 +2576,24 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
-  /** Chats whose last draft save failed, or waits for the connection: nobody
-      knows what the session has. */
-  const unsavedDraftsRef = useRef(new Set<string>())
-  const wasConnectedRef = useRef(false)
-  /** The connection is gone. The SDK would keep a save and send it on return,
-      over whatever another device did meanwhile. */
-  const offlineRef = useRef(false)
+  /** Saves since the last confirmed one: without their answer nobody knows
+      whether they arrived. */
+  const draftAttemptsRef = useRef(new Map<string, DraftContent[]>())
+  /** The stored files a draft came with, by chat, once its list changed. */
+  const loadedDraftFilesRef = useRef(new Map<string, string[]>())
+  const draftBreakRef = useRef<ReturnType<typeof useDraftAfterBreak>>(null)
+  /** What the session holds unsent, as it last confirmed it. */
+  const confirmedDraft = useCallback((id: string): DraftContent => {
+    const saved = lastSavedDraftRef.current.get(id)
+    const chat = conversationsRef.current.find((c) => c.id === id)
+    return {
+      text: saved?.text ?? chat?.draftText ?? '',
+      files:
+        saved?.attachmentIds ??
+        loadedDraftFilesRef.current.get(id) ??
+        draftAttachmentIds(chat?.draftAttachments ?? []),
+    }
+  }, [])
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -4250,7 +4261,8 @@ export function useConversations(
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
-        unsavedDraftsRef.current.delete(deletedId)
+        draftAttemptsRef.current.delete(deletedId)
+        loadedDraftFilesRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -4777,15 +4789,12 @@ export function useConversations(
     }
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
-    if (!pending) return
-    if (offlineRef.current) {
-      unsavedDraftsRef.current.add(pending.id)
-      return
-    }
-    if (
+    // Over a break it waits until it is clear what the session holds.
+    if (!pending || draftBreakRef.current?.holds(pending.id)) return
+    const isRedundant = () =>
+      !draftAttemptsRef.current.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    )
-      return
+    if (isRedundant()) return
     const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
@@ -4793,13 +4802,21 @@ export function useConversations(
         // value already. The saved-marker moves only AFTER the RPC resolves —
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
-        if (draftSaveIsRedundant(saved, pending)) return
+        if (isRedundant()) return
+        const attempts = draftAttemptsRef.current
+        attempts.set(pending.id, [
+          ...(attempts.get(pending.id) ?? []),
+          {
+            text: pending.text,
+            files: pending.attachmentIds ?? confirmedDraft(pending.id).files,
+          },
+        ])
         await setSessionDraft(
           pending.id,
           pending.text || null,
           pending.attachmentIds,
         )
-        unsavedDraftsRef.current.delete(pending.id)
+        attempts.delete(pending.id)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
           // A text-only save leaves the server's list as it was.
@@ -4807,9 +4824,6 @@ export function useConversations(
         })
       })
       .catch((err) => {
-        // It may have landed all the same: the next save goes in any case.
-        lastSavedDraftRef.current.delete(pending.id)
-        unsavedDraftsRef.current.add(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4818,7 +4832,7 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [confirmedDraft])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -4847,141 +4861,6 @@ export function useConversations(
     },
     [flushDraft],
   )
-
-  /** A chat's draft after a break in the connection: `draftAfterBreak` says
-      what becomes of it. */
-  const settleDraftAfterBreak = useCallback(
-    async (id: string, known: ReadonlySet<string> | undefined) => {
-      const onItsWay = () =>
-        pendingDraftRef.current?.id === id ||
-        draftSaveChainRef.current.has(id) ||
-        draftUploadChainRef.current.has(id)
-      const chatNow = () => conversationsRef.current.find((c) => c.id === id)
-      const read = () => {
-        const text = draftTextsRef.current.get(id) ?? chatNow()?.draftText ?? ''
-        const attachments =
-          draftAttachmentsRef.current.get(id) ??
-          chatNow()?.draftAttachments ??
-          []
-        return { text, attachments, files: draftAttachmentIds(attachments) }
-      }
-      const here = read()
-      // A save whose answer was lost is given up only now.
-      await draftUploadChainRef.current.get(id)
-      await draftSaveChainRef.current.get(id)
-      if (!chatNow() || chatNow()?.draft || onItsWay()) return
-      // The draft first: a message sent after this read is in the next one.
-      const meta = await getSession(id)
-      if (!meta) return
-      const tail = await fetchTranscriptTail(id, {
-        limit: TRANSCRIPT_TAIL_PAGE_LIMIT,
-      })
-      // Written on here meanwhile, saved or not: that counts from now on.
-      const now = read()
-      if (
-        onItsWay() ||
-        now.text !== here.text ||
-        now.files.join() !== here.files.join()
-      )
-        return
-      const theirs = draftAttachmentsFromMeta(meta) ?? []
-      const there = {
-        text: meta.draft ?? '',
-        files: draftAttachmentIds(theirs),
-      }
-      const step = draftAfterBreak({
-        here,
-        there,
-        unsaved: unsavedDraftsRef.current.has(id),
-        sent: sentMessages(transcriptToMessages(tail.items)),
-        hasMore: tail.hasMore,
-        known,
-      })
-      if (step === 'leave') return
-      if (step === 'save') {
-        queueDraftSave(id, { text: here.text, attachmentIds: here.files })
-      } else {
-        const joined = step === 'join'
-        const text =
-          joined && there.text.trim()
-            ? `${there.text}\n\n${here.text}`
-            : joined
-              ? here.text
-              : there.text
-        const attachments = joined
-          ? [
-              ...theirs,
-              ...here.attachments.filter(
-                ({ attachmentId }) =>
-                  !attachmentId || !there.files.includes(attachmentId),
-              ),
-            ]
-          : (reconcileDraftAttachments(here.attachments, theirs) ?? [])
-        draftTextsRef.current.set(id, text)
-        draftAttachmentsRef.current.delete(id)
-        draftAttachmentsRef.current.set(id, attachments)
-        patchConversation(id, (c) => ({
-          ...c,
-          draftText: text || undefined,
-          draftAttachments: attachments.length > 0 ? attachments : undefined,
-        }))
-        draftReplaced(id)
-        if (joined) {
-          queueDraftSave(id, {
-            text,
-            attachmentIds: draftAttachmentIds(attachments),
-          })
-        } else {
-          unsavedDraftsRef.current.delete(id)
-          lastSavedDraftRef.current.set(id, {
-            text: there.text,
-            attachmentIds: there.files,
-          })
-        }
-      }
-      flushDraft()
-      // A reload may be waiting for it.
-      await draftSaveChainRef.current.get(id)
-    },
-    [queueDraftSave, flushDraft, patchConversation],
-  )
-  /** The messages of each open chat when the connection went, until it is back:
-      the transcript may have caught up before the drafts are looked at. */
-  const knownAtBreakRef = useRef<Map<string, ReadonlySet<string>> | null>(null)
-  useEffect(() => {
-    if (!serverEnabled) return
-    if (connectionState !== 'connected') {
-      // A page that is only starting knows nothing yet.
-      if (!wasConnectedRef.current || knownAtBreakRef.current) return
-      offlineRef.current = true
-      knownAtBreakRef.current = new Map(
-        conversationsRef.current
-          .filter((c) => watchCountsRef.current.has(c.id))
-          .map((c) => [c.id, new Set(c.messages.map(({ id }) => id))]),
-      )
-      return
-    }
-    wasConnectedRef.current = true
-    // What was typed a moment ago waits for the same decision.
-    if (offlineRef.current) flushDraft()
-    offlineRef.current = false
-    const known = knownAtBreakRef.current
-    knownAtBreakRef.current = null
-    if (!known) return
-    const here = new Set([
-      ...draftTextsRef.current.keys(),
-      ...draftAttachmentsRef.current.keys(),
-      ...unsavedDraftsRef.current,
-      ...watchCountsRef.current.keys(),
-    ])
-    // A page that loads anew waits for it: what was written in the break is
-    // only here. Where nothing answers, the chat keeps what it has.
-    holdReload(
-      Promise.allSettled(
-        [...here].map((id) => settleDraftAfterBreak(id, known.get(id))),
-      ),
-    )
-  }, [serverEnabled, connectionState, flushDraft, settleDraftAfterBreak])
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
@@ -5083,6 +4962,11 @@ export function useConversations(
       const conv = conversationsRef.current.find((c) => c.id === id)
       const previous =
         draftAttachmentsRef.current.get(id) ?? conv?.draftAttachments ?? []
+      if (!draftAttachmentsRef.current.get(id))
+        loadedDraftFilesRef.current.set(
+          id,
+          draftAttachmentIds(conv?.draftAttachments ?? []),
+        )
       const next = draftAttachmentsRef.current.set(id, attachments)
       // The record mirrors the live list so ChatView can hand ids and bytes
       // learned later back to the composer, and so a not-yet-refreshed
@@ -5117,6 +5001,73 @@ export function useConversations(
     },
     [],
   )
+
+  draftBreakRef.current = useDraftAfterBreak({
+    connected: serverEnabled ? connectionState === 'connected' : undefined,
+    open: () => watchCountsRef.current.keys(),
+    touched: () => [
+      ...draftTextsRef.current.keys(),
+      ...draftAttachmentsRef.current.keys(),
+    ],
+    held: (id) => {
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || chat.draft) return undefined
+      return {
+        text: draftTextsRef.current.get(id) ?? chat.draftText ?? '',
+        attachments:
+          draftAttachmentsRef.current.get(id) ?? chat.draftAttachments ?? [],
+      }
+    },
+    written: (id) => {
+      const text = draftTextsRef.current.get(id)
+      const attachments = draftAttachmentsRef.current.get(id)
+      return {
+        ...(text === undefined ? {} : { text }),
+        ...(attachments ? { attachments } : {}),
+      }
+    },
+    // An entry with several rows numbers them behind its own id.
+    entries: (id) =>
+      (conversationsRef.current.find((c) => c.id === id)?.messages ?? []).map(
+        (message) => message.id.replace(/:\d+$/, ''),
+      ),
+    confirmed: confirmedDraft,
+    attempts: (id) => draftAttemptsRef.current.get(id) ?? [],
+    idle: async (id) => {
+      await draftUploadChainRef.current.get(id)
+      await draftSaveChainRef.current.get(id)
+    },
+    settle: (id, draft, confirmed, showsAnother) => {
+      // An old save that never ends must not hold up the next one.
+      draftSaveChainRef.current.delete(id)
+      draftAttemptsRef.current.delete(id)
+      lastSavedDraftRef.current.set(id, {
+        text: confirmed.text,
+        attachmentIds: [...confirmed.files],
+      })
+      if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
+      draftTextsRef.current.set(id, draft.text)
+      draftAttachmentsRef.current.delete(id)
+      draftAttachmentsRef.current.set(id, draft.attachments)
+      patchConversation(id, (c) => ({
+        ...c,
+        draftText: draft.text || undefined,
+        draftAttachments:
+          draft.attachments.length > 0 ? draft.attachments : undefined,
+      }))
+      if (showsAnother) draftReplaced(id)
+    },
+    save: async (id) => {
+      queueDraftSave(id, {
+        text: draftTextsRef.current.get(id) ?? '',
+        attachmentIds: draftAttachmentIds(
+          draftAttachmentsRef.current.get(id) ?? [],
+        ),
+      })
+      flushDraft()
+      await draftSaveChainRef.current.get(id)
+    },
+  })
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */

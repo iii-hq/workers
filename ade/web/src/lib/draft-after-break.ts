@@ -6,26 +6,13 @@ export interface DraftContent {
   files: readonly string[]
 }
 
-export interface SentMessage extends DraftContent {
-  id: string
-}
+export const isEmptyDraft = ({ text, files }: DraftContent) =>
+  text.trim() === '' && files.length === 0
 
-/** The person's messages, oldest first. */
-export function sentMessages(messages: readonly Message[]): SentMessage[] {
-  return messages.flatMap((message) =>
-    message.role === 'user'
-      ? [
-          {
-            id: message.id,
-            text: message.content,
-            files: (message.attachments ?? []).flatMap(
-              (a) => a.attachmentId ?? [],
-            ),
-          },
-        ]
-      : [],
-  )
-}
+export const isSameDraft = (a: DraftContent, b: DraftContent) =>
+  a.text.trim() === b.text.trim() &&
+  a.files.length === b.files.length &&
+  a.files.every((id) => b.files.includes(id))
 
 const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
@@ -33,71 +20,93 @@ const isLetter = (char: string | undefined) =>
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
 function hasWords(text: string, words: string): boolean {
   return (
+    words === '' ||
     (text.startsWith(words) && !isLetter(text[words.length])) ||
     (text.endsWith(words) && !isLetter(text.at(-words.length - 1)))
   )
 }
 
-const isEmpty = ({ text, files }: DraftContent) =>
-  text.trim() === '' && files.length === 0
-
-/** Nothing of `draft` is lost without it: all of it is in `other`. */
-const isIn = (draft: DraftContent, other: DraftContent) =>
-  hasWords(other.text.trim(), draft.text.trim()) &&
-  draft.files.every((id) => other.files.includes(id))
+/** Whether a person sent all of `draft` in one of these messages. */
+export function isDraftSent(
+  draft: DraftContent,
+  messages: readonly Message[],
+): boolean {
+  return messages.some((message) => {
+    if (message.role !== 'user') return false
+    if (message.notification || message.reaction) return false
+    if (message.spawn || message.validation) return false
+    const files = message.attachments?.map((a) => a.attachmentId) ?? []
+    return (
+      hasWords(message.content.trim(), draft.text.trim()) &&
+      draft.files.every((id) => files.includes(id))
+    )
+  })
+}
 
 export interface DraftFacts {
-  /** What this tab holds unsent. */
+  /** What this tab holds unsent now. */
   here: DraftContent
-  /** What the session holds unsent by now. */
+  /** What the session held before the break, as it last confirmed it. */
+  confirmed: DraftContent
+  /** Saves since then whose answer is missing: each may have arrived. */
+  attempts: readonly DraftContent[]
+  /** What the session holds now. */
   there: DraftContent
-  /** What is here has not reached the session, as far as this tab knows. */
-  unsaved: boolean
-  /** The person's newest messages, and whether there are older entries. */
-  sent: readonly SentMessage[]
-  hasMore: boolean
-  /** The messages an open chat had when the connection went. A closed one
-   *  hears of none, so it can't tell a new one from an old one. */
-  known: ReadonlySet<string> | undefined
+}
+
+/** Nothing is left in the session of a draft it had: was it sent? Only then
+ *  the messages have to be read. */
+export function asksIfSent({
+  here,
+  confirmed,
+  attempts,
+  there,
+}: DraftFacts): boolean {
+  return (
+    isEmptyDraft(there) &&
+    !isEmptyDraft(here) &&
+    [confirmed, ...attempts].some((draft) => !isEmptyDraft(draft))
+  )
 }
 
 /**
  * What to do with a chat's draft after a break in the connection, in which
- * another device may have sent it or written on.
+ * another device may have sent it, emptied it or written on.
  *
- * - `take` what the session holds. What was sent goes with that: left here, it
- *   could be sent twice.
- * - `save` what is here: the session never got it.
- * - `join`: both were written on. The next key here would save over theirs.
- * - `leave` it as it is, also in doubt.
+ * - `done`: both hold the same.
+ * - `take` what the session holds: only that one changed, or what is here was
+ *   sent. Left here, it could be sent twice.
+ * - `save` what is here: only this one changed.
+ * - `join`: both changed. The next key here would save over theirs.
+ * - `keep` it here only: another device emptied it, and nobody sent it.
+ *
+ * `sent`: whether it was sent since the break, `undefined` when that can't be
+ * told. Then a draft the session had and has no more goes, and words it never
+ * had stay.
  */
-export function draftAfterBreak({
-  here,
-  there,
-  unsaved,
-  sent,
-  hasMore,
-  known,
-}: DraftFacts): 'take' | 'save' | 'join' | 'leave' {
-  if (isEmpty(here)) {
-    if (isEmpty(there)) return 'leave'
-    // Sent from here, and only emptying the session's was lost.
-    const wasSent = unsaved && sent.some((message) => isIn(there, message))
-    return wasSent ? 'save' : 'take'
+export function draftAfterBreak(
+  facts: DraftFacts,
+  sent: boolean | undefined,
+): 'done' | 'take' | 'save' | 'join' | 'keep' {
+  const { here, confirmed, attempts, there } = facts
+  if (isSameDraft(here, there)) return 'done'
+  if (asksIfSent(facts)) {
+    if (sent) return 'take'
+    if (!isSameDraft(here, confirmed)) return 'save'
+    return sent === false ? 'keep' : 'take'
   }
-  const had = known && known.size > 0 ? known : undefined
-  const matches = sent.filter((message) => isIn(here, message))
-  const isNew = matches.some(({ id }) => !had?.has(id))
-  if (!unsaved) return isNew || !isEmpty(there) ? 'take' : 'leave'
-  // Never saved, it may only repeat an older message: no reason to drop it.
-  if (matches.length > 0 && !had) return 'leave'
-  if (isNew) return 'take'
-  // Only with a message from before the break in view is every later one, too:
-  // else it may have been sent further up.
-  const seesAll = !hasMore || sent.some(({ id }) => had?.has(id))
-  if (!seesAll) return 'leave'
-  const isOurs =
-    here.text.startsWith(there.text) &&
-    there.files.every((id) => here.files.includes(id))
-  return isOurs ? 'save' : 'join'
+  if ([confirmed, ...attempts].some((draft) => isSameDraft(draft, there)))
+    return 'save'
+  if (isSameDraft(here, confirmed) || isEmptyDraft(here)) return 'take'
+  return 'join'
+}
+
+/** One text of what both devices made of `before`; theirs comes first. */
+export function joinTexts(before: string, here: string, there: string): string {
+  if (!there.trim() || hasWords(here, there.trim())) return here
+  if (!here.trim() || hasWords(there, here.trim())) return there
+  // Only the end written here is new.
+  if (before.trim() && here.startsWith(before))
+    return there + here.slice(before.length)
+  return `${there}\n\n${here}`
 }

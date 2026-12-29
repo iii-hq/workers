@@ -1,91 +1,125 @@
 import { describe, expect, it } from 'vitest'
-import { type DraftFacts, draftAfterBreak } from './draft-after-break'
+import type { Message } from '@/types/chat'
+import {
+  type DraftFacts,
+  draftAfterBreak,
+  isDraftSent,
+  joinTexts,
+} from './draft-after-break'
 
 const words = (text: string, ...files: string[]) => ({ text, files })
 const none = words('')
-const said = (id: string, text: string, ...files: string[]) => ({
-  id,
-  text,
-  files,
+const beds = words('water the beds')
+const step = (
+  {
+    attempts = [],
+    ...facts
+  }: Partial<DraftFacts> & Omit<DraftFacts, 'attempts'>,
+  sent?: boolean,
+) => draftAfterBreak({ attempts, ...facts }, sent)
+
+describe('only the session changed', () => {
+  const facts = { here: beds, confirmed: beds }
+
+  it('takes another device’s words, or its files', () => {
+    expect(step({ ...facts, there: words('water the beds now') })).toBe('take')
+    expect(step({ ...facts, there: words('water the beds', 'plan') })).toBe(
+      'take',
+    )
+  })
+
+  it('lets go of a draft that was sent, and where that cannot be told', () => {
+    expect(step({ ...facts, there: none }, true)).toBe('take')
+    expect(step({ ...facts, there: none }, undefined)).toBe('take')
+  })
+
+  it('keeps words that were only emptied over there', () => {
+    expect(step({ ...facts, there: none }, false)).toBe('keep')
+  })
 })
-const step = (facts: Partial<DraftFacts>) =>
-  draftAfterBreak({
-    here: words('water the beds'),
-    there: none,
-    unsaved: false,
-    sent: [],
-    hasMore: false,
-    known: new Set(['old']),
-    ...facts,
+
+describe('only this tab changed', () => {
+  it('saves what is here, also when that is nothing', () => {
+    expect(step({ here: beds, confirmed: none, there: none })).toBe('save')
+    expect(
+      step({ here: beds, confirmed: words('water'), there: words('water') }),
+    ).toBe('save')
+    // Sent from here, and the save that empties the session's was lost.
+    expect(
+      step({ here: none, confirmed: beds, attempts: [none], there: beds }),
+    ).toBe('save')
+    // Shortened here: not two drafts.
+    expect(step({ here: words('water'), confirmed: beds, there: beds })).toBe(
+      'save',
+    )
   })
 
-describe('a draft that was saved', () => {
-  it('goes when it was sent from another device', () => {
-    const sent = [said('new', 'water the beds')]
-    expect(step({ sent })).toBe('take')
-    // Also as the first of two, and in a closed chat.
-    expect(step({ sent: [...sent, said('newer', 'thanks')] })).toBe('take')
-    expect(step({ sent, known: undefined })).toBe('take')
-  })
-
-  it('follows what another device made of it', () => {
-    expect(step({ there: words('water the beds tomorrow') })).toBe('take')
-  })
-
-  it('stays when nobody sent it, or only an older message has its words', () => {
-    expect(step({ sent: [said('new', 'something else')] })).toBe('leave')
-    expect(step({ sent: [said('new', 'water the bedsheets')] })).toBe('leave')
+  it('knows its own save again whose answer was lost', () => {
+    const attempts = [words('water the')]
     expect(
       step({
-        here: words('continue'),
-        sent: [said('old', 'please continue')],
+        here: beds,
+        confirmed: words('water'),
+        attempts,
+        there: words('water the'),
       }),
-    ).toBe('leave')
-  })
-})
-
-describe('a draft whose save was lost', () => {
-  const lost = (facts: Partial<DraftFacts>) => step({ unsaved: true, ...facts })
-
-  it('is saved over nothing, or over its own beginning', () => {
-    expect(lost({})).toBe('save')
-    expect(lost({ there: words('water') })).toBe('save')
-    expect(lost({ here: words('', 'plan') })).toBe('save')
-  })
-
-  it('is joined with words or files of another device', () => {
-    expect(lost({ there: words('something else') })).toBe('join')
-    expect(lost({ there: words('', 'photo') })).toBe('join')
-  })
-
-  it('goes when it was sent meanwhile, also where another was begun', () => {
-    const sent = [said('new', 'water the beds')]
-    expect(lost({ sent })).toBe('take')
-    expect(lost({ sent, there: words('buy seeds') })).toBe('take')
-  })
-
-  it('is saved when it repeats what was sent before the break', () => {
-    expect(
-      lost({ here: words('continue'), sent: [said('old', 'continue')] }),
     ).toBe('save')
   })
+})
 
-  it('stays where it cannot be told whether it was sent', () => {
-    const sent = [said('some', 'water the beds')]
-    expect(lost({ sent, known: undefined })).toBe('leave')
-    // It may stand further up.
-    expect(lost({ hasMore: true })).toBe('leave')
-    expect(lost({ hasMore: true, there: words('buy seeds') })).toBe('leave')
-    // One from before the break is in view, so every later one is.
-    expect(lost({ hasMore: true, sent: [said('old', 'thanks')] })).toBe('save')
+describe('both changed', () => {
+  it('joins them', () => {
+    const facts = { here: beds, confirmed: none }
+    expect(step({ ...facts, there: words('buy seeds') })).toBe('join')
+    expect(step({ ...facts, there: words('', 'photo') })).toBe('join')
+  })
+
+  it('lets go of what arrived after all, and was sent', () => {
+    const facts = { here: beds, confirmed: none, attempts: [beds], there: none }
+    expect(step(facts, true)).toBe('take')
+    expect(step(facts, false)).toBe('save')
+    expect(step(facts, undefined)).toBe('save')
+  })
+
+  it('takes theirs over an empty composer', () => {
+    expect(
+      step({ here: none, confirmed: beds, there: words('buy seeds') }),
+    ).toBe('take')
   })
 })
 
-it('an emptied composer empties the session only of what was sent', () => {
-  const emptied = { here: none, there: words('water the beds') }
-  const sent = [said('mine', 'water the beds')]
-  expect(step({ ...emptied, unsaved: true, sent })).toBe('save')
-  expect(step({ ...emptied, unsaved: true })).toBe('take')
-  expect(step(emptied)).toBe('take')
-  expect(step({ here: none })).toBe('leave')
+it('has nothing to do where both hold the same', () => {
+  expect(step({ here: beds, confirmed: none, there: beds })).toBe('done')
+  expect(step({ here: none, confirmed: beds, there: none })).toBe('done')
+})
+
+describe('whether a draft was sent', () => {
+  const said = (content: string, more: object = {}) =>
+    ({ id: 'm', role: 'user', content, createdAt: 1, ...more }) as Message
+
+  it('finds it whole, or written on', () => {
+    expect(isDraftSent(beds, [said('water the beds')])).toBe(true)
+    expect(isDraftSent(beds, [said('water the beds, please')])).toBe(true)
+    expect(isDraftSent(beds, [said('water the bedsheets')])).toBe(false)
+  })
+
+  it('wants its files, too', () => {
+    const plan = { attachments: [{ id: 'a', attachmentId: 'plan' }] }
+    expect(isDraftSent(words('', 'plan'), [said('look', plan)])).toBe(true)
+    expect(isDraftSent(words('look', 'plan'), [said('look')])).toBe(false)
+  })
+
+  it('does not take a machine’s message for a person’s', () => {
+    expect(isDraftSent(beds, [said('water the beds', { spawn: true })])).toBe(
+      false,
+    )
+  })
+})
+
+it('joins two texts without saying anything twice', () => {
+  expect(joinTexts('', 'mine', 'theirs')).toBe('theirs\n\nmine')
+  expect(joinTexts('water', 'water now', 'please water')).toBe(
+    'please water now',
+  )
+  expect(joinTexts('', 'water', 'water the beds')).toBe('water the beds')
 })
