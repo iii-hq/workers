@@ -52,6 +52,10 @@ The page **Usage** draws the same numbers: cost, tokens or calls per day for the
 model, by agent or by day; calls by group and function, or by day. It is the place to throw counted calls away, after a question
 that says how many. The browser keeps nothing of it but which view and period you chose.
 
+Above them are the plan limits of each account the harness knows: how much of the five hours and the week is used, a
+line where even use would be, and when it is back. Those are the figures the harness has; **Read now** asks the
+providers.
+
 ## What the numbers say
 
 - **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it.

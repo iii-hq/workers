@@ -26,6 +26,7 @@ import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Ha
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart } from './chart'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
+import { PlanLimits } from './limits-section'
 import { agentName, modelName } from './names'
 import {
   agentOf,
@@ -136,6 +137,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
       <PageBody side={panelSide}>
         <PageMain className="usage-ui-main">
           <div className="usage-ui-content">
+            <PlanLimits host={host} />
             <div className="usage-ui-choices">
               <SegmentedControl
                 aria-label="What to look at"
