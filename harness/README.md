@@ -988,8 +988,9 @@ then compacts with `trigger: "return"` ("Compacted before sending · 216k → 34
 tokens") and runs the message, which stays word for word; when no summary
 comes, the message runs on the whole conversation. A client's copy can be
 behind, so the harness checks once more: a conversation that is under 200,000
-tokens by now, that was answered within the last hour, or that the same model
-still has cached, stays whole and the message just runs. A harness that takes
+tokens by now, that was answered within the last hour, that the same model still
+has cached, or whose size the harness doesn't know, stays whole and the message
+just runs. A harness that takes
 `/compact` gets it as a turn of its own, with the message queued behind it
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
