@@ -366,7 +366,8 @@ const live = useWorkerLive({
 - A read that reached nobody (a timeout, a worker that is away) changes
   nothing: old data stays old, and what the page has read itself stays
   `fresh` beside the `error`. Any other failure clears the data, for this
-  visit and the next. A `fetch` that wraps a failure in an error of its own
+  visit and the next; without `remember` the data stays on screen, no longer
+  `fresh`. A `fetch` that wraps a failure in an error of its own
   must carry the `code` over, or it counts as a refusal.
 - A page hears only its own reads. One that is open in another pane keeps what
   it shows, also after a refusal there, until its own next read.

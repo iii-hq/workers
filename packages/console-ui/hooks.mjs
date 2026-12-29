@@ -136,7 +136,11 @@ export function useCopyFlash(text, ms = 1400) {
   const timer = useRef(null)
   useEffect(
     () => () => {
-      if (timer.current !== null) clearTimeout(timer.current)
+      if (timer.current === null) return
+      clearTimeout(timer.current)
+      timer.current = null
+      // A page that waits out of sight comes back with its state.
+      setState('idle')
     },
     [],
   )
@@ -153,7 +157,7 @@ export function useCopyFlash(text, ms = 1400) {
   return { state, copy }
 }
 
-const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: null }
+const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: null, denied: false }
 
 /** The data with what `event` tells, or undefined when it has to be read. */
 function putIn(onEvent, data, event) {
@@ -354,25 +358,37 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
               return true
             },
             (err) => {
-              const refused = memory !== null && !isUnanswered(err)
+              const denied = !isUnanswered(err)
+              const refused = memory !== null && denied
               if (refused) memory.settle(key, order, null)
               const answered = isUnanswered(err) ? false : null
               if (n < onScreen) return answered
               // A refusal counts also when a newer read has begun: that one
               // may reach nobody, and would leave what was refused on screen.
-              if ((closed || n < lastRead.current) && !refused) return answered
+              if ((closed || n < lastRead.current) && !denied) return answered
+              if (closed && !memory) return answered
               const asked = askedRef.current
               if (closed && (asked.memory !== memory || asked.key !== key)) return answered
+              // An older answer that comes later doesn't lift it.
+              if (denied) onScreen = n
               if (refused) {
-                onScreen = n
                 // What a newer read did answer stands.
                 if (closed && asked.shown?.order > order) return answered
                 asked.shown = null
                 asked.own = true
               }
               setSettled((was) => {
-                const own = was.memory === memory && was.key === key ? was.answer : undefined
-                return { memory, key, answer: refused ? null : own, error: errorMessage(err) }
+                const same = was.memory === memory && was.key === key
+                const own = same ? was.answer : undefined
+                return {
+                  memory,
+                  key,
+                  answer: refused ? null : own,
+                  error: errorMessage(err),
+                  // Without a key the page keeps what it showed, but it no
+                  // longer counts: somebody did answer, and said no.
+                  denied: denied || (same && was.denied),
+                }
               })
               return answered
             },
@@ -420,7 +436,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
     error: current.error,
     live,
     refresh,
-    fresh: Boolean(current.answer) && staleAfter === 0,
+    fresh: Boolean(current.answer) && !current.denied && staleAfter === 0,
     readAt: shown ? shown.at : null,
   }
 }
