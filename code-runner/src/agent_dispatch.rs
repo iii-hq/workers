@@ -135,6 +135,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::limits::",
             "home::chat::",
             "home::state::",
+            // The slack worker's private functions.
+            "slack::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
             "provider::openai-codex::login::",
