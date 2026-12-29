@@ -29,3 +29,20 @@ export function withOwnNames<T extends { name: string }>(
     return name === file.name ? file : { ...file, name }
   })
 }
+
+/**
+ * What to ask the store for: `image.png` for the `image-2.png` made here. It
+ * numbers across the whole conversation, and asked for `image-2.png` it would
+ * make `image-2-2.png` of it where the chat has one.
+ */
+export function plainName(attachment: { name: string; file?: File }): string {
+  const { name } = attachment
+  const own = attachment.file?.name.trim().normalize('NFC')
+  if (!own) return name
+  const [, stem, extension] = PARTS.exec(own) ?? [own, own, '']
+  const numbered =
+    name.startsWith(stem) &&
+    name.endsWith(extension) &&
+    /^-\d+$/.test(name.slice(stem.length, name.length - extension.length))
+  return numbered ? own : name
+}

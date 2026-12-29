@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { withOwnNames } from './names'
+import { plainName, withOwnNames } from './names'
 
 const named = (arriving: string[], present: string[] = []) =>
   withOwnNames(
@@ -50,5 +50,27 @@ describe('withOwnNames', () => {
     expect(first).toBe(file)
     expect(second).not.toBe(file)
     expect(file.name).toBe('image.png')
+  })
+})
+
+describe('plainName', () => {
+  const asked = (name: string, own?: string) =>
+    plainName({
+      name,
+      ...(own === undefined ? {} : { file: new File([], own) }),
+    })
+
+  it("is the file's own name where only a number was added here", () => {
+    expect(asked('image-2.png', 'image.png')).toBe('image.png')
+    expect(asked('backup-12.tar.gz', 'backup.tar.gz')).toBe('backup.tar.gz')
+    expect(asked('notes-2', 'notes')).toBe('notes')
+  })
+
+  it('keeps every other name', () => {
+    expect(asked('image-2.png', 'image-2.png')).toBe('image-2.png')
+    expect(asked('plan.png', 'image.png')).toBe('plan.png')
+    expect(asked('image-final.png', 'image.png')).toBe('image-final.png')
+    expect(asked('pasted.png', '')).toBe('pasted.png')
+    expect(asked('image-2.png')).toBe('image-2.png')
   })
 })

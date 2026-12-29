@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildLockedSendRequest } from '@/lib/backend/real'
-import {
-  parseHarnessCatalog,
-  setHarnessCatalogForTests,
-} from '@/lib/harnesses'
+import { parseHarnessCatalog, setHarnessCatalogForTests } from '@/lib/harnesses'
 import type { Attachment } from '@/types/chat'
 import { readMarks, writeMarks } from './marks'
 

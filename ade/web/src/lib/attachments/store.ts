@@ -21,6 +21,7 @@
 
 import { putAttachment } from '@/lib/sessions/api'
 import type { Attachment } from '@/types/chat'
+import { plainName } from './names'
 import { isOffset, type PlacedFileBlock } from './placement'
 import {
   type AttachmentFailure,
@@ -206,7 +207,7 @@ export async function uploadAttachments(
       const data = await fileToBase64(attachment.file as File)
       const request = {
         session_id: sessionId,
-        name: attachment.name,
+        name: plainName(attachment),
         // A file dragged out of an archive often arrives with no type at all;
         // the store requires one, and the generic binary type is the honest
         // answer rather than a guess from the extension.
