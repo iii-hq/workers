@@ -59,6 +59,29 @@ it('says which queued messages are held', async () => {
   ])
 })
 
+it('says which queued messages the running turn reads', async () => {
+  const row = (entry_id: string, more = {}) => ({
+    entry_id,
+    message: { role: 'user', content: [{ type: 'text', text: entry_id }] },
+    queued_at: 1,
+    ...more,
+  })
+  const queued = [
+    row('held', { held: true }),
+    row('joins'),
+    row('later', { after_turn: true }),
+    row('/clear', { alone: {} }),
+    row('of the new session'),
+  ]
+  const joining = async (status: string) => {
+    call.mockResolvedValue({ status, queued })
+    const rows = await realBackend.listQueued?.('s')
+    return rows?.filter((each) => each.joins).map((each) => each.id)
+  }
+  expect(await joining('running')).toEqual(['joins'])
+  expect(await joining('completed')).toEqual([])
+})
+
 it('resumes what is held', async () => {
   call.mockResolvedValue({ resumed: 2 })
   await expect(realBackend.resumeQueued?.('s')).resolves.toBe(2)

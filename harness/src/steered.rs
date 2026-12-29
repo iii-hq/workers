@@ -137,7 +137,8 @@ pub(crate) fn read_by_turn<'a>(
                         .as_ref()
                         .is_none_or(|from| from["notification"] != true)
                     && !row.after_turn
-                    && row.written_at.unwrap_or(row.queued_at) >= record.created_at
+                    // Written while the turn was still being made, it joined all the same.
+                    && row.written_at.max(Some(row.queued_at)) >= Some(record.created_at)
             })
             .map(|row| Row {
                 entry_id: row.entry_id.clone(),

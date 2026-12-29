@@ -3944,6 +3944,12 @@ async fn seed_or_merge(
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
+                    if !queued
+                        && d.channel != DeliveryChannel::Notification
+                        && let Some(entry_id) = d.entry_id
+                    {
+                        crate::steered::taken(deps, session_id, &r.turn_id, entry_id, false).await;
+                    }
                     Ok(StartOutcome {
                         session_id: session_id.to_string(),
                         turn_id: r.turn_id,

@@ -14,7 +14,9 @@ OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 
 web/src/components/chat/QueuedStrip.tsx, the messages that wait at the end of a
 chat, follows T3 Code's QueuedRunsControl (the same repository, commit
-9f4b2136750), changed for the ADE. T3 Code is under this license:
+9f4b2136750), changed for the ADE. web/src/components/chat/steer-mark.tsx, the
+mark on a message that joined a running turn, follows its
+UserMessageDeliveryMarker (commit b205febaab5). T3 Code is under this license:
 
 MIT License
 

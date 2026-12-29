@@ -596,7 +596,14 @@ async function realListQueued(
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId)
   onSteered?.(steeredOf(status))
-  return (status?.queued ?? []).map((row) => ({
+  const rows = status?.queued ?? []
+  // No turn reads past a message that stands alone.
+  const alone = rows.findIndex((row) => row.alone && !row.held)
+  const readable =
+    status?.status === 'running'
+      ? rows.slice(0, alone < 0 ? undefined : alone)
+      : []
+  return rows.map((row) => ({
     id: row.entry_id,
     text: (row.message.content ?? [])
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
@@ -608,6 +615,8 @@ async function realListQueued(
     held: row.held,
     canHold: row.hold_on_restart,
     afterTurn: row.after_turn || row.alone?.compact,
+    joins:
+      readable.includes(row) && !row.held && !row.after_turn ? true : undefined,
     aloud: row.voice ? true : undefined,
     unconfirmed: row.held && row.held_for === 'unconfirmed',
     forEdit: row.held && row.held_for === 'edit' ? true : undefined,

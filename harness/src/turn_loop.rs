@@ -751,10 +751,12 @@ async fn generate_step(
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
     // rows again (its delete failed); the append and the notes are idempotent.
-    if note_delivered(&mut record, &drained) {
+    let noted = note_delivered(&mut record, &drained);
+    // First, or a write that fails leaves them without a mark: they are out of the queue.
+    crate::steered::read_by_turn(deps, &record, &drained).await;
+    if noted {
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
-    crate::steered::read_by_turn(deps, &record, &drained).await;
     drain?;
     // A user message this step reads is this step's to answer: the kept
     // reply is no longer the turn's answer.

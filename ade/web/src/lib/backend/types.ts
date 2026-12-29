@@ -333,6 +333,8 @@ export interface QueuedMessagePreview {
   plain?: boolean
   /** It waits for the end of the running turn instead of joining it. */
   afterTurn?: boolean
+  /** iii's running turn reads it, between two steps. */
+  joins?: boolean
   /** Words said aloud: they never join another harness's turn as typed ones. */
   aloud?: boolean
   /** Held because the agent did not say whether it took it: only the person sends it

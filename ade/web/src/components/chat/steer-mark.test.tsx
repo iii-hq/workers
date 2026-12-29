@@ -6,8 +6,8 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SteeredMessage, SteeredState } from '@/lib/backend/types'
 import {
   SteerMark,
-  SteerMarksContext,
   type SteerMarks,
+  SteerMarksContext,
   useOncePerRun,
   useSteerMarks,
 } from './steer-mark'

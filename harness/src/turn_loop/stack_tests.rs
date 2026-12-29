@@ -2623,9 +2623,17 @@ async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
             before.id = "q_0".into();
             before.entry_id = "e_user_0".into();
             before.queued_at = 0;
-            crate::state::enqueue_message(&deps.iii, &before, cfg.session_timeout_ms)
-                .await
-                .unwrap();
+            // Written while the turn was being made, queued once it ran.
+            let mut early = rows[1].clone();
+            early.id = "q_3".into();
+            early.entry_id = "e_user_3".into();
+            early.written_at = Some(0);
+            early.queued_at = 3;
+            for row in [before, early] {
+                crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+            }
             step_one(deps.clone()).await.ok();
             assert!(queued_entries(&deps).await.is_empty());
         },
@@ -2638,7 +2646,10 @@ async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
         .collect();
     assert_eq!(
         noted,
-        [json!([{ "entry_id": "e_user_2", "turn_id": "t1", "read": true }])]
+        [json!([
+            { "entry_id": "e_user_2", "turn_id": "t1", "read": true },
+            { "entry_id": "e_user_3", "turn_id": "t1", "read": true },
+        ])]
     );
 }
 
