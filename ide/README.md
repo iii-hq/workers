@@ -220,6 +220,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::restore` | *(console only)* Make a worktree again whose folder is gone, on its branch: `{ path, dry_run? }` → the answer of `create`. See [Bringing one back](#bringing-one-back). |
+| `shell::worktree::setup::get`, `::cancel` | *(console only)* How far a `shell::worktree::create` with a `setup` id is, and stopping it: see [Worktrees](#worktrees-shellworktree). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -386,10 +387,19 @@ Errors carry `{ code, message }`:
 | `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
 | `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists and has no worktree yet; one that has a worktree is given back as it is, and `base` is not looked at. |
 | `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. The new branch has no upstream then: it is one of its own, and a plain `git push` must not aim at the base. `false` starts from what is here. |
+| `setup` | An id of the caller's choice, new for every worktree, to follow the call by: see below. |
 
 **Fast checkout.** The worker keeps up to three checkouts per repository under `data/shell/worktree-checkouts`, and the files of a new worktree share their disk space with one of them until they change. That works on APFS (macOS), and on Btrfs or XFS with reflinks (Linux), on the same volume and with git 2.42 or newer. Any other disk, a sparse checkout, Git LFS and other filters get an ordinary checkout. `worktrees.fast_checkout: false` turns it off.
 
 It answers `{ path, folder, branch, created, base?, commit?, note?, disk? }`. `folder` is the subfolder `path` named, inside the worktree, or the worktree itself when it has no such subfolder or that one is denied. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, that the space a worktree takes or the disk has free is not known, or that the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind, with two exceptions, and the error (`S216`) names the folder then: when a `post-checkout` hook fails and has made the repository's git settings unreadable, and when git ran out of time and nobody can tell that the folder is its own. The new folder, the one named by `path` and the main checkout must be inside `fs.host_roots` when those are set, and none of them in `fs.denylist_paths`. `denylist_patterns` is not asked: it is for the commands a caller writes, and here git gets fixed ones. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+
+**Following it.** A fetch and a checkout can take minutes. With a `setup` id, a page shows how far the call is and can stop it. `shell::worktree::setup::get { id }` answers `{ setup }`, also after a reload; `shell::worktree::setup::on-changed` is called with the same object while it moves on, at most every ~100 ms (filter on `input.id`):
+
+`{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error?, answer? }`
+
+`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. A `done` one has what the call answered as `answer`, for a page that was reloaded in between. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes, and gone while a hook runs after them.
+
+`shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once the folder and the branch the call made are gone (a base branch it has fetched stays fetched); the call itself fails with `S225`. When the folder can't be removed, it answers `cancelled: false`, and the setup and the call (`S226`) name what is left. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
 
 ### Disk space of worktrees
 
@@ -820,6 +830,8 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
 | `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
+| `S225` | A `shell::worktree::create` was stopped with `shell::worktree::setup::cancel`; nothing it made is left. |
+| `S226` | A `shell::worktree::create` failed or was stopped, and its folder is still there: it could not be removed, or git could not be asked about it. The message names it. |
 | `S227` | `shell::worktree::create` would leave less free on the disk than `worktrees.keep_free_mb`. No worktree and no branch is left of it. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 

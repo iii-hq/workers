@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::aside::{Back, Filling, bring_back};
-use super::base::{self, Start};
+use super::base::{self, Remote, Start};
 use super::beside::repositories_beside;
 use super::create::{CHECKOUT_LIMIT, CreateResponse, add, allowed, folder_for, post_checkout};
 use super::elsewhere;
@@ -70,6 +70,7 @@ fn answer(folder: &Path, asked: &Path, branch: String, created: bool) -> CreateR
         base: None,
         commit: None,
         note: None,
+        disk: None,
     }
 }
 
@@ -118,7 +119,7 @@ pub async fn restore(
     let (start, note) = match from {
         Source::Entry(admin) => (None, refill(repo, &folder, &admin).await?),
         Source::Branch => {
-            let note = add(repo, repo, &folder, &branch, None, cache.as_deref())
+            let note = add(repo, repo, &folder, &branch, None, cache.as_deref(), None)
                 .await?
                 .hook_note;
             mark::write(
@@ -137,10 +138,19 @@ pub async fn restore(
                 name: branch.clone(),
                 commit: commit.clone(),
                 note: None,
+                remote: Remote::NotAsked,
             };
-            let note = add(repo, repo, &folder, &branch, Some(&start), cache.as_deref())
-                .await?
-                .hook_note;
+            let note = add(
+                repo,
+                repo,
+                &folder,
+                &branch,
+                Some(&start),
+                cache.as_deref(),
+                None,
+            )
+            .await?
+            .hook_note;
             // The branch is this worker's again, so it may go with the worktree.
             let made = Mark::new(branch.clone(), Some(commit.clone()), remotes);
             mark::write(
@@ -334,7 +344,7 @@ async fn refill(repo: At<'_>, folder: &Path, admin: &Path) -> Result<Option<Stri
     };
     drop(filling);
     mark::touch(at).await;
-    let hook = post_checkout(at, &hooks_of(repo).await?).await?;
+    let hook = post_checkout(at, &hooks_of(repo).await?, None).await?;
     let notes = [unmerged.then(|| UNMERGED.to_string()), hook];
     let notes: Vec<String> = notes.into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))

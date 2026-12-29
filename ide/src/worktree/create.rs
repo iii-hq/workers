@@ -8,15 +8,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::aside::all_back;
-use super::base::{self, Start};
+use super::base::{self, Remote, Start};
 use super::disk::{self, DiskUse};
 use super::elsewhere;
 use super::fast_checkout::{CheckoutCache, Filled};
-use super::git::{At, QUICK, git, hold, hooks_of};
+use super::git::{At, Left, Output, QUICK, git, git_for, hold_for, hooks_of};
 use super::kept;
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
 use super::named::{Named, named};
+use super::setup::{CHECKOUT, FETCH, Setup, Status, cancelled};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::is_denylisted;
@@ -25,6 +26,10 @@ pub const CREATE_FN_ID: &str = "shell::worktree::create";
 
 /// Writing the files of a very large repository, and its `post-checkout` hook.
 pub(super) const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
+
+/// Its folder is still there: it could not be taken back, or git could not be
+/// asked about it. A cancel never makes "nothing is left" of this one.
+const LEFT: &str = "S226";
 
 // Like every request type here, NOT `deny_unknown_fields`: the engine injects
 // `_caller_worker_id` into every call's payload.
@@ -44,13 +49,18 @@ pub struct CreateRequest {
     /// (default). `false` starts from what is here.
     #[serde(default = "yes")]
     pub from_remote: bool,
+    /// An id of the caller's choice, new for every worktree. With it,
+    /// `shell::worktree::setup::get`, `::cancel` and `::on-changed` follow
+    /// this call.
+    #[serde(default)]
+    pub setup: Option<String>,
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct CreateResponse {
     /// The worktree's folder.
     pub path: String,
@@ -113,7 +123,7 @@ async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
 
 /// Inside `fs.host_roots` when they are set, and never a denied folder:
 /// nothing could work in a worktree placed anywhere else.
-pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+pub(crate) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     let (roots, denied) =
         crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
     let real = crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied)?;
@@ -125,12 +135,36 @@ pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
 }
 
 /// With `cache`, the files of the new worktree share their disk space with a
-/// checkout kept for that, where the disk can do it.
+/// checkout kept for that, where the disk can do it. `setup` hears each step,
+/// and can end it.
 pub async fn create(
     req: CreateRequest,
     cfg: Arc<ShellConfig>,
     cache: Option<Arc<CheckoutCache>>,
+    setup: Option<Setup>,
 ) -> Result<CreateResponse, FsError> {
+    let mut made = make(req, cfg, cache, setup.as_ref()).await;
+    if let Some(setup) = setup {
+        // Whatever it was that the cancel cut short, but not what it left.
+        if made.as_ref().is_err_and(|e| e.code != LEFT) && setup.is_cancelled() {
+            made = Err(cancelled());
+        }
+        setup.end(made.as_ref());
+    }
+    made
+}
+
+async fn make(
+    req: CreateRequest,
+    cfg: Arc<ShellConfig>,
+    cache: Option<Arc<CheckoutCache>>,
+    setup: Option<&Setup>,
+) -> Result<CreateResponse, FsError> {
+    let step = |id: &str, status: Status, detail: Option<&str>| {
+        if let Some(setup) = setup {
+            setup.step(id, status, detail);
+        }
+    };
     let Named {
         folder: cwd,
         main,
@@ -157,8 +191,13 @@ pub async fn create(
         allowed(&there, &cfg)?;
         // Git lists it while its files are still being written. Whoever makes it
         // holds its folder until it is whole, or gone again.
-        let _made = hold(&real(&there)).await;
+        let Some(_made) = hold_for(&real(&there), setup).await else {
+            return Err(cancelled());
+        };
         let path = there.to_string_lossy().into_owned();
+        if let Some(setup) = setup {
+            setup.about(&branch, &path);
+        }
         match having(&listed(repo).await?) {
             // Git says nothing of a missing folder while the worktree is locked.
             Some((now, gone)) if now == there && (gone || !there.is_dir()) => {
@@ -169,6 +208,8 @@ pub async fn create(
             }
             Some((now, _)) if now == there => {
                 mark::touch(at(&there)).await;
+                step(FETCH, Status::Skipped, None);
+                step(CHECKOUT, Status::Skipped, Some("it is there already"));
                 return Ok(CreateResponse {
                     folder: same_subfolder(&worktrees, &cwd, &there, &cfg),
                     path,
@@ -185,7 +226,9 @@ pub async fn create(
         }
     }
     let folder = folder_for(repo.dir, &branch);
-    let _one_at_a_time = hold(&real(&folder)).await;
+    let Some(_one_at_a_time) = hold_for(&real(&folder), setup).await else {
+        return Err(cancelled());
+    };
     if folder.symlink_metadata().is_ok() {
         return Err(FsError::new(
             "S213",
@@ -200,25 +243,54 @@ pub async fn create(
     } else {
         None
     };
+    if let Some(setup) = setup {
+        setup.about(&branch, &folder.to_string_lossy());
+    }
 
     let start = if base::exists(repo, &format!("refs/heads/{branch}")).await? {
         // An existing branch keeps its own history.
         if req.base.is_some() {
             return Err(refuse(format!("{branch} exists already; open it instead")));
         }
+        step(FETCH, Status::Skipped, Some("the branch is there already"));
         None
     } else {
-        Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
+        if req.from_remote {
+            step(FETCH, Status::Running, None);
+        }
+        let start = base::resolve(repo, req.base.as_deref(), req.from_remote, setup).await?;
+        match start.remote {
+            Remote::Fetched => step(FETCH, Status::Done, Some(&start.name)),
+            Remote::Missed => step(FETCH, Status::Warning, Some("not the newest")),
+            Remote::NotAsked if req.from_remote => {
+                step(FETCH, Status::Skipped, Some("no remote"));
+            }
+            Remote::NotAsked => step(FETCH, Status::Skipped, None),
+        }
+        if let Some(setup) = setup {
+            setup.starts_from(&start.name);
+        }
+        Some(start)
     };
-    let made = add(
+    if setup.is_some_and(Setup::is_cancelled) {
+        // Nothing is made yet.
+        return Err(cancelled());
+    }
+    step(CHECKOUT, Status::Running, None);
+    let Added { shared, hook_note } = add(
         at(&cwd),
         repo,
         &folder,
         &branch,
         start.as_ref(),
         cache.as_deref(),
-    );
-    let Added { shared, hook_note } = made.await?;
+        setup,
+    )
+    .await?;
+    match hook_note {
+        Some(_) => step(CHECKOUT, Status::Warning, Some("a hook failed")),
+        None => step(CHECKOUT, Status::Done, None),
+    }
     let made_at = start.as_ref().map(|start| start.commit.clone());
     // Without them no remote is asked later, and the worktree stays.
     let remotes = elsewhere::digests(repo).await.unwrap_or_default();
@@ -278,7 +350,11 @@ const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
 
 /// `git worktree add --no-checkout` skips the hook a plain one runs. `hooks` as
 /// [`hooks_of`] has it.
-pub(super) async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, FsError> {
+pub(super) async fn post_checkout(
+    folder: At<'_>,
+    hooks: &str,
+    setup: Option<&Setup>,
+) -> Result<Option<String>, FsError> {
     let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
     let none = "0".repeat(40);
     let args = [
@@ -293,16 +369,18 @@ pub(super) async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<
         head.line().unwrap_or(&none),
         "1",
     ];
-    let hook = git(folder, &args, CHECKOUT_LIMIT).await?;
+    let hook = git_for(folder, &args, CHECKOUT_LIMIT, setup, None).await?;
     Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
 }
 
-/// Whether git lists the worktree at `folder` with `branch`. With another one,
-/// or none, somebody else may have made it, in another worker perhaps: `a/b`
-/// and `a-b` want the same folder.
-fn is_ours(all: &[Listed], folder: &Path, branch: &str) -> bool {
-    let there = all.iter().find(|wt| wt.path == folder);
-    there.is_some_and(|wt| wt.branch.as_deref() == Some(branch))
+/// The branch git lists for the worktree at `folder`. `None` when it lists none
+/// there, or one without a branch.
+async fn branch_at(repo: At<'_>, folder: &Path) -> Result<Option<String>, FsError> {
+    let all = listed(repo).await?;
+    Ok(all
+        .into_iter()
+        .find(|wt| wt.path == folder)
+        .and_then(|wt| wt.branch))
 }
 
 /// The commit the new `branch` was made at, when nothing has moved it since: the
@@ -324,10 +402,10 @@ async fn made_at(repo: At<'_>, branch: &str, base: &str) -> Result<Option<String
 }
 
 #[derive(Debug)]
-struct Added {
+pub(super) struct Added {
     /// The files came from a kept checkout, but for so many bytes.
-    shared: Option<u64>,
-    hook_note: Option<String>,
+    pub(super) shared: Option<u64>,
+    pub(super) hook_note: Option<String>,
 }
 
 /// Takes back a branch that was just made, while nothing moved it.
@@ -368,6 +446,7 @@ pub(super) async fn add(
     branch: &str,
     start: Option<&Start>,
     cache: Option<&CheckoutCache>,
+    setup: Option<&Setup>,
 ) -> Result<Added, FsError> {
     let path = folder.to_string_lossy();
     let what = match start {
@@ -375,26 +454,41 @@ pub(super) async fn add(
         None => vec!["--", &path, branch],
     };
     let hooks = hooks_of(repo).await?;
+    // The fetch can have taken minutes: whatever is there by now is somebody else's,
+    // and a cancel from here on takes back what is there.
+    if folder.symlink_metadata().is_ok() {
+        return Err(FsError::new("S213", format!("{path} already exists")));
+    }
+    if setup.is_some_and(Setup::is_cancelled) {
+        return Err(cancelled());
+    }
     let add = ["-c", &hooks, "worktree", "add"];
     let mut plain = [&add[..], &what[..]].concat();
     let mut refusal = None;
     if let Some(cache) = cache {
         let empty = [&add[..], &["--no-checkout"][..], &what[..]].concat();
-        let made = git(repo, &empty, QUICK).await?;
+        let made = git_for(repo, &empty, QUICK, setup, Some(folder)).await?;
         if made.ok() {
-            if let Filled::Yes { own } = cache.fill(folder, repo.cfg).await {
+            let is_cancelled = || setup.is_some_and(Setup::is_cancelled);
+            if let Filled::Yes { own } = cache.fill(folder, repo.cfg).await
+                && !is_cancelled()
+            {
                 let worktree = At {
                     dir: folder,
                     ..repo
                 };
-                return Ok(Added {
-                    shared: Some(own),
-                    // Every file is there: a hook that can't even be started
-                    // is one that failed.
-                    hook_note: post_checkout(worktree, &hooks)
-                        .await
-                        .unwrap_or_else(|_| Some(HOOK_FAILED.into())),
-                });
+                // The files are there, so a hook that can't even be started
+                // is one that failed.
+                let hook_note = post_checkout(worktree, &hooks, setup)
+                    .await
+                    .unwrap_or_else(|_| Some(HOOK_FAILED.into()));
+                // The hook can take minutes, and a cancel ends it.
+                if !is_cancelled() {
+                    return Ok(Added {
+                        shared: Some(own),
+                        hook_note,
+                    });
+                }
             }
             // The branch stays, so the plain checkout below only opens it.
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
@@ -402,7 +496,7 @@ pub(super) async fn add(
             if !removed.ok() {
                 let why = removed.stderr.trim();
                 return Err(FsError::new(
-                    "S216",
+                    LEFT,
                     format!(
                         "a fast checkout at {path} could not be taken back: {why}; remove that worktree first"
                     ),
@@ -416,6 +510,10 @@ pub(super) async fn add(
                 return Err(full);
             }
             plain = [&add[..], &["--", &path, branch][..]].concat();
+            if is_cancelled() {
+                // Its folder is gone, and the branch goes below.
+                refusal = Some(Output::stopped("it was cancelled"));
+            }
         } else {
             // A plain one is refused for the same reason, but would find the
             // branch this one made and take it for somebody else's.
@@ -424,7 +522,7 @@ pub(super) async fn add(
     }
     let out = match refusal {
         Some(out) => out,
-        None => git(repo, &plain, CHECKOUT_LIMIT).await?,
+        None => git_for(repo, &plain, CHECKOUT_LIMIT, setup, Some(folder)).await?,
     };
     let ordinary = |hook_note| Added {
         shared: None,
@@ -445,25 +543,41 @@ pub(super) async fn add(
     };
     let branch_taken = taken(&format!("a branch named '{branch}'"));
     let folder_taken = taken(&format!("'{path}'"));
+    let detail = out.stderr.trim();
     if out.code.is_none() {
-        // Stopped half-way, so git could not take its own folder back. While git
-        // lists it as ours, no other git makes one there. Anything else stays:
-        // nothing is deleted by guess.
-        if listed(repo)
-            .await
-            .is_ok_and(|all| is_ours(&all, folder, branch))
-        {
-            let args = ["worktree", "remove", "--force", "--force", "--", &path];
-            let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-        }
-        if folder.symlink_metadata().is_ok() {
-            let detail = out.stderr.trim();
+        // Stopped half-way. Git takes back only what it was still writing: not
+        // a folder whose hook runs already. One that was gone when git ended is
+        // somebody else's by now, and so is one git lists with another branch:
+        // it can have come between our branch and git's look at the folder.
+        let whose = match out.left {
+            Left::Nothing => Some(false),
+            Left::TheSame => match branch_at(repo, folder).await {
+                Ok(Some(there)) => Some(there == branch),
+                Ok(None) | Err(_) => None,
+            },
+            Left::Unclear => None,
+        };
+        // Nothing is deleted by guess.
+        let Some(ours) = whose else {
             return Err(FsError::new(
-                "S216",
-                format!(
-                    "git worktree add failed: {detail}, but {path} is there; look into it before you remove it by hand"
-                ),
+                LEFT,
+                format!("{detail}, but {path} is there, and nobody can say whose it is"),
             ));
+        };
+        if ours {
+            let args = ["worktree", "remove", "--force", "--force", "--", &path];
+            let removed = git(repo, &args, CHECKOUT_LIMIT).await;
+            // Once git has removed ours, what is there is somebody else's. Said
+            // before anything else is asked: git can fail at that too, and then
+            // nobody would hear of the folder.
+            if !removed.is_ok_and(|out| out.ok()) && folder.symlink_metadata().is_ok() {
+                return Err(FsError::new(
+                    LEFT,
+                    format!(
+                        "{detail}, but {path} could not be removed; look into it before you remove it by hand"
+                    ),
+                ));
+            }
         }
     } else if !branch_taken && !folder_taken {
         match holder(repo, branch).await {
@@ -478,7 +592,7 @@ pub(super) async fn add(
             Err(e) if folder.symlink_metadata().is_ok() => {
                 let why = e.message;
                 return Err(FsError::new(
-                    "S216",
+                    LEFT,
                     format!(
                         "git worktree add failed. {path} is there, but could not be checked: {why}"
                     ),
@@ -494,7 +608,6 @@ pub(super) async fn add(
     {
         take_branch_back(repo, branch, start).await?;
     }
-    let detail = out.stderr.trim();
     Err(FsError::new(
         "S216",
         format!("git worktree add failed: {detail}"),

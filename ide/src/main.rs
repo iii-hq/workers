@@ -721,15 +721,21 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     let st = state.clone();
     let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
     let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
+    let setups = worktree::register_setups(iii);
     let for_restore = cache.clone();
     iii.register_function(
         worktree::CREATE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::CreateRequest| {
             let (st, cache) = (st.clone(), cache.clone());
+            let setups = setups.clone();
             telemetry::record_call(worktree::CREATE_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
+                let setup = req.setup.as_deref().map(|id| setups.begin(id));
+                let setup = setup.transpose().map_err(Error::from)?;
                 let cache = cfg.worktrees.fast_checkout.then_some(cache);
-                worktree::create(req, cfg, cache).await.map_err(Error::from)
+                worktree::create(req, cfg, cache, setup)
+                    .await
+                    .map_err(Error::from)
             })
         })
         .description(
@@ -740,7 +746,9 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              fetch. An existing branch is checked out, or its worktree returned with `created: \
              false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
              `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
-             files take. S223: no worktree can be made of this folder. S227: too little disk \
+             files take. With `setup`, an id of the caller's choice, \
+             shell::worktree::setup::* follow the call and can stop it (S225). S223: no worktree \
+             can be made of this folder. S227: too little disk \
              space.",
         )
         .metadata(serde_json::json!({ "internal": true })),
