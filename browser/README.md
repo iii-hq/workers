@@ -124,7 +124,12 @@ visited pages, back/forward stack) and come back after a worker restart.
   `ok`/`error`, not thrown. An `https://` url on localhost, `*.localhost`, or
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
-  downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+  downgrade. A certificate error (`ERR_CERT_*`) is reported too, and never
+  retried over `http://`. The worker's own Chromium takes a self-signed
+  certificate on localhost, `*.localhost` and loopback addresses; any other
+  host needs one Chromium trusts. When a person chooses to proceed on
+  Chromium's warning page, the profile remembers it for that host. Pages see
+  a plain Chrome user agent, never `HeadlessChrome`.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -537,7 +542,8 @@ one, so it reaches the real profile with its logins and extensions. It opens
 a fresh tab the session owns, or adopts an existing tab by URL substring and
 releases it untouched on stop; `browser::tabs::list` enumerates a running
 browser's tabs. Attach reaches logged-in state, so it is off unless
-`allow_attach` is set in config, and adoption is exclusive per tab.
+`allow_attach` is set in config, and adoption is exclusive per tab. An
+attached browser follows its own certificate rules, on localhost too.
 
 `browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
 2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
