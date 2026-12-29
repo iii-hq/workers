@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, IIIClient, Observer, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
@@ -130,7 +130,48 @@ async fn a_closed_profile_is_closed_to_whoever_calls_for_others() {
     world.end().await;
 }
 
-/// The engine calls an observer's target, for whoever set the observer up.
+/// Calls `target` through an observer on `source`, with `payload` as it is. The
+/// caller hosts `source`: only a function's host may call through its observers.
+async fn through_an_observer(
+    world: &World,
+    source: &str,
+    target: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    let (accepted, mut added) = tokio::sync::mpsc::unbounded_channel();
+    world
+        .caller
+        .on_observer_added_for(source, move |observer: Observer| {
+            let accepted = accepted.clone();
+            async move {
+                tokio::spawn(async move {
+                    if observer.accepted().await.is_ok() {
+                        let _ = accepted.send(observer);
+                    }
+                });
+                Ok(())
+            }
+        });
+    world.caller.register_function(
+        source,
+        RegisterFunction::new(|input: Value| Ok::<_, iii_sdk::errors::Error>(input)),
+    );
+    let set_up = world.caller.observe(Source::function(source), target);
+    let observer = timeout(Duration::from_secs(30), added.recv())
+        .await
+        .expect("the observer in time")
+        .expect("the observer is accepted");
+    let call = world.caller.call(CallRequest::observer(&observer, payload));
+    let answer = timeout(Duration::from_secs(60), call)
+        .await
+        .expect("an answer in time")
+        .map_err(|error| error.to_string());
+    let _ = set_up.dispose().await;
+    answer
+}
+
+/// A call through an observer is for whoever set the observer up. The caller here
+/// is let into the profile when it calls by itself, so only that can refuse it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_profile_is_closed_to_a_call_through_an_observer() {
     if !private_home::in_child() {
@@ -141,58 +182,56 @@ async fn a_closed_profile_is_closed_to_a_call_through_an_observer() {
         return;
     };
     let url = format!("{}/check", serve_site());
-    private_tab(&world, &url).await;
-    let mut observers = Vec::new();
-    for (source, target) in [
-        ("callertest::start", "browser::sessions::start"),
-        ("callertest::create", "browser::profiles::create"),
-    ] {
-        // What it is called with is what its observer's target is called with.
-        world.caller.register_function(
-            source,
-            RegisterFunction::new(|input: Value| Ok::<_, iii_sdk::errors::Error>(input)),
-        );
-        let source = Source::function(source).capture([Capture::Output]);
-        let observer = world.caller.observe(source, target);
-        timeout(Duration::from_secs(30), observer.ready())
-            .await
-            .expect("the observer in time")
-            .expect("the observer is accepted");
-        observers.push(observer);
-    }
-    for (function, payload) in [
+    let id = private_tab(&world, &url).await;
+    let read = json!({ "session_id": id, "expression": "document.title" });
+    let by_itself = world.ask(false, "browser::evaluate", read.clone()).await;
+    assert_eq!(by_itself.expect("reads the tab")["value"], "nobody");
+
+    for (source, target, payload) in [
         (
             "callertest::start",
+            "browser::sessions::start",
             json!({ "url": url, "profile": "Private" }),
         ),
-        ("callertest::create", json!({ "name": "Mine" })),
-        // The last one is let in, so the others were answered by then.
-        ("callertest::start", json!({ "url": url })),
+        ("callertest::read", "browser::evaluate", read),
+        (
+            "callertest::create",
+            "browser::profiles::create",
+            json!({ "name": "Mine" }),
+        ),
+        (
+            "callertest::open",
+            "browser::profiles::set-agents",
+            json!({ "profile": "Private", "agents": true }),
+        ),
     ] {
-        world.ask(false, function, payload).await.expect("called");
+        let answer = through_an_observer(&world, source, target, payload).await;
+        assert!(answer.is_err(), "{target} answered: {answer:?}");
     }
-    let open = timeout(Duration::from_secs(30), async {
-        loop {
-            let tabs = profiles_of_tabs(&world).await;
-            if tabs.contains(&Value::Null) {
-                return tabs;
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-    });
-    let tabs = open
-        .await
-        .expect("an observer's target opens a tab in Default");
-    // Not a moment later either.
-    sleep(Duration::from_secs(2)).await;
-    assert_eq!(profiles_of_tabs(&world).await, tabs);
-    assert_eq!(tabs.iter().filter(|name| *name == "Private").count(), 1);
+    for (source, target) in [
+        ("callertest::tabs", "browser::sessions::list"),
+        ("callertest::profiles", "browser::profiles::list"),
+    ] {
+        let listed = through_an_observer(&world, source, target, json!({})).await;
+        let listed = listed.expect("a list").to_string();
+        assert!(!listed.contains("Private"), "{target}: {listed}");
+    }
+
+    // "Default" is open to it, so what refused the others is the profile.
+    let start = json!({ "url": url });
+    let tab = through_an_observer(
+        &world,
+        "callertest::default",
+        "browser::sessions::start",
+        start,
+    );
+    tab.await.expect("opens a tab in Default");
+    let mut tabs = profiles_of_tabs(&world).await;
+    tabs.sort_by_key(|name| name.is_null());
+    assert_eq!(tabs, [json!("Private"), Value::Null]);
     let listed = world.ask(false, "browser::profiles::list", json!({})).await;
     let listed = listed.expect("the profiles").to_string();
     assert!(!listed.contains("Mine"), "{listed}");
-    for observer in observers {
-        let _ = observer.dispose().await;
-    }
     world.end().await;
 }
 
