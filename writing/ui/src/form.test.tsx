@@ -228,6 +228,13 @@ it('adds a repository from its address and changes it', async () => {
   expect(saved()).toEqual({})
   await type('scopes.repo:ada/app.style', 'Short')
   expect(saved()).toEqual({ scopes: { 'repo:ada/app': { style: 'Short' } } })
+  // Once more: its card opens and takes the focus instead of nothing happening.
+  await click('ada/appRepository')
+  await type(field, 'ada/app')
+  await click('Add')
+  expect(document.activeElement?.textContent).toContain('ada/app')
+  expect(document.activeElement?.closest('[data-open]')?.getAttribute('data-open')).toBe('true')
+  expect(saved()).toEqual({ scopes: { 'repo:ada/app': { style: 'Short' } } })
 })
 
 it('changes and removes a place that is no project of the person', async () => {

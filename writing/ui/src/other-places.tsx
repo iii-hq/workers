@@ -1,5 +1,5 @@
 import { Button, Input, Select, Selector, SettingsField, SettingsList, SettingsSection } from '@iii-dev/console-ui'
-import { type RefObject, useId, useRef, useState } from 'react'
+import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { type Draft, Fold, ModelFields, TextField } from './fields'
 import { KindCard } from './kinds'
 import type { Kind, Project } from './live'
@@ -23,7 +23,8 @@ export function Places({
   // Nothing is saved for a place without a setting, so its card would
   // disappear while the only one is being changed.
   const [kept, setKept] = useState<readonly string[]>([])
-  const [picked, setPicked] = useState<string>()
+  // Counted, so that a place that is there already opens and takes the focus again.
+  const [picked, setPicked] = useState({ scope: '', times: 0 })
   const keep = (scope: string) => setKept((scopes) => (scopes.includes(scope) ? scopes : [...scopes, scope]))
   const open = [...new Set([...saved, ...kept])]
   const isProject = (scope: string) => projects?.some((project) => scopeOf(project) === scope) ?? false
@@ -33,12 +34,12 @@ export function Places({
   const free = (projects ?? []).filter((project) => !open.includes(scopeOf(project)))
 
   const add = (scope: string) => {
-    setPicked(scope)
+    setPicked(({ times }) => ({ scope, times: times + 1 }))
     keep(scope)
   }
   const card = (scope: string, section: RefObject<HTMLElement | null>) => (
     <PlaceCard
-      key={scope}
+      key={picked.scope === scope ? `${scope} ${picked.times}` : scope}
       {...draft}
       onChange={(next) => {
         keep(scope)
@@ -46,7 +47,7 @@ export function Places({
       }}
       kinds={kinds}
       place={placeOf(scope, projects ?? [])}
-      startOpen={picked === scope}
+      isPicked={picked.scope === scope}
       onRemove={() => {
         setKept((scopes) => scopes.filter((other) => other !== scope))
         draft.onChange(put(draft.value, [SCOPES, scope], undefined))
@@ -145,16 +146,22 @@ function AddPlace({ onAdd }: { onAdd(scope: string): void }) {
 function PlaceCard({
   kinds,
   place,
-  startOpen,
+  isPicked,
   onRemove,
   ...draft
-}: Draft & { kinds: Kind[]; place: Place; startOpen: boolean; onRemove(): void }) {
+}: Draft & { kinds: Kind[]; place: Place; isPicked: boolean; onRemove(): void }) {
   const base = [SCOPES, place.scope]
+  const card = useRef<HTMLDivElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a picked card is a new one, see its key
+  useEffect(() => {
+    if (isPicked) card.current?.querySelector('button')?.focus()
+  }, [])
   return (
+    <div ref={card}>
     <Fold
       title={place.name}
       note={place.what ?? undefined}
-      startOpen={startOpen}
+      startOpen={isPicked}
       wrong={errorAt(draft.errors, base) !== undefined}
     >
       {() => (
@@ -173,12 +180,20 @@ function PlaceCard({
             {kinds.map((kind) => (
               <KindCard key={kind.id} {...draft} kind={kind} base={base} />
             ))}
-            <Button type="button" variant="ghost" size="sm" className="writing-ui-remove" onClick={onRemove}>
-              Remove what is different in {place.name}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="writing-ui-remove"
+              aria-label={`Remove what is different in ${place.name}`}
+              onClick={onRemove}
+            >
+              Remove what is different here
             </Button>
           </div>
         </>
       )}
     </Fold>
+    </div>
   )
 }
