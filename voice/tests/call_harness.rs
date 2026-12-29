@@ -45,6 +45,8 @@ struct Seen {
     running: Option<String>,
     /// What other functions answer, or the error of theirs.
     others: HashMap<String, Result<Value, Value>>,
+    /// The answers that [`BUSY`] keeps back, without their result.
+    kept: Vec<Value>,
 }
 
 struct Harness {
@@ -185,6 +187,7 @@ impl Seen {
                 let mut answer = json!({ "type": "invocationresult",
                     "invocation_id": frame["invocation_id"], "function_id": function_id });
                 if result == Err(json!(BUSY)) {
+                    self.kept.push(answer);
                     return None;
                 }
                 match result {
@@ -896,7 +899,64 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
     }
 }
 
-/// Says nothing for as long as the test lasts.
+/// Voice chat is switched off, on whatever screen.
+async fn switches_voice_chat_off(harness: &Harness) {
+    harness.seen.lock().unwrap().configuration["parts"] = json!({ "voice_chat": false });
+    let changed = json!({ "id": "voice" });
+    harness.call("voice::on-config-change", changed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_ends_when_voice_chat_is_switched_off_and_keeps_what_was_said() {
+    let mut talk = talk().await;
+    let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+    microphone.says_something(harness).await;
+    let said = harness.words(0).await;
+    harness
+        .until("the message", |seen| (!seen.sent.is_empty()).then_some(()))
+        .await;
+    switches_voice_chat_off(harness).await;
+    // Nobody pressed Stop: its app is told.
+    harness
+        .until("the end of the call", |seen| {
+            let mut events = seen.events.iter();
+            events.any(|event| event["state"] == "ended").then_some(())
+        })
+        .await;
+    let ended = microphone.stops(harness, false).await;
+    assert_eq!(ended["reason"], "stopped", "{ended}");
+    assert_eq!(ended["complete"], true, "{ended}");
+    assert_eq!(ended["turns"][0]["entry_id"], said["words"]["entry_id"]);
+    assert_eq!(ended["turns"][0]["text"], "Bom dia.", "{ended}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_was_starting_while_voice_chat_is_switched_off_is_refused() {
+    let tts = json!({ "backend": "openai", "openai": { "base_url": "http://127.0.0.1:9/v1" } });
+    let (harness, _worker, _dir) = voice(None, tts).await;
+    let look = "session::get";
+    let busy = Err(json!(BUSY));
+    let _ = (harness.seen.lock().unwrap().others).insert(look.into(), busy);
+    let switched = async {
+        // It was on when the call looked, and looks its chat up now.
+        let mut answer = harness
+            .until("a look at the chat", |seen| {
+                let mut kept = seen.kept.iter();
+                kept.find(|it| it["function_id"] == look).cloned()
+            })
+            .await;
+        switches_voice_chat_off(&harness).await;
+        harness.seen.lock().unwrap().others.remove(look);
+        answer["result"] = json!({ "meta": { "metadata": { "side_chat_of": "s_main" } } });
+        harness.to_worker.send(answer).unwrap();
+    };
+    let start = harness.ask("voice::call::start", start(&Value::Null));
+    let (started, ()) = tokio::join!(start, switched);
+    let refused = started["error"]["message"].as_str().unwrap_or_default();
+    assert!(refused.contains("voice_chat_switched_off"), "{started}");
+}
+
+/// Says nothing until the test does.
 const BUSY: &str = "in the middle of a change";
 
 /// llm-router with ElevenLabs, as `speaks` and `configured` have it, and the
