@@ -4,6 +4,17 @@
 
 ### Added
 
+- **The person sees and stops what an agent left running** (chat-activity D8).
+  `shell::background::list|read|stop|on-changed` (internal) give the harness a
+  session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
+  any byte offset while it runs, how it ended, and a stop that ends its whole
+  process group (`SIGTERM`, then `SIGKILL` up to 3 s later). `shell::exec_bg`
+  takes an optional `description` ("Dev server"). A job's record and its
+  `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
+  `agent`, `timeout`), and, when the person did, a `note` that it did not fail
+  and is not to be started again unless they ask. Agents cannot call the four.
+  A command line still never appears in `shell::list`.
+
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
