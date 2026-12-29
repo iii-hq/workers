@@ -1379,9 +1379,10 @@ async fn append_user(
 /// the worker did not take, or that has no account it can run on, comes
 /// back with how it ends.
 ///
-/// `queued`: the message's row and the claim on it. It leaves the queue as the
-/// turn is written, not before the account is found, which can take seconds:
-/// whoever hears that it is gone then reads this turn, not the one before.
+/// `queued`: the message's row and the claim on it. It leaves the queue once
+/// the turn is written: whoever finds it gone then reads this turn, not the one
+/// before. The worker is called after both, so a row that a crash leaves behind
+/// is a message no agent got, and starts when this turn is ended.
 async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
@@ -1462,16 +1463,30 @@ async fn launch(
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
     }
-    if let Some((id, _)) = &queued {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        crate::state::delete_queued(&deps.iii, session_id, id, timeout).await?;
-    }
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
         )));
     }
-    drop(queued);
+    if let Some((id, claim)) = queued {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let delete = || crate::state::delete_queued(&deps.iii, session_id, id, timeout);
+        let deleted = match delete().await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                tracing::warn!(session_id, %error, "deleting a queued message once more");
+                delete().await
+            }
+        };
+        if let Err(error) = deleted {
+            // The message stays queued, so its turn must not stay `running`.
+            if let Err(error) = swap_record(deps, Some(&record), previous.as_ref()).await {
+                tracing::warn!(session_id, %error, "could not take back a turn that did not start");
+            }
+            return Err(error);
+        }
+        drop(claim);
+    }
     // Only Claude Code's folders are removed through the harness: another
     // family's owner refuses a removal while its CLI runs there.
     if refused.is_none()
