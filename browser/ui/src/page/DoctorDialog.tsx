@@ -86,7 +86,7 @@ export function DoctorDialog({ host, open, onOpenChange }: DoctorDialogProps) {
                   {fact('Headless by default', info.headless_default ? 'yes' : 'no')}
                   {fact(
                     'Sessions',
-                    `${info.active_sessions ?? 0} of ${info.max_sessions ?? 0}`,
+                    `${info.active_sessions ?? 0} live · target ${info.max_sessions ?? 0}`,
                   )}
                   {info.allowed_schemes
                     ? fact('Allowed schemes', info.allowed_schemes.join(', '))

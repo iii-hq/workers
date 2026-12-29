@@ -76,16 +76,29 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses. The console opens tabs
   with no lifetime.
-- **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
-  for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
-  closed, the tab is kept and still listed (`active: false`). Any call on it,
-  or selecting it in the console, opens the page again at the url it
-  remembered; back/forward keep working from the tab's own stack. When the
-  last live tab sleeps, Chromium quits and its profile is flushed to disk;
-  the next tab launches it again. `max_sessions` caps *live* tabs: opening
-  one more puts the least recently used unwatched tab to sleep first.
-- **Logins stay.** What a regular tab signs in to is still signed in after
-  every tab slept, after a worker restart, and after a Chromium update.
+- **Sleep.** After `inactive_after_ms` without use (30 minutes by default),
+  the worker checks whether it can close the page. A sleeping tab stays listed
+  (`active: false`). Selecting it or calling it opens the remembered URL again.
+  Back and forward still work. When the last live tab sleeps, Chromium quits
+  and the next tab starts it again.
+- **Work stays open.** A tab stays live while watched, recorded, downloading
+  or waiting for a person through `browser::handoff`. So does a page with text
+  someone typed, a selected file, unmuted media playing or an objection to
+  leaving (`beforeunload`). A page or frame the worker cannot check within
+  half a second stays open too. You can still close any tab yourself.
+- **Room for one more.** At `max_sessions` live tabs (4 by default), opening
+  another one puts the least recently used eligible tab to sleep first. If
+  all are busy, up to four extra tabs can stay open. At that limit, close a
+  tab or finish work in one before opening another.
+- **Returning to a page.** The worker keeps the top page's scroll position and
+  session storage in memory for a sleeping HTTP or HTTPS tab. Only that tab
+  in its original profile gets them back, and only on the same origin
+  (scheme, host and port). Storage is available to the page's first script.
+  Clearing the site's storage or the profile clears the saved storage too.
+  This copy is lost on worker restart. If the storage takes more than 1 MiB
+  as UTF-8 JSON, the tab stays open and sends none of it to the worker.
+- **Cookie logins stay.** A regular tab keeps its cookies after every tab
+  slept, after a worker restart, and after a Chromium update.
   That includes logins a site keeps in a cookie without an expiry, which
   Chromium by itself drops whenever it quits (the worker passes
   `--restore-last-session`; the pages Chromium had open do not come back,
@@ -116,10 +129,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   ask the worker: `browser::downloads::list`, then `browser::download`.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
-  logins, nothing written under `data_dir`, no history kept, not restored
-  after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette,
-  with the word Incognito on the tab.
+  logins, nothing written under `data_dir` but a
+  [recording](#recording-a-tab) somebody asked for, no history kept, not
+  restored after a restart. The same checks protect a busy private tab. Once it
+  can sleep, it closes for good. The console shows it in Chrome's dark
+  private-window palette, with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and
@@ -187,12 +201,12 @@ Beside it there may be 24, with names of up to 48 characters, no two the same.
   why.
 - **Each profile in use runs a Chromium of its own**, since Chromium locks the
   profile it runs on. `max_browsers` (3) caps them. One more puts the profile
-  used longest ago to sleep, unless somebody watches or records one of its tabs
-  or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
-  why. Incognito tabs run in the default profile's Chromium and can't sleep:
-  they close with it (`make_room` as the reason on `browser::on-session-stopped`),
-  so that profile is the last choice while it has any. `max_sessions` caps the
-  tabs of all profiles together. When a Chromium dies, only the tabs of its
+  used longest ago to sleep, provided all its tabs can sleep.
+  Its tabs show `asleep_because: "make_room"`. Incognito tabs run in the
+  default profile's Chromium and close with it (`make_room` as the reason
+  on `browser::on-session-stopped`), so that profile is the last choice
+  while it has any. `max_sessions` counts
+  tabs across all profiles together. When a Chromium dies, only the tabs of its
   profile go to sleep (`asleep_because: "crashed"`), and incognito tabs in it
   are gone.
 - **Only Chromium has them.** Lightpanda and Obscura keep one set of cookies
@@ -643,13 +657,93 @@ gets a banner in the page; a headless one does not, so nothing covers the
 site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
-`browser::recording::start` / `browser::recording::stop` capture a session's
-live viewport to a webm or mp4 file by piping the screencast through ffmpeg
-(turning screencast on if needed); stop returns the path, duration, and
-frame count. Nothing is injected into the page for the viewer: the live
-viewport shows the page exactly as it draws itself.
-`browser::doctor` reports whether ffmpeg (recording) and attach mode are
+`browser::recording::start` / `browser::recording::stop` record a tab's page
+to a video (see [Recording a tab](#recording-a-tab)). Nothing is injected into
+the page for the viewer: the live viewport shows the page exactly as it draws
+itself. `browser::doctor` reports whether recording and attach mode are
 available.
+
+## Recording a tab
+
+```json
+{ "session_id": "b1", "requested_by": "Studio" }
+```
+
+`browser::recording::start` films the tab in real time until
+`browser::recording::stop`, whether or not anybody watches it. The video lasts
+as long as the recording did: 15 times a second the newest picture of the page
+is filmed again or anew, so a page that stands still takes its time too, and a
+busy machine loses repeated pictures, never seconds. There is no sound.
+
+- **Format.** `mp4` (H.264, the default, its index at the front so a player
+  starts before the whole file came) or `webm` (VP9, which not every phone
+  plays). `format` names it, or else the ending of `path`; a path that ends in
+  another format is refused.
+- **Size.** The first picture's: the window in CSS pixels, or sharper (up to
+  1920 on the long side) when a viewer asked for more density. A tab resized
+  meanwhile is fitted into that size with margins.
+- **ffmpeg.** It has to be on the worker's PATH. `browser::doctor` says so
+  beforehand: `recording_available`, and an entry of `issues` with what to
+  install when it is false. No restart is needed after installing it.
+- **When it goes wrong.** `stop` answers `ok: true` only for a whole video.
+  Otherwise it is an error with ffmpeg's own last words, and what can still be
+  played is kept. `state: "recovered"` with a `note` is a video cut short or
+  not at the path asked for. `state: "unfinished"` is a film no video could be
+  made of yet, as on a full disk: `path` is the film itself, and the worker
+  tries again when a recording is added or deleted and when it starts. The
+  video still goes to the path it was asked for, unless a file is there by
+  then.
+
+Without a `path`, a recording stays in the worker, under
+`<data_dir>/recordings`, until somebody decides about it:
+
+| Function | Purpose |
+|---|---|
+| `browser::recording::list` | The recordings, newest first, the running one included with its length so far |
+| `browser::recording::get` | One recording, with its first picture as a data URI |
+| `browser::recording::read` | The video's bytes by range (768 KiB a call), or its still with `poster: true` |
+| `browser::recording::keep` | Put it in Storage and get its `iii://storage/...` link; needs the [storage](../storage) worker |
+| `browser::recording::delete` | Delete it for good |
+
+`list` takes nothing, or a `session_id` for one tab's; the others take a
+`recording_id`, never a path. `browser::recording::read`
+answers `{ data, size, mime }`, the shape a worker's native app plays as it is:
+
+```tsx
+<Video label="Checkout" src={{ fn: 'browser::recording::read', payload: { recording_id }, key: recording_id }} />
+```
+
+A recording belongs to the browser profile of its tab. While agents may not use
+that profile they find none of its recordings, those from before included, also
+when the tab is long gone.
+
+`recordings_max_days` (7) and `recordings_max_mb` (2048) limit that folder:
+what is too old goes first, then the oldest until the rest fits. The newest
+recording is never deleted for its size, and one being recorded never at all.
+An unfinished film counts like a video.
+`browser::clear-browser-data` leaves recordings alone.
+
+With a `path` (absolute, in a folder that exists), the video goes there when
+the recording stops. A file that was there is replaced only then, and only by
+a whole video; two recordings cannot go to one path at a time. The worker
+lists it, never deletes it, and serves it as long as it is still the file it
+wrote.
+
+A tab that closes or goes to sleep finishes its recording like a stop, and
+the first `browser::recording::stop` after that still returns it. A
+recording cut by a crash of the worker is finished at the next start from what
+was on disk (all but the last seconds), or removed when there is nothing to
+play; it is not listed before that.
+
+A recording of an incognito tab is the one thing of it that reaches the disk,
+because it was asked for. Its record has no title, no address and no still.
+
+**Changed after 0.3.22.** `path` was required and is optional now. A relative
+one used to land in the folder the worker ran in, and one whose ending did not
+match `format` became an empty file, or one few players open, with `ok: true`
+both times. Now `start` refuses them, and any ending but `.mp4` and `.webm`;
+the error names a path to pass instead. Without `format`, the ending of `path`
+decides; it was always webm before.
 
 ## Rendering a PDF from bytes
 
@@ -1145,10 +1239,10 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, recordings/, tabs.json; startup setting
   headless: true            # false shows a real window locally
-  max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
-  max_browsers: 3           # profiles in use at once, a Chromium each; the one used longest ago sleeps past it
+  max_sessions: 4           # live tab target across profiles, plus up to four if all are busy
+  max_browsers: 3           # profiles in use at once, a Chromium each; busy profiles stay open
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
   viewport_width: 1280
@@ -1167,6 +1261,8 @@ browser:
   render_pdf_max_concurrent: 2  # slots held from decoding through disposal
   render_pdf_timeout_ms: 90000  # total time per page, including queueing and startup
   render_pdf_max_bytes: 49283072  # largest PDF browser::render-pdf-page takes, decoded (47 MiB)
+  recordings_max_days: 7    # recordings kept in the worker are deleted after this; 0 keeps them
+  recordings_max_mb: 2048   # and the oldest first past this; 0 is no limit
   default_origin_policy:    # omitted fields default to allow
     access: allow
     downloads: allow
@@ -1273,6 +1369,7 @@ with `iii.observe`:
 | `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
 | `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
+| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
 | `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |

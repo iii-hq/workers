@@ -109,6 +109,10 @@ pub struct TurnStartedEvent {
     /// sub-agent's task text for a child).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_preview: Option<String>,
+    /// That message's entry, when another harness runs the turn: one message
+    /// starts each of its turns, also one that waited behind another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// The spawning call, for a sub-agent turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentLink>,
@@ -543,6 +547,7 @@ impl TurnEvents {
         parent: Option<&ParentLink>,
         display_parent: Option<&str>,
         message_preview: Option<&str>,
+        entry_id: Option<&str>,
         depth: u32,
         account: Option<&crate::accounts::TurnAccount>,
     ) {
@@ -558,6 +563,9 @@ impl TurnEvents {
         });
         if let Some(preview) = message_preview.filter(|p| !p.trim().is_empty()) {
             payload["message_preview"] = Value::String(preview.to_string());
+        }
+        if let Some(entry_id) = entry_id {
+            payload["entry_id"] = Value::String(entry_id.to_string());
         }
         put_parent(&mut payload, parent, display_parent);
         put_account(&mut payload, account);

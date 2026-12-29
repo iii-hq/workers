@@ -88,7 +88,25 @@ pub fn serve_site() -> String {
                 .nth(1)
                 .and_then(|rest| rest.split([';', '\r']).next())
                 .unwrap_or("nobody");
-            let body = format!("<!doctype html><title>{who}</title>");
+            if let Some(port) = path
+                .strip_prefix("/away/")
+                .and_then(|s| s.parse::<u16>().ok())
+            {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/resume\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
+            let body = if path == "/resume" {
+                // The very first script decides whether the sign-in came back.
+                r#"<!doctype html><script>
+                    document.title = sessionStorage.getItem('test') === ['only', 'in', 'memory'].join('-')
+                      ? 'restored' : 'empty';
+                   </script><body style="height:5000px"><textarea></textarea>"#.to_string()
+            } else {
+                format!("<!doctype html><title>{who}</title>")
+            };
             let _ = stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\

@@ -51,6 +51,8 @@ use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
 use crate::profiles::{DEFAULT_ID, Profiles};
+use crate::recorder::Recording;
+use crate::recorder::library::Library;
 
 mod browsers;
 mod own_browsers;
@@ -58,10 +60,13 @@ mod own_downloads;
 mod own_files;
 mod painting;
 mod profiles;
+mod resume;
 mod saved_tabs;
+mod sleep;
 pub use own_browsers::OwnBrowsers;
 pub use painting::ActiveSession;
 pub use profiles::AsleepBecause;
+pub(crate) use sleep::hard_limit;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -87,6 +92,8 @@ const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// that frame while the page has not laid out its new size yet.
 const FRESH_FRAME_ATTEMPTS: u32 = 10;
 const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a recording waits for its first picture.
+const FIRST_FRAME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
 /// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
@@ -226,6 +233,10 @@ const NAV_CAP: usize = 100;
 /// How many downloads a tab keeps; the oldest record and its file are
 /// dropped past this, like the other per-session buffers.
 const DOWNLOADS_CAP: usize = 100;
+
+/// How many downloads a tab remembers that ended before it heard of them.
+/// Regular tabs hear of each other's downloads, so most are another tab's.
+const EARLY_ENDS_CAP: usize = 16;
 
 /// How many upload staging directories a session retains while the page may
 /// still read their files.
@@ -410,47 +421,6 @@ pub enum SessionKind {
     Attached { owns_page: bool },
 }
 
-/// An in-progress screen recording: the ffmpeg child the screencast pump
-/// feeds decoded JPEG frames, plus the bookkeeping `recording::stop` returns.
-pub struct Recording {
-    pub child: tokio::process::Child,
-    /// Bounded queue the screencast pump feeds decoded JPEG frames onto with
-    /// `try_send` (dropping frames when full) so the pump never awaits ffmpeg
-    /// I/O. Drained by `writer`.
-    pub tx: tokio::sync::mpsc::Sender<Vec<u8>>,
-    /// Dedicated task that writes queued frames to ffmpeg's stdin and bumps
-    /// `frames` per successful write.
-    pub writer: tokio::task::JoinHandle<()>,
-    /// Frames actually written to ffmpeg, shared with the writer task.
-    pub frames: Arc<AtomicU64>,
-    pub path: String,
-    pub started_ms: i64,
-}
-
-/// Bounded frame queue depth: a few frames of slack so a brief ffmpeg stall
-/// doesn't drop everything, small enough that memory stays bounded and stale
-/// frames are dropped rather than buffered forever.
-const RECORDING_QUEUE_DEPTH: usize = 8;
-
-/// Drain decoded frames onto ffmpeg's stdin, counting successful writes.
-/// Exits when the channel closes (recording stopped) or the pipe breaks
-/// (ffmpeg gone), shutting stdin so ffmpeg can finalize the file.
-async fn recording_writer(
-    mut stdin: tokio::process::ChildStdin,
-    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    frames: Arc<AtomicU64>,
-) {
-    use tokio::io::AsyncWriteExt;
-    while let Some(bytes) = rx.recv().await {
-        if stdin.write_all(&bytes).await.is_ok() {
-            frames.fetch_add(1, Ordering::Relaxed);
-        } else {
-            break;
-        }
-    }
-    let _ = stdin.shutdown().await;
-}
-
 /// The back/forward stack a tab keeps for itself. Chromium's own navigation
 /// history dies with the page, so a tab that slept (or the worker restarted)
 /// would otherwise lose back/forward; `browser::history` falls back to this
@@ -522,6 +492,9 @@ pub struct Tab {
     /// Why the worker put the tab to sleep, when it was not for being left
     /// alone; cleared when the tab wakes.
     asleep_because: Mutex<Option<AsleepBecause>>,
+    /// Serialize just this tab's first load and any simultaneous callers.
+    opening: tokio::sync::Mutex<()>,
+    saved_page: Mutex<Option<resume::SavedPage>>,
     /// Bound into an external browser (`sessions::attach`); never persisted
     /// and never put to sleep — inactivity closes it.
     pub attached: bool,
@@ -566,6 +539,9 @@ pub struct Tab {
     /// Downloads Chromium started in this tab, by CDP guid. Empty for
     /// attached tabs, where the worker does not own the download policy.
     pub downloads: Mutex<Vec<DownloadRecord>>,
+    /// Downloads whose end came before their beginning: Chromium's two events
+    /// arrive on streams of their own, in no order between them.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Where `allowAndName` writes this tab's files (named by guid): the
     /// shared `data_dir/downloads` for regular tabs (the profile's own folder
     /// in one that is not the default), a private temp dir for incognito ones,
@@ -575,6 +551,14 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+}
+
+/// How a download ended that this tab has not heard the beginning of.
+struct EarlyEnd {
+    guid: String,
+    received_bytes: u64,
+    total_bytes: u64,
+    state: String,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -746,19 +730,29 @@ impl Tab {
         }
     }
 
-    /// Note a download beginning; later progress updates it by guid.
+    /// Note a download beginning; later progress updates it by guid. One that
+    /// already ended is noted as that.
     pub fn download_begin(&self, guid: &str, file_name: &str, url: &str) {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if downloads.iter().any(|d| d.guid == guid) {
             return;
         }
+        let ended = {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            let at = early.iter().position(|end| end.guid == guid);
+            at.and_then(|at| early.remove(at))
+        };
+        let (state, received_bytes, total_bytes) = match ended {
+            Some(end) => (end.state, end.received_bytes, end.total_bytes),
+            None => ("in_progress".to_string(), 0, 0),
+        };
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
             url: url.to_string(),
-            state: "in_progress".to_string(),
-            received_bytes: 0,
-            total_bytes: 0,
+            state,
+            received_bytes,
+            total_bytes,
             started_ms: now_ms(),
         });
         if downloads.len() > DOWNLOADS_CAP {
@@ -772,18 +766,32 @@ impl Tab {
         }
     }
 
-    /// Update a download's progress and state by guid. False when the guid
-    /// is not this tab's (another tab in the same browser context).
+    /// Update a download's progress and state by guid. False when this tab has
+    /// not recorded the guid: it is another tab's in the same browser context,
+    /// or its beginning is still to come, so an end is kept for that.
     pub fn download_progress(&self, guid: &str, received: u64, total: u64, state: &str) -> bool {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = downloads.iter_mut().find(|d| d.guid == guid) {
             record.received_bytes = received;
             record.total_bytes = total.max(received);
             record.state = state.to_string();
-            true
-        } else {
-            false
+            return true;
         }
+        // Still under the lock of `downloads`, so a beginning noted at the same
+        // time finds the end, or is found above.
+        if state != "in_progress" {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if early.len() == EARLY_ENDS_CAP {
+                early.pop_front();
+            }
+            early.push_back(EarlyEnd {
+                guid: guid.to_string(),
+                received_bytes: received,
+                total_bytes: total.max(received),
+                state: state.to_string(),
+            });
+        }
+        false
     }
 
     pub fn remove_download_file(&self, guid: &str) {
@@ -1254,9 +1262,9 @@ pub struct Session {
     /// Phone emulation in force (`browser::resize` with `mobile: true`):
     /// touch input and an Android user agent on top of the mobile viewport.
     mobile: AtomicBool,
-    /// Set while a `browser::recording` is capturing; the screencast pump
-    /// writes decoded frames into it.
+    /// Set while a `browser::recording` is capturing `frames`.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
+    playing_audio: AtomicBool,
     pub page: Page,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
@@ -1978,22 +1986,13 @@ impl Session {
         if streams > 0 {
             tracing::info!(session_id = %self.id, streams, "page closed; dropped its live-view streams");
         }
-        // Finalize any recording first: closing the sender ends the writer,
-        // which shuts ffmpeg's stdin so it flushes the file; then reap the
-        // child so it is not orphaned. Bound the wait so an ffmpeg that
-        // ignores its closed stdin cannot block shutdown forever; on timeout,
-        // kill it and reap the terminated process.
-        if let Some(recording) = self.recording.lock().await.take() {
-            let mut child = recording.child;
-            drop(recording.tx);
-            if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-            let _ = recording.writer.await;
+        // Finish any recording first: its video is kept like one stopped by
+        // hand, and the wait is bounded there.
+        let recording = self.recording.lock().await.take();
+        if let Some(recording) = recording
+            && let Err(error) = recording.close().await
+        {
+            tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }
         for task in self
             .tasks
@@ -2132,6 +2131,8 @@ pub struct Sessions {
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
+    /// The recordings kept under `data_dir`.
+    pub recordings: Arc<Library>,
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
@@ -2163,6 +2164,7 @@ impl Sessions {
             handoff_counter: AtomicU64::new(0),
             saving: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            recordings: Library::open(&data_dir, config.clone(), emitter.clone()),
             data_dir,
             config,
             emitter,
@@ -2205,6 +2207,7 @@ impl Sessions {
             sessions.arm_expiry(&tab);
         }
         sessions.spawn_viewer_reaper();
+        sessions.recordings.spawn_keeper();
         sessions
     }
 
@@ -2250,6 +2253,7 @@ impl Sessions {
     pub fn config_changed(&self) {
         self.render_slots
             .resize(self.config.load().render_pdf_max_concurrent);
+        self.recordings.config_changed();
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -2323,6 +2327,8 @@ impl Sessions {
                 read_only: record.read_only,
                 profile: record.profile,
                 asleep_because: Mutex::new(None),
+                opening: tokio::sync::Mutex::new(()),
+                saved_page: Mutex::new(None),
                 attached: false,
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
@@ -2342,6 +2348,7 @@ impl Sessions {
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
+                early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir),
                 proxy: None,
             }));
@@ -2446,6 +2453,8 @@ impl Sessions {
             read_only: request.read_only,
             profile: request.profile,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: false,
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
@@ -2463,9 +2472,11 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir,
             proxy: request.proxy,
         });
+        let _opening = tab.opening.lock().await;
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2480,7 +2491,6 @@ impl Sessions {
                 return Err(error);
             }
         };
-        let _opening = session.working();
         let mut open_error = None;
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
@@ -2518,33 +2528,26 @@ impl Sessions {
 
     /// Select a tab and keep it drawing through the caller's last action.
     pub async fn begin_call(self: &Arc<Self>, id: &str) -> Result<ActiveSession, String> {
-        if let Some(session) = self.get(id) {
-            session.touch();
-            return session.start_work().await;
-        }
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
         })?;
-        if tab.attached {
-            return Err(format!(
-                "session '{id}' was attached to an external browser and has closed"
-            ));
-        }
-        // Before `wake`: the blank page it opens reports its own address.
-        let url = tab.url();
-        let session = self.wake(&tab, None).await?.start_work().await?;
-        if url != "about:blank" && !url.is_empty() {
-            session.clear_navigation_error();
-            let navigation = session.navigate(&url).await;
-            let _ = session.take_navigation_error();
-            // The caller is about to act on the page: give the load the
-            // default navigation budget before handing the tab over.
-            if matches!(navigation, Ok(None)) {
-                let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
-                let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
+        {
+            let _opening = tab.opening.lock().await;
+            if let Some(session) = self.get(id) {
+                session.touch();
+                return session.start_work().await;
+            }
+            if tab.attached {
+                return Err(format!(
+                    "session '{id}' was attached to an external browser and has closed"
+                ));
             }
         }
-        Ok(session)
+        tokio::spawn(self.clone().reopen(tab))
+            .await
+            .map_err(|_| "could not reopen the tab".to_string())??
+            .start_work()
+            .await
     }
 
     /// Open the page for `tab` in its profile's browser (launching it if
@@ -2558,6 +2561,9 @@ impl Sessions {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);
+        }
+        if self.tab(&tab.id).is_none() {
+            return Err("the tab was closed".to_string());
         }
         // Never in another profile's browser: a tab whose profile is gone says
         // so instead of opening signed out, or signed in as somebody else.
@@ -2677,6 +2683,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            playing_audio: AtomicBool::new(false),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -2726,39 +2733,31 @@ impl Sessions {
         Ok(session)
     }
 
-    /// Put unwatched tabs to sleep, least recently used first, until a page
-    /// for `tab` fits under `max_sessions`, whatever profile they are in.
-    /// Fails only when every live tab is being watched or recorded.
+    /// Ask in order of last use. A busy page gets one vote per opening,
+    /// even when we are already over the target.
     async fn make_room(self: &Arc<Self>, tab: &Tab) -> Result<(), String> {
-        let cap = self.config.load().max_sessions as usize;
-        loop {
-            if self.live_count() < cap {
-                return Ok(());
+        let target = self.config.load().max_sessions;
+        let limit = hard_limit(target);
+        let mut candidates = self.live_sessions();
+        candidates.sort_by_key(|s| s.last_used_ms());
+        for candidate in candidates {
+            if (self.live_count() as u64) < target || target == 0 {
+                break;
             }
-            let mut candidates: Vec<Arc<Session>> = Vec::new();
-            for session in self.live_sessions() {
-                if session.id != tab.id
-                    && !session.watched()
-                    && session.recording.lock().await.is_none()
-                {
-                    candidates.push(session);
-                }
-            }
-            candidates.sort_by_key(|s| s.last_used_ms());
-            let Some(victim) = candidates.first() else {
-                return Err(format!(
-                    "tab limit reached ({cap}) and every live tab is being watched; close one \
-                     with browser::sessions::stop or raise max_sessions"
-                ));
-            };
-            tracing::info!(session_id = %victim.id, "sleeping tab to make room");
-            self.sleep_inner(&victim.id.clone(), "idle", false).await;
-            // The tab that opens keeps its own browser running, no other.
-            if victim.tab.profile_id() != tab.profile_id() {
-                self.close_browser_if_idle(victim.tab.profile_id(), None)
+            if let Some(ready) = self.prepare_sleep(&candidate).await
+                && ready.sleep(self, "idle").await
+                && candidate.tab.profile_id() != tab.profile_id()
+            {
+                self.close_browser_if_idle(candidate.tab.profile_id(), None)
                     .await;
             }
         }
+        if self.live_count() as u64 >= limit {
+            return Err(format!(
+                "tab limit reached ({limit}); close one with browser::sessions::stop or raise max_sessions"
+            ));
+        }
+        Ok(())
     }
 
     /// The browser of `profile`, launched on first use. `headful` overrides
@@ -3042,15 +3041,22 @@ impl Sessions {
     /// Put a tab to sleep: close its page, keep the tab. Incognito and
     /// attached tabs cannot sleep — they close (`stop`) instead.
     pub async fn sleep(self: &Arc<Self>, id: &str, reason: &str) {
-        self.sleep_inner(id, reason, true).await;
+        let _guard = self.activate_lock.lock().await;
+        if let Some(session) = self.get(id)
+            && let Some(ready) = self.prepare_sleep(&session).await
+            && ready.sleep(self, reason).await
+        {
+            self.close_browser_if_idle(session.tab.profile_id(), None)
+                .await;
+        }
     }
 
-    async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) {
+    async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str) {
         let Some(session) = self.get(id) else {
             return;
         };
         if !session.tab.persists() {
-            self.stop_inner(id, reason, close_browser).await;
+            self.stop_inner(id, reason, false).await;
             return;
         }
         self.live
@@ -3059,10 +3065,6 @@ impl Sessions {
             .remove(id);
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
-        if close_browser {
-            self.shutdown_browser_if_idle(session.tab.profile_id(), None)
-                .await;
-        }
     }
 
     /// Attach to an already-running browser over CDP and bind a session to
@@ -3078,10 +3080,10 @@ impl Sessions {
         read_only: bool,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
-        if self.live_count() as u64 >= cfg.max_sessions {
+        let limit = hard_limit(cfg.max_sessions);
+        if self.live_count() as u64 >= limit {
             return Err(format!(
-                "tab limit reached ({}); stop one with browser::sessions::stop",
-                cfg.max_sessions
+                "tab limit reached ({limit}); stop one with browser::sessions::stop"
             ));
         }
         let origin_gate_enabled = origin_gate_configured(&cfg);
@@ -3144,6 +3146,8 @@ impl Sessions {
             read_only,
             profile: None,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: true,
             created_ms: now,
             ttl_ms: None,
@@ -3161,6 +3165,7 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         });
@@ -3194,6 +3199,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            playing_audio: AtomicBool::new(false),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -3246,6 +3252,13 @@ impl Sessions {
             }
         }
 
+        // Other sessions may have filled the last slot while we connected.
+        let _guard = self.activate_lock.lock().await;
+        if let Err(error) = self.make_room(&tab).await {
+            self.release_adopted_page(&session);
+            session.shutdown().await;
+            return Err(error);
+        }
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3495,103 +3508,45 @@ impl Sessions {
         Some(key)
     }
 
-    /// Start recording a session's viewport to `path`, encoded as `codec`
-    /// via ffmpeg reading the screencast JPEG stream on stdin. Ensures
-    /// screencast is on (remembering whether we turned it on) so a plain
-    /// `recording::start` works without a separate screencast call.
-    pub async fn start_recording(
-        &self,
+    /// Hold the screencast on for a recording, whoever else watches, and
+    /// return the tab's frames once the newest one is of the page as it is
+    /// now: a page that does not repaint is captured. Pair with
+    /// `let_frames_go`.
+    pub(crate) async fn hold_frames(
+        self: &Arc<Self>,
         session: &Arc<Session>,
-        path: &str,
-        codec: &str,
-    ) -> Result<(), String> {
-        // Hold the recording lock across the whole check-and-set so two
-        // concurrent starts cannot both spawn ffmpeg and overwrite each
-        // other's Recording (leaking a process).
-        let mut guard = session.recording.lock().await;
-        if guard.is_some() {
-            return Err(format!(
-                "session '{}' is already recording; stop it first",
-                session.id
-            ));
+    ) -> Result<tokio::sync::watch::Receiver<Option<LatestFrame>>, String> {
+        let mut frames = session.frames.subscribe();
+        let before = session.tab.frame_seq.load(Ordering::Relaxed);
+        let began = self.acquire_screencast(session).await?;
+        if !began {
+            self.expect_fresh_frame(session, false);
         }
-
-        // Acquire a screencast consumer (starts CDP screencast if we are the
-        // first). Released again on any failure below.
-        self.acquire_screencast(session).await?;
-
-        let args = crate::functions::recording::ffmpeg_args(codec, path);
-        let spawn = tokio::process::Command::new("ffmpeg")
-            .args(&args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let mut child = match spawn {
-            Ok(c) => c,
-            Err(e) => {
-                self.release_screencast(session).await;
-                return Err(format!(
-                    "failed to launch ffmpeg ({e}); install ffmpeg and put it on PATH"
-                ));
-            }
-        };
-        let stdin = match child.stdin.take() {
-            Some(s) => s,
-            None => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                self.release_screencast(session).await;
-                return Err("ffmpeg stdin unavailable".to_string());
-            }
-        };
-
-        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(RECORDING_QUEUE_DEPTH);
-        let frames = Arc::new(AtomicU64::new(0));
-        let writer = tokio::spawn(recording_writer(stdin, rx, frames.clone()));
-
-        *guard = Some(Recording {
-            child,
-            tx,
-            writer,
-            frames,
-            path: path.to_string(),
-            started_ms: now_ms(),
+        // Not `has_fresh_frame`: it takes the lock `publish_frame` holds
+        // while it writes to this channel.
+        let sized = matches!(session.backing, Backing::Shared(_));
+        let current = frames.wait_for(|latest| {
+            latest.as_ref().is_some_and(|latest| {
+                (!began || latest.seq > before)
+                    && (!sized || (latest.width(), latest.height()) == session.viewport())
+            })
         });
-        Ok(())
+        let found = tokio::time::timeout(FIRST_FRAME_LIMIT, current)
+            .await
+            .is_ok_and(|found| found.is_ok());
+        if found {
+            return Ok(frames);
+        }
+        self.let_frames_go(session).await;
+        Err("no picture of the page came; is it still loading?".to_string())
     }
 
-    /// Stop a session's recording: close ffmpeg's stdin so it finalizes the
-    /// file, wait for it, and turn screencast back off if recording started
-    /// it. Returns None when nothing was recording.
-    pub async fn stop_recording(&self, session_id: &str) -> Option<(String, i64, u64)> {
-        let session = self.get(session_id)?;
-        let recording = session.recording.lock().await.take()?;
-        let Recording {
-            mut child,
-            tx,
-            writer,
-            frames,
-            path,
-            started_ms,
-        } = recording;
-        // Closing the sender ends the writer, which drains queued frames and
-        // shuts ffmpeg's stdin so ffmpeg finalizes the file.
-        drop(tx);
-        // Bound the reap so an ffmpeg that ignores its closed stdin cannot
-        // hang the caller; on timeout kill and reap the terminated process.
-        if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        // The child is done (or killed), so the writer's pipe is closed and
-        // it exits promptly; awaiting it makes the frame count final.
-        let _ = writer.await;
-        self.release_screencast(&session).await;
-        Some((path, now_ms() - started_ms, frames.load(Ordering::Relaxed)))
+    /// The recording needs no more frames. It always happens, on a task of
+    /// its own; the wait for it is short, since the page may be gone.
+    pub(crate) async fn let_frames_go(self: &Arc<Self>, session: &Arc<Session>) {
+        let (sessions, session) = (self.clone(), session.clone());
+        let release = tokio::spawn(async move { sessions.release_screencast(&session).await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), release).await;
     }
 
     /// Register a screencast consumer (a console viewer or a recording).
@@ -4481,7 +4436,7 @@ impl Sessions {
         // tab in somebody else's browser, which outlives the worker.
         let pages = futures::future::join_all(
             live.iter()
-                .map(|session| self.sleep_inner(&session.id, "stopped", false)),
+                .map(|session| self.sleep_inner(&session.id, "stopped")),
         );
         if tokio::time::timeout(STOP_PAGES_GRACE, pages).await.is_err() {
             tracing::warn!("a page did not close in time; closing the browser with it open");
@@ -5232,40 +5187,42 @@ fn favicon_ok(icon: &str) -> bool {
 /// changes. Between those events and the deadline nothing wakes.
 fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut last_check = 0;
         loop {
             crate::deadline::until_due(&session.tab.activity, || {
                 let inactive_after_ms = sessions.config.load().inactive_after_ms;
-                // A recording holds a screencast consumer too; a live-view
-                // stream holds the tab like a viewer.
                 if inactive_after_ms == 0 || session.watched() {
                     return None;
                 }
                 let due_ms = session
                     .last_used_ms()
+                    .max(last_check)
                     .saturating_add(inactive_after_ms as i64);
                 let wait = due_ms.saturating_sub(now_ms()).max(0) as u64;
                 Some(tokio::time::Instant::now() + std::time::Duration::from_millis(wait))
             })
             .await;
-            // Due before the page is live (still waking): it is not this
-            // timer's to sleep yet, so wait for the wake's touch and count
-            // again rather than end and leave the tab awake for good.
-            if sessions.get(&session.id).is_some() {
-                break;
-            }
-            session.tab.activity.notified().await;
+            // Shutdown aborts this timer. Finish closing the page on its own
+            // task, and re-arm on a veto without changing the tab's LRU order.
+            let sx = sessions.clone();
+            let page = session.clone();
+            let _ = tokio::spawn(async move {
+                let _guard = sx.activate_lock.lock().await;
+                let idle = || {
+                    let after = sx.config.load().inactive_after_ms;
+                    after != 0 && now_ms().saturating_sub(page.last_used_ms()) >= after as i64
+                };
+                if idle()
+                    && let Some(ready) = sx.prepare_sleep(&page).await
+                    && idle()
+                    && ready.sleep(&sx, "idle").await
+                {
+                    sx.close_browser_if_idle(page.tab.profile_id(), None).await;
+                }
+            })
+            .await;
+            last_check = now_ms();
         }
-        // On its own task: putting the tab to sleep aborts this timer with
-        // the page's other tasks.
-        tokio::spawn(async move {
-            let still_this_page = sessions
-                .get(&session.id)
-                .is_some_and(|live| Arc::ptr_eq(&live, &session));
-            if still_this_page {
-                tracing::info!(session_id = %session.id, "sleeping idle tab");
-                sessions.sleep(&session.id, "idle").await;
-            }
-        });
     })
 }
 
@@ -5506,6 +5463,10 @@ async fn spawn_event_pumps(
         }));
     }
 
+    if session.kind != (SessionKind::Attached { owns_page: false }) {
+        sleep::arm(page).await;
+        tasks.extend(sleep::watch_audio(&session).await);
+    }
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
     if session.kind == SessionKind::Launched && session.engine() == BrowserEngine::Chromium {
         tasks.push(tokio::spawn(session.clone().rest_when_idle()));
@@ -5865,7 +5826,7 @@ async fn spawn_event_pumps(
             // (the settled page after a resize or a navigation) is always
             // delivered. Dropping it instead left a stale picture on a
             // static page.
-            let mut held: Option<(Arc<ScreencastFrameEvent>, Vec<u8>)> = None;
+            let mut held: Option<Arc<ScreencastFrameEvent>> = None;
             loop {
                 let wait = std::time::Duration::from_millis(
                     (FRAME_MIN_INTERVAL_MS - (now_ms() - last_push_ms))
@@ -5908,27 +5869,20 @@ async fn spawn_event_pumps(
                         );
                         continue;
                     }
-                    held = Some((event, bytes));
+                    held = Some(event);
                     if now_ms() - last_push_ms < FRAME_MIN_INTERVAL_MS {
                         continue;
                     }
                 }
-                let Some((event, bytes)) = held.take() else {
+                let Some(event) = held.take() else {
                     continue;
                 };
                 last_push_ms = now_ms();
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
-                // seed for a fresh viewer's first paint.
+                // seed for a fresh viewer's first paint, and a recording
+                // reads the same channel at its own pace.
                 s.publish_frame(event);
-                // Feed the recorder the same capped frame flow through a
-                // bounded queue with try_send: the pump never awaits ffmpeg
-                // I/O, and frames are dropped rather than backing up if the
-                // encoder falls behind.
-                let rec = s.recording.lock().await;
-                if let Some(recording) = rec.as_ref() {
-                    let _ = recording.tx.try_send(bytes);
-                }
             }
         }));
     }
@@ -5996,8 +5950,9 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    // Progress events carry no frame; a guid this tab never
-                    // recorded belongs to another tab (or was refused).
+                    // Progress events carry no frame; a guid this tab has not
+                    // recorded belongs to another tab, was refused, or begins
+                    // only after this.
                     let recorded = s.tab.download_progress(
                         &event.guid,
                         event.received_bytes as u64,
@@ -6062,7 +6017,7 @@ fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
 }
 
 /// A JPEG's (or PNG's) pixel size, read from its header.
-fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(jpeg))
         .with_guessed_format()
         .ok()?
@@ -6636,6 +6591,8 @@ mod tests {
             read_only: false,
             profile: None,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: false,
             created_ms: 1,
             ttl_ms: None,
@@ -6653,9 +6610,53 @@ mod tests {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         }
+    }
+
+    #[test]
+    fn a_download_that_ended_before_it_began_is_not_in_progress() {
+        let tab = tab("https://a.test/", "A");
+        assert!(!tab.download_progress("g-1", 12, 12, "completed"));
+        assert!(!tab.download_progress("g-2", 3, 0, "canceled"));
+        assert!(!tab.download_progress("g-3", 1, 9, "in_progress"));
+        assert!(tab.downloads.lock().unwrap().is_empty());
+
+        for guid in ["g-1", "g-2", "g-3"] {
+            tab.download_begin(guid, "a.txt", "https://a.test/a.txt");
+        }
+        let seen: Vec<_> = tab
+            .downloads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|d| (d.state.clone(), d.received_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("completed".to_string(), 12, 12),
+                ("canceled".to_string(), 3, 3),
+                ("in_progress".to_string(), 0, 0),
+            ]
+        );
+        assert!(tab.early_ends.lock().unwrap().is_empty());
+        // The usual order still works.
+        assert!(tab.download_progress("g-3", 9, 9, "completed"));
+        assert_eq!(tab.downloads.lock().unwrap()[2].state, "completed");
+    }
+
+    #[test]
+    fn only_the_last_downloads_of_other_tabs_are_remembered() {
+        let tab = tab("https://a.test/", "A");
+        for n in 0..=EARLY_ENDS_CAP {
+            assert!(!tab.download_progress(&format!("g-{n}"), 1, 1, "completed"));
+        }
+        assert_eq!(tab.early_ends.lock().unwrap().len(), EARLY_ENDS_CAP);
+        tab.download_begin("g-0", "a.txt", "https://a.test/a.txt");
+        assert_eq!(tab.downloads.lock().unwrap()[0].state, "in_progress");
     }
 
     #[test]

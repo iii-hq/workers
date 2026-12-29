@@ -37,6 +37,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::{LoadedEntry, MetaPatch, SessionSummary};
 use crate::deps::Deps;
 use crate::description::{MAX_TITLE_CHARS, one_line};
+use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
 use crate::types::message::{AgentMessage, AssistantMessage};
@@ -152,7 +153,7 @@ pub fn first_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange
     for entry in entries {
         match &entry.message {
             Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
-                first_message = Some(ContentBlock::join_text(&user.content));
+                first_message = Some(words(&user.content));
             }
             Some(AgentMessage::Assistant(assistant)) => {
                 if !entry.entry_id.starts_with(&own) {
@@ -419,7 +420,7 @@ pub fn latest_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchang
     for entry in entries {
         match &entry.message {
             Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
-                first_message = Some(ContentBlock::join_text(&user.content));
+                first_message = Some(words(&user.content));
             }
             Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {
                 let text = ContentBlock::join_text(&assistant.content);
