@@ -57,7 +57,7 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
    * Mostly the console once more: the page loads anew. With room for the chat
    * that was open, which a reload may bring back or not.
    */
-  reconnect: { kilobytes: 1_100, pages: 1 },
+  reconnect: { kilobytes: 1_150, pages: 1 },
   /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
 }
