@@ -98,6 +98,14 @@
         "description": "Continue after the failed last turn, with no new message (`harness::retry`).",
         "type": "boolean"
       },
+      "said": {
+        "default": null,
+        "description": "What was said aloud in the conversation before `message`, for Claude Code to know: never typed.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },

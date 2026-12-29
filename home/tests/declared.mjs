@@ -154,6 +154,8 @@ function problems(table, declared) {
     }
     const said = wordsOf(`${widget.title} ${widget.blurb}`)
     for (const word of row.words) if (said.has(word)) say(`"${word}" is in its title or blurb already`)
+    for (const [, key] of (row.ideas ?? []).join(' ').matchAll(/\{(\w+)\}/g))
+      if (!widget.params.some((param) => param.key === key)) say(`an idea names "${key}", which is no setting of it`)
     if (widget.params.length === 0) {
       if (row.say) say('a sentence, and no settings')
       continue

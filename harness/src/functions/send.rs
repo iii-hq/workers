@@ -17,7 +17,7 @@ use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
-use crate::types::content::ContentBlock;
+use crate::types::attachment_names::words;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -650,7 +650,7 @@ fn message_text(message: &MessageInput) -> String {
     match message {
         MessageInput::Text(text) => text.trim().to_string(),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            AgentMessage::User(user) => words(&user.content).trim().to_string(),
             _ => String::new(),
         },
     }
@@ -947,8 +947,11 @@ async fn start_with_delivery_lock(
     let voice = req
         .options
         .as_ref()
-        .and_then(|o| o.voice.clone())
-        .filter(|_| side_chat.is_some());
+        .and_then(|o| o.voice.as_ref())
+        .and_then(|voice| match &side_chat {
+            Some(_) => Some(voice.clone()),
+            None => voice.outside_side_chats(),
+        });
     if voice.as_ref().is_some_and(|voice| voice.settles) && req.idempotency_key.is_none() {
         return Err(HarnessError::InvalidRequest(
             "options.voice.settles needs an idempotency_key: settling names the message".into(),
@@ -2287,7 +2290,7 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = words(&user.content);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     (!preview.is_empty()).then_some(preview)
@@ -4329,6 +4332,21 @@ mod tests {
 
         let empty = normalize_message(MessageInput::Text("   ".into())).unwrap();
         assert_eq!(message_preview(&empty), None);
+    }
+
+    #[test]
+    fn a_file_goes_by_its_name_in_the_preview_and_the_persons_words() {
+        let input: MessageInput = serde_json::from_value(serde_json::json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+        .unwrap();
+        assert_eq!(message_text(&input), "read plan.md first");
+        let message = normalize_message(input).unwrap();
+        assert_eq!(
+            message_preview(&message).as_deref(),
+            Some("read plan.md first")
+        );
     }
 
     #[test]

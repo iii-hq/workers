@@ -52,7 +52,7 @@ pub struct Event {
     pub function_id: &'static str,
     pub event: Value,
     /// Waits for the engine when it is away. The others are of the moment, and
-    /// are dropped.
+    /// are dropped, also when it went and came back before their turn.
     pub waits: bool,
 }
 
@@ -88,8 +88,21 @@ fn connected(iii: &IIIClient) -> bool {
 /// runs beside the next one. No observer is waited for, as the answer is this
 /// worker's own.
 async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<(Instant, Event)>) {
+    // When the engine was found away last. No absence goes unseen while events
+    // wait: the SDK connects again after 2 seconds at the earliest, and no
+    // delivery takes longer.
+    let mut away = None;
     while let Some((said, event)) = queue.recv().await {
-        while let Err(error) = deliver(&iii, said, &event).await {
+        loop {
+            if !connected(&iii) {
+                away = Some(Instant::now());
+            }
+            if !event.waits && (said.elapsed() > MOMENT || away > Some(said)) {
+                break;
+            }
+            let Err(error) = deliver(&iii, &event).await else {
+                break;
+            };
             if !event.waits || !matches!(error, Error::NotConnected) {
                 tracing::warn!(function_id = event.function_id, %error, "event not sent");
                 break;
@@ -99,12 +112,9 @@ async fn tell(iii: Arc<IIIClient>, mut queue: mpsc::UnboundedReceiver<(Instant, 
     }
 }
 
-async fn deliver(iii: &IIIClient, said: Instant, event: &Event) -> Result<(), Error> {
+async fn deliver(iii: &IIIClient, event: &Event) -> Result<(), Error> {
     if !connected(iii) {
         return Err(Error::NotConnected);
-    }
-    if !event.waits && said.elapsed() > MOMENT {
-        return Ok(());
     }
     let request = CallRequest {
         timeout_ms: Some(u64::try_from(DELIVERY.as_millis()).unwrap_or(u64::MAX)),
