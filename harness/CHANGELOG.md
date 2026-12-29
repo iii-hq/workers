@@ -486,16 +486,6 @@
   drain. The harness refuses edits and withdrawals for that row and reuses its entry id on
   retry so the message appears only once. A message delivered as a turn ends still starts a
   turn if cleanup fails. Repeated failures on that same row cannot keep starting turns.
-- **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
-  takes `attachments`, the `image` and `file` blocks of a user message; they
-  arrive as blocks of the message the answer becomes. A harness worker says
-  `takes_files: true` in `harness::ask::open` when its agent gets them; without
-  it an answer with files is refused and the card stays open.
-  Before going back to an earlier harness, answer or dismiss every open question
-  of another harness's agent that takes files (`takes_files` on its entry): that
-  harness can't close a card with a field it doesn't know. A question answered
-  with files is missing from its lists, and its entry stays when the chat is
-  deleted there. Starting this version again puts both right.
 - A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
   are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
   "Not logged in · Please run /login" in its child's failure and told the person to run
@@ -658,27 +648,6 @@
   and the send answers `merged: true` with the running `turn_id`, as iii's steering does.
   A refusal, an error or a timeout queues it as before; notifications still wait for the
   turn. Agents cannot call `*::harness::steer` (the H18 guard, here and in code-runner).
-- **An option of a question can carry a preview.** `harness::ask` and
-  `harness::ask::open` take `preview` on an option: markdown of up to 4,000
-  characters that a client may show under it. The entry carries it while the
-  question is open, the result details for good.
-  Before going back to an earlier harness, answer or dismiss every open question
-  with a preview: that harness can't close its card, and deleting the chat there
-  doesn't finish. Starting this version again puts it right.
-- **A question can leave the agent working.** `harness::ask` takes
-  `keep_working: true`: the turn goes on, and the answer joins it or starts a
-  new one. The entry and the result details carry it. A chat message with a line
-  for each question of such a card closes only the open card it fits best; when
-  two fit alike, all stay open. A turn that finishes with a question still open
-  now reads `awaiting answer`, and withdrawing the last open question clears
-  that. What the model reads about an ask now says, for each mode, whether its
-  turn ends. The entry keeps when its answer was given
-  (`answered_at`), so a Stop pressed after it still holds when the delivery is
-  late, for an hour and until the harness restarts.
-  Before going back to an earlier harness, answer or dismiss every open question
-  with `keep_working`, and let a given answer arrive: that harness can't close
-  such a card, deleting the chat there doesn't finish, and neither does its start
-  while an answer is under way. Starting this version again puts it right.
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
