@@ -43,7 +43,7 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
-import { fenceTitle } from '@/lib/fence-title'
+import { fenceTitle, LINES } from '@/lib/fence-title'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -588,7 +588,7 @@ function MarkdownFence({
 /** The file a code block is from, over the code: a click opens it. */
 function FenceFile({ title }: { title: string }) {
   const openFile = useOpenMessageFile()
-  const icon = inlineFileIcon(title)
+  const icon = inlineFileIcon(title.replace(LINES, ''))
   const ref = parseMarkdownFileLink(title)
   // Too long for the head: the folders are cut, not the file's own name.
   const base = title.slice(title.lastIndexOf('/') + 1)
@@ -607,7 +607,7 @@ function FenceFile({ title }: { title: string }) {
     <FileReferenceButton
       reference={ref}
       look="code-head"
-      title={`open ${ref.path} in the IDE (current file on disk)`}
+      title={`open ${title} in the IDE (current file on disk)`}
     >
       {name}
     </FileReferenceButton>
