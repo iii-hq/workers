@@ -75,7 +75,7 @@ has no rule for any of them. If you add one for those, add one for
 - A **day** starts at 6 AM on your clock, so a late night belongs to the evening
   before.
 - An **agent at work** is the time from a message, or from the moment an agent
-  woke itself, to the last answer to it. A message that waits in the queue starts
+  went on by itself, to the last answer to it. A message that waits in the queue starts
   when the answer before it is done. A
   stretch of more than three hours may have been waiting for you, so it is left
   out of the hours.
