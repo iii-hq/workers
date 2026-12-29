@@ -599,6 +599,13 @@ function AgentTerminal({
       if (folderPicker && held.cwd && !disposed) setFolder(held.cwd)
       show(sessionId)
     }
+    /** Another window has the session now, with a lease and a token of its own. */
+    const lostToWindow = () => {
+      conn = null
+      show(null)
+      setStatus('error')
+      setDetail(OPEN_ELSEWHERE)
+    }
     const release = (sessionId: string) => {
       // Another window on this tab may have left it another session.
       if (readLease(leasePrefix, tabId)?.sessionId === sessionId) writeLease(leasePrefix, tabId, null)
@@ -661,15 +668,17 @@ function AgentTerminal({
     const recover = async () => {
       if (disposed || recovering || !conn) return
       const { sessionId } = conn
+      const lease = readLease(leasePrefix, tabId)
+      // Its token would take the session back from the window that shows it.
+      if (lease?.sessionId === sessionId && lease.reconnectToken !== heldToken) return lostToWindow()
       recovering = true
       recoverRequest ??= crypto.randomUUID()
       try {
-        const lease = readLease(leasePrefix, tabId)
         const attached = await call<AttachResponse>('shell::pty::attach', {
           request_id: recoverRequest,
           session_id: conn.sessionId,
-          // Not the book's: that one may be another window's, and a stall must not take it.
-          reconnect_token: lease?.sessionId === sessionId ? lease.reconnectToken : heldToken,
+          // Not the book's either: that one may be another window's, too.
+          reconnect_token: heldToken,
           output_function_id: router.outputFunctionId,
           after_sequence: writer.lastSeq(),
           cols: term.cols,
@@ -929,10 +938,7 @@ function AgentTerminal({
         // window's now. A recovery replaces the key too, and that one is ours.
         if (!options.sidebar || disposed || recovering || conn?.accessKey !== accessKey) return
         if (!errorText(error).includes('terminal session credentials are invalid')) return
-        conn = null
-        show(null)
-        setStatus('error')
-        setDetail(OPEN_ELSEWHERE)
+        lostToWindow()
       })
     }
     const onData = term.onData((data) => send('write', { data: encodeB64(data) }))
