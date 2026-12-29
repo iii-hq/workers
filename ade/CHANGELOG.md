@@ -51,9 +51,9 @@
 - **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
   until it is sent, and can be read in full; before they were one-line rows above the message box.
   Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
-  the arrows beside it. Mod+Shift+Enter sends the first one now, Alt+↑ with the caret at the start
-  opens the latest for editing,
-  and both are in the shortcut list. Scrolled up, the way back to the latest message says how many
+  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
+  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
+  are in the shortcut list. Scrolled up, the way back to the latest message says how many
   wait.
 - **Edit a queued message while you are writing another.** Its Edit works with words or files in the
   message box: they are set aside, and come back whole once you save the message, press Cancel on

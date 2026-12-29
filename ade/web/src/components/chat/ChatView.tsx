@@ -162,6 +162,7 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import {
   dismissLimit,
@@ -5586,16 +5587,17 @@ export function ChatView({
       return
     }
     if (matchesKeybinding('queue.sendFirst', event.nativeEvent)) {
-      // The chord of the opposite send, too, while a turn runs that a message
-      // could join: that is about what is written.
-      const isOpposite =
-        sendKey === 'mod-enter' && canJoin && (isStreaming || serverWorking)
-      const draft = isOpposite ? storedDraft?.() : undefined
+      // Both chords can be about what is written: one of them sends it, or does the opposite
+      // of the follow-up setting while a turn runs that a message could join.
+      const isAboutDraft = event.shiftKey
+        ? sendKey === 'mod-enter' && canJoin && (isStreaming || serverWorking)
+        : bindingMatchesEvent('Mod+Enter', event.nativeEvent)
+      const draft = isAboutDraft ? storedDraft?.() : undefined
       if (
         inBox &&
         (draft?.text.trim() ||
           draft?.attachments.length ||
-          (isOpposite && browsedQueuedId))
+          (isAboutDraft && browsedQueuedId))
       ) {
         return
       }

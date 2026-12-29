@@ -1092,6 +1092,34 @@ describe("the queue's keys", () => {
     expect(sendQueued).not.toHaveBeenCalled()
   })
 
+  it('sends the first one with Ctrl+Enter from an empty message box', async () => {
+    queue = [plums({ held: true, plain: true })]
+    await show('idle')
+    expect(await press('Enter', { ctrlKey: true })).toBe(true)
+    expect(sendQueued).toHaveBeenCalledExactlyOnceWith('s-1', queue[0].id)
+  })
+
+  it('leaves Ctrl+Enter to what is written', async () => {
+    queue = [plums({ held: true, plain: true })]
+    await show('idle')
+    await write('And the pears')
+    mocks.draft = 'And the pears'
+    await press('Enter', { ctrlKey: true })
+    expect(sendQueued).not.toHaveBeenCalled()
+  })
+
+  it('on a Mac Ctrl+Enter is never what is written', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get')
+    agent.mockReturnValue('Macintosh; Mac OS X')
+    queue = [plums({ held: true, plain: true })]
+    await show('idle')
+    await write('And the pears')
+    mocks.draft = 'And the pears'
+    await press('Enter', { ctrlKey: true })
+    agent.mockRestore()
+    expect(sendQueued).toHaveBeenCalledExactlyOnceWith('s-1', queue[0].id)
+  })
+
   it('leaves the keys alone when nothing waits', async () => {
     await show('idle')
     expect(await press('ArrowUp', { altKey: true })).toBe(false)

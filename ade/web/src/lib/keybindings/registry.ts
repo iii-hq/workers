@@ -280,14 +280,14 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
   },
-  // T3 Code's two. For who sends with Mod+Enter the first is also "Steer" or
-  // "Queue it": that wins while something is written (see ChatView).
+  // T3 Code's two. Either chord can also mean what is written, which wins then: the first is
+  // "Steer" or "Queue it" for who sends with Mod+Enter, the second sends off a Mac (see ChatView).
   {
     id: 'queue.sendFirst',
     title: 'Send the first queued message now',
     group: 'Chat',
     scope: 'chat',
-    bindings: ['Mod+Shift+Enter'],
+    bindings: ['Mod+Shift+Enter', 'Ctrl+Enter'],
     firesWhileTyping: true,
     keywords: ['queue', 'steer', 'waiting'],
   },
