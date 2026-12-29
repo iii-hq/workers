@@ -78,7 +78,7 @@ export function FoldedMessageHeader(props: {
         <ChevronDown
           aria-hidden
           className={cn(
-            'size-3.5 shrink-0 text-muted-foreground transition-transform',
+            'size-4 shrink-0 text-muted-foreground transition-transform',
             props.expanded && 'rotate-180',
           )}
         />
