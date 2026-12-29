@@ -2472,10 +2472,9 @@ impl Turn {
             | Inbound::ReplayComplete { .. } => return None,
         };
         live.named.note(session.as_deref(), &update);
-        let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
-                .child(session.as_deref(), &update, turn)
+                .child(session.as_deref(), &update, Some(&self.req.turn_id))
                 .await;
             return None;
         }
@@ -2488,6 +2487,7 @@ impl Turn {
                 return None;
             }
         }
+        let turn = Some(self.req.turn_id.as_str());
         let written = live.between.has_call(&update) || self.mapper.has_call_of(&update);
         let mut writes = Vec::new();
         let update = live.subagents.launched(

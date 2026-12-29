@@ -169,7 +169,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   started once for its probe. See the README's omp section for sign-in,
   approvals and what its questions can show.
 - **A message sent while Kiro, fx or Antigravity works can join the running
-  turn.** This takes Kiro's engine 3, fx with steering (from 0.0.18) or
+  turn.** This takes Kiro's engine 3, fx with steering or
   Antigravity 1.5.0 or newer. A message with files or a slash command still
   waits for the next turn. A message that reaches fx too late starts the
   next prompt once.
