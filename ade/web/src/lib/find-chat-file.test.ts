@@ -66,11 +66,12 @@ describe('findChatFile', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
-  it('names the files when several fit, and opens none', async () => {
+  it('leaves the choice to the person when several fit', async () => {
     const call = worker(['/repo/a/gate.ts', '/repo/b/gate.ts'])
-    await expect(findChatFile('gate.ts', '/repo', call)).rejects.toThrow(
-      'Several files fit: a/gate.ts, b/gate.ts.',
-    )
+    await expect(findChatFile('gate.ts', '/repo', call)).rejects.toMatchObject({
+      more: false,
+      files: ['/repo/a/gate.ts', '/repo/b/gate.ts'],
+    })
   })
 
   it('leaves it to the IDE when nothing fits or nobody can say', async () => {
@@ -102,13 +103,15 @@ describe('findChatFile', () => {
 
   it('opens none when that folder is not the only one with such a file', async () => {
     const deeper = ['/other/a.ts', '/repo/server/a.ts']
-    await expect(find('a.ts', deeper, '/other')).rejects.toThrow(
-      'Several files fit: /other/a.ts, server/a.ts.',
-    )
+    await expect(find('a.ts', deeper, '/other')).rejects.toMatchObject({
+      more: false,
+      files: ['/other/a.ts', '/repo/server/a.ts'],
+    })
     const copies = ['/new/a.ts', '/old/a.ts']
-    await expect(find('a.ts', copies, '/new', '/old')).rejects.toThrow(
-      'Several files fit: /new/a.ts, /old/a.ts.',
-    )
+    await expect(find('a.ts', copies, '/new', '/old')).rejects.toMatchObject({
+      more: false,
+      files: ['/new/a.ts', '/old/a.ts'],
+    })
     // One file, found in two ways.
     const one = ['/repo/api/a.ts']
     expect(await find('a.ts', one, '/repo/api')).toBe(one[0])
@@ -162,9 +165,10 @@ describe('findChatFile', () => {
 
   it('counts what is in another checkout, not only the first hit', async () => {
     const files = ['/old/a.ts', '/new/.git', '/new/api/a.ts']
-    await expect(find('a.ts', files, '/new', '/old')).rejects.toThrow(
-      'Several files fit: /old/a.ts, /new/api/a.ts.',
-    )
+    await expect(find('a.ts', files, '/new', '/old')).rejects.toMatchObject({
+      more: false,
+      files: ['/old/a.ts', '/new/api/a.ts'],
+    })
   })
 
   it('leaves a folder out that the IDE may not read at all', async () => {

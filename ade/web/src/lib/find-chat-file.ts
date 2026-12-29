@@ -3,15 +3,28 @@
  * from their package or repository, where the chat's folder is another one.
  * The path as it is written always wins. When nothing is there, it is tried in
  * the folders the agent worked in, and a file that ends in it is looked for.
- * One that fits is opened; of several, none.
+ * One that fits is opened; of several, the person chooses.
  */
 import { type CallFn, callOr } from './attachments/shared'
 import { errText } from './errors'
 import { SEARCH_FUNCTION_ID } from './file-search'
 import { workspaceScope } from './fs-scope'
 
-/** Enough to see that a name isn't the only one, and to say a few. */
-const MATCHES = 4
+/** What a menu shows at a glance, and one to know that there are more. */
+const MATCHES = 9
+
+/** Several files could be meant: the person knows which. */
+export class SeveralFilesError extends Error {
+  constructor(
+    /** Their full paths, first those where the agent worked last. */
+    readonly files: string[],
+    /** The chat's folder. */
+    readonly root: string,
+    readonly more: boolean,
+  ) {
+    super('Several files fit.')
+  }
+}
 
 interface StatWire {
   /** `path` is the real one, with no symlink left in it. */
@@ -48,8 +61,8 @@ function placesIn(folder: string, path: string): string[] {
  * `path` is the relative path as written, `folder` the one it is meant in,
  * `worked` the folders the agent worked in, the latest first.
  * Resolves to an absolute path; to the path as written when there is no better
- * answer, so the IDE can say what is wrong with it. Rejects when several files
- * could be meant: the wrong one would be opened without a word.
+ * answer, so the IDE can say what is wrong with it. Rejects with a
+ * `SeveralFilesError` when several files could be meant.
  */
 export async function findChatFile(
   path: string,
@@ -131,11 +144,6 @@ export async function findChatFile(
     return written
   }
   if (found.length <= 1) return found[0] ?? written
-  const names = found
-    .slice(0, MATCHES - 1)
-    .map((match) =>
-      match.startsWith(`${root}/`) ? match.slice(root.length + 1) : match,
-    )
-  const more = found.length > names.length ? ' and others' : ''
-  throw new Error(`Several files fit: ${names.join(', ')}${more}.`)
+  const shown = found.slice(0, MATCHES - 1)
+  throw new SeveralFilesError(shown, root, found.length > shown.length)
 }

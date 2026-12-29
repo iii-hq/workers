@@ -250,7 +250,13 @@ export function ChatFileNavigation({
         directory.path,
         undefined,
         worked,
-      )
+      ).catch((error) => {
+        // Another link was clicked meanwhile: no menu of this one any more.
+        if (sequence !== requestSeq.current || intent !== latestFileIntent)
+          return null
+        throw error
+      })
+      if (found === null) return
       if (sequence !== requestSeq.current || intent !== latestFileIntent) return
       openChatFile({ ...ref, path: found }, directory.path)
     },

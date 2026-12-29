@@ -10,6 +10,7 @@ import {
   openChatFile,
   resolveChatFile,
 } from './file-navigation'
+import { SeveralFilesError } from './find-chat-file'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -26,7 +27,10 @@ const { findChatFile, fetchCallArguments } = vi.hoisted(() => ({
     >(),
   fetchCallArguments: vi.fn(),
 }))
-vi.mock('./find-chat-file', () => ({ findChatFile }))
+vi.mock('./find-chat-file', async (original) => ({
+  ...(await original<typeof import('./find-chat-file')>()),
+  findChatFile,
+}))
 vi.mock('./sessions/api', () => ({ fetchCallArguments }))
 
 let container: HTMLDivElement
@@ -485,17 +489,67 @@ describe('chat file navigation', () => {
     expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
   })
 
-  it('says beside the link which files fit', async () => {
-    findChatFile.mockRejectedValue(new Error('Several files fit: a/x.ts.'))
-    await render(
-      <ChatFileNavigation workingDir="/repo" enabled>
-        <Markdown>{'See `x.ts`'}</Markdown>
-      </ChatFileNavigation>,
-    )
-    await click()
-    expect(opened).not.toHaveBeenCalled()
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Several files fit',
-    )
+  describe('when several files fit', () => {
+    const files = ['/other/web/x.ts', '/repo/api/x.ts']
+    const rows = () => [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    /** Clicks the link and waits for the menu. */
+    async function ask(more = false) {
+      findChatFile.mockRejectedValue(
+        new SeveralFilesError(files, '/repo', more),
+      )
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts:7)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click()
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    }
+
+    it('shows them in a menu, with their folders, and opens the chosen one', async () => {
+      const before = 'See the x'
+      await ask()
+      expect(rows().map((row) => row.textContent)).toEqual([
+        'x.ts/other/web',
+        'x.tsapi',
+      ])
+      // Nothing is put into the reply.
+      expect(container.textContent).toBe(before)
+      expect(document.body.textContent).not.toContain('More files fit')
+      expect(opened).not.toHaveBeenCalled()
+      await act(async () => rows()[1].click())
+      expectFile('/repo/api/x.ts', 7, 7)
+      expect(opened).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it('says when there are more', async () => {
+      await ask(true)
+      expect(document.body.textContent).toContain('More files fit')
+    })
+
+    it('shows no menu for a link that another click has left behind', async () => {
+      let refuse = (_: Error) => {}
+      findChatFile.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = reject
+        }),
+      )
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts) and [the y](/repo/y.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click('button')
+      await click('button:nth-of-type(2)')
+      expectFile('/repo/y.ts')
+      await act(async () =>
+        refuse(new SeveralFilesError(files, '/repo', false)),
+      )
+      expect(rows()).toHaveLength(0)
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
   })
 })
