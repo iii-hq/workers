@@ -65,6 +65,9 @@ web/src/pages/Items/detail/references/github.ts and gitlab.ts, and their tests,
 are its rules for `#123`, `@name` and commits (commit 4afcb06d739,
 packages/source-control-github and packages/source-control-gitlab,
 src/shared/referenceAutolinks.ts).
+web/src/pages/Items/detail/files/use-scroll-restore.ts, and its test, bring the
+code back to the line it was left at (commit d6398f34a21,
+apps/web/src/components/diffs/useCodeViewScrollRestore.ts).
 
 web/src/lib/file-diff-parse.ts takes from T3 Code
 (https://github.com/pingdotgg/t3code, commit

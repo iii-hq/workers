@@ -139,6 +139,8 @@
   came since, and the text of a report. It is there where the service has some.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
+- **The code of a pull request comes back where you left it**: all commits together and each one
+  alone have a line of their own, also after another pull request was open.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
