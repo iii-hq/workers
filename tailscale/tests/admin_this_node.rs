@@ -31,8 +31,8 @@ async fn guarded(name: &str, status: Value, allow: Vec<NodeAction>) -> World {
     world_with(hook_token(), |config| {
         config.tailscale_binary = cli.display().to_string();
         config.node_guard = Some(NodeGuard {
-            ports: vec![],
             allow,
+            ..NodeGuard::default()
         });
     })
     .await

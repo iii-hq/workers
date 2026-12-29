@@ -29,7 +29,7 @@ pub async fn allow_device(api: &Api, device: &str) -> Result<(), String> {
     };
     let (_, this_node) = this_node(&config)
         .await
-        .map_err(|why| guard::refused(&format!("{why}, so no device is changed")))?;
+        .map_err(|why| guard::refused(&config, &format!("{why}, so no device is changed")))?;
     let device = segment("device", device)?;
     if device == this_node {
         return Err(refusal);
@@ -44,9 +44,10 @@ pub async fn allow_device(api: &Api, device: &str) -> Result<(), String> {
                 .ok_or_else(|| "the answer names no node".to_string())
         })
         .map_err(|error| {
-            guard::refused(&format!(
+            let what = format!(
                 "could not tell whether device `{device}` is the node this worker runs on ({error})"
-            ))
+            );
+            guard::refused(&config, &what)
         })?;
     if named == this_node {
         return Err(refusal);
@@ -61,7 +62,7 @@ pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
     let Err(refusal) = guard::allow(&config, NodeAction::ThisDevice) else {
         return Ok(());
     };
-    let unchanged = |why: String| guard::refused(&format!("{why}, so no user is changed"));
+    let unchanged = |why: String| guard::refused(&config, &format!("{why}, so no user is changed"));
     let (status, _) = this_node(&config).await.map_err(unchanged)?;
     let tagged = status
         .pointer("/Self/Tags")
@@ -85,9 +86,10 @@ pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
                 .ok_or_else(|| "the answer names no login".to_string())
         })
         .map_err(|error| {
-            guard::refused(&format!(
+            let what = format!(
                 "could not tell whether user `{user}` owns the node this worker runs on ({error})"
-            ))
+            );
+            guard::refused(&config, &what)
         })?;
     if login.eq_ignore_ascii_case(&owner) {
         return Err(refusal);
@@ -98,10 +100,12 @@ pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
 /// Refuses a change that leaves `what` off for the tailnet: MagicDNS or HTTPS certificates, which
 /// the names and the serve routes of the node this worker runs on need.
 pub fn allow_off(api: &Api, what: &str, off: bool) -> Result<(), String> {
-    if !off || guard::allow(&api.worker(), NodeAction::ThisDevice).is_ok() {
+    let config = api.worker();
+    if !off || guard::allow(&config, NodeAction::ThisDevice).is_ok() {
         return Ok(());
     }
-    Err(guard::refused(&format!(
-        "`this-device` on this node, whose serve routes need the tailnet's {what} on"
-    )))
+    Err(guard::refused(
+        &config,
+        &format!("`this-device` on this node, whose serve routes need the tailnet's {what} on"),
+    ))
 }
