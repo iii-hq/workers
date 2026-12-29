@@ -10,9 +10,11 @@ use iii_sdk::errors::Error;
 
 use super::*;
 use crate::bus::Answer;
-use crate::definition::{FunctionWork, Work};
+use crate::definition::FunctionWork;
 
+mod overtime;
 mod skip;
+mod targets;
 mod waits;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -211,13 +213,17 @@ struct Worker {
 
 impl Worker {
     fn new(world: &Arc<World>) -> Self {
+        Self::with(world, SavedTargets::default())
+    }
+
+    fn with(world: &Arc<World>, targets: SavedTargets) -> Self {
         let dead = Arc::new(AtomicBool::new(false));
         let wire = Wire {
             world: world.clone(),
             dead: dead.clone(),
         };
         Self {
-            keeper: Keeper::start_with(Arc::new(wire), patience()),
+            keeper: Keeper::start(Arc::new(wire), patience(), targets),
             dead,
         }
     }
@@ -330,7 +336,10 @@ fn patience() -> Patience {
 }
 
 async fn start(world: &Arc<World>) -> Worker {
-    let worker = Worker::new(world);
+    ready(Worker::new(world)).await
+}
+
+async fn ready(worker: Worker) -> Worker {
     until("State is found", || worker.store() == Store::Ready).await;
     worker
 }

@@ -29,12 +29,13 @@ pub enum RunStatus {
     Ok,
     Failed,
     /// The harness refused it: whoever made the schedule may not make that
-    /// call any more. Nothing was called.
+    /// call any more. Or no saved schedule may call a function here
+    /// ([`SavedTargets`](crate::targets::SavedTargets)). Nothing was called.
     Blocked,
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
-    /// The fire came while the run before it was still in progress, or
+    /// The fire came while the previous run or its agent was still at work, or
     /// somebody asked for it not to run ([`Run::skipped_by`]), or its model
     /// could not work ([`Run::waited_for`]).
     Skipped,
@@ -190,8 +191,8 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
     /// What the schedule waited for instead of running. A `skipped` one with
-    /// neither this nor `skipped_by` came while the run before it was still in
-    /// progress.
+    /// neither this nor `skipped_by` came while the previous run or its agent
+    /// was still at work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited_for: Option<Reason>,
 }
@@ -459,6 +460,20 @@ impl Log {
     /// Whether older runs may have been dropped to keep the history short.
     pub fn is_full(&self) -> bool {
         self.runs.len() >= KEPT_RUNS
+    }
+
+    /// The chat the newest run went to, of the runs that went to one `of_these`.
+    pub fn newest_chat(&self, of_these: impl Fn(&str) -> bool) -> Option<&str> {
+        // By their order: a clock may have been put back.
+        let newest_first = self
+            .active
+            .iter()
+            .rev()
+            .chain(&self.latest)
+            .chain(&self.runs);
+        newest_first
+            .filter_map(|run| run.session_id.as_deref())
+            .find(|chat| of_these(chat))
     }
 
     /// Whether the run `id` is in it, answered or not.

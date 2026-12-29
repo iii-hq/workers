@@ -169,7 +169,8 @@ pub enum Missed {
     RunOnce,
 }
 
-/// What to do about a fire while a run is still in progress.
+/// What to do about a fire while a run is still in progress, or its agent still
+/// at it in the schedule's own chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Overlap {
@@ -279,7 +280,7 @@ impl Definition {
         now: DateTime<Utc>,
     ) -> Result<Self, Refusal> {
         let definition = Self::draft(id, wanted, created_by, now)?;
-        definition.check_future(now)?;
+        definition.check_future(0, now)?;
         Ok(definition)
     }
 
@@ -295,7 +296,7 @@ impl Definition {
         else {
             return refuse(
                 codes::INVALID_SCHEDULE,
-                "a schedule needs a name, an expression and a target",
+                "a schedule needs a name, an expression or at, and a target",
             );
         };
         let default_timeout = match target {
@@ -434,13 +435,11 @@ impl Definition {
             _ if next.target == self.target => self.authority.clone(),
             sent => sent.flatten(),
         };
-        let other_times = next.expression != self.expression || next.timezone != self.timezone;
-        if other_times {
+        if next.expression != self.expression || next.timezone != self.timezone {
             next.times_revision = next.revision;
         }
         let at = next.updated_at;
-        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
-        if other_times || goes_on || (next.enabled && !self.enabled) {
+        if self.counts_anew(&next, fired) {
             next.armed_at = at;
         }
         if self.owner() != next.owner() {
@@ -449,14 +448,24 @@ impl Definition {
         next
     }
 
+    /// Whether the fires of `next`, made from this one, count from its change.
+    fn counts_anew(&self, next: &Self, fired: u64) -> bool {
+        let at = next.updated_at;
+        let other_times = next.times_revision != self.times_revision;
+        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
+        other_times || goes_on || (next.enabled && !self.enabled)
+    }
+
     /// The schedule, of which `fired` fires ran, with `wanted` over it,
     /// checked.
     pub fn changed(&self, wanted: Wanted, fired: u64, now: DateTime<Utc>) -> Result<Self, Refusal> {
         let next = self.with(wanted, fired, now);
         next.check()?;
         // One that is over may still be renamed.
-        if next.armed_at != self.armed_at {
-            next.check_future(now)?;
+        if self.counts_anew(&next, fired) {
+            next.check_future(fired, now)?;
+        } else if (next.max_fires, next.expires_at) != (self.max_fires, self.expires_at) {
+            next.check_limits(fired, now)?;
         }
         Ok(next)
     }
@@ -484,11 +493,32 @@ impl Definition {
         }
     }
 
-    pub fn check_future(&self, now: DateTime<Utc>) -> Result<(), Refusal> {
-        if self.cadence()?.next(now).is_none() {
+    /// Refuses one with no fire to come, of which `fired` ran.
+    pub fn check_future(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let cadence = self.cadence()?;
+        if cadence.next(now).is_none() {
+            let expression = &self.expression;
+            let why = match cadence.next(DateTime::UNIX_EPOCH) {
+                Some(_) => format!("every time of cron expression '{expression}' has passed"),
+                None => format!("cron expression '{expression}' has no future fire"),
+            };
+            return refuse(codes::NO_FUTURE_FIRE, why);
+        }
+        self.check_limits(fired, now)
+    }
+
+    /// Refuses limits that end it before the only time it has left: it would be
+    /// saved and do nothing at all.
+    fn check_limits(&self, fired: u64, now: DateTime<Utc>) -> Result<(), Refusal> {
+        let cadence = self.cadence()?;
+        let Some(next) = cadence.next(now) else {
+            return Ok(());
+        };
+        if cadence.next(next).is_none() && self.is_over(fired, next.timestamp_millis()) {
             return refuse(
-                codes::NO_FUTURE_FIRE,
-                format!("cron expression '{}' has no future fire", self.expression),
+                codes::INVALID_SCHEDULE,
+                "its limits end it before the one time it has left: send a later expires_at or \
+                 more max_fires with it, or null for none",
             );
         }
         Ok(())
@@ -939,6 +969,53 @@ mod tests {
             ..Wanted::default()
         };
         assert_eq!(code(paused.changed(on, 1, after)), "NO_FUTURE_FIRE");
+    }
+
+    /// Prevents: a schedule for one time that is saved and never runs.
+    #[test]
+    fn one_time_its_limits_leave_out_is_refused() {
+        let at = |day: u32| Some(format!("0 0 9 {day} 1 * 2099"));
+        let time = |day: u32| utc(2099, 1, day, 9, 0, 0).timestamp_millis();
+        let ends = |expires_at: i64| {
+            made(Wanted {
+                expression: at(5),
+                expires_at: Some(Some(expires_at)),
+                ..wanted()
+            })
+        };
+        assert_eq!(code(ends(time(4))), "INVALID_SCHEDULE");
+        assert_eq!(code(ends(time(5))), "INVALID_SCHEDULE", "not in it");
+        let waits = ends(time(5) + 1).unwrap();
+        let ended = |expires_at: i64| Wanted {
+            expires_at: Some(Some(expires_at)),
+            ..Wanted::default()
+        };
+        let sooner = waits.changed(ended(time(4)), 0, now());
+        assert_eq!(code(sooner), "INVALID_SCHEDULE");
+        assert!(waits.changed(ended(time(6)), 0, now()).is_ok());
+        // One that ran, and one that repeats, may still be ended.
+        let after = utc(2099, 1, 5, 10, 0, 0);
+        assert!(waits.changed(ended(time(4)), 1, after).is_ok());
+        let repeats = made(wanted()).unwrap();
+        assert!(repeats.changed(ended(1), 0, now()).is_ok());
+
+        let only = made(Wanted {
+            expression: at(5),
+            max_fires: Some(Some(1)),
+            ..wanted()
+        })
+        .unwrap();
+        let moved = |max_fires| Wanted {
+            expression: at(6),
+            max_fires,
+            ..Wanted::default()
+        };
+        assert!(only.changed(moved(None), 0, now()).is_ok());
+        let ran = only.changed(moved(None), 1, now());
+        assert_eq!(code(ran), "INVALID_SCHEDULE");
+        for more in [Some(2), None] {
+            assert!(only.changed(moved(Some(more)), 1, now()).is_ok());
+        }
     }
 
     #[test]

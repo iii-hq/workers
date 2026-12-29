@@ -27,9 +27,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{
-    Authority, Definition, EachRun, Missed, Overlap, Work, codes::NO_FUTURE_FIRE,
-};
+use crate::definition::{Authority, EachRun, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
@@ -815,7 +813,7 @@ impl Planned {
             origin: Origin::Saved,
             name: Some(definition.name.clone()),
             owner: owner_of(definition.authority.as_ref(), definition.owned_since),
-            target: Some(target_row(definition, false)),
+            target: Some(target_row(&kept, false)),
             expression: definition.expression.clone(),
             cadence,
             filter: None,
@@ -1151,7 +1149,12 @@ fn broken_row(broken: &Broken) -> ScheduleRow {
 }
 
 /// What a saved schedule runs; what it is called with only when `whole`.
-fn target_row(definition: &Definition, whole: bool) -> RowTarget {
+fn target_row(
+    Kept {
+        definition, log, ..
+    }: &Kept,
+    whole: bool,
+) -> RowTarget {
     match &definition.target {
         Work::Function(target) => RowTarget::Function(Target {
             function_id: target.function_id.clone(),
@@ -1162,7 +1165,7 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
                 session_id: agent.session_id.clone(),
-                chat: chat_of(definition, None),
+                chat: chat_of(definition, log, None),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
                 harness: agent.other_harness().map(str::to_string),
@@ -1295,7 +1298,7 @@ impl Schedules {
                     "the saved schedule cannot be read",
                 )
             })?;
-        row.target = Some(target_row(&kept.definition, true));
+        row.target = Some(target_row(kept, true));
         Ok(row)
     }
 
@@ -1585,6 +1588,7 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
 mod tests {
     use super::*;
     use crate::cadence::tests::utc;
+    use crate::definition::Definition;
 
     mod edges;
 
@@ -1843,7 +1847,12 @@ mod tests {
         // Read back by whoever calls it, as any other row.
         let read: ScheduleRow = serde_json::from_value(row.clone()).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), row);
-        let whole = serde_json::to_value(target_row(&definition, true)).unwrap();
+        let kept = Kept {
+            definition: Arc::new(definition),
+            log: Arc::default(),
+            carried: None,
+        };
+        let whole = serde_json::to_value(target_row(&kept, true)).unwrap();
         assert_eq!(whole["input"], json!({ "secret": "x" }));
     }
 

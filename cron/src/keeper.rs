@@ -35,11 +35,17 @@ use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
-use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted};
-use crate::fire::{Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there};
+use crate::definition::{
+    self, AgentWork, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work,
+};
+use crate::fire::{
+    Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, is_gone, new_chat_of,
+    target_is_there,
+};
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
+use crate::targets::SavedTargets;
 
 mod carried;
 mod waits;
@@ -95,6 +101,8 @@ pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
 /// How often a fire looks whether the one before it was claimed.
 const CLAIM_POLL: Duration = Duration::from_millis(50);
+/// How often a late run asks whether the agent before it is done.
+const AT_WORK_POLL: Duration = Duration::from_secs(5);
 
 pub mod codes {
     /// Nothing was changed.
@@ -681,6 +689,8 @@ pub struct Keeper {
     lost: Notify,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     patience: Patience,
+    /// What the schedules may start here.
+    targets: SavedTargets,
 }
 
 type Outcomes<T> = Result<T, Refusal>;
@@ -721,11 +731,7 @@ pub struct Written {
 
 impl Keeper {
     /// Starts to look for State, and to keep what it has. Returns at once.
-    pub fn start(bus: Arc<dyn Bus>) -> Arc<Self> {
-        Self::start_with(bus, Patience::default())
-    }
-
-    pub fn start_with(bus: Arc<dyn Bus>, patience: Patience) -> Arc<Self> {
+    pub fn start(bus: Arc<dyn Bus>, patience: Patience, targets: SavedTargets) -> Arc<Self> {
         let keeper = Arc::new(Self {
             records: Records::new(bus.clone()),
             bus,
@@ -740,6 +746,7 @@ impl Keeper {
             lost: Notify::new(),
             tasks: Mutex::default(),
             patience,
+            targets,
         });
         let watch = tokio::spawn(keeper.clone().watch());
         lock(&keeper.tasks).push(watch);
@@ -1126,8 +1133,7 @@ impl Keeper {
             if !entry.expects(&definition, &log, due) {
                 return;
             }
-            let on_time =
-                matches!(sleep_until(next).await, Woke::After(late) if late <= self.patience.grace);
+            let on_time = matches!(sleep_until(Utc::now, next).await, Woke::After(late) if late <= self.patience.grace);
             if !on_time {
                 // The computer slept through it, and maybe through others; or
                 // its clock was put back, and this one is hours away.
@@ -1155,7 +1161,8 @@ impl Keeper {
     /// A fire's time came.
     async fn on_time(self: &Arc<Self>, due: Due, give_up: DateTime<Utc>) {
         let (entry, at) = (due.entry.clone(), due.at);
-        let (_turn, give_up) = match entry.definition().overlap {
+        let overlap = entry.definition().overlap;
+        let (_turn, give_up) = match overlap {
             Overlap::Skip => {
                 // The turn and the claim on it are taken at once: a fire that
                 // finds the turn taken waits for this one to be written down.
@@ -1169,7 +1176,7 @@ impl Keeper {
                     Err(_) => {
                         drop(claiming);
                         if let Some(_due) = entry.left_to_late(due) {
-                            self.pass_busy(&entry, at).await;
+                            self.pass_busy(&entry, at, false).await;
                         }
                         return;
                     }
@@ -1202,12 +1209,41 @@ impl Keeper {
             }
         };
         let due = due.with_its_turn();
+        let asked = tokio::time::Instant::now();
+        if overlap == Overlap::Skip && self.outlasted(&entry).await {
+            if let Some(_due) = entry.left_to_late(due) {
+                self.pass_busy(&entry, at, true).await;
+            }
+            return;
+        }
+        // The question is none of the time it has to be claimed.
+        let give_up = give_up + asked.elapsed();
         self.run(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
-    /// A fire came while a run was in progress. It is skipped, but for one of a
-    /// schedule that waits: the run that one owes is for this fire too.
-    async fn pass_busy(&self, entry: &Entry, at: i64) {
+    /// Whether the agent of the last run is still at it in the schedule's own
+    /// chat, although the run is over: its time was up, say. Another prompt
+    /// would only wait behind it, and each later one too. In a chat somebody
+    /// chose others may be at work, and nobody can say which it is.
+    async fn outlasted(&self, entry: &Entry) -> bool {
+        let (definition, log) = (entry.definition(), entry.log());
+        let Work::Agent { agent } = &definition.target else {
+            return false;
+        };
+        let chat = chat_of(&definition, &log, None).filter(|_| agent.session_id.is_none());
+        let Some(chat) = chat else {
+            return false;
+        };
+        // One whose end is not written down yet counts as well.
+        let last = log.active.last().or(log.latest.as_ref());
+        last.is_some_and(|run| {
+            run.status != RunStatus::Ok && run.session_id.as_ref() == Some(&chat)
+        }) && is_at_work(self.bus.as_ref(), &chat).await
+    }
+
+    /// A fire came while a run was in progress, or its agent was still at it.
+    /// `its_turn`: it has the turn itself, and waits for nobody's claim.
+    async fn pass_busy(&self, entry: &Entry, at: i64, its_turn: bool) {
         let (id, gap_id) = (new_id(), new_id());
         let waits = AtomicBool::new(false);
         let written = loop {
@@ -1216,7 +1252,9 @@ impl Keeper {
                 .write_log(entry, claims_on_disk, |definition, log| {
                     // That one is not missed: it is written down first. Nor
                     // is this one when the late run is made for it.
-                    if entry.claims_before(definition, log, at) || entry.claimed_at(at) {
+                    if entry.claims_before(definition, log, at)
+                        || (!its_turn && entry.claimed_at(at))
+                    {
                         too_soon.store(true, Ordering::SeqCst);
                         return None;
                     }
@@ -1318,7 +1356,18 @@ impl Keeper {
             tokio::spawn(async move {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
-                let _turn = entry.turn.lock().await;
+                let _turn = loop {
+                    let turn = entry.turn.lock().await;
+                    // The fires that pass meanwhile are left to this run too.
+                    let waits = entry.definition().overlap == Overlap::Skip
+                        && !entry.is_deleted()
+                        && keeper.outlasted(&entry).await;
+                    if !waits {
+                        break turn;
+                    }
+                    drop(turn);
+                    tokio::time::sleep(AT_WORK_POLL).await;
+                };
                 // A change writes the schedule, then off what this run was
                 // for, under `logging`: what it is for is taken under it too.
                 let due = {
@@ -1426,6 +1475,23 @@ impl Keeper {
         Ok(())
     }
 
+    /// The schedule's own chat, when it was deleted.
+    async fn deleted_chat(&self, entry: &Entry) -> Option<String> {
+        let (definition, log) = (entry.definition(), entry.log());
+        let Work::Agent {
+            agent: AgentWork {
+                session_id: None, ..
+            },
+        } = &definition.target
+        else {
+            return None;
+        };
+        let chat = chat_of(&definition, &log, None)?;
+        // Before its first run it has none yet.
+        let had_one = log.newest_chat(|it| it == chat).is_some();
+        (had_one && is_gone(self.bus.as_ref(), &chat).await).then_some(chat)
+    }
+
     /// Writes down that the run starts, before it does. A claim State may
     /// have written without saying so is tried again under the same id.
     async fn claim(
@@ -1442,6 +1508,7 @@ impl Keeper {
         let mut run = Run::new(new_id(), RunStatus::Running, at);
         run.late = matches!(cause, Cause::Late(_));
         let gap_id = new_id();
+        let deleted_chat = self.deleted_chat(entry).await;
         // Known before it is written: whoever makes up for lost time
         // meanwhile must not take it for a run nobody waits for.
         lock(&entry.alive).insert(run.id.clone());
@@ -1453,9 +1520,13 @@ impl Keeper {
             let held = self.as_stored(entry).await;
             let started_at = Some(now_ms());
             let decide = |definition: &Definition, log: &Log| {
+                let mut chat = chat_of(definition, log, Some(&run.id));
+                if deleted_chat.is_some() && chat == deleted_chat {
+                    chat = Some(new_chat_of(definition, &run.id));
+                }
                 let run = Run {
                     started_at,
-                    session_id: chat_of(definition, Some(&run.id)),
+                    session_id: chat,
                     ..run.clone()
                 };
                 if matches!(cause, Cause::Owed) {
@@ -1540,7 +1611,10 @@ impl Keeper {
         self.ran(entry, &run);
         entry.no_further.store(false, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
-        let outcome = {
+        // Also of one that was saved before the limit, or by another worker.
+        let outcome = if let Err(refusal) = self.targets.check(&definition.target) {
+            Outcome::Blocked(refusal.message)
+        } else {
             let authority = match &cause {
                 Cause::ByHand(Some(own)) => Some(own),
                 _ => definition.authority.as_ref(),
@@ -1549,6 +1623,7 @@ impl Keeper {
                 definition: &definition,
                 authority,
                 run_id: &run.id,
+                chat: run.session_id.as_deref(),
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
                 waited: matches!(cause, Cause::Owed),
                 on_carried: &|carried| {
@@ -1621,6 +1696,7 @@ impl Keeper {
         let chosen = id.is_some();
         let now = Utc::now();
         let draft = Definition::draft(id.unwrap_or_else(new_id), wanted, created_by, now)?;
+        self.targets.check(&draft.target)?;
         if self.store() != Store::Ready {
             return Err(self.unavailable());
         }
@@ -1628,7 +1704,8 @@ impl Keeper {
         if chosen && let Some(there) = self.asked_before(&draft)? {
             return Ok(there);
         }
-        draft.check_future(now)?;
+        // By the clock of now: its only time may have come during the wait.
+        draft.check_future(0, Utc::now())?;
         if self.entries().len() >= MAX_SCHEDULES {
             return refuse(
                 codes::TOO_MANY_SCHEDULES,
@@ -1949,7 +2026,12 @@ impl Keeper {
         let sent = wanted.authority.clone().flatten();
         self.edit(id, "updated", sent.as_ref(), |stored, log| {
             same_revision(stored, revision)?;
-            stored.changed(wanted.clone(), log.fired, Utc::now())
+            let next = stored.changed(wanted.clone(), log.fired, Utc::now())?;
+            // One that has another target since before can still be renamed.
+            if wanted.target.is_some() || (next.enabled && !stored.enabled) {
+                self.targets.check(&next.target)?;
+            }
+            Ok(next)
         })
         .await
     }
@@ -1967,6 +2049,7 @@ impl Keeper {
     pub async fn resume(self: &Arc<Self>, id: &str, revision: Option<u64>) -> Outcomes<Written> {
         self.edit(id, "resumed", None, |stored, log| {
             same_revision(stored, revision)?;
+            self.targets.check(&stored.target)?;
             let on = Wanted {
                 enabled: Some(true),
                 ..Wanted::default()
@@ -2116,6 +2199,7 @@ impl Keeper {
         if self.store() != Store::Ready {
             return Err(self.unavailable());
         }
+        self.targets.check(&entry.definition().target)?;
         let cause = Cause::ByHand(authority);
         let (told, answer) = tokio::sync::oneshot::channel();
         let keeper = self.clone();
@@ -2361,23 +2445,25 @@ fn missed_between(
     })
 }
 
-enum Woke {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Woke {
     /// This long after the time.
     After(TimeDelta),
     /// The wall clock was put back meanwhile, by more than a moment.
     PutBack,
 }
 
-/// Sleeps until the wall clock reads `at`.
-async fn sleep_until(at: DateTime<Utc>) -> Woke {
+/// Sleeps until the wall clock, `now`, reads `at`.
+pub(crate) async fn sleep_until(now: impl Fn() -> DateTime<Utc>, at: DateTime<Utc>) -> Woke {
     loop {
-        let (slept, from) = (tokio::time::Instant::now(), Utc::now());
+        let (slept, from) = (tokio::time::Instant::now(), now());
         let left = at - from;
-        let Ok(left) = left.to_std() else {
+        // Zero is there too: a sleep of no time would look again and again.
+        let Some(left) = left.to_std().ok().filter(|left| !left.is_zero()) else {
             return Woke::After(-left);
         };
         tokio::time::sleep(left.min(LONGEST_SLEEP)).await;
-        if was_put_back(from, Utc::now(), slept.elapsed()) {
+        if was_put_back(from, now(), slept.elapsed()) {
             return Woke::PutBack;
         }
     }

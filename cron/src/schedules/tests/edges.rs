@@ -204,18 +204,44 @@ fn the_next_run_is_after_what_was_dealt_with() {
 /// apart.
 #[test]
 fn the_chat_a_schedule_makes_is_not_one_that_was_chosen() {
-    let agent = |more: Value| {
+    let agent_after = |more: Value, log: Value| {
         let mut agent = json!({ "prompt": "Look at the failed runs", "model": "m" });
         for (key, value) in more.as_object().unwrap() {
             agent[key] = value.clone();
         }
         let target = json!({ "target": { "agent": agent } });
-        row(&of("0 0 9 * * *", target, json!({})))["target"]["agent"].clone()
+        row(&of("0 0 9 * * *", target, log))["target"]["agent"].clone()
     };
+    let agent = |more: Value| agent_after(more, json!({}));
     assert_eq!(agent(json!({})), json!({ "model": "m", "chat": "cron-s1" }));
     assert_eq!(
         agent(json!({ "session_id": "s-7" })),
         json!({ "model": "m", "chat": "s-7", "session_id": "s-7" })
+    );
+    // Where its newest run went, of those that went to a chat of its own.
+    let run = |id: &str, started_at: i64, chat: &str| json!({ "id": id, "status": "ok", "started_at": started_at, "session_id": chat });
+    let runs = [
+        run("r3", 3, "s-7"),
+        run("r2", 2, "cron-s1-new-r2"),
+        run("r1", 1, "cron-s1"),
+    ];
+    assert_eq!(
+        agent_after(json!({}), json!({ "runs": runs })),
+        json!({ "model": "m", "chat": "cron-s1-new-r2" })
+    );
+    let runs = [
+        run("r4", 4, "cron-s1-new-r4"),
+        run("r3", 3, "cron-s1-claude-code-new-r3"),
+    ];
+    let history = json!({ "runs": runs });
+    assert_eq!(
+        agent_after(json!({ "harness": "claude-code" }), history.clone())["chat"],
+        "cron-s1-claude-code-new-r3"
+    );
+    assert!(
+        agent_after(json!({ "each_run": "new_chat" }), history)
+            .get("chat")
+            .is_none()
     );
 }
 

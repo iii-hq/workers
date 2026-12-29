@@ -18,6 +18,7 @@ use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Started, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
+use crate::once::once;
 use crate::reader::{self, SESSION_STAMP};
 use crate::schedules::{self, Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 use crate::titles;
@@ -37,22 +38,26 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
      { schedule, durable? }. An agent's call gets no input of a schedule that is not its chat's \
      (redacted: true).";
 
-pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
-     { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
-     model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, once or at the times of a cron expression: \
+     { id?, name, expression | at, timezone?, target: { function_id, namespace?, input? } | { agent: { prompt, \
+     model?, profile?, harness?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
-     IANA name, default UTC). It is kept in the state worker and survives restarts; each \
+     IANA name, default UTC). For something that happens once give at instead, such as \
+     '2026-12-31T16:00' on the clock of timezone: it then runs late rather than never (missed \
+     'run_once', overlap 'queue'). It is kept in the state worker and survives restarts; each \
      scheduled time runs at most once, unless the clock is put back. durable is false when State keeps everything in memory. \
-     Check the times first with cron::schedules::preview.";
+     Check the times of an expression first with cron::schedules::preview, and the one of at in \
+     the answer's next_at.";
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
-     the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
-     since it was read.";
+     the limit away. at with an offset needs timezone, and missed and overlap stay as they are: \
+     send 'run_once' and 'queue' with it for a time that must not be lost. With revision, it \
+     fails with REVISION_CONFLICT when the schedule changed since it was read.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but for one that waits for its model: that one ends.";
@@ -172,13 +177,26 @@ pub fn update_request(sent: Value) -> Result<UpdateRequest, Error> {
 }
 
 impl CreateRequest {
+    /// With the expression of the one time it asks for with `at`.
+    fn timed(&mut self) -> Result<(), Error> {
+        if let Some(at) = self.at.take() {
+            set_once(&at, &mut self.expression, &mut self.timezone)?;
+            // Its one fire is all there is: it runs late rather than never,
+            // also when a run asked for by hand is still going.
+            self.missed = self.missed.or(Some(Missed::RunOnce));
+            self.overlap = self.overlap.or(Some(Overlap::Queue));
+        }
+        Ok(())
+    }
+
     /// What it asks the keeper for, and who makes it: `caller` names the
     /// calling worker when the request does not.
     pub fn wanted(
-        self,
+        mut self,
         session: Option<String>,
         caller: impl FnOnce() -> Option<String>,
-    ) -> (Wanted, String) {
+    ) -> Result<(Wanted, String), Error> {
+        self.timed()?;
         let created_by = if self.authority.is_some() {
             "agent".to_string()
         } else {
@@ -189,7 +207,7 @@ impl CreateRequest {
         };
         let wanted = Wanted {
             name: Some(self.name),
-            expression: Some(self.expression),
+            expression: self.expression,
             timezone: self.timezone,
             target: Some(self.target),
             enabled: self.enabled,
@@ -200,11 +218,30 @@ impl CreateRequest {
             expires_at: Some(self.expires_at),
             authority: Some(self.authority.map(|by| by.of_session(session))),
         };
-        (wanted, created_by)
+        Ok((wanted, created_by))
     }
 }
 
 impl UpdateRequest {
+    /// As [`CreateRequest::timed`]. What it does about missed fires, and about
+    /// one during a run, stays as somebody chose it.
+    fn timed(&mut self) -> Result<(), Error> {
+        if let Some(at) = self.at.take() {
+            let named = self.timezone.is_some();
+            set_once(&at, &mut self.expression, &mut self.timezone)?;
+            // It would leave its own for UTC, and a time given later without
+            // an offset would be read on that clock.
+            if !named && self.timezone.is_some() {
+                return Err(refused(
+                    definition::codes::INVALID_SCHEDULE,
+                    "at: say the schedule's timezone too, or leave out the offset: the time is \
+                     then one on the clock of the timezone it has",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether what the schedule calls after it has an authority of its own,
     /// or the one it had.
     fn answers(&self) -> bool {
@@ -215,8 +252,9 @@ impl UpdateRequest {
     }
 
     /// The change it asks the keeper for.
-    pub fn wanted(self, session: Option<String>) -> Wanted {
-        Wanted {
+    pub fn wanted(mut self, session: Option<String>) -> Result<Wanted, Error> {
+        self.timed()?;
+        Ok(Wanted {
             name: self.name,
             expression: self.expression,
             timezone: self.timezone,
@@ -230,8 +268,26 @@ impl UpdateRequest {
             authority: self
                 .authority
                 .map(|sent| sent.map(|by| by.of_session(session))),
-        }
+        })
     }
+}
+
+/// Has a request ask for the one time `at`.
+fn set_once(
+    at: &str,
+    expression: &mut Option<String>,
+    timezone: &mut Option<String>,
+) -> Result<(), Error> {
+    if expression.is_some() {
+        return Err(refused(
+            definition::codes::INVALID_SCHEDULE,
+            "a schedule has an expression or at, not both",
+        ));
+    }
+    let time = once(at, timezone.take())?;
+    *expression = Some(time.expression);
+    *timezone = time.timezone;
+    Ok(())
 }
 
 fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
@@ -261,8 +317,16 @@ pub struct CreateRequest {
     /// What to call it, up to 120 characters.
     pub name: String,
     /// Cron expression (6 fields: sec min hour day month weekday; a 7th year
-    /// field is accepted).
-    pub expression: String,
+    /// field is accepted). Required without `at`.
+    #[serde(default)]
+    pub expression: Option<String>,
+    /// Instead of `expression`: the one time it runs, on the clock of
+    /// `timezone` (`2026-12-31T16:00`) or with its offset
+    /// (`2026-12-31T16:00:00-03:00`; in UTC without a `timezone`). To the
+    /// second: fractions are dropped. It runs late rather than never: `missed`
+    /// is `run_once` and `overlap` is `queue` then, unless they are given.
+    #[serde(default)]
+    pub at: Option<String>,
     /// The IANA timezone the expression is read in. Default UTC.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -272,10 +336,11 @@ pub struct CreateRequest {
     #[serde(default)]
     pub enabled: Option<bool>,
     /// What to do about fires that passed while the engine was off. Default
-    /// `skip`.
+    /// `skip`, `run_once` with `at`.
     #[serde(default)]
     pub missed: Option<Missed>,
-    /// What to do about a fire while a run is in progress. Default `skip`.
+    /// What to do about a fire while a run is in progress, or its agent still at
+    /// it in the schedule's own chat. Default `skip`, `queue` with `at`.
     #[serde(default)]
     pub overlap: Option<Overlap>,
     /// How long a run may take. Default 10 minutes, an hour for an agent; at
@@ -313,6 +378,11 @@ pub struct UpdateRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub expression: Option<String>,
+    /// Instead of `expression`: the one time it runs, as for `create`, on the
+    /// clock of the timezone it has or is given. One with an offset needs
+    /// `timezone`. `missed` and `overlap` stay as they are.
+    #[serde(default)]
+    pub at: Option<String>,
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
@@ -602,7 +672,7 @@ impl Manager {
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let id = request.id.clone();
-        let (wanted, created_by) = request.wanted(session, caller);
+        let (wanted, created_by) = request.wanted(session, caller)?;
         let written = self.keeper.create(id, wanted, created_by).await?;
         self.answer(written, viewer)
     }
@@ -615,7 +685,7 @@ impl Manager {
         let (id, revision) = (request.id.clone(), request.revision);
         let written = self
             .keeper
-            .update(&id, revision, request.wanted(session))
+            .update(&id, revision, request.wanted(session)?)
             .await?;
         self.answer(written, viewer)
     }
@@ -828,6 +898,70 @@ mod tests {
             session_id: None,
         };
         assert_eq!(given.authority, Some(Some(grant)));
+    }
+
+    #[test]
+    fn one_time_is_an_expression_that_is_not_missed() {
+        let create = |more: Value| {
+            let mut request = json!({ "name": "Call", "target": { "function_id": "acme::call" } });
+            let fields = request.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            create_request(request)?
+                .wanted(None, || None)
+                .map(|(wanted, _)| wanted)
+        };
+        let at = "2026-12-31T16:00";
+        let once = create(json!({ "at": at, "timezone": "America/Sao_Paulo" })).unwrap();
+        assert_eq!(once.expression.as_deref(), Some("0 0 16 31 12 * 2026"));
+        assert_eq!(once.timezone.as_deref(), Some("America/Sao_Paulo"));
+        let kept = (Some(Missed::RunOnce), Some(Overlap::Queue));
+        assert_eq!((once.missed, once.overlap), kept);
+        let skips = json!({ "at": at, "missed": "skip", "overlap": "skip" });
+        let skips = create(skips).unwrap();
+        let chosen = (Some(Missed::Skip), Some(Overlap::Skip));
+        assert_eq!((skips.missed, skips.overlap), chosen);
+        // One that repeats is as it was.
+        let daily = create(json!({ "expression": "0 0 9 * * *" })).unwrap();
+        let none = (None, None, None);
+        assert_eq!((daily.missed, daily.overlap, daily.timezone), none);
+        let both = create(json!({ "at": at, "expression": "0 0 9 * * *" })).unwrap_err();
+        assert!(both.to_string().contains("not both"), "{both}");
+        // Neither, or a time that has passed, is refused with the schedule.
+        let now = chrono::Utc::now();
+        for (times, code) in [
+            (json!({}), "INVALID_SCHEDULE"),
+            (json!({ "at": "2020-12-31T16:00" }), "NO_FUTURE_FIRE"),
+            (json!({ "at": at, "timezone": "Mars" }), "INVALID_TIMEZONE"),
+        ] {
+            let wanted = create(times).unwrap();
+            let refused = definition::Definition::new("s1".into(), wanted, "Acme".into(), now);
+            assert_eq!(refused.unwrap_err().code, code);
+        }
+    }
+
+    #[test]
+    fn a_schedule_moved_to_one_time_keeps_its_timezone() {
+        let update = |more: Value| {
+            let mut request = json!({ "id": "s1" });
+            let fields = request.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            update_request(request)?.wanted(None)
+        };
+        let moved = update(json!({ "at": "2026-12-31T16:00" })).unwrap();
+        assert_eq!(moved.expression.as_deref(), Some("0 0 16 31 12 * 2026"));
+        let none = (None, None, None);
+        assert_eq!((moved.timezone, moved.missed, moved.overlap), none);
+        // One with an offset would move the schedule to UTC unasked.
+        let instant = "2026-12-31T16:00:00-03:00";
+        let unasked = update(json!({ "at": instant })).unwrap_err();
+        assert!(unasked.to_string().contains("timezone"), "{unasked}");
+        let named = update(json!({ "at": instant, "timezone": "Europe/Berlin" })).unwrap();
+        assert_eq!(named.expression.as_deref(), Some("0 0 20 31 12 * 2026"));
+        assert_eq!(named.timezone.as_deref(), Some("Europe/Berlin"));
+        assert!(update(json!({ "at": "soon", "expression": "0 0 9 * * *" })).is_err());
+        assert!(update(json!({ "at": "soon" })).is_err());
+        let renamed = update(json!({ "name": "Call" })).unwrap();
+        assert_eq!((renamed.expression, renamed.timezone), (None, None));
     }
 
     #[test]

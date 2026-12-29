@@ -255,7 +255,7 @@ impl Keeper {
                 let until = instant(waiting.until.unwrap_or_default());
                 let turn = self.turn_after(&self.longer(&entry, &waiting));
                 let next = next_look(until, turn, looked, Utc::now(), &self.patience);
-                let _ = sleep_until(next).await;
+                let _ = sleep_until(Utc::now, next).await;
             }
             looked = Utc::now();
             let (keeper, entry) = (self.clone(), entry.clone());
