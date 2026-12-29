@@ -473,11 +473,18 @@ async fn pump(
     }
 }
 
+/// How far a watch is: what it follows once it started.
+#[derive(Clone)]
+enum Setup {
+    Running,
+    Failed,
+    Started(Arc<Mutex<Worktrees>>),
+}
+
 /// One watch, shared by every observer of its path.
 struct WatchEntry {
     observers: Members,
-    /// `Some(started)` once the setup is over.
-    ready: tokio::sync::watch::Receiver<Option<bool>>,
+    ready: tokio::sync::watch::Receiver<Setup>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -488,7 +495,7 @@ impl Drop for WatchEntry {
 }
 
 fn start_watch(iii: IIIClient, path: PathBuf, observers: Members) -> WatchEntry {
-    let (started, ready) = tokio::sync::watch::channel(None);
+    let (started, ready) = tokio::sync::watch::channel(Setup::Running);
     let task = tokio::spawn(async move {
         let (tx, rx) = tokio::sync::mpsc::channel::<notify::Event>(1024);
         let missed = Arc::new(AtomicBool::new(false));
@@ -501,10 +508,10 @@ fn start_watch(iii: IIIClient, path: PathBuf, observers: Members) -> WatchEntry 
         })
         .await
         else {
-            started.send_replace(Some(false));
+            started.send_replace(Setup::Failed);
             return;
         };
-        started.send_replace(Some(true));
+        started.send_replace(Setup::Started(worktrees.clone()));
         pump(iii, path, watch, worktrees, tx, rx, missed).await;
     });
     WatchEntry {
@@ -588,18 +595,24 @@ impl GitChangedSource {
             lock(&entry.observers).insert(id.to_string());
             entry.ready.clone()
         };
-        let failed = ready
-            .wait_for(Option::is_some)
+        let setup = ready
+            .wait_for(|setup| !matches!(setup, Setup::Running))
             .await
-            .is_ok_and(|started| *started == Some(false));
-        if failed {
+            .map(|setup| setup.clone());
+        let started = match setup {
+            Ok(Setup::Failed) => Err("the watcher did not start".to_string()),
+            Ok(Setup::Started(worktrees)) if self.function_id == ON_WORKTREE_CHANGED_FN => {
+                tokio::task::spawn_blocking(move || lock(&worktrees).follow())
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()))
+            }
+            _ => Ok(()),
+        };
+        if let Err(why) = started {
             self.release(id);
             return Err(ObserveRejection::new(
                 WATCH_FAILED,
-                format!(
-                    "{} cannot watch {shown}: the watcher did not start",
-                    self.function_id
-                ),
+                format!("{} cannot watch {shown}: {why}", self.function_id),
             ));
         }
         lock(&self.keys).insert(id.to_string(), path.to_string_lossy().into_owned());
