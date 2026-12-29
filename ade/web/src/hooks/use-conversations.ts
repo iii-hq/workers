@@ -46,8 +46,8 @@ import {
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
-import { useUnsentChats } from '@/hooks/use-unsent-chats'
 import { hasDesktopPointer } from '@/hooks/use-media-query'
+import { useUnsentChats } from '@/hooks/use-unsent-chats'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
@@ -146,6 +146,7 @@ import {
   loadLastModel,
   loadLastSpeed,
   loadLastThinkingLevel,
+  loadNewChatNoProject,
   saveActiveId,
   saveLastModel,
   saveLastSpeed,
@@ -2574,7 +2575,11 @@ export function useConversations(
       unsentConversation(blank, chat),
     )
     const legacy = loadLegacyUnsentText()
-    if (legacy) return [{ ...blank, draftText: legacy }, ...unsent]
+    if (legacy) {
+      // From before each chat kept its own: it goes by the last pick.
+      const noProject = loadNewChatNoProject() || undefined
+      return [{ ...blank, draftText: legacy, noProject }, ...unsent]
+    }
     const open = loadActiveId()
     return unsent.some((c) => c.id === open) ? unsent : [blank, ...unsent]
   })
@@ -5094,7 +5099,7 @@ export function useConversations(
         throw err
       }
     },
-    [serverEnabled, conversations, patchConversation, letUnsentGo],
+    [serverEnabled, patchConversation, letUnsentGo],
   )
 
   /* Live mirror for the draft callbacks: they fire from debounce timers and

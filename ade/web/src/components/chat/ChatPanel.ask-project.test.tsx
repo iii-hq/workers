@@ -488,6 +488,15 @@ it('starts one without a project, and takes the unsent chat out of its own', asy
   expect(loadNewChatNoProject()).toBe(true)
 })
 
+// Prevents: the key taking a chat with something written in it out of its project.
+it('starts another one beside a chat that is written, and leaves that as it is', async () => {
+  const chooseNoProject = vi.fn()
+  await mount(true, { chooseNoProject, getDraftText: () => 'half a thought' })
+  await act(async () => requestChatDialog('new-chat-without-project'))
+  expect(createNew).toHaveBeenCalledWith({ text: '', noProject: true })
+  expect(chooseNoProject).not.toHaveBeenCalled()
+})
+
 it('makes one without a project when no unsent chat is there', async () => {
   const chooseNoProject = vi.fn()
   await mount(true, { chooseNoProject, conversations: [], active: null })

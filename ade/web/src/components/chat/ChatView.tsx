@@ -3868,7 +3868,6 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       beginFirstSend,
-      conversation.draft,
     ],
   )
 

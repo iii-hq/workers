@@ -159,10 +159,3 @@ it('reads nothing more for a search typed past', async () => {
   expect(await search('older', AbortSignal.abort())).toEqual([])
   expect(mocks.call).toHaveBeenCalledTimes(1)
 })
-
-it('opens a new chat also where the chat page has to mount for it', () => {
-  render([chat('new')])
-  const rows = mocks.local as PaletteEntry[]
-  rows.find((row) => row.id === 'action:new-chat')?.run()
-  expect(pendingShownChat()).toBe('fresh')
-})

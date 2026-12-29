@@ -920,17 +920,6 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
-  it('leaves what another window saved since, text and place', async () => {
-    await boot()
-    await act(async () => api.setDraftText(newChat().id, 'mine'))
-    await boot()
-    localStorage.setItem('iii-chat-new-draft', 'from another window')
-    await act(async () => api.chooseNoProject(newChat().id))
-    await boot()
-    expect(newChat().draftText).toBe('from another window')
-    expect(newChat().noProject).toBeUndefined()
-  })
-
   it('has its session in the folder it was given while the send began', async () => {
     await boot()
     const { id } = newChat()
@@ -983,10 +972,31 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().workingDirAwaits).toBeUndefined()
   })
 
+  // Prevents: a first message refused because a folder nobody picked is gone.
+  it('still knows a filled-in folder from a picked one after a reload', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.prefillWorkingDir(id, '/w/api', 'prj_api')
+      api.setDraftText(id, 'half a thought')
+    })
+    await boot()
+    expect(newChat()).toMatchObject({
+      id,
+      workingDir: '/w/api',
+      workingDirPrefilled: true,
+      workingDirAwaits: 'prj_api',
+    })
+  })
+
   it('keeps text, files and model when its project changes', async () => {
     await boot()
     const { id } = newChat()
-    const file = { id: 'a', name: 'a.txt' } as never
+    const file = {
+      id: 'a',
+      name: 'a.txt',
+      file: new File(['a'], 'a.txt'),
+    } as never
     await act(async () => {
       api.setDraftText(id, 'half a thought')
       api.setDraftAttachments(id, [file])

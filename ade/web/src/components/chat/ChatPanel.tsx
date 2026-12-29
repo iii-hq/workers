@@ -73,11 +73,11 @@ import {
   unsentChat,
 } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
-import { hasUsedChats } from '@/lib/new-chat-rows'
-import { useSeenFailures } from '@/lib/seen-failures'
 import { placeBeside } from '@/lib/new-chat-places'
+import { hasUsedChats } from '@/lib/new-chat-rows'
 import { isAskingForProject } from '@/lib/palette/new-chat-page'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
+import { useSeenFailures } from '@/lib/seen-failures'
 import {
   getRemovalPreview,
   type RemovalPreview,
@@ -575,6 +575,8 @@ export function ChatPanel({
         getDraftText(chat.id)?.trim() || getDraftAttachments(chat.id)?.length,
       ),
     )
+    // One left before its send got to go doesn't go by itself later.
+    if (!unsent && activeId) claimDraftSend(activeId)
     const id = createNew(unsent ? undefined : { text: '', noProject: true })
     showInPane(id)
     if (unsent) {
