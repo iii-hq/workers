@@ -12,6 +12,8 @@ import type { Conversation, Message } from '@/types/chat'
 
 /** At most this often. */
 const SAVE_EVERY_MS = 2_000
+/** Half as often after each refusal, down to once in about a minute. */
+const REFUSALS_COUNTED = 5
 
 /**
  * Keeps the end of each chat that is on screen, and says where the ends from
@@ -44,9 +46,29 @@ export function useSavedChats({
   const latest = useRef(conversations)
   latest.current = conversations
   const saved = useRef(new Map<string, readonly Message[]>())
+  /** What was refused of each chat, and when it is asked for again: broken
+   *  storage stays broken, and one that isn't in the saved list stays out. */
+  const refused = useRef(
+    new Map<
+      string,
+      { messages: readonly Message[]; times: number; until: number }
+    >(),
+  )
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
-    if (!on) saved.current.clear()
+    void connectionState
+    // What failed on the connection before says nothing about this one.
+    refused.current.clear()
+  }, [connectionState])
+  useEffect(() => {
+    if (!on) {
+      saved.current.clear()
+      refused.current.clear()
+    }
+    const isPaused = ({ id, messages }: Conversation) => {
+      const last = refused.current.get(id)
+      return last?.messages === messages && Date.now() < last.until
+    }
     const waits = (conversation: Conversation) =>
       isSavedChat(conversation) &&
       conversation.hydrated !== false &&
@@ -54,19 +76,27 @@ export function useSavedChats({
       // Empty is news only of a chat that wasn't: its one message failed.
       (conversation.messages.length > 0 ||
         saved.current.has(conversation.id)) &&
-      saved.current.get(conversation.id) !== conversation.messages
+      saved.current.get(conversation.id) !== conversation.messages &&
+      !isPaused(conversation)
     if (!on || !listed || timer.current || !conversations.some(waits)) return
     timer.current = setTimeout(() => {
       timer.current = null
       const now = Date.now()
       for (const { id, messages } of latest.current.filter(waits)) {
-        // Asked for once; what was refused is asked for at the next change.
+        // Asked for once; what was refused is asked for at a later change.
         saved.current.set(id, messages)
         void writeSavedCopy((copy) =>
           copy.writeChat(id, savedMessages(messages), now),
         ).then((written) => {
-          if (!written && saved.current.get(id) === messages)
-            saved.current.delete(id)
+          if (written) return void refused.current.delete(id)
+          if (saved.current.get(id) === messages) saved.current.delete(id)
+          const times = refused.current.get(id)?.times ?? 0
+          const pause = SAVE_EVERY_MS * (2 ** times - 1)
+          refused.current.set(id, {
+            messages,
+            times: Math.min(times + 1, REFUSALS_COUNTED),
+            until: Date.now() + pause,
+          })
         })
       }
     }, SAVE_EVERY_MS)

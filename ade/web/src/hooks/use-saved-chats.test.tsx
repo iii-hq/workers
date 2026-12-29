@@ -145,6 +145,28 @@ describe('saving the chats on screen', () => {
     expect(await text('a')).toEqual(['hello from a'])
   })
 
+  it('asks less and less often for a chat that is refused', async () => {
+    const writeChat = vi.fn(async () => false)
+    current.copy = { ...copy, writeChat }
+    const messages = said('hello')
+    const conversations = (n: number) => [
+      chat('a', { messages }),
+      // Another chat changes all the time.
+      chat('working', { status: 'working', updatedAt: n }),
+    ]
+    for (let n = 0; n < 60; n++) {
+      await show({ conversations: conversations(n) })
+      await later()
+    }
+    expect(writeChat.mock.calls.length).toBeGreaterThan(3)
+    expect(writeChat.mock.calls.length).toBeLessThan(8)
+    // New words don't wait for the end of the pause.
+    writeChat.mockClear()
+    await show({ conversations: [chat('a', { messages: said('more') })] })
+    await later()
+    expect(writeChat).toHaveBeenCalledOnce()
+  })
+
   it('takes back a message that turned out not to be sent', async () => {
     await show({ conversations: [chat('a')] })
     await later()
