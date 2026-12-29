@@ -731,9 +731,11 @@ export function PageSidebar({
             : 'opacity-100 translate-x-0',
           animateToggle && 'transition-[opacity,transform]',
           animateToggle &&
+            '[transition-duration:min(var(--motion-duration-fast),var(--panel-duration))]',
+          animateToggle &&
             (effectiveCollapsed
-              ? '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-exit)]'
-              : '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-enter)]'),
+              ? '[transition-timing-function:var(--motion-ease-exit)]'
+              : '[transition-timing-function:var(--motion-ease-enter)]'),
         )}
         onFocusCapture={() => {
           chromeFocusRef.current = false
@@ -779,9 +781,11 @@ export function PageSidebar({
           effectiveCollapsed ? 'opacity-100' : 'pointer-events-none opacity-0',
           animateToggle && 'transition-opacity',
           animateToggle &&
+            '[transition-duration:min(var(--motion-duration-fast),var(--panel-duration))]',
+          animateToggle &&
             (effectiveCollapsed
-              ? '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-enter)]'
-              : '[transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease-exit)]'),
+              ? '[transition-timing-function:var(--motion-ease-enter)]'
+              : '[transition-timing-function:var(--motion-ease-exit)]'),
         )}
         onFocusCapture={() => {
           chromeFocusRef.current = true
@@ -827,7 +831,7 @@ export function PageSidebar({
                   ? 'scale-90 opacity-0'
                   : 'scale-100 opacity-100',
                 animateToggle &&
-                  'transition-[opacity,transform] [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)]',
+                  'transition-[opacity,transform] [transition-duration:min(var(--motion-duration-control),var(--panel-duration))] [transition-timing-function:var(--motion-ease-standard)]',
               )}
             />
             <CollapsedIcon
@@ -837,7 +841,7 @@ export function PageSidebar({
                   ? 'scale-100 opacity-100'
                   : 'scale-90 opacity-0',
                 animateToggle &&
-                  'transition-[opacity,transform] [transition-duration:var(--motion-duration-control)] [transition-timing-function:var(--motion-ease-standard)]',
+                  'transition-[opacity,transform] [transition-duration:min(var(--motion-duration-control),var(--panel-duration))] [transition-timing-function:var(--motion-ease-standard)]',
               )}
             />
           </span>
