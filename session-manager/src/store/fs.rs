@@ -50,8 +50,8 @@ use serde::{Deserialize, Serialize};
 
 use super::uploads::Uploads;
 use super::{
-    AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
-    StartedUpload, StoreError, StoredSize,
+    AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, MetaChange, SessionStore,
+    StagedUpload, StartedUpload, StoreError, StoredSize,
 };
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
@@ -1492,7 +1492,7 @@ impl SessionStore for FsStore {
     async fn change_meta(
         &self,
         session_id: &str,
-        change: &(dyn Fn(&mut SessionMeta) -> bool + Sync),
+        change: &MetaChange<'_>,
     ) -> Result<Option<SessionMeta>, StoreError> {
         let mut cache = self.loaded(session_id).await?;
         let Some(mut meta) = cache.session(session_id).meta.clone() else {
