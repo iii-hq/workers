@@ -151,8 +151,30 @@ async fn traces_with(probe: &IIIClient, text: &str) -> String {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
+/// As in main(), the SDK records no payloads, and that is said before there is any thread: in a process of its own.
+/// That the engine keeps them otherwise is shown in `end_to_end.rs`.
+#[test]
+fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
+    const OFF: &str = "III_DISABLE_TRACE_PAYLOADS";
+    if std::env::var(OFF).as_deref() != Ok("1") {
+        let own = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["o2_o4_o5_o7_o8_callers_observers_and_traces", "--exact"])
+            .arg("--nocapture")
+            .env(OFF, "1")
+            .status()
+            .unwrap();
+        assert!(own.success());
+        return;
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(callers_observers_and_traces());
+}
+
+async fn callers_observers_and_traces() {
     let Some(engine) = Engine::start().await else {
         eprintln!("SKIPPED: III_ENGINE_BIN is unset, so no caller and no trace was checked");
         return;
@@ -163,15 +185,7 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
         RegisterFunction::new(|payload: Value| Ok::<Value, Error>(payload)),
     );
     wait_for(&probe, "control::echo").await;
-    // With the setting off, the engine does keep what a function gets. Without this, the check at the end proves
-    // nothing.
     let page = engine.client("browser:0a1b2c3d", None).await;
-    call(&page, "control::echo", json!({ "x": "kept-by-the-engine" }))
-        .await
-        .unwrap();
-    traces_with(&probe, "kept-by-the-engine").await;
-    // SAFETY: what main() does before the SDK starts; nothing else here reads or writes the environment now.
-    unsafe { oauth::disable_trace_payloads() };
 
     let provider = StandIn::start().await;
     let vault = Arc::new(MemoryVault::default());
@@ -199,7 +213,9 @@ async fn o2_o4_o5_o7_o8_callers_observers_and_traces() {
     for id in ids::UNOBSERVABLE {
         wait_for(&probe, id).await;
     }
+    let since = Instant::now();
     while routes.lock().unwrap().len() < 2 {
+        assert!(since.elapsed() < Duration::from_secs(30), "no two routes");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
