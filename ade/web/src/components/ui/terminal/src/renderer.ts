@@ -470,6 +470,13 @@ export function renderGhosttySnapshot(options: {
       backgroundStart = backgroundEnd;
     }
 
+    // Once for the row: a clip for each run costs more than the text it cuts, and only
+    // the rows above and below keep what a glyph would leave in them.
+    context.save();
+    context.beginPath();
+    context.rect(0, top, rowWidth, height);
+    context.clip();
+    let rowFont = "";
     let runStart = 0;
     while (runStart < row.cells.length) {
       const first = row.cells[runStart];
@@ -498,16 +505,9 @@ export function renderGhosttySnapshot(options: {
       const runEnd = ghosttyTextRunEnd(row.cells, runStart, (cell) => sameTextStyle(cell, first));
       const text = runText(row.cells.slice(runStart, runEnd));
       if (!first.invisible && text.trim().length > 0) {
-        context.save();
-        context.beginPath();
-        context.rect(
-          padding + runStart * metrics.width,
-          top,
-          (runEnd - runStart) * metrics.width,
-          height,
-        );
-        context.clip();
-        context.font = fontForCell(first, fontSize, fontFamily);
+        const font = fontForCell(first, fontSize, fontFamily);
+        if (font !== rowFont) context.font = font;
+        rowFont = font;
         context.fillStyle = cssColor(first.foreground);
         fillGhosttyRunText(
           context,
@@ -519,7 +519,6 @@ export function renderGhosttySnapshot(options: {
           top + metrics.baseline,
           metrics.width,
         );
-        context.restore();
       }
       let boxStyled = false;
       for (let index = runStart; !first.invisible && index < runEnd; index += 1) {
@@ -538,6 +537,7 @@ export function renderGhosttySnapshot(options: {
       }
       runStart = runEnd;
     }
+    context.restore();
 
     for (let column = 0; column < row.cells.length; column += 1) {
       const cell = row.cells[column];

@@ -38,6 +38,7 @@ here. What differs:
   scrolling, so that a page can show "jump to latest" without polling.
 - `surface.ts` shrinks a full-screen program's screen only once the size has settled.
 - `surface.ts` starts a terminal that has no size yet at 80 by 24.
+- `renderer.ts` clips a row's text once, not each run of one style.
 - A few comments differ, and the test of the paste shortcut is shorter.
 - ES2023's `toReversed` is written out, and ES2024's `Promise.withResolvers` in the
   tests. T3's tests that need its app or a real browser are skipped or marked `todo`.
