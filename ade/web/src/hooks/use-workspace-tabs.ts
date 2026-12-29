@@ -466,12 +466,18 @@ export function useWorkspaceTabs({
     let retry: number | undefined
     let offHandler: (() => void) | undefined
     let offObserver: (() => void) | undefined
+    const readAgain = async () => {
+      const filters = { queryKey: WORKSPACE_LAYOUT_QUERY_KEY }
+      await writer.whenIdle()
+      // A first read sent while the engine was away may never be answered, and
+      // a new one would only wait along with it.
+      if (qc.getQueryData(WORKSPACE_LAYOUT_QUERY_KEY) === undefined)
+        await qc.cancelQueries(filters)
+      await qc.invalidateQueries(filters)
+    }
+    // Answers at once: who rings never waits for this window's writes.
     const ring = () => {
-      void writer
-        .whenIdle()
-        .then(() =>
-          qc.invalidateQueries({ queryKey: WORKSPACE_LAYOUT_QUERY_KEY }),
-        )
+      void readAgain()
     }
     const bind = async (attempt: number) => {
       try {
