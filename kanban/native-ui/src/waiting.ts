@@ -5,7 +5,7 @@
 
 import { batch, createSignal } from '@iii-dev/native-ui'
 import { type AskAnswer, type ChangeEvent, kanban, type OpenAsk, type Outcome, openAsk, type Summary } from './api'
-import { type Asks, applyAsk, endWords, isOwn, refusal, UNHEARD } from './asks'
+import { type Asks, applyAsk, endOf, endWords, isOwn, refusal, UNHEARD } from './asks'
 import { last } from './format'
 import {
   agentOf,
@@ -28,7 +28,10 @@ const [sending, setSending] = createSignal<ReadonlyMap<string, string>>(new Map(
 /** What became of the last answer to a question that is still open, in a sentence. */
 const [refused, setRefused] = createSignal<ReadonlyMap<string, string>>(new Map())
 
-export { asks, refused, sending }
+/** Answers given here that arrived: the question's id → what was answered, in words. */
+const [said, setSaid] = createSignal<ReadonlyMap<string, string>>(new Map())
+
+export { asks, refused, said, sending }
 
 /** Questions known to be over: a read answered before the end can't open them again. */
 const closed = new Set<string>()
@@ -169,35 +172,45 @@ export async function answer(
   ask: OpenAsk,
   key: string,
   answers: AskAnswer[] | null,
-  said: string,
+  words: string,
   onScreen: () => boolean = () => false,
 ): Promise<Ended | null> {
   const tell: typeof toast = (text, kind) => {
     if (!onScreen()) toast(text, kind)
   }
-  const refuse = (why: string, words = why) => {
+  const refuse = (why: string, told = why) => {
     setRefused(put(refused(), ask.id, why))
-    tell(words, 'error')
+    tell(told, 'error')
   }
   if (sending().has(ask.id)) return null
+  // A widget on Home answers without the board, and then nothing here says that a question ended.
+  const followed = asks().has(ask.id)
   if (!online()) {
     toast(OFFLINE, 'error')
     return null
   }
-  const mine: Given = { answers, said }
+  const mine: Given = { answers, said: words }
   given.set(ask.id, [...(given.get(ask.id) ?? []), mine])
   batch(() => {
-    setSending(put(sending(), ask.id, said))
+    setSending(put(sending(), ask.id, words))
     setRefused(put(refused(), ask.id, null))
   })
   const done = (outcome: Outcome, given = mine): Ended => {
-    batch(() => close(ask.id))
+    batch(() => {
+      close(ask.id)
+      setSaid(put(said(), ask.id, given.said))
+    })
     if (outcome === 'not_delivered') tell(`${key}: ${UNHEARD}. ${WRITE_TO_IT}`)
     else tell(`${key}: ${given.said}`, 'success')
     return { outcome, given }
   }
   try {
-    return done(await kanban.answer(ask, answers))
+    const outcome = await kanban.answer(ask, answers)
+    if (outcome !== 'withdrawn' && outcome !== 'expired_default') return done(outcome)
+    // It ended before this came, and the worker keeps how: these words are not what was said.
+    close(ask.id)
+    tell(`${key}: ${endOf(outcome, 'You', null)}`)
+    return null
   } catch (err) {
     const why = refusal(readable(err))
     const over = why !== readable(err)
@@ -221,7 +234,7 @@ export async function answer(
       return null
     }
     // It ended while this answer was on its way, by an event that said so.
-    if (!asks().has(ask.id)) {
+    if (followed && !asks().has(ask.id)) {
       if (!unknown) tell(`${key}: ${why}`, 'error')
       return null
     }
@@ -231,8 +244,8 @@ export async function answer(
       const next = read
         ? 'The question is still open: you can answer again.'
         : 'The ticket says so once the engine answers.'
-      const words = `It isn't known whether your answer arrived. ${next}`
-      refuse(words, `${key}: ${words}`)
+      const doubt = `It isn't known whether your answer arrived. ${next}`
+      refuse(doubt, `${key}: ${doubt}`)
     } else {
       refuse(`Your answer didn't go: ${why}`, `Couldn't answer ${key}: ${why}`)
       // Already over, says the worker, and no event said so here.

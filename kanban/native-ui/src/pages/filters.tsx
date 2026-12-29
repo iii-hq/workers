@@ -25,6 +25,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import type { Project } from '../api'
 import { personOf } from '../derived'
 import {
   activeCount,
@@ -33,11 +34,11 @@ import {
   type FacetKey,
   type Filters,
   facetCounts,
-  matches,
+  matcher,
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
-import { priorityLabel, projectHue } from '../format'
+import { plural, priorityLabel, projectHue } from '../format'
 import {
   agents,
   boardRows,
@@ -46,8 +47,10 @@ import {
   loadError,
   matchContext,
   meta,
+  milestones,
   needWhole,
   online,
+  projectOf,
   projects,
   readAll,
   readingAll,
@@ -91,7 +94,7 @@ export function FiltersPage() {
   const shown = createMemo(() => {
     const f = filters()
     const ctx = matchContext()
-    return rows().filter((r) => matches(r, f, ctx)).length
+    return rows().filter(matcher(f, ctx)).length
   })
   const counts = (key: FacetKey) => facetCounts(rows(), filters(), matchContext(), key)
 
@@ -128,16 +131,36 @@ export function FiltersPage() {
     ),
   )
   const labelOptions = () => (allLabelsShown() ? allLabelOptions() : allLabelOptions().slice(0, LABELS_SHOWN))
+  const projectOption = (p: Project) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })
   const projectOptions = createMemo(() =>
     options('projects', [
       { value: '', label: 'No project' },
-      ...projects().map((p) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })),
+      ...projects()
+        .filter((p) => !p.run)
+        .map(projectOption),
     ]),
+  )
+  const runOptions = createMemo(() =>
+    options(
+      'projects',
+      projects()
+        .filter((p) => p.run)
+        .map(projectOption),
+    ),
   )
   const releaseOptions = createMemo(() =>
     options('releases', [
       { value: '', label: 'No release' },
       ...releases().map((r) => ({ value: r.id, label: r.name })),
+    ]),
+  )
+
+  const milestoneOptions = createMemo(() =>
+    options('milestones', [
+      { value: '', label: 'No milestone' },
+      ...milestones()
+        .filter((m) => !filters().projects.length || filters().projects.includes(m.project_id))
+        .map((m) => ({ value: m.id, label: m.name, hue: projectHue(projectOf(m.project_id)?.color) })),
     ]),
   )
 
@@ -167,7 +190,7 @@ export function FiltersPage() {
     <Page
       testTag="filters-page"
       title="Filters"
-      subtitle={complete() ? `${shown()} of ${rows().length} tickets` : null}
+      subtitle={complete() ? `${shown()} of ${plural(rows().length, 'ticket')}` : null}
       top={
         <TextField
           testTag="filter-text"
@@ -269,6 +292,8 @@ export function FiltersPage() {
               </Button>
             </Show>
             {facet('Project', 'projects', projectOptions)}
+            {facet('Agent runs', 'projects', runOptions)}
+            <Show when={milestones().length > 0}>{facet('Milestone', 'milestones', milestoneOptions)}</Show>
             {facet('Release', 'releases', releaseOptions)}
           </Column>
         </Scroll>

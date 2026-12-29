@@ -1051,6 +1051,65 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
     );
 }
 
+/// Prevents: a receipt from before the query named the files of a message
+/// refusing that message's delivery again, or a continuation of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recall_receipt_is_over_the_stored_text_and_the_query_names_the_files() {
+    let stack = Stack::new().await;
+    let session = "names";
+    let entry = crate::ids::idem_user_entry_id("first");
+    let stored = format!(
+        r#"Read @attachment(id="a_1") first. {}"#,
+        "x".repeat(MAX_TEXT_BYTES)
+    );
+    let mut first = request(session, &stored, None);
+    first.idempotency_key = Some("first".into());
+    first.message = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": &stored },
+        { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 },
+    ] }))
+    .unwrap();
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    let receipts = json!([{
+        "session_id": session, "entry_id": &entry, "channel": "direct",
+        "full_text_sha256": digest(&stored),
+        "query": { "entry_id": &entry, "digest": digest(&stored[..MAX_TEXT_BYTES]) },
+        "continuation": null,
+    }]);
+    let ledger = |stack: &Stack| stack.data.lock().unwrap().get(SCOPE, session);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .insert((SCOPE.into(), session.into()), receipts.clone());
+    let named = |query: &Value| {
+        let text = query["text"].as_str().unwrap();
+        assert!(text.starts_with("Read plan.md first. xxx"), "{text}");
+        assert_eq!(text.len(), MAX_TEXT_BYTES);
+    };
+    for (send, query) in [
+        (first, "query"),
+        (
+            request(session, "Continue.", Some(entry.as_str())),
+            "continuation",
+        ),
+    ] {
+        stack
+            .reset_turn(session, crate::types::turn::TurnStatus::Completed)
+            .await;
+        crate::functions::send::handle(&stack.deps, send)
+            .await
+            .unwrap();
+        let context = stack.context(session).await;
+        assert_eq!(context["source"]["kind"], "direct");
+        named(&context[query]);
+        if query == "query" {
+            assert_eq!(ledger(&stack), receipts, "the same delivery");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recall_source_skips_user_entries_the_turn_wrote_itself() {
     let stack = Stack::new().await;

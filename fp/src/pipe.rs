@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -68,6 +68,11 @@ const SECRETS_READS: &[&str] = &[
     "secrets::status",
     "secrets::detect",
 ];
+
+/// Who is on a team, and which teams this machine joined: names, no token and
+/// no invite. The only `identity::` steps a pipe accepts: that worker tells an
+/// agent from a person by the mark of the call, and a step carries none.
+const IDENTITY_READS: &[&str] = &["identity::team::get", "identity::servers::list"];
 
 /// The router's catalog reads: they spend nothing, return no credential
 /// value, and iii-permissions.yaml does not deny them. The only `router::`
@@ -530,6 +535,16 @@ fn forbidden_unprefixed_step(
              functions would run with worker authority, past the agent-level deny on them",
         );
     }
+    // And what a provider does for the identity worker (`identity-iii-cloud::token`): tokens again.
+    if (function_id.starts_with("identity::") && !IDENTITY_READS.contains(&function_id))
+        || function_id.starts_with("identity-")
+    {
+        return Some(
+            "only identity::team::get and identity::servers::list are supported in a pipe — who \
+             comes into a team and who goes is for a person to say, and a step doesn't say who \
+             calls",
+        );
+    }
     if function_id.starts_with("canvas::") && !CANVAS_READS.contains(&function_id) {
         return Some(
             "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
@@ -554,6 +569,15 @@ fn forbidden_unprefixed_step(
         return Some(
             "kanban's mentions are for the chat's box, not for a step — read the board with \
              kanban::ticket::list or kanban::overview::get",
+        );
+    }
+    if matches!(
+        function_id,
+        "kanban::project::options" | "kanban::milestone::options"
+    ) {
+        return Some(
+            "these are the choices of a widget's form in the iii app — kanban::project::list and \
+             kanban::milestone::list say the same, whole",
         );
     }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
@@ -744,6 +768,8 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
+                // What the person picked leads the next palette they open.
+                | "palette::picked"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.
@@ -1417,6 +1443,8 @@ mod tests {
             ("oauth::anthropic::login", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
+            ("identity::member::invite", "for a person to say"),
+            ("identity-iii-cloud::token", "for a person to say"),
             ("router::chat", "routing"),
             ("provider::anthropic::chat", "routing"),
             ("harness::send", "turn-control"),
@@ -1723,6 +1751,15 @@ mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "identity::team::setup",
+            "identity::member::invite",
+            "identity::member::remove",
+            "identity::join",
+            "identity::leave",
+            "identity::token",
+            "identity::verify",
+            "identity::team::call",
+            "identity-iii-cloud::token",
             "engine::queue::enqueue",
             "router::chat",
             "router::complete",
@@ -1821,6 +1858,8 @@ mod tests {
                 ("kanban::project::agents", "the person's, on the board"),
                 ("kanban::mention::get", "for the chat's box"),
                 ("kanban::mention::milestone::search", "for the chat's box"),
+                ("kanban::project::options", "a widget's form"),
+                ("kanban::milestone::options", "a widget's form"),
             ] {
                 let id = format!("{prefix}{id}");
                 for gate in [false, true] {
@@ -1868,6 +1907,16 @@ mod tests {
         }
         // Another worker whose name ends alike is none of this.
         assert_eq!(forbidden_step("my-home::apply", true), None);
+    }
+
+    #[test]
+    fn a_step_reads_who_is_on_a_team_and_invites_nobody() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for read in IDENTITY_READS {
+                assert_eq!(forbidden_step(&format!("{prefix}{read}"), true), None);
+            }
+        }
+        assert_eq!(forbidden_step("my-identity::join", true), None);
     }
 
     #[test]

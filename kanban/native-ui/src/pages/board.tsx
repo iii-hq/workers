@@ -1,9 +1,10 @@
 /**
- * The board by state: a lane per column, one List of cards each, all in one
- * drag group. The host arranges the lanes: one per page under tabs on a
- * phone, where what waits for the person has the first tab; side by side on
- * a wide screen, where the columns that aren't the work (a backlog, what was
- * canceled) stand aside in a strip until they are asked for.
+ * The board: a lane per column, per milestone or per person, one List of
+ * cards each, all in one drag group. The host arranges the lanes: one per
+ * page under tabs on a phone, where what waits for the person has the first
+ * tab; side by side on a wide screen, where what isn't the work (a backlog,
+ * what was canceled, what has no milestone) stands folded until it is asked
+ * for. Over a project's lanes stand its milestones.
  */
 
 import {
@@ -15,149 +16,236 @@ import {
   createList,
   createMemo,
   createRoot,
-  EmptyState,
   For,
   Icon,
+  type LaneMark,
   Lanes,
   List,
   type NodeRef,
   onCleanup,
   Row,
+  Scroll,
   Show,
   Spinner,
   StatusDot,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
-import { answerCard, newTicket, openTicket, ticketMenu } from '../actions'
-import type { Column as BoardColumn } from '../api'
-import { allRows, dropIndex, partial } from '../board'
-import { FOR_YOU, lane, setLane, toggleFold, unfolded } from '../choices'
+import { actOn, answerCard, approve, newTicket, openTicket, sendBack, tell, ticketMenu } from '../actions'
+import { dropIndex, partial } from '../board'
+import { FOR_YOU, lane, setGroup, setLane, toggleFold, unfolded } from '../choices'
 import { forYou, passing, rowBase, rowContext, scene } from '../derived'
-import { createFeeder } from '../feed'
-import { count } from '../format'
+import { createFeeder, firstOf } from '../feed'
+import { count, projectHue, sameIds } from '../format'
+import { behind, boardLanes, grouping, type Lane, laneRows, sameLanes, toMilestone, toPerson } from '../lanes'
+import { onlyMilestone } from '../milestones'
+import type { Milestone, ProjectRow } from '../overview'
+import { MilestoneCard, ProjectRing } from '../pieces'
+import { endWords, hueOfProject, milestoneHealth } from '../progress'
+import { projectRow, when } from '../pulse'
 import { createRowCache, type TicketRow } from '../rows'
-import { asideOf, isOpen } from '../stages'
+import { blockOf, isOpen } from '../stages'
 import {
+  boardRows,
   complete,
+  filters,
   lanes,
   load,
   loaded,
-  meta,
   more,
   moveTicket,
   narrowed,
   OFFLINE,
   online,
   paging,
+  projectOf,
   readingAll,
   scope,
   toast,
 } from '../state'
-import { Ago, EDGE, Face, isWide, Priority, Swatch, usePull } from '../ui'
+import { Ago, Blank, EDGE, Face, Going, inTurn, isWide, Pins, PlanLine, Priority, room, Swatch, usePull } from '../ui'
 
 /** The narrowest a column is drawn: four of them fill a laptop's window. */
 const LANE = 260
 
-const sameColumns = (a: readonly BoardColumn[], b: readonly BoardColumn[]) =>
-  a.length === b.length && a.every((c, i) => c.id === b[i]?.id && c.label === b[i]?.label)
-
-const asides = createRoot(() =>
-  createMemo(() => {
-    const m = meta()
-    return new Set(m ? asideOf({ columns: m.columns, done: m.done, canceled: m.canceled }) : [])
-  }),
-)
-
-/** The lanes in the order they are drawn: on a phone what waits first, and what stands aside last. */
-const laneColumns = createRoot(() =>
+/** The lanes as they are drawn: on a phone what waits first, and what stands aside last. */
+const drawn = createRoot(() =>
   createMemo(
-    (): BoardColumn[] => {
-      const all = scene().columns
-      if (isWide()) return all.filter((c) => !asides().has(c.id) || unfolded().includes(c.id))
-      const tabs = [...all.filter((c) => !asides().has(c.id)), ...all.filter((c) => asides().has(c.id))]
-      return forYou().length ? [{ id: FOR_YOU, label: 'For you' }, ...tabs] : tabs
+    (): Lane[] => {
+      const all = boardLanes()
+      if (!isWide()) {
+        const tabs = [...all.filter((l) => !l.aside), ...all.filter((l) => l.aside)]
+        return forYou().length ? [{ id: FOR_YOU, label: 'For you', aside: false }, ...tabs] : tabs
+      }
+      // One that stands aside with nothing in it is no news; one brought back stays, to be put aside again.
+      return all.filter((l) => !l.aside || unfolded().includes(l.id) || laneRows(l.id).length || partialLane(l.id))
     },
     [],
-    { equals: sameColumns },
+    { equals: sameLanes },
   ),
 )
 
-/** The column a phone shows: the one the person was in, or the first. Null while it shows what waits. */
-export const columnOnScreen = (): string | null => {
-  const id = (laneColumns().find((c) => c.id === lane()) ?? laneColumns()[0])?.id
-  return !id || id === FOR_YOU ? null : id
+const laneOnScreen = () => drawn().find((l) => l.id === lane()) ?? drawn()[0]
+
+/** What a new ticket starts with: what the lane on a phone's screen stands for. */
+export const startsIn = (): { status?: string; milestone?: string } => {
+  const id = laneOnScreen()?.id
+  if (!id || id === FOR_YOU || isWide()) return {}
+  return grouping() === 'state' ? { status: id } : { milestone: behind(id, 'ms') || undefined }
+}
+
+const goThrough = () => {
+  const [first] = forYou()
+  if (first) void openTicket(first.key)
 }
 
 export function Board() {
-  // An empty one is no news; one brought back stays in the strip to be put aside again.
-  const aside = createMemo(
-    () =>
-      scene().columns.filter(
-        (c) => asides().has(c.id) && (unfolded().includes(c.id) || !!passing().get(c.id)?.length || partialLane(c.id)),
-      ),
-    undefined,
-    { equals: sameColumns },
-  )
-
   return (
     <Column weight={1}>
-      <Show when={isWide() && forYou().length > 0}>
-        <Row gap={8} padding={[10, EDGE, 0, EDGE]} testTag="for-you">
-          <Icon name="hand" size={16} tone="attention" />
-          <Text role="strong" tone="attention">{`${forYou().length} for you`}</Text>
-          <Button
-            testTag="go-through"
-            small
-            kind="ghost"
-            trailingIcon="arrow-right"
-            onPress={() => {
-              const [first] = forYou()
-              if (first) void openTicket(first.key)
-            }}
-          >
-            Go through
-          </Button>
-        </Row>
+      <Show when={stripShown()} fallback={<ForYou />}>
+        <Strip />
       </Show>
-      <Row weight={1} align="stretch">
-        <Show when={isWide() && aside().length > 0}>
-          <Aside columns={aside()} />
-        </Show>
-        <Columns columns={laneColumns()} />
-      </Row>
+      {/* By who does it there is a lane for each person with something open, so there may be none. */}
+      <Show
+        when={drawn().length || !loaded() || readingAll()}
+        fallback={
+          <Blank
+            tag="no-lanes"
+            icon="kanban"
+            title={narrowed() ? 'None like that is open' : 'Nothing is open'}
+            words="Lanes by who show only open tickets."
+            act={{ tag: 'by-state', label: 'Lanes by state', run: () => setGroup('state') }}
+          />
+        }
+      >
+        <Columns lanes={drawn()} />
+      </Show>
     </Column>
   )
 }
 
-/** The columns that stand aside: how many each has; a touch brings it back between the others. */
-function Aside(props: { columns: readonly BoardColumn[] }) {
+/** On a wide screen without the milestones over it: how much waits, and the way through it. */
+const ForYou = () => (
+  <Show when={isWide() && forYou().length > 0}>
+    <Row gap={8} padding={[10, EDGE, 0, EDGE]} testTag="for-you">
+      <Icon name="hand" size={16} tone="attention" />
+      <Text role="strong" tone="attention">{`${forYou().length} for you`}</Text>
+      <Button testTag="go-through" small kind="ghost" trailingIcon="arrow-right" onPress={goThrough}>
+        Go through
+      </Button>
+    </Row>
+  </Show>
+)
+
+// ── The milestones over it ──────────────────────────────────────────────────
+
+/** The board is of one project that has milestones, and the worker says how they go. */
+export const stripShown = (): boolean => !!projectRow(scope())?.milestones.length
+
+const RING = 184
+/** Between two milestones. */
+const GAP = 10
+/**
+ * The least a milestone has where they all share the room, and how wide each is where they don't fit. "Signed payloads"
+ * beside "3 days late" is whole from 261 on; four on a tablet of 13 inches have 258 or 261, and stay in sight.
+ */
+const NARROW = 258
+const CARD = 278
+/** What the next one shows of itself beside it, on the narrowest screens too. */
+const PEEK = 34
+
+/** How the project goes and what waits, then each milestone: a touch on one keeps its tickets. */
+function Strip() {
+  const p = createMemo(() => projectRow(scope()) as ProjectRow)
+  const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], { equals: sameIds })
+  const hue = () => hueOfProject(p())
+  const fits = () => isWide() && ids().length * (NARROW + GAP) - GAP <= room() - RING - EDGE * 2
+  const only = () => filters().milestones
+  let touched = ''
+  let from = ''
+  /**
+   * The card it stands at: the first one picked, else the first still open. A touch on a card moves nothing, picked or let
+   * go of: the next touch at that spot would be on another card.
+   */
+  const at = createMemo((stands: number) => {
+    const all = p()?.milestones ?? []
+    const picked = all.findIndex((m) => only().includes(m.id))
+    const open = Math.max(
+      0,
+      all.findIndex((m) => m.state !== 'completed'),
+    )
+    const was = from
+    from = `${scope()} ${open}`
+    if (picked >= 0) return all[picked].id === touched ? stands : picked
+    touched = ''
+    return from === was ? stands : open
+  }, 0)
+  const card = (id: string) => {
+    const m = () => p()?.milestones.find((x) => x.id === id)
+    return (
+      <Show when={m()}>
+        <MilestoneCard
+          milestone={m() as Milestone}
+          hue={hue()}
+          roomy={isWide()}
+          brief
+          weight={fits() ? 1 : undefined}
+          width={fits() ? undefined : Math.min(CARD, room() - EDGE * 2 - PEEK)}
+          selected={only().includes(id)}
+          onPress={() => {
+            touched = id
+            onlyMilestone(id)
+          }}
+        />
+      </Show>
+    )
+  }
+  const each = () => <For each={ids()}>{card}</For>
   return (
-    <Column gap={8} width={78} padding={[10, 0, 0, 10]}>
-      <For each={props.columns}>
-        {(c) => {
-          const out = () => unfolded().includes(c.id)
-          return (
-            <Card
-              testTag={`aside:${c.id}`}
-              padding={[10, 2]}
-              gap={2}
-              selected={out()}
-              a11yLabel={`${c.label}, ${shownOf(c.id)}. ${out() ? 'Put it aside' : 'Show the column'}`}
-              onPress={() => toggleFold(c.id)}
-            >
-              <Text role="strong" align="center">
-                {shownOf(c.id)}
-              </Text>
-              <Text role="small" tone="muted" align="center" maxLines={2}>
-                {c.label}
-              </Text>
-            </Card>
-          )
-        }}
-      </For>
-    </Column>
+    <Show when={p()}>
+      <Row testTag="strip" gap={GAP} padding={[isWide() ? 12 : 8, EDGE, isWide() ? 10 : 2, EDGE]}>
+        <Show when={isWide()}>
+          <Row gap={12} width={RING - GAP}>
+            <ProjectRing project={p()} size={72} detail={false} />
+            <Column gap={0} weight={1}>
+              <Show
+                when={forYou().length}
+                fallback={
+                  <Text role="small" tone="secondary">
+                    {narrowed() ? 'None of these waits for you' : 'Nothing waits for you'}
+                  </Text>
+                }
+              >
+                <Text
+                  testTag="for-you"
+                  role="strong"
+                  tone="attention"
+                  padding={[8, 0, 4, 0]}
+                  onPress={goThrough}
+                >{`${forYou().length} for you`}</Text>
+                <Text testTag="go-through" role="small" tone="secondary" padding={[2, 0, 10, 0]} onPress={goThrough}>
+                  Go through →
+                </Text>
+              </Show>
+            </Column>
+          </Row>
+        </Show>
+        <Show
+          when={fits()}
+          fallback={
+            <Scroll testTag="strip-scroll" weight={1} axis="horizontal" snap="start" gap={GAP} at={at()}>
+              {each()}
+            </Scroll>
+          }
+        >
+          {each()}
+        </Show>
+      </Row>
+    </Show>
   )
 }
+
+// ── The lanes ───────────────────────────────────────────────────────────────
 
 const laneOf = (id: string) => lanes().find((l) => l.id === id)
 const partialLane = (id: string) => {
@@ -165,16 +253,42 @@ const partialLane = (id: string) => {
   return !!l && partial(l)
 }
 
-/** How many a column has: of those on screen, when a project or a filter narrows it. */
-function shownOf(id: string): string {
-  if (id === FOR_YOU) return String(forYou().length)
+/** How many a lane has: of those on screen, when a project or a filter narrows it. */
+function shownOf(id: string, rows = laneRows(id)): string {
   const l = laneOf(id)
-  if (!l) return ''
-  const shown = passing().get(id)?.length ?? 0
-  return complete() && (narrowed() || scope() !== null) ? count(shown) : count(l.total)
+  return !l || (complete() && (narrowed() || scope() !== null)) ? count(rows.length) : count(l.total)
 }
 
-function Columns(props: { columns: readonly BoardColumn[] }) {
+/** The milestone a lane is of, as the worker tells it. */
+const milestoneIn = (id: string) => {
+  const m = behind(id, 'ms')
+  return m ? projectRow(scope())?.milestones.find((x) => x.id === m) : undefined
+}
+
+/** How many, and after them when a milestone is due, or how late it is. */
+function countOf(id: string): string {
+  const n = shownOf(id)
+  const m = milestoneIn(id)
+  if (!m || !isWide()) return n
+  const { text, tone } = milestoneHealth(m, when())
+  return tone === 'attention' ? `${n}, ${text}` : m.due === null ? n : `${n}, due ${endWords(when(), m.due)}`
+}
+
+function markOf(id: string): LaneMark | null {
+  if (id === FOR_YOU) return { icon: 'hand', tone: 'attention' }
+  const who = behind(id, 'who')
+  if (who !== null) return { icon: who === 'user' ? 'user-round' : who ? 'bot' : 'circle-dashed' }
+  if (behind(id, 'ms') !== null) {
+    const m = milestoneIn(id)
+    const health = m && milestoneHealth(m, when())
+    return health
+      ? { icon: health.icon, tone: health.tone }
+      : { icon: m === undefined && id === 'ms:' ? 'circle-dashed' : 'milestone' }
+  }
+  return blockOf(scene().stages.get(id), projectHue(projectOf(scope())?.color))[0]
+}
+
+function Columns(props: { lanes: readonly Lane[] }) {
   const sources = new Map<string, ReturnType<typeof createList<TicketRow>>>()
   const sourceOf = (id: string) => {
     let source = sources.get(id)
@@ -188,38 +302,56 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
   const listLane = new Map<NodeRef, string>()
 
   const index = () => {
-    const at = props.columns.findIndex((c) => c.id === lane())
+    const at = props.lanes.findIndex((l) => l.id === lane())
     return at < 0 ? 0 : at
   }
 
-  const rowOf = createRowCache()
+  /** A ticket of two milestones is a card in each, and each says the other one. */
+  const caches = new Map<string, ReturnType<typeof createRowCache>>()
+  const cacheOf = (id: string) => {
+    const cache = caches.get(id) ?? createRowCache()
+    caches.set(id, cache)
+    return cache
+  }
   const feed = createFeeder()
   // The cards of each lane follow the lanes, the filters and what a card looks up; only what changed travels.
   createEffect(() => {
     const base = rowBase()
-    const ctx = rowContext()
-    const shown = passing()
-    for (const c of props.columns) {
-      const rows = c.id === FOR_YOU ? forYou() : (shown.get(c.id) ?? [])
-      feed(
-        sourceOf(c.id),
-        rows.map((t) => t.id),
-        (i) => rowOf(rows[i], ctx, base),
-      )
-    }
-    // Rows of tickets no lane holds any more are forgotten.
-    rowOf.prune(new Set(lanes().flatMap((l) => l.rows.map((t) => t.id))))
+    const ctx = { ...rowContext(), acts: !isWide() }
+    const elsewhere = grouping() !== 'state'
+    const first = firstOf(
+      props.lanes.map((l) => laneRows(l.id).length),
+      isWide() ? undefined : untrack(index),
+    )
+    props.lanes.forEach(({ id }, n) => {
+      const rows = laneRows(id)
+      const rowOf = cacheOf(id)
+      const its = elsewhere && id !== FOR_YOU ? { ...ctx, under: { milestone: behind(id, 'ms') } } : ctx
+      const ids = rows.map((t) => t.id)
+      rowOf.prune(new Set(ids))
+      feed(sourceOf(id), ids, (i) => rowOf(rows[i], its, base), first[n])
+    })
   })
 
   const drop = (to: string) => (key: string | number, at: number, source: NodeRef | null) => {
     const id = String(key)
-    const target = laneOf(to)
     const from = source ? listLane.get(source) : undefined
-    const row = target && allRows(lanes()).find((r) => r.id === id)
-    if (!target || !row || from === undefined) return
+    const row = boardRows().find((r) => r.id === id)
+    if (!row || from === undefined) return
     if (!online()) return toast(OFFLINE, 'error')
+    const by = grouping()
+    if (by !== 'state') {
+      const kind = by === 'who' ? 'who' : 'ms'
+      const [was, next] = [behind(from, kind), behind(to, kind)]
+      if (was === null || next === null || was === next) return
+      return void tell(() => (by === 'who' ? toPerson(row, next) : toMilestone(row, was, next)))
+    }
+    const target = laneOf(to)
+    if (!target) return
+    // Dropped on a folded lane, it goes to its end: past the cards that are here, where the worker has it.
+    if (folded(to)) return void (row.status !== to && moveTicket(id, to))
     // The cards the lane shows, all of them: the host may hold only the first ones while a big lane is fed.
-    const visible = (passing().get(to) ?? []).map((r) => r.id)
+    const visible = laneRows(to).map((r) => r.id)
     const where = dropIndex(target.rows, visible, Number.isFinite(at) ? Math.max(0, Math.floor(at)) : 0, id)
     // Dropped where it already is: nothing to write.
     if (row.status === to && target.rows.findIndex((r) => r.id === id) === where) return
@@ -229,21 +361,29 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
   const open = (item: TicketRow) => void openTicket(item.ticketKey)
   const menu = (item: TicketRow) => void ticketMenu(item)
   const pull = usePull(() => load(true))
+  const asides = () => new Set(props.lanes.filter((l) => l.aside).map((l) => l.id))
+  const folded = (id: string) => isWide() && asides().has(id) && !unfolded().includes(id)
 
   return (
     <Lanes
       testTag="lanes"
       weight={1}
+      // Side by side, the first one begins where the header does.
+      padding={isWide() ? [0, 10] : undefined}
       laneWidth={LANE}
-      titles={props.columns.map((c) => c.label)}
-      counts={props.columns.map((c) => shownOf(c.id))}
+      titles={props.lanes.map((l) => l.label)}
+      counts={props.lanes.map((l) => countOf(l.id))}
+      marks={props.lanes.map((l) => markOf(l.id))}
+      folded={props.lanes.map((l) => folded(l.id))}
       selected={index()}
       onSelect={(i: number) => {
-        const c = props.columns[i]
-        if (c) setLane(c.id)
+        const l = props.lanes[i]
+        if (!l) return
+        setLane(l.id)
+        if (folded(l.id)) toggleFold(l.id)
       }}
     >
-      <For each={props.columns}>
+      <For each={props.lanes}>
         {(column) => {
           const mine = column.id === FOR_YOU
           // A lane that goes takes its list and source with it.
@@ -251,51 +391,70 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
           onCleanup(() => {
             if (node) listLane.delete(node)
             sources.delete(column.id)
+            caches.delete(column.id)
           })
+          const here = inTurn(untrack(() => props.lanes[index()]?.id === column.id))
           return (
-            <List
-              testTag={`lane:${column.id}`}
-              ref={(list) => {
-                node = list
-                listLane.set(list, column.id)
-              }}
-              weight={1}
-              source={sourceOf(column.id)}
-              // What waits is in the order it was asked: nothing is dropped there, nor put higher.
-              dragGroup={mine ? undefined : 'board'}
-              gap={8}
-              contentPadding={isWide() ? [6, 6, 16, 6] : [10, EDGE, 16, EDGE]}
-              refreshing={pull.refreshing}
-              onRefresh={pull.onRefresh}
-              onEndReached={() => {
-                if (complete() || readingAll() || mine) return
-                void more(column.id)
-              }}
-              onDrop={mine ? undefined : drop(column.id)}
-              templates={[
-                (row) => <TicketCard row={row} onOpen={open} onMenu={menu} />,
-                (row) => <AskCard row={row} onOpen={open} onMenu={menu} />,
-              ]}
-              empty={<EmptyLane column={column} />}
-              footer={
-                <Show when={!mine && !readingAll() && partialLane(column.id)}>
-                  <Column gap={6} padding={12} align="center">
-                    <Text role="small" tone="muted">
-                      {`Showing ${laneOf(column.id)?.rows.length ?? 0} of ${laneOf(column.id)?.total ?? 0}`}
-                    </Text>
-                    <Button
-                      small
-                      testTag={`more:${column.id}`}
-                      loading={paging().has(column.id)}
-                      enabled={online()}
-                      onPress={() => void more(column.id)}
-                    >
-                      Load more
-                    </Button>
-                  </Column>
-                </Show>
-              }
-            />
+            <Show when={here()} fallback={<Column />}>
+              <List
+                testTag={`lane:${column.id}`}
+                ref={(list) => {
+                  node = list
+                  listLane.set(list, column.id)
+                }}
+                weight={1}
+                source={sourceOf(column.id)}
+                // What waits is in the order it was asked: nothing is dropped there, nor put higher.
+                dragGroup={mine ? undefined : 'board'}
+                gap={8}
+                contentPadding={isWide() ? [6, 6, 16, 6] : [10, EDGE, 16, EDGE]}
+                refreshing={pull.refreshing}
+                onRefresh={pull.onRefresh}
+                onEndReached={() => {
+                  if (!complete() && !readingAll() && laneOf(column.id)) void more(column.id)
+                }}
+                onDrop={mine ? undefined : drop(column.id)}
+                templates={[
+                  (row) => <TicketCard row={row} onOpen={open} onMenu={menu} />,
+                  (row) => <AskCard row={row} onOpen={open} onMenu={menu} />,
+                ]}
+                header={
+                  <Show when={isWide() && column.aside}>
+                    <Row padding={[0, 0, 6, 0]}>
+                      <Button
+                        testTag={`fold:${column.id}`}
+                        small
+                        kind="ghost"
+                        icon="minimize-2"
+                        a11yLabel={`Fold ${column.label}`}
+                        onPress={() => toggleFold(column.id)}
+                      >
+                        Fold
+                      </Button>
+                    </Row>
+                  </Show>
+                }
+                empty={<EmptyLane lane={column} />}
+                footer={
+                  <Show when={!readingAll() && partialLane(column.id)}>
+                    <Column gap={6} padding={12} align="center">
+                      <Text role="small" tone="muted">
+                        {`Showing ${laneOf(column.id)?.rows.length ?? 0} of ${laneOf(column.id)?.total ?? 0}`}
+                      </Text>
+                      <Button
+                        small
+                        testTag={`more:${column.id}`}
+                        loading={paging().has(column.id)}
+                        enabled={online()}
+                        onPress={() => void more(column.id)}
+                      >
+                        Load more
+                      </Button>
+                    </Column>
+                  </Show>
+                }
+              />
+            </Show>
           )
         }}
       </For>
@@ -303,15 +462,15 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
   )
 }
 
-/** Nothing is open in any column, by their counts (a long column may not be read to its end). */
+/** Nothing is open in any column, whatever the lanes are of, by their counts (a long one may not be read to its end). */
 const allDone = () => {
   const { columns, stages } = scene()
-  return columns.every((c) => !isOpen(stages.get(c.id)) || shownOf(c.id) === '0')
+  return columns.every((c) => !isOpen(stages.get(c.id)) || shownOf(c.id, passing().get(c.id) ?? []) === '0')
 }
 
-function EmptyLane(props: { column: BoardColumn }) {
+function EmptyLane(props: { lane: Lane }) {
   return (
-    <Show when={loaded() && !readingAll()} fallback={<Spinner padding={24} />}>
+    <Show when={loaded() && !readingAll() && !laneRows(props.lane.id).length} fallback={<Spinner padding={24} />}>
       <Show
         when={!isWide()}
         fallback={
@@ -320,16 +479,15 @@ function EmptyLane(props: { column: BoardColumn }) {
           </Text>
         }
       >
-        <EmptyState
+        <Blank
+          tag="empty-lane"
           icon="kanban"
-          title={narrowed() ? `None like that in ${props.column.label}` : `Nothing in ${props.column.label}`}
-          description={!narrowed() && allDone() ? 'Every ticket here is done.' : undefined}
-          actions={
-            <Show when={!narrowed()}>
-              <Button small icon="plus" enabled={online()} onPress={() => void newTicket(props.column.id)}>
-                New ticket
-              </Button>
-            </Show>
+          title={narrowed() ? `None like that in ${props.lane.label}` : `Nothing in ${props.lane.label}`}
+          words={!narrowed() && allDone() ? 'Every ticket here is done.' : undefined}
+          act={
+            narrowed()
+              ? undefined
+              : { tag: 'first-here', label: 'New ticket', run: () => newTicket(startsIn()), makes: true }
           }
         />
       </Show>
@@ -343,12 +501,14 @@ interface CardProps {
   onMenu: (item: TicketRow) => void
 }
 
-/** The key, whose it is when the board shows several projects, what is above the rest, and who it is with. */
+/** The key, whose it is when the board shows several projects, its milestones, what is above the rest, who it is with. */
 function CardFoot(props: { row: Bound<TicketRow> }) {
   const r = props.row
   return (
     <Row gap={8}>
       <Text role="idSmall" tone="muted" text={r.ticketKey} />
+      <Pins row={r} />
+      <Text role="small" tone="muted" maxLines={1} text={r.state} visible={r.hasState} />
       <Row gap={5} weight={1}>
         <Swatch block={r.square} label="" size={8} visible={r.hasProject} />
         <Text role="small" tone="muted" maxLines={1} weight={1} text={r.project} visible={r.hasProject} />
@@ -367,8 +527,24 @@ function TicketCard(props: CardProps) {
     <Card selected={r.selected} gap={7} padding={12} onPress={props.onOpen} onLongPress={props.onMenu}>
       <Text role="strong" maxLines={3} tone={r.titleTone} text={r.title} />
       <Row gap={6} visible={r.hasLine}>
-        <Icon name={r.lineIcon} size={13} tone="muted" />
-        <Text role="small" tone="muted" maxLines={1} weight={1} text={r.line} />
+        <Going row={r} />
+        <Text role="small" tone={r.lineTone} maxLines={1} weight={1} text={r.line} />
+        <Ago at={r.at} visible={r.hasAt} />
+      </Row>
+      <PlanLine row={r} height={5} />
+      <Row gap={8} visible={r.acts}>
+        <Button
+          testTag="approve"
+          small
+          weight={1}
+          kind="primary"
+          onPress={(item: TicketRow) => void actOn(item, approve)}
+        >
+          Approve
+        </Button>
+        <Button testTag="send-back" small weight={1} onPress={(item: TicketRow) => void actOn(item, sendBack)}>
+          Send it back
+        </Button>
       </Row>
       <CardFoot row={r} />
     </Card>

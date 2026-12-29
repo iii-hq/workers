@@ -57,6 +57,10 @@ rules:
   - '!kanban::mention::project::get'
   - '!kanban::mention::milestone::search'
   - '!kanban::mention::milestone::get'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # Reads and the ticket working loop are safe to allow by default.
   - kanban::config::info
   - kanban::board::get
