@@ -2278,13 +2278,15 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
     assert_eq!(completed[0]["turn_id"], "t1");
     assert_eq!(completed[0]["terminal"], false);
     // `harness::status` reads `continues` on every write of the finished turn,
-    // so it reports `observing` until the reseed replaces the record.
+    // so it reports `observing` until the reseed replaces the record. The one
+    // write before that notes what the notification limits.
     let finished: Vec<&Value> = calls
         .iter()
         .filter(|(function, data)| {
             function == "state::set"
                 && data["scope"] == "harness_turn"
                 && data["value"]["turn_id"] == "t1"
+                && data["value"]["status"] != "running"
         })
         .map(|(_, data)| &data["value"])
         .collect();
