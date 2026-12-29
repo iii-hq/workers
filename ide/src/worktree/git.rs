@@ -386,8 +386,13 @@ struct Seen(std::fs::File);
 
 #[cfg(unix)]
 impl Seen {
+    /// Only a folder itself: no link is followed, and a pipe holds nobody up.
     fn at(folder: &Path) -> Option<Self> {
-        std::fs::File::open(folder).ok().map(Self)
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        open.open(folder).ok().map(Self)
     }
 
     fn is_at(&self, folder: &Path) -> bool {
@@ -562,6 +567,28 @@ mod tests {
         let stopped = "Updating files:   1% (1/90)\rfatal: no space left\n";
         assert_eq!(without_progress(stopped), "fatal: no space left\n");
         assert_eq!(without_progress("a\r\nb"), "a\r\nb");
+    }
+
+    // Prevents: a link's target or a pipe taken for the folder, or waited for.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_folder_itself_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let [folder, other, link, pipe] =
+            ["folder", "other", "link", "pipe"].map(|n| dir.path().join(n));
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(Seen::at(&link).is_none() && Seen::at(&pipe).is_none());
+        let seen = Seen::at(&folder).unwrap();
+        assert!(seen.is_at(&folder) && !seen.is_at(&link));
+        // Another one in its place, also when the first is gone for good.
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!seen.is_at(&folder));
+        std::fs::rename(&folder, &other).unwrap();
+        assert!(!seen.is_at(&folder) && !seen.is_at(&other));
     }
 
     // Prevents: the beginning of a list taken for the whole list.
