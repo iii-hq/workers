@@ -58,7 +58,7 @@ const MAX_UNSEEN = 200
  * joins it when a turn ends cleanly (`working` → `done`, not a stop) while it
  * is not on screen; it leaves when it is on screen or starts working again.
  * A chat that only compacts keeps its mark, and gets none for it; a turn that
- * ended before, while the page was asleep, still counts.
+ * ended before still counts when the page slept over both.
  * An id missing from the list keeps its mark (the list may still be
  * loading). Pure: no transition is read from a first snapshot, so loading
  * the list never marks anything.
