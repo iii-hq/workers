@@ -842,8 +842,10 @@ async fn generate_step(
     // turn sends and the threshold its snapshots mark. A record from before
     // 1.13 resolves at its next step.
     if record.autocompact.is_none() {
-        record.autocompact =
-            Some(Box::pin(crate::autocompact::for_turn(deps, &session, &record)).await);
+        let (autocompact, side_chat) =
+            Box::pin(crate::autocompact::for_turn(deps, &session, &record)).await;
+        record.autocompact = Some(autocompact);
+        record.side_chat = side_chat;
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
 
@@ -1119,6 +1121,12 @@ async fn generate_step(
         }
         None => (None, None),
     };
+    // A side chat, and one that was kept as a conversation of its own.
+    let place_notice =
+        crate::side_chat::place::notice(&record, consult.is_some(), &entries, &window);
+    if let Some(told) = place_notice {
+        record.told_side_chat = told == crate::side_chat::place::PLACE_NOTICE;
+    }
     // A side chat spoken aloud, and one asked for its conclusions.
     let voice_notice = crate::side_chat::voice::notice(&record, &entries, &window);
     let voice_cut = crate::side_chat::voice::cut_notice(&record, payload.step, &entries);
@@ -1172,6 +1180,10 @@ async fn generate_step(
             source_outline,
         ),
         (crate::side_chat::consult::source::ADDED_KIND, source_added),
+        (
+            crate::side_chat::place::PLACE_NOTICE_KIND,
+            place_notice.map(str::to_string),
+        ),
         (crate::side_chat::voice::VOICE_NOTICE_KIND, voice_notice),
         (crate::side_chat::voice::VOICE_CUT_NOTICE_KIND, voice_cut),
         (

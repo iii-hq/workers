@@ -1641,6 +1641,8 @@ mod tests {
             parent: None,
             display_parent_session_id: None,
             functions_acknowledged: None,
+            side_chat: None,
+            told_side_chat: false,
             function_contract_ledger: Default::default(),
             failed_calls: Default::default(),
             skill_ack: None,

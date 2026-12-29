@@ -371,8 +371,12 @@ pub fn resolve_with(
 
 /// The metadata whose setting a turn of `record`'s session follows: its
 /// own, or a side chat's conversation's (its own copy goes stale). An
-/// unreadable one reads as none (every level inherits).
-async fn conversation_metadata(session: &SessionClient, record: &TurnRecord) -> Map<String, Value> {
+/// unreadable one reads as none (every level inherits). And whether the
+/// session is a side chat, `None` when it could not be read.
+async fn conversation_metadata(
+    session: &SessionClient,
+    record: &TurnRecord,
+) -> (Map<String, Value>, Option<bool>) {
     // `None`: the session is missing, or its metadata could not be read.
     let read = |session_id: String| async move {
         session
@@ -383,25 +387,34 @@ async fn conversation_metadata(session: &SessionClient, record: &TurnRecord) -> 
                 None
             })
     };
-    let own = read(record.session_id.clone()).await.unwrap_or_default();
+    let Some(own) = read(record.session_id.clone()).await else {
+        return (Map::new(), None);
+    };
     if record.parent.is_some() {
-        return own;
+        return (own, Some(false));
     }
-    match crate::side_chat::side_chat_parent(&own) {
+    let parent = crate::side_chat::side_chat_parent(&own);
+    let is_side_chat = Some(parent.is_some());
+    let followed = match parent {
         // The conversation's metadata as it is, empty included: one with no
         // `autocompact` inherits, through its project. Only a conversation
         // that is gone (or unreadable) leaves the side chat its frozen copy.
         Some(parent) => read(parent.to_string()).await.unwrap_or(own),
         None => own,
-    }
+    };
+    (followed, is_side_chat)
 }
 
 /// Resolve the setting a turn of `record` follows now.
 pub async fn resolve(deps: &Deps, session: &SessionClient, record: &TurnRecord) -> Resolution {
-    let metadata = conversation_metadata(session, record).await;
+    let (metadata, _) = conversation_metadata(session, record).await;
+    resolve_in(deps, record, &metadata).await
+}
+
+async fn resolve_in(deps: &Deps, record: &TurnRecord, metadata: &Map<String, Value>) -> Resolution {
     let cfg = deps.cfg().await;
     let projects = if level_of(metadata.get(SESSION_KEY)) == Level::Inherit
-        && project_id_of(&metadata).is_some()
+        && project_id_of(metadata).is_some()
     {
         match deps.projects.list(&cfg.projects_file_path).await {
             Ok(document) => document.projects,
@@ -413,20 +426,22 @@ pub async fn resolve(deps: &Deps, session: &SessionClient, record: &TurnRecord) 
     } else {
         Vec::new()
     };
-    resolve_with(&metadata, &projects, &cfg.autocompact)
+    resolve_with(metadata, &projects, &cfg.autocompact)
 }
 
 /// What a turn keeps of its resolution: the setting, the rule, and the
 /// session's back-off while it still holds (judged on the stored snapshot;
-/// the turn's own snapshots judge it at each later step).
+/// the turn's own snapshots judge it at each later step). The same read says
+/// whether the session is a side chat ([`TurnRecord::side_chat`]).
 pub async fn for_turn(
     deps: &Deps,
     session: &SessionClient,
     record: &TurnRecord,
-) -> TurnAutocompact {
-    let resolution = resolve(deps, session, record).await;
+) -> (TurnAutocompact, Option<bool>) {
+    let (metadata, side_chat) = conversation_metadata(session, record).await;
+    let resolution = resolve_in(deps, record, &metadata).await;
     let Some(setting) = resolution.setting_tokens else {
-        return TurnAutocompact::new(resolution, None);
+        return (TurnAutocompact::new(resolution, None), side_chat);
     };
     let mut backoff = read_backoff(deps, &record.session_id).await;
     if let Some(held) = &backoff {
@@ -445,7 +460,7 @@ pub async fn for_turn(
             }
         }
     }
-    TurnAutocompact::new(resolution, backoff)
+    (TurnAutocompact::new(resolution, backoff), side_chat)
 }
 
 // ── the numbers ──
