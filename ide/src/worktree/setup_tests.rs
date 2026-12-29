@@ -602,49 +602,60 @@ async fn a_git_that_somebody_kills_leaves_nothing_behind() {
     assert!(make(&all, &repo, "again", "a").await.unwrap().created);
 }
 
-// Prevents: a cancel that takes away the worktree git itself has just found in its
-// place.
+/// While git makes the branch `a`: `before`, then somebody else's worktree in the
+/// place git looks at next, then `after`.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_cancel_leaves_the_worktree_git_had_just_failed_on() {
+fn theirs_comes_first(repo: &Path, before: &str, after: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let (_dir, repo) = cloned();
     let theirs = repo.with_file_name("repo.a");
-    let started = repo.with_file_name("started");
-    // Git has made the branch then, and looks at the folder next.
+    let once = repo.with_file_name("once");
     let hook = repo.join(".git/hooks/reference-transaction");
     let script = format!(
         r#"#!/bin/sh
 [ "$1" = committed ] || exit 0
 while read -r old new ref; do
-  [ "$ref" = refs/heads/a ] && [ ! -e '{started}' ] || continue
-  touch '{started}'
-  sleep 0.5
-  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-  git -C '{repo}' worktree add -q -b theirs '{at}' main
+  [ "$ref" = refs/heads/a ] && [ ! -e '{once}' ] || continue
+  touch '{once}'
+  {before}
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+    git -C '{repo}' worktree add -q -b theirs '{at}' main
+  )
   echo mine > '{at}/mine.txt'
+  {after}
 done
 exit 0
 "#,
         at = theirs.display(),
         repo = repo.display(),
-        started = started.display(),
+        once = once.display(),
     );
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(&hook, script).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    theirs
+}
+
+// Prevents: a cancel that takes away the worktree git itself has just found in its
+// place.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_leaves_the_worktree_git_had_just_failed_on() {
+    let (_dir, repo) = cloned();
+    let theirs = theirs_comes_first(&repo, "sleep 0.5", "");
     let all = Setups::new(None);
     let made = {
         let (all, repo) = (all.clone(), repo.clone());
         tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
     };
+    let once = repo.with_file_name("once");
     for _ in 0..500 {
-        if started.exists() {
+        if once.exists() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(started.exists() && !theirs.exists());
+    assert!(once.exists() && !theirs.exists());
     // Holds up the whole test's runtime: git ends, and nobody has heard of it when
     // the cancel comes.
     for _ in 0..500 {
@@ -663,6 +674,64 @@ exit 0
     assert!(answer.cancelled, "{answer:?}");
     assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
     assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
+}
+
+// Prevents: a cancel that takes away a worktree git has not even looked at yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_leaves_the_worktree_git_had_not_seen_yet() {
+    let (_dir, repo) = cloned();
+    let theirs = theirs_comes_first(&repo, "", "sleep 600");
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if theirs.join("mine.txt").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(theirs.join("mine.txt").exists());
+    let answer = all.cancel("chat").await;
+    assert!(
+        theirs.join("mine.txt").exists(),
+        "the cancel deleted the worktree git had not seen"
+    );
+    assert_eq!(sh(&theirs, &["branch", "--show-current"]), "theirs");
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+    assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
+}
+
+// Prevents: a folder deleted by guess when git lists it without a branch.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_names_a_folder_git_lists_without_a_branch() {
+    let (_dir, repo) = cloned();
+    let started = repo.with_file_name("started");
+    let detach = "git update-ref --no-deref HEAD \"$(git rev-parse HEAD)\"";
+    let script = format!("{detach}\ntouch '{}'\nsleep 600", started.display());
+    after_checkout(&repo, &script);
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let answer = all.cancel("chat").await;
+    let folder = repo.with_file_name("repo.a");
+    assert!(folder.join("base.txt").exists(), "deleted by guess");
+    assert!(!answer.cancelled, "{answer:?}");
+    assert!(answer.setup.unwrap().error.unwrap().contains("repo.a"));
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
 }
 
 // Prevents: a cancel that takes away a worktree somebody else has made where git

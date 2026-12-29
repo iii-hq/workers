@@ -344,6 +344,16 @@ async fn holder(repo: At<'_>, branch: &str) -> Result<Option<PathBuf>, FsError> 
     Ok(all.into_iter().find(has).map(|wt| wt.path))
 }
 
+/// The branch git lists for the worktree at `folder`. `None` when it lists none
+/// there, or one without a branch.
+async fn branch_at(repo: At<'_>, folder: &Path) -> Result<Option<String>, FsError> {
+    let all = listed(repo).await?;
+    Ok(all
+        .into_iter()
+        .find(|wt| wt.path == folder)
+        .and_then(|wt| wt.branch))
+}
+
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
 /// in git's list, no new branch. A `post-checkout` hook that failed is not a
 /// failure, since every file is there by then; it comes back as a note.
@@ -387,8 +397,22 @@ async fn add(
     if out.code.is_none() {
         // Stopped half-way. Git takes back only what it was still writing: not
         // a folder whose hook runs already. One that was gone when git ended is
-        // somebody else's by now.
-        if out.left {
+        // somebody else's by now, and so is one git lists with another branch:
+        // it can have come between our branch and git's look at the folder.
+        let theirs = match out.left {
+            true => match branch_at(repo, folder).await {
+                Ok(Some(there)) => there != branch,
+                // Nothing is deleted by guess.
+                Ok(None) | Err(_) => {
+                    return Err(FsError::new(
+                        LEFT,
+                        format!("{detail}, but {path} is there, and git can't say whose it is"),
+                    ));
+                }
+            },
+            false => true,
+        };
+        if !theirs {
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             let _ = git(repo, &args, CHECKOUT_LIMIT).await;
             // Said before anything else is asked: git can fail at that too, and
