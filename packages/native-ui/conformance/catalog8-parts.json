@@ -1,0 +1,525 @@
+{
+  "name": "catalog8-parts",
+  "description": "Catalogue 8, Ring (89) and Road (90), with Blocks, Meter, HeatGrid and Pin where they speak parts, and the same in a List template and in a widget. A tap on an arc of the Ring is select [id] and one in the middle select [null] (5): the script keeps it in selected, and in the text; an arc has parts, a value of its own and a tone. A Blocks with ids: select [id], a block that asks among them, and selected, which no arc has: the Ring shows none. Next changes the parts and the dates, then takes the arcs away: [], the dotted circle. In the List a Ring's parts and hue, a Pin's n and a Road's lands are bound to fields, lands to null in one; the press of a row changes them, one listSplice. The widget has a Ring, a Road and a Blocks and nothing that takes a touch.",
+  "catalog": 8,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog8-parts.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":8,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,5,[\"signed\"]]]",
+    "[[2,3,5,[null]]]",
+    "[[2,6,5,[\"KAN-58\"]]]",
+    "[[2,10,1,[]]]",
+    "[[2,10,1,[]]]",
+    "[[3,11,\"web\",13,1,[]]]",
+    "[[6,2,\"pulse\",{},{\"kind\":\"widget\",\"size\":\"M\",\"w\":358,\"h\":168}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":8,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"widgets\":[{\"id\":\"pulse\",\"title\":\"A project\",\"icon\":\"layers\",\"blurb\":\"\",\"sizes\":[\"M\"],\"size\":\"M\",\"catalog\":8,\"params\":[]}]}]]",
+    "[[1,1,40],[2,1,16,\"Projects\"],[1,2,1],[2,2,16,12],[1,3,89],[2,3,16,\"Webhooks v2, 24 of 44 done, 4 days late\"],[2,3,17,[{\"state\":\"done\",\"value\":24},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":13}]],[2,3,19,[{\"id\":\"retry\",\"label\":\"Retry policy, done\",\"n\":1,\"parts\":[{\"state\":\"done\",\"value\":14},{\"state\":\"review\",\"value\":0},{\"state\":\"doing\",\"value\":0},{\"state\":\"todo\",\"value\":0}]},{\"id\":\"signed\",\"label\":\"Signed payloads, 2 days late\",\"n\":2,\"parts\":[{\"state\":\"done\",\"value\":7},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":3},{\"state\":\"todo\",\"value\":1}]},{\"id\":\"audit\",\"label\":\"Security audit, waits for you\",\"n\":3,\"tone\":\"attention\",\"parts\":[{\"state\":\"done\",\"value\":4},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":2},{\"state\":\"todo\",\"value\":3}],\"value\":10}]],[2,3,20,3],[2,3,21,\"55\"],[2,3,22,\"%\"],[2,3,23,\"24 of 44 done\"],[2,3,24,184],[2,3,26,true],[2,3,2,32],[2,3,3,\"ring\"],[3,2,0,0,3],[1,4,10],[2,4,16,\"All of it\"],[2,4,3,\"said\"],[3,2,0,1,4],[1,5,90],[2,5,16,\"Due Dec 20, lands Dec 22, 2 days late\"],[2,5,17,1796126400000],[2,5,18,1797768000000],[2,5,19,1797940800000],[2,5,20,3],[2,5,21,{\"now\":\"Today\",\"due\":\"Dec 20\",\"lands\":\"Dec 22\"}],[2,5,3,\"road\"],[3,2,0,2,5],[1,6,79],[2,6,16,\"Signed payloads, 1 of 5 done\"],[2,6,17,[{\"state\":\"done\",\"id\":\"KAN-41\",\"label\":\"Sign with HMAC\"},{\"state\":\"review\",\"id\":\"KAN-52\",\"label\":\"Rotate the keys\"},{\"state\":\"todo\",\"id\":\"KAN-58\",\"label\":\"How long should both keys work?\",\"ask\":true},{\"state\":\"doing\",\"id\":\"KAN-47\",\"label\":\"Verify in the SDK\",\"live\":true},{\"state\":\"todo\"}]],[2,6,18,2],[2,6,19,3],[2,6,2,32],[2,6,3,\"tickets\"],[3,2,0,3,6],[1,7,76],[2,7,16,[24,3,4]],[2,7,17,[\"teal\"]],[2,7,19,44],[2,7,24,[\"done\",\"review\",\"doing\"]],[2,7,4,\"Webhooks v2\"],[3,2,0,4,7],[1,8,88],[2,8,16,2],[2,8,18,3],[2,8,3,\"pin\"],[3,2,0,5,8],[1,9,83],[2,9,16,[\"Mon\",\"Tue\"]],[2,9,17,[\"Nov 30\",\"Dec 7\",\"Dec 14\"]],[2,9,18,[{\"r\":0,\"c\":0,\"level\":0.4},{\"r\":1,\"c\":1,\"level\":1},{\"r\":1,\"c\":2,\"ahead\":true}]],[2,9,22,11],[2,9,23,true],[2,9,4,\"Tickets done, 3 weeks\"],[3,2,0,6,9],[1,10,20],[2,10,16,\"Next\"],[2,10,2,2],[2,10,3,\"next\"],[3,2,0,7,10],[1,11,30],[2,11,16,\"id\"],[2,11,3,\"projects\"],[1,12,1],[2,12,16,8],[1,13,31],[2,13,16,{\"$item\":\"name\"}],[2,13,2,2],[1,14,89],[2,14,16,{\"$item\":\"name\"}],[2,14,17,{\"$item\":\"parts\"}],[2,14,20,{\"$item\":\"hue\"}],[2,14,24,44],[3,13,1,0,14],[1,15,88],[2,15,16,{\"$item\":\"n\"}],[2,15,18,{\"$item\":\"hue\"}],[2,15,19,18],[3,13,2,0,15],[3,12,0,0,13],[1,16,90],[2,16,16,{\"$item\":\"name\"}],[2,16,17,1796126400000],[2,16,18,1799150400000],[2,16,19,{\"$item\":\"lands\"}],[2,16,20,{\"$item\":\"hue\"}],[3,12,0,1,16],[3,11,1,0,12],[8,11,0,0,[{\"id\":\"web\",\"name\":\"Webhooks v2\",\"n\":1,\"hue\":3,\"parts\":[{\"state\":\"done\",\"value\":24},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":13}],\"lands\":1799496000000},{\"id\":\"docs\",\"name\":\"Docs site\",\"n\":2,\"hue\":0,\"parts\":[{\"state\":\"done\",\"value\":9},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":1},{\"state\":\"todo\",\"value\":4}],\"lands\":null}]],[3,2,0,8,11],[3,1,0,0,2],[7,1,1]]",
+    "[[2,3,21,\"7\"],[2,3,22,\"/12\"],[2,3,23,null],[2,3,25,\"signed\"],[2,4,16,\"signed\"],[2,6,20,\"signed\"]]",
+    "[[2,4,16,\"All of it\"],[2,3,21,\"55\"],[2,3,22,\"%\"],[2,3,23,\"24 of 44 done\"],[2,3,25,null],[2,6,20,null]]",
+    "[[2,3,25,\"KAN-58\"],[2,4,16,\"KAN-58\"],[2,3,21,\"7\"],[2,3,22,\"/12\"],[2,3,23,null],[2,6,20,\"KAN-58\"]]",
+    "[[2,3,17,[{\"state\":\"done\",\"value\":25},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":12}]],[2,5,19,1797681600000],[2,8,19,30]]",
+    "[[2,3,19,[]],[2,3,17,[{\"state\":\"done\",\"value\":26},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":11}]]]",
+    "[[8,11,0,1,[{\"id\":\"web\",\"name\":\"Webhooks v2\",\"n\":1,\"hue\":3,\"parts\":[{\"state\":\"done\",\"value\":30},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":7}],\"lands\":1798891200000}]]]",
+    "[[1,17,42],[2,17,16,\"Webhooks v2\"],[1,18,89],[2,18,16,\"24 of 44 done\"],[2,18,17,[{\"state\":\"done\",\"value\":24},{\"state\":\"review\",\"value\":3},{\"state\":\"doing\",\"value\":4},{\"state\":\"todo\",\"value\":13}]],[2,18,19,[{\"id\":\"retry\",\"label\":\"Retry policy, done\",\"n\":1,\"parts\":[{\"state\":\"done\",\"value\":14},{\"state\":\"review\",\"value\":0},{\"state\":\"doing\",\"value\":0},{\"state\":\"todo\",\"value\":0}]},{\"id\":\"signed\",\"label\":\"Signed payloads, 2 days late\",\"n\":2,\"parts\":[{\"state\":\"done\",\"value\":7},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":3},{\"state\":\"todo\",\"value\":1}]},{\"id\":\"audit\",\"label\":\"Security audit, waits for you\",\"n\":3,\"tone\":\"attention\",\"parts\":[{\"state\":\"done\",\"value\":4},{\"state\":\"review\",\"value\":1},{\"state\":\"doing\",\"value\":2},{\"state\":\"todo\",\"value\":3}],\"value\":10}]],[2,18,20,3],[2,18,21,\"55\"],[2,18,22,\"%\"],[2,18,24,72],[3,17,0,0,18],[1,19,90],[2,19,16,\"Lands Jan 9, 4 days late\"],[2,19,17,1794225600000],[2,19,18,1799150400000],[2,19,19,1799496000000],[2,19,20,3],[3,17,0,1,19],[1,20,79],[2,20,16,\"1 of 5 done\"],[2,20,17,[{\"state\":\"done\",\"id\":\"KAN-41\",\"label\":\"Sign with HMAC\"},{\"state\":\"review\",\"id\":\"KAN-52\",\"label\":\"Rotate the keys\"},{\"state\":\"todo\",\"id\":\"KAN-58\",\"label\":\"How long should both keys work?\",\"ask\":true},{\"state\":\"doing\",\"id\":\"KAN-47\",\"label\":\"Verify in the SDK\",\"live\":true},{\"state\":\"todo\"}]],[2,20,18,2],[2,20,19,3],[3,17,0,2,20],[7,2,17]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Projects"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "gap": 12
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Ring",
+                  "id": 3,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "ring",
+                    "label": "Webhooks v2, 24 of 44 done, 4 days late",
+                    "parts": [
+                      {
+                        "state": "done",
+                        "value": 26
+                      },
+                      {
+                        "state": "review",
+                        "value": 3
+                      },
+                      {
+                        "state": "doing",
+                        "value": 4
+                      },
+                      {
+                        "state": "todo",
+                        "value": 11
+                      }
+                    ],
+                    "arcs": [],
+                    "hue": "teal",
+                    "text": "7",
+                    "unit": "/12",
+                    "size": 184,
+                    "selected": "KAN-58",
+                    "numbers": true
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 4,
+                  "props": {
+                    "testTag": "said",
+                    "text": "KAN-58"
+                  }
+                },
+                {
+                  "type": "Road",
+                  "id": 5,
+                  "props": {
+                    "testTag": "road",
+                    "label": "Due Dec 20, lands Dec 22, 2 days late",
+                    "from": 1796126400000,
+                    "due": 1797768000000,
+                    "lands": 1797681600000,
+                    "hue": "teal",
+                    "words": {
+                      "now": "Today",
+                      "due": "Dec 20",
+                      "lands": "Dec 22"
+                    }
+                  }
+                },
+                {
+                  "type": "Blocks",
+                  "id": 6,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "tickets",
+                    "label": "Signed payloads, 1 of 5 done",
+                    "items": [
+                      {
+                        "state": "done",
+                        "id": "KAN-41",
+                        "label": "Sign with HMAC"
+                      },
+                      {
+                        "state": "review",
+                        "id": "KAN-52",
+                        "label": "Rotate the keys"
+                      },
+                      {
+                        "state": "todo",
+                        "id": "KAN-58",
+                        "label": "How long should both keys work?",
+                        "ask": true
+                      },
+                      {
+                        "state": "doing",
+                        "id": "KAN-47",
+                        "label": "Verify in the SDK",
+                        "live": true
+                      },
+                      {
+                        "state": "todo"
+                      }
+                    ],
+                    "size": "square",
+                    "hue": "teal",
+                    "selected": "KAN-58"
+                  }
+                },
+                {
+                  "type": "Meter",
+                  "id": 7,
+                  "props": {
+                    "a11yLabel": "Webhooks v2",
+                    "values": [24, 3, 4],
+                    "hues": ["teal"],
+                    "max": 44,
+                    "states": ["done", "review", "doing"]
+                  }
+                },
+                {
+                  "type": "Pin",
+                  "id": 8,
+                  "props": {
+                    "testTag": "pin",
+                    "n": 2,
+                    "hue": "teal",
+                    "size": 30
+                  }
+                },
+                {
+                  "type": "HeatGrid",
+                  "id": 9,
+                  "props": {
+                    "a11yLabel": "Tickets done, 3 weeks",
+                    "rows": ["Mon", "Tue"],
+                    "columns": ["Nov 30", "Dec 7", "Dec 14"],
+                    "cells": [
+                      {
+                        "r": 0,
+                        "c": 0,
+                        "level": 0.4
+                      },
+                      {
+                        "r": 1,
+                        "c": 1,
+                        "level": 1
+                      },
+                      {
+                        "r": 1,
+                        "c": 2,
+                        "ahead": true
+                      }
+                    ],
+                    "cell": 11,
+                    "ink": true
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 10,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "next",
+                    "text": "Next"
+                  }
+                },
+                {
+                  "type": "List",
+                  "id": 11,
+                  "props": {
+                    "testTag": "projects",
+                    "keyField": "id"
+                  },
+                  "slots": {
+                    "template0": [
+                      {
+                        "type": "Column",
+                        "id": 12,
+                        "props": {
+                          "gap": 8
+                        },
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "ListRow",
+                              "id": 13,
+                              "props": {
+                                "events": ["press"],
+                                "title": {
+                                  "$item": "name"
+                                }
+                              },
+                              "slots": {
+                                "leading": [
+                                  {
+                                    "type": "Ring",
+                                    "id": 14,
+                                    "props": {
+                                      "label": {
+                                        "$item": "name"
+                                      },
+                                      "parts": {
+                                        "$item": "parts"
+                                      },
+                                      "hue": {
+                                        "$item": "hue"
+                                      },
+                                      "size": 44
+                                    }
+                                  }
+                                ],
+                                "trailing": [
+                                  {
+                                    "type": "Pin",
+                                    "id": 15,
+                                    "props": {
+                                      "n": {
+                                        "$item": "n"
+                                      },
+                                      "hue": {
+                                        "$item": "hue"
+                                      },
+                                      "size": 18
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "type": "Road",
+                              "id": 16,
+                              "props": {
+                                "label": {
+                                  "$item": "name"
+                                },
+                                "from": 1796126400000,
+                                "due": 1799150400000,
+                                "lands": {
+                                  "$item": "lands"
+                                },
+                                "hue": {
+                                  "$item": "hue"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "items": [
+                    {
+                      "id": "web",
+                      "name": "Webhooks v2",
+                      "n": 1,
+                      "hue": 3,
+                      "parts": [
+                        {
+                          "state": "done",
+                          "value": 30
+                        },
+                        {
+                          "state": "review",
+                          "value": 3
+                        },
+                        {
+                          "state": "doing",
+                          "value": 4
+                        },
+                        {
+                          "state": "todo",
+                          "value": 7
+                        }
+                      ],
+                      "lands": 1798891200000
+                    },
+                    {
+                      "id": "docs",
+                      "name": "Docs site",
+                      "n": 2,
+                      "hue": 0,
+                      "parts": [
+                        {
+                          "state": "done",
+                          "value": 9
+                        },
+                        {
+                          "state": "review",
+                          "value": 1
+                        },
+                        {
+                          "state": "doing",
+                          "value": 1
+                        },
+                        {
+                          "state": "todo",
+                          "value": 4
+                        }
+                      ],
+                      "lands": null
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "2": {
+      "type": "Widget",
+      "id": 17,
+      "props": {
+        "title": "Webhooks v2"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Ring",
+            "id": 18,
+            "props": {
+              "label": "24 of 44 done",
+              "parts": [
+                {
+                  "state": "done",
+                  "value": 24
+                },
+                {
+                  "state": "review",
+                  "value": 3
+                },
+                {
+                  "state": "doing",
+                  "value": 4
+                },
+                {
+                  "state": "todo",
+                  "value": 13
+                }
+              ],
+              "arcs": [
+                {
+                  "id": "retry",
+                  "label": "Retry policy, done",
+                  "n": 1,
+                  "parts": [
+                    {
+                      "state": "done",
+                      "value": 14
+                    },
+                    {
+                      "state": "review",
+                      "value": 0
+                    },
+                    {
+                      "state": "doing",
+                      "value": 0
+                    },
+                    {
+                      "state": "todo",
+                      "value": 0
+                    }
+                  ]
+                },
+                {
+                  "id": "signed",
+                  "label": "Signed payloads, 2 days late",
+                  "n": 2,
+                  "parts": [
+                    {
+                      "state": "done",
+                      "value": 7
+                    },
+                    {
+                      "state": "review",
+                      "value": 1
+                    },
+                    {
+                      "state": "doing",
+                      "value": 3
+                    },
+                    {
+                      "state": "todo",
+                      "value": 1
+                    }
+                  ]
+                },
+                {
+                  "id": "audit",
+                  "label": "Security audit, waits for you",
+                  "n": 3,
+                  "tone": "attention",
+                  "parts": [
+                    {
+                      "state": "done",
+                      "value": 4
+                    },
+                    {
+                      "state": "review",
+                      "value": 1
+                    },
+                    {
+                      "state": "doing",
+                      "value": 2
+                    },
+                    {
+                      "state": "todo",
+                      "value": 3
+                    }
+                  ],
+                  "value": 10
+                }
+              ],
+              "hue": "teal",
+              "text": "55",
+              "unit": "%",
+              "size": 72
+            }
+          },
+          {
+            "type": "Road",
+            "id": 19,
+            "props": {
+              "label": "Lands Jan 9, 4 days late",
+              "from": 1794225600000,
+              "due": 1799150400000,
+              "lands": 1799496000000,
+              "hue": "teal"
+            }
+          },
+          {
+            "type": "Blocks",
+            "id": 20,
+            "props": {
+              "label": "1 of 5 done",
+              "items": [
+                {
+                  "state": "done",
+                  "id": "KAN-41",
+                  "label": "Sign with HMAC"
+                },
+                {
+                  "state": "review",
+                  "id": "KAN-52",
+                  "label": "Rotate the keys"
+                },
+                {
+                  "state": "todo",
+                  "id": "KAN-58",
+                  "label": "How long should both keys work?",
+                  "ask": true
+                },
+                {
+                  "state": "doing",
+                  "id": "KAN-47",
+                  "label": "Verify in the SDK",
+                  "live": true
+                },
+                {
+                  "state": "todo"
+                }
+              ],
+              "size": "square",
+              "hue": "teal"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

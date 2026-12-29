@@ -462,6 +462,9 @@ pub struct Sess {
     pub delegated: bool,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// What was said aloud in it and Claude Code has not read, for the hook of
+    /// its next prompt ([`crate::cli::turns::keep_said`]).
+    pub said: Option<String>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -537,6 +540,9 @@ pub struct Sess {
     /// The last prompt Claude Code read, by the id it gives each turn of its
     /// own (`turnPromptId`, a hook's `prompt_id`), and when.
     pub prompt: Option<(String, u64)>,
+    /// The `!` message typed last, whole, until the transcript says its
+    /// command is over (`shell.rs`).
+    pub shell: Option<String>,
     /// A Stop came while a held message's dialog was up, where Escape would
     /// decline the message: Claude stops at its next tool call, or once the
     /// dialog went. Only in the turn of its own it ran then.
@@ -608,6 +614,8 @@ pub struct Sess {
     pub early_failure: Option<crate::cli::accounts::Failure>,
     /// The name and summary the harness was last given (`named.rs`).
     pub named: crate::cli::named::Named,
+    /// The attachments saved for it, while they are as they were saved.
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 impl Sess {
@@ -657,6 +665,7 @@ impl Sess {
             delegated: false,
             limited: false,
             instructions: None,
+            said: None,
             parent: None,
             agent_id: None,
             file: None,
@@ -697,6 +706,7 @@ impl Sess {
             switch_ended: None,
             early_failure: None,
             named: Default::default(),
+            copies: Vec::new(),
             term_card: None,
             held: None,
             held_look: None,
@@ -706,6 +716,7 @@ impl Sess {
             due: Vec::new(),
             away: Vec::new(),
             prompt: None,
+            shell: None,
             stop_owed: None,
             term_by_hand: None,
             none_beside: false,
@@ -800,6 +811,8 @@ pub struct SavedSession {
     pub limited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,
@@ -827,10 +840,12 @@ pub struct SavedSession {
     /// Messages delivered here that the transcript had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub let_through: Vec<crate::cli::peer::Given>,
-    /// [`Sess::prompt`] and [`Sess::stop_owed`]: Claude Code goes on while
-    /// the worker is away.
+    /// [`Sess::prompt`], [`Sess::shell`] and [`Sess::stop_owed`]: Claude Code
+    /// goes on while the worker is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<(String, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_owed: Option<crate::cli::message::Owed>,
     /// [`Sess::away`]: `offset` is past them.
@@ -839,6 +854,9 @@ pub struct SavedSession {
     /// [`Sess::due`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub due: Vec<Due>,
+    /// [`Sess::copies`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::cli::attachments::SavedCopy>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
