@@ -175,6 +175,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { projectOfChat } from '@/lib/project-clones'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -211,6 +212,8 @@ import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
+  isInvalidWorkspace,
+  validateWorkspaceDir,
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
@@ -342,6 +345,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { useProjectCloneBanner } from './useProjectCloneBanner'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -1077,12 +1081,43 @@ export function ChatView({
     draft: conversation.draft,
     hydrated: conversation.hydrated,
   })
+  const cloningProject = realBackend
+    ? projectOfChat(conversation, chatProjects.projects)
+    : null
+  const { projectCloneBanner, projectCloneSendBlockReason } =
+    useProjectCloneBanner(cloningProject)
+  // Its folder isn't there yet: nothing is sent, and nothing takes its place.
+  const awaitsClone = projectCloneSendBlockReason !== null
+  // Until they are read, nobody knows whether the chat's is being cloned.
+  const projectsPending = chatProjects.available && !chatProjects.loaded
+  const projectsRef = useRef(chatProjects.projects)
+  projectsRef.current = chatProjects.projects
+  // A folder that was only filled in goes with the project that was to bring
+  // it. Only a list that was read says that the project is gone.
+  const projectsKnown =
+    chatProjects.available && chatProjects.loaded && chatProjects.error === null
+  useEffect(() => {
+    const awaits = conversation.workingDirAwaits
+    if (!conversation.draft || conversation.workingDir == null || !awaits)
+      return
+    if (projectsKnown && !chatProjects.projects.some(({ id }) => id === awaits))
+      onUpdateWorkingDir(conversation.id, null)
+  }, [
+    projectsKnown,
+    chatProjects.projects,
+    conversation.id,
+    conversation.draft,
+    conversation.workingDir,
+    conversation.workingDirAwaits,
+    onUpdateWorkingDir,
+  ])
   const executionBlocked =
     readOnly || harnessBlocked || sessionHydrating || workingDirResolving
-  const submitBlocked =
-    executionBlocked || checkingImportedTurn || importNeedsSetup
-  const submitBlockedRef = useRef(executionBlocked)
-  submitBlockedRef.current = executionBlocked
+  // Only sending waits for the clone: the model and the rest can be chosen.
+  const sendBlocked = executionBlocked || awaitsClone
+  const submitBlocked = sendBlocked || checkingImportedTurn || importNeedsSetup
+  const submitBlockedRef = useRef(sendBlocked)
+  submitBlockedRef.current = sendBlocked
   // biome-ignore lint/correctness/useExhaustiveDependencies: session status changes announce newly established turns; importCheck re-runs the check on Retry.
   useEffect(() => {
     if (
@@ -1952,9 +1987,9 @@ export function ChatView({
   })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
-  // only (see `executionBlocked`), plus a model or harness switch in flight.
+  // only (see `sendBlocked`), plus a model or harness switch in flight.
   submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+    sendBlocked || modelSwitch.pending || harnessSwitch.pending
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -2388,14 +2423,32 @@ export function ChatView({
   // the patch so an explicit pick or the first send racing this fetch wins).
   // Visible immediately in the picker chip — a default, not a silent one.
   const prefillWorkingDir = conversationsCtx?.prefillWorkingDir
-  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
+  // The draft whose lookup has answered, whatever it found.
+  const [folderLookedUpFor, setFolderLookedUpFor] = useState<string | null>(
+    null,
+  )
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    // Until they are read, nobody knows whether the folder is being cloned.
+    if (projectsPending) return
     let cancelled = false
-    void fetchNewChatWorkingDir().then((dir) => {
-      if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
-    })
+    const projectCloningTo = (folder: string) =>
+      projectsRef.current.find(
+        ({ clone, folders }) => clone !== undefined && folders.includes(folder),
+      )
+    void fetchNewChatWorkingDir(
+      (folder) => projectCloningTo(folder) !== undefined,
+    )
+      .catch(() => null)
+      .then((dir) => {
+        if (cancelled) return
+        if (dir)
+          prefillWorkingDir(conversation.id, dir, projectCloningTo(dir)?.id)
+        // Before the harness's functions are there nothing can be found: the
+        // lookup runs again with them, and only then has it answered.
+        if (dir || harnessFolders) setFolderLookedUpFor(conversation.id)
+      })
     return () => {
       cancelled = true
     }
@@ -2403,11 +2456,20 @@ export function ChatView({
     workingDirEnabled,
     harnessReady,
     harnessFolders,
+    projectsPending,
     prefillWorkingDir,
     conversation.draft,
     conversation.workingDir,
     conversation.id,
   ])
+
+  const draftFolderPending =
+    conversation.draft === true &&
+    !conversation.workingDir &&
+    !conversation.noProject &&
+    prefillWorkingDir !== undefined &&
+    (workingDirPending ||
+      (workingDirEnabled && folderLookedUpFor !== conversation.id))
 
   // A chat whose folder is gone is never moved to another one behind the
   // person's back: its next message would work in the wrong place. Only a new
@@ -2526,12 +2588,14 @@ export function ChatView({
   // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
-    if (conversation.parentId) return
+    if (conversation.parentId || awaitsClone || projectsPending) return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
   }, [
     workingDirEnabled,
+    awaitsClone,
+    projectsPending,
     conversation.draft,
     conversation.parentId,
     conversation.workingDir,
@@ -2853,6 +2917,37 @@ export function ChatView({
         return
       }
 
+      // The folder picked for a new chat is gone, or not ours to open, or the
+      // one its project was to bring is not there: its first message does not
+      // run in another one behind the person's back.
+      let workingDirForSend = conversation.workingDir ?? null
+      const picked =
+        workingDirEnabled &&
+        conversation.draft &&
+        (!conversation.workingDirPrefilled ||
+          conversation.workingDirAwaits !== undefined)
+      while (picked && workingDirForSend) {
+        const check = await validateWorkspaceDir(workingDirForSend)
+        // One picked while this one was looked at is the one that counts.
+        if (
+          conversationIdRef.current === conversationId &&
+          workingDirRef.current !== workingDirForSend
+        ) {
+          workingDirForSend = workingDirRef.current
+          continue
+        }
+        if (check.ok || !isInvalidWorkspace(check)) break
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            `the folder of this chat can't be opened (${workingDirForSend}). Pick a folder in the composer and send again.`,
+            'warn',
+          ),
+        )
+        return
+      }
+
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
@@ -2873,7 +2968,6 @@ export function ChatView({
         }
       }
 
-      let workingDirForSend = conversation.workingDir
       if (workingDirForSend) {
         const reconciled = await folderForSend(workingDirForSend)
         if (reconciled === undefined) {
@@ -3702,7 +3796,10 @@ export function ChatView({
       conversation.agentProfile,
       conversation.model,
       conversation.skills,
+      conversation.draft,
       conversation.workingDir,
+      conversation.workingDirPrefilled,
+      conversation.workingDirAwaits,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
@@ -4279,7 +4376,7 @@ export function ChatView({
       if (readOnly) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
-      // A folder picked for a new chat is the default for the next one.
+      // The next new chat has this folder marked, not "No project".
       if (conversation.draft) saveNewChatNoProject(false)
       setFolderProblem(null)
       // Also when it is the same one, made again in the picker.
@@ -4428,8 +4525,10 @@ export function ChatView({
   }, [conversation.id, conversation.workingDir, folderForSend])
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
-  // and so does the next new chat until a folder is picked again.
+  // and the next new chat that asks has it marked. A chat that has started
+  // keeps its folder controls as they are.
   const chooseNoProject = conversationsCtx?.chooseNoProject
+  const moveToProject = conversationsCtx?.moveToProject
   const workingDirNoProject = useMemo(
     () =>
       conversation.draft && !readOnly && chooseNoProject
@@ -4437,6 +4536,14 @@ export function ChatView({
             selected: conversation.noProject === true,
             onSelect: () => {
               saveNewChatNoProject(true)
+              // A project it was put in by name holds without its folder too.
+              if (
+                conversation.projectId !== undefined &&
+                conversation.projectId !== NO_PROJECT
+              )
+                void moveToProject?.(conversation.id, NO_PROJECT).catch(
+                  () => undefined,
+                )
               chooseNoProject(conversation.id)
             },
           }
@@ -4445,8 +4552,10 @@ export function ChatView({
       conversation.draft,
       conversation.noProject,
       conversation.id,
+      conversation.projectId,
       readOnly,
       chooseNoProject,
+      moveToProject,
     ],
   )
 
@@ -5228,7 +5337,6 @@ export function ChatView({
                   data-project-chip=""
                   onClick={() =>
                     requestProjectDialog({
-                      mode: 'edit',
                       projectId: chatProject.id,
                     })
                   }
@@ -5314,6 +5422,7 @@ export function ChatView({
           bodyRef={conversationBodyRef}
           welcome={welcome}
           sent={shownMessages.length > 0 || isThinking}
+          draft={conversation.draft === true}
           conversationId={conversation.id}
         />
         <ChatFileNavigation
@@ -5386,6 +5495,11 @@ export function ChatView({
                           }
                           defaultWorkingDir={defaultWorkingDir}
                           worktreePicker={worktreePicker}
+                          workingDirNoProject={workingDirNoProject}
+                          workingDirPending={draftFolderPending}
+                          welcome={
+                            !readOnly && freshChat && !transcriptLoadFailed
+                          }
                           observersById={observersById}
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
@@ -5536,6 +5650,7 @@ export function ChatView({
                   This chat only reads. Open a new chat to change things.
                 </p>
               )}
+              {projectCloneBanner}
               {side?.metaLine ? (
                 <p
                   data-side-chat-meta=""

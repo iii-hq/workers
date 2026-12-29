@@ -24,6 +24,9 @@
   project". A folder that is back is noticed at the next message. A new chat still starts in the
   default folder when the one it was given is gone, and now says so. Messages that were already
   queued are the harness's and still run.
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -31,6 +34,10 @@
 - **The model's name stays readable in a narrow composer.** In the message box itself the harness
   is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
   permissions, the agent and the effort fold earlier than before, one after the other.
+- **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
+  logo, the headline and the line under it. The project's name opens the project picker, on a phone
+  too, and "or start without a project" stands under it. The composer starts a little over the
+  middle and keeps its place whatever appears under it.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -42,6 +49,8 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -70,8 +79,36 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
+  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
+  "or start without a project" in a new chat shows that key.
+  Both are in the command palette too.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
+  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
+  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -120,6 +157,9 @@
   opened. A row whose arguments are not fetched either still shows the function id.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"

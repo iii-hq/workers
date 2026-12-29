@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 /**
- * What New chat opens — the sidebar row, a tab strip's plus, ⌘N and the
+ * What New chat opens — the sidebar button, a tab strip's plus, ⌘N and the
  * palette alike:
  *
  *   - `page`   — a blank chat: the welcome screen with the composer centred.

@@ -1034,7 +1034,7 @@
 }
 
 /* Starter prompts fade out under a draft rather than unmount (see Composer):
-   their row keeps its height so the centred composer never shifts. */
+   their row keeps its height so nothing under the pointer shifts. */
 .composer-suggestions {
   transition: opacity 150ms ease-out;
 }
@@ -1048,16 +1048,37 @@
   grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
 }
 
-/* The same mounted composer moves into the reading flow after the first turn. */
+/* The new chat: the headline fills the space above the composer and stands at
+   its foot, so the composer starts a little over the middle and stays there
+   whatever appears under it. The same mounted composer moves into the
+   reading flow after the first turn. */
 .chat-conversation-body[data-welcome] {
-  justify-content: safe center;
   overflow-y: auto;
-  padding-block: 24px 64px;
+  padding-block-end: 24px;
 }
 
 .chat-conversation-body[data-welcome] .chat-welcome-heading {
   flex: 0 0 auto;
+  min-height: calc(50% - 5rem);
   overflow: visible;
+}
+
+/* In a low window, a phone's with its keyboard up included, the composer goes
+   to the foot, and what is under it takes from the space above. */
+@media (max-height: 34rem) {
+  .chat-conversation-body[data-welcome] .chat-welcome-heading {
+    flex: 0 1 calc(100% - 12rem);
+    min-height: auto;
+  }
+}
+
+/* With a phone's keyboard up there is room for the composer alone. */
+@media (max-height: 34rem) and (pointer: coarse) {
+  .conversation-surface
+    .composer-shell[data-composer-welcome]
+    .composer-suggestions {
+    display: none;
+  }
 }
 
 .chat-conversation-body > footer {
@@ -1070,11 +1091,6 @@
 }
 
 @container (max-width: 480px) {
-  .chat-conversation-body[data-welcome] {
-    justify-content: flex-start;
-    padding-block: 16px;
-  }
-
   /* One toolbar row at any width (Cursor's side chat, Grok's narrow
      window): the agent picker drops to its icon, the model name truncates,
      and attach/send never wrap below. */
@@ -1119,8 +1135,7 @@
    rather than wrapping, the editor rests at one line and grows as you
    type, and the starter prompts are kept for a wide pane. The text stays
    16px (smaller text zooms the page on iOS, and reads cramped beside the
-   toolbar); on a pointer the welcome sits centred, on touch it keeps to
-   the top (the keyboard takes the bottom half). */
+   toolbar). */
 @container (max-width: 480px) {
   .composer-shell .composer-card {
     border-radius: var(--radius-2xl);
@@ -1148,43 +1163,14 @@
       :is(.composer-editor, .composer-placeholder) {
       padding: 10px 14px 6px;
     }
-
-    .chat-conversation-body[data-welcome] {
-      justify-content: safe center;
-      padding-block: 16px 48px;
-    }
   }
 }
 
-/* A phone's new chat reads like a launcher held in the hand: the heading
-   sits in the middle of the free space, the composer docks at the bottom
-   where the thumb is (and where it stays once the chat starts), and the
-   starter prompts are a row you swipe, just above the folder tray. Typing
-   puts the row away. */
+/* On a phone the starter prompts are a row you swipe, under the composer. */
 @container (max-width: 480px) {
   @media (pointer: coarse) {
-    .chat-conversation-body[data-welcome] {
-      justify-content: flex-end;
-      padding-block: 0;
-    }
-
-    .chat-conversation-body[data-welcome] .chat-welcome-heading {
-      flex: 1 1 auto;
-    }
-
-    .composer-shell[data-composer-welcome] {
-      display: flex;
-      flex-direction: column;
-    }
-
     .composer-shell[data-composer-welcome] .composer-suggestions {
       display: flex;
-      order: -1;
-      margin: 0 0 1rem;
-    }
-
-    .composer-shell[data-composer-welcome] .composer-suggestions[data-dormant] {
-      display: none;
     }
 
     /* The row runs to the screen's edges (out through the footer's
