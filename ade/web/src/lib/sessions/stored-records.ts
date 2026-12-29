@@ -15,7 +15,7 @@
  * Everything here reads; nothing writes the old names.
  */
 
-import type { ObserverFiredData } from '@/types/chat'
+import type { FunctionCallMessage, ObserverFiredData } from '@/types/chat'
 
 /** The harness's model-facing dispatch tool. */
 export const AGENT_CALL = 'agent_call'
@@ -136,6 +136,24 @@ function payloadObject(payload: unknown): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+/**
+ * What the harness sends for a wrapper that names its target (`plan_call` in
+ * its `policy.rs`): the `payload`, or, without one, the arguments the model
+ * wrote beside `function`.
+ */
+export function wrappedArguments(args: Record<string, unknown>): unknown {
+  if ('payload' in args) {
+    return payloadObject(args.payload) ?? args.payload ?? {}
+  }
+  const {
+    function: _function,
+    description: _description,
+    namespace: _namespace,
+    ...beside
+  } = args
+  return beside
 }
 
 /**
@@ -412,5 +430,82 @@ export function observerFiredOf(data: unknown): ObserverFiredData {
     ...(rest as unknown as Omit<ObserverFiredData, 'observer_id'>),
     observer_id: typeof subscription_id === 'string' ? subscription_id : '',
     ...source,
+  }
+}
+
+/** A text the approval gate cut: 256 characters and `…` (its `redact.rs`). */
+const isCut = (text: string) => text.endsWith('…') && [...text].length === 257
+
+/**
+ * The gate's excerpt with the values it cut or masked put back from `written`.
+ * It is `written` itself when nothing else differs.
+ */
+function restored(excerpt: unknown, written: unknown): unknown {
+  if (excerpt === '<redacted>') return written === undefined ? excerpt : written
+  if (typeof written === 'string') {
+    if (typeof excerpt === 'string') {
+      return isCut(excerpt) && written.startsWith(excerpt.slice(0, -1))
+        ? written
+        : excerpt
+    }
+    // The harness reads a value written as JSON text (`parse_embedded` in its
+    // `reconcile.rs`).
+    try {
+      return restored(excerpt, JSON.parse(written))
+    } catch {
+      return excerpt
+    }
+  }
+  if (Array.isArray(excerpt) && Array.isArray(written)) {
+    const items = excerpt.map((value, i) => restored(value, written[i]))
+    return items.length === written.length &&
+      items.every((value, i) => value === written[i])
+      ? written
+      : items
+  }
+  const [cut, whole] = [recordOf(excerpt), recordOf(written)]
+  if (!cut || !whole) return excerpt
+  const has = (key: string) => Object.hasOwn(whole, key)
+  // An argument the harness renamed is the one written name it doesn't send. A
+  // masked value doesn't show that it is that one.
+  const unsent = Object.keys(whole).filter((key) => !Object.hasOwn(cut, key))
+  const renamed = unsent.length === 1 ? whole[unsent[0]] : undefined
+  const entries = Object.entries(cut).map(([key, value]) => {
+    const from = value === '<redacted>' ? undefined : renamed
+    return [key, restored(value, has(key) ? whole[key] : from)] as const
+  })
+  return unsent.length === 0 &&
+    entries.every(([key, value]) => has(key) && value === whole[key])
+    ? written
+    : Object.fromEntries(entries)
+}
+
+/**
+ * What the approval gate's record says over the row of a waiting call: which
+ * function runs, and with what. The harness may send other arguments than the
+ * model wrote; the request is then the gate's, with the long values it cuts
+ * taken from the written one. Where they agree the written request stays.
+ */
+export function heldCall(
+  held: { functionId: string; input: unknown },
+  written: unknown,
+): Pick<
+  FunctionCallMessage,
+  'functionId' | 'unresolvedTarget' | 'inputExcerpt'
+> & { input?: unknown } {
+  const [sent, asked] = [recordOf(held.input), recordOf(written)]
+  // The harness stamps the folder scope on file calls (`filesystem_scope.rs`),
+  // in place of one the model wrote.
+  const stamped =
+    sent && 'fs_scope' in sent && asked && !asked.fs_scope
+      ? { ...asked, fs_scope: sent.fs_scope }
+      : written
+  const input = restored(held.input, stamped)
+  return {
+    functionId: held.functionId,
+    unresolvedTarget: false,
+    ...(written !== undefined && input === stamped
+      ? {}
+      : { input, inputExcerpt: true }),
   }
 }

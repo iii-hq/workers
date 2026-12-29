@@ -270,6 +270,12 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   description?: string
   input: unknown
+  /**
+   * `input` is what the approval gate holds: the transcript has other
+   * arguments, or this window has no transcript of the call. The gate cuts
+   * long values and masks secrets; those the transcript has are put back.
+   */
+  inputExcerpt?: boolean
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -565,6 +571,11 @@ export interface MessagePatch {
   running?: boolean
   output?: unknown
   pendingApproval?: boolean
+  /** The gate's record of a waiting call, over what the transcript says. */
+  functionId?: string
+  unresolvedTarget?: boolean
+  input?: unknown
+  inputExcerpt?: boolean
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string

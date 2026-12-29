@@ -834,6 +834,37 @@ describe('entrySegments', () => {
     })
   })
 
+  it('an agent_call with its arguments beside function shows them', () => {
+    const calls = [
+      { path: 'a', all: true },
+      { payload: '{"path":"a"}' },
+      { payload: null, path: 'a' },
+    ].map(
+      (args, i) =>
+        ({
+          type: 'function_call',
+          id: `fc-${i}`,
+          function_id: 'agent_call',
+          arguments: {
+            function: 'notes::remove',
+            description: 'Remove note a',
+            namespace: 'laptop',
+            ...args,
+          },
+        }) as const,
+    )
+    const rows = entrySegments(assistantItem('e-a', calls), 'sess-1')
+    expect(rows.map((row) => (row as FunctionCallMessage).input)).toEqual([
+      { path: 'a', all: true },
+      { path: 'a' },
+      {},
+    ])
+    expect(rows[0]).toMatchObject({
+      functionId: 'notes::remove',
+      description: 'Remove note a',
+    })
+  })
+
   // Before the harness recorded a direct call as the `agent_call` it ran as,
   // the transcript kept the wrapper's arguments under the target's name.
   it('reads a direct call with the wrapper arguments as its envelope', () => {
@@ -2143,6 +2174,109 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  describe('a transcript revision of a waiting call', () => {
+    const waiting = (
+      extra: Partial<FunctionCallMessage>,
+    ): FunctionCallMessage => ({
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'notes::remove',
+      input: { path: 'a' },
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      createdAt: 0,
+      ...extra,
+    })
+    const entry = (functionId: string, args: unknown) =>
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: functionId,
+          arguments: args,
+        },
+      ])
+
+    it("keeps the gate's function and request when they differ", () => {
+      for (const inputExcerpt of [true, undefined]) {
+        const [row] = applyEntryUpsert(
+          [waiting({ inputExcerpt })],
+          entry('notes::read', { path: 'a', lines: 5 }),
+        )
+        expect(row).toMatchObject({
+          id: 'e-a:0',
+          functionId: 'notes::remove',
+          input: { path: 'a' },
+          inputExcerpt: true,
+          pendingApproval: true,
+        })
+      }
+    })
+
+    it('keeps an empty request over arguments that are not sent', () => {
+      const [row] = applyEntryUpsert(
+        [waiting({ input: {}, inputExcerpt: true })],
+        entry('notes::remove', { path: 'a', payload: {} }),
+      )
+      expect(row).toMatchObject({ input: {}, inputExcerpt: true })
+    })
+
+    it("replaces the gate's excerpt with the whole request it came from", () => {
+      const path = 'n'.repeat(300)
+      const [row] = applyEntryUpsert(
+        [
+          waiting({
+            input: { path: `${'n'.repeat(256)}…`, fs_scope: { root: '/w' } },
+            inputExcerpt: true,
+          }),
+        ],
+        entry('agent_call', { function: 'notes::remove', payload: { path } }),
+      )
+      expect(row).toMatchObject({
+        functionId: 'notes::remove',
+        input: { path },
+        unresolvedTarget: false,
+      })
+      expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()
+    })
+
+    /* Again on a row that already has the merged request, as a further
+       revision finds it. */
+    it('puts the whole values back into a request the harness changed', () => {
+      const body = 'n'.repeat(300)
+      const written = entry('agent_call', {
+        function: 'notes::remove',
+        payload: { body, all: 'true' },
+      })
+      let messages: Message[] = [
+        waiting({
+          input: { body: `${'n'.repeat(256)}…`, all: true },
+          inputExcerpt: true,
+        }),
+      ]
+      for (let i = 0; i < 2; i++) {
+        messages = applyEntryUpsert(messages, written)
+        expect(messages[0]).toMatchObject({
+          functionId: 'notes::remove',
+          input: { body, all: true },
+          inputExcerpt: true,
+        })
+      }
+    })
+
+    it('takes the transcript for a call that is not waiting', () => {
+      const [row] = applyEntryUpsert(
+        [waiting({ pendingApproval: false, inputExcerpt: true })],
+        entry('notes::read', { path: 'b' }),
+      )
+      expect(row).toMatchObject({
+        functionId: 'notes::read',
+        input: { path: 'b' },
+      })
+      expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()
+    })
+  })
+
   it('infers running for unpaired calls while the session is working', () => {
     const messages = applyEntryUpsert(
       [],
@@ -2745,6 +2879,20 @@ describe('elided placeholders', () => {
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
     expect((whole[0] as FunctionCallMessage).unloaded).toBeFalsy()
+  })
+
+  /* A held call can be a placeholder: the gate's excerpt then stands in for
+     its arguments, and they are still to be read once it settled. */
+  it("keeps a placeholder unloaded when it only has the gate's excerpt", () => {
+    const [row] = transcriptToMessages([
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'shell::run' }]),
+    ])
+    const held = { ...row, input: { command: 'l…' }, inputExcerpt: true }
+    const settled = applyEntryUpsert(
+      [held as Message],
+      resultItem('e_r1', 'fc_1', 'ok'),
+    )
+    expect(settled[0]).toMatchObject({ unloaded: true })
   })
 
   /* A reconnect re-reads the tail, which elides a run the window already

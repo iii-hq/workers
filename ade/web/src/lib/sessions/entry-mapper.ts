@@ -57,10 +57,12 @@ import type {
 } from '@/types/chat'
 import {
   directCallEnvelope,
+  heldCall,
   isAgentCall,
   isObserverFiredType,
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
+  wrappedArguments,
 } from './stored-records'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
@@ -576,7 +578,7 @@ function unwrapFunctionCall(
         }
         return {
           functionId: args.function,
-          input: args.payload ?? {},
+          input: wrappedArguments(args),
           description,
         }
       }
@@ -1401,7 +1403,7 @@ export function applyEntryUpsert(
                 ...(result.is_error ? { failed: true } : {}),
               }
       : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && row.input === undefined
+          row.unloaded && (row.input === undefined || row.inputExcerpt)
             ? { ...settled, output: functionResultOutput(result) }
             : {
                 ...settled,
@@ -1480,6 +1482,9 @@ export function applyEntryUpsert(
       ...(segment.unloaded && !isAgentCall(existing.functionId)
         ? { functionId: existing.functionId, unresolvedTarget: false }
         : {}),
+      // The gate holds the call that will run: its record stands while the
+      // call waits, whatever a revision of the entry says.
+      ...(existing.pendingApproval ? heldCall(existing, segment.input) : {}),
       description: segment.description ?? existing.description,
     }
   })

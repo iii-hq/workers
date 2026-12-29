@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   directCallEnvelope,
   functionOfStoredType,
+  heldCall,
   observerFiredOf,
   sourceOfStored,
   takesArgs,
+  wrappedArguments,
 } from './stored-records'
 
 describe('sourceOfStored', () => {
@@ -365,6 +367,149 @@ describe('directCallEnvelope', () => {
       undefined,
     ]) {
       expect(directCallEnvelope(read, args)).toBeNull()
+    }
+  })
+})
+
+describe('wrappedArguments', () => {
+  it('is the payload, or the arguments beside function without one', () => {
+    const envelope = { function: 'a::b', description: 'd', namespace: 'n' }
+    expect(wrappedArguments({ ...envelope, path: 'x', all: true })).toEqual({
+      path: 'x',
+      all: true,
+    })
+    expect(wrappedArguments({ ...envelope, payload: { p: 1 }, q: 2 })).toEqual({
+      p: 1,
+    })
+    expect(wrappedArguments({ ...envelope, payload: '{"p":1}' })).toEqual({
+      p: 1,
+    })
+    expect(wrappedArguments({ ...envelope, payload: null, q: 2 })).toEqual({})
+    expect(wrappedArguments(envelope)).toEqual({})
+  })
+
+  it('keeps a payload text that holds no object as written', () => {
+    expect(wrappedArguments({ function: 'a::b', payload: 'x' })).toBe('x')
+  })
+})
+
+describe('heldCall', () => {
+  const long = 'é'.repeat(300)
+  const cut = `${'é'.repeat(256)}…`
+  const held = (input: unknown) => ({ functionId: 'shell::exec', input })
+  const kept = { functionId: 'shell::exec', unresolvedTarget: false }
+
+  it('keeps the written request when the gate only cut, masked or stamped it', () => {
+    const written = {
+      command: long,
+      env: { TOKEN: 'abc', LANG: 'C' },
+      args: ['a', long, 1, null, true],
+    }
+    const excerpt = {
+      args: ['a', cut, 1, null, true],
+      command: cut,
+      env: { LANG: 'C', TOKEN: '<redacted>' },
+    }
+    expect(heldCall(held(excerpt), written)).toEqual(kept)
+    // The harness adds the folder scope to every file call.
+    expect(
+      heldCall(held({ ...excerpt, fs_scope: { root: '/w' } }), written),
+    ).toEqual(kept)
+    expect(heldCall(held({}), {})).toEqual(kept)
+    // The gate's own excerpt, delivered again.
+    expect(heldCall(held(excerpt), excerpt)).toEqual(kept)
+  })
+
+  it("takes the gate's request when it differs", () => {
+    const differ: [excerpt: unknown, written: unknown][] = [
+      [{ path: 'b' }, { path: 'a' }],
+      [{ path: 'a', all: true }, { path: 'a' }],
+      [{ path: 'a' }, { path: 'a', all: true }],
+      [{ paths: 'a' }, { path: 'a' }],
+      [{ url: 'b' }, { url: 'a', payload: { url: 'b' } }],
+      [{ n: 1 }, { n: '1' }],
+      [{ paths: ['a'] }, { paths: ['a', 'b'] }],
+      [{ paths: ['a'] }, { paths: { 0: 'a' } }],
+      // Cut, but not from what was written.
+      [{ command: cut }, { command: `x${long}` }],
+      // As long as a cut value, but not cut.
+      [{ command: `${'é'.repeat(255)}…` }, { command: long }],
+      // The model wrote a folder scope; the harness sends its own.
+      [{ fs_scope: { root: '/w' } }, { fs_scope: { root: '/' } }],
+      // A masked value under another name can be any value.
+      [{ token: '<redacted>' }, { key: 'a' }],
+      // A name every object inherits is not an argument of this one.
+      [{ toString: '<redacted>' }, { path: 'a' }],
+      ['<max-depth>', { path: 'a' }],
+    ]
+    for (const [excerpt, written] of differ) {
+      expect(heldCall(held(excerpt), written)).toEqual({
+        ...kept,
+        input: excerpt,
+        inputExcerpt: true,
+      })
+    }
+  })
+
+  it('puts what the gate cut or masked back into a request that differs', () => {
+    const merged: [excerpt: unknown, written: unknown, input: unknown][] = [
+      // One value differs, the others are the written ones.
+      [
+        { body: cut, tags: [cut, 'b'], token: '<redacted>', n: 2 },
+        { body: long, tags: [long, 'b'], token: 'abc', n: 1 },
+        { body: long, tags: [long, 'b'], token: 'abc', n: 2 },
+      ],
+      // The harness reads a value written as JSON text.
+      [
+        { files: [{ body: cut }], n: 5 },
+        { files: JSON.stringify([{ body: long }]), n: '5' },
+        { files: [{ body: long }], n: 5 },
+      ],
+      [
+        { body: cut, options: { tags: [] } },
+        { body: long, options: '{"tags":"[]"}' },
+        { body: long, options: { tags: [] } },
+      ],
+      // It gives an argument the name the function has for it.
+      [
+        { body: cut, n: 1 },
+        { text: long, n: 1 },
+        { body: long, n: 1 },
+      ],
+      [
+        { body: cut, title: 'a', n: 1 },
+        { text: long, name: 'a', n: 1 },
+        { body: cut, title: 'a', n: 1 },
+      ],
+      // The folder scope the harness adds stays with the rest it changed.
+      [
+        { body: cut, n: 1, fs_scope: { root: '/w' } },
+        { body: long, n: '1' },
+        { body: long, n: 1, fs_scope: { root: '/w' } },
+      ],
+      // Only what the gate's text starts is put back.
+      [
+        { body: cut, n: [cut, 1] },
+        { body: `x${long}`, n: [long] },
+        { body: cut, n: [long, 1] },
+      ],
+    ]
+    for (const [excerpt, written, input] of merged) {
+      expect(heldCall(held(excerpt), written)).toEqual({
+        ...kept,
+        input,
+        inputExcerpt: true,
+      })
+    }
+  })
+
+  it("takes the gate's request when the written one is not known", () => {
+    for (const excerpt of [{}, { path: 'a' }, '<redacted>']) {
+      expect(heldCall(held(excerpt), undefined)).toEqual({
+        ...kept,
+        input: excerpt,
+        inputExcerpt: true,
+      })
     }
   })
 })
