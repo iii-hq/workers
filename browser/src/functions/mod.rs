@@ -2846,13 +2846,18 @@ fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let settings = iii.clone();
     iii.register_function(
         RENDER_HTML_ID,
         RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
             let sx = sx.clone();
+            let settings = settings.clone();
             async move {
                 let job = render_html::Job::check(req).map_err(handler_err)?;
-                let config = sx.config.load_full();
+                let known = sx.config.load_full();
+                let config = crate::configuration::for_drawing(&settings, known, job.sandboxed)
+                    .await
+                    .map_err(handler_err)?;
                 let drawn = sx
                     .html_renderer
                     .render(&config, &job)

@@ -8,6 +8,7 @@
 //! took more memory than it may is ended with it.
 
 mod page;
+mod pinned;
 mod room;
 mod sandbox;
 mod sealed;
@@ -21,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::config::WorkerConfig;
 use crate::functions::render_html::{Job, PageError, PageSize};
+use pinned::Pinned;
 use sealed::{Kind, Sealed};
 
 /// Pages drawn at the same time.
@@ -127,12 +129,14 @@ impl Renderer {
                 QUEUE.as_secs()
             ));
         };
-        let kind = if job.sandboxed {
+        let pinned = Pinned::of(config)?;
+        // The pinned one draws in its sandbox, whoever asks.
+        let kind = if job.sandboxed || pinned.is_some() {
             Kind::Sandboxed
         } else {
             Kind::Any
         };
-        let browser = self.take(config, kind, &turn).await?;
+        let browser = self.take(config, kind, pinned, &turn).await?;
         let mut context = None;
         // All of it in the page's time: a browser that waited here for this
         // page may answer nothing any more.
@@ -175,12 +179,18 @@ impl Renderer {
 
     /// The warm one that fits, or a new one: what drew without a sandbox never
     /// gets a page that needs one.
-    async fn take(&self, config: &WorkerConfig, kind: Kind, turn: &Turn) -> Result<Sealed, String> {
+    async fn take(
+        &self,
+        config: &WorkerConfig,
+        kind: Kind,
+        pinned: Option<Pinned>,
+        turn: &Turn,
+    ) -> Result<Sealed, String> {
         let warm = {
             let mut idle = lock(&self.idle);
             let at = idle
                 .iter()
-                .rposition(|(browser, _)| browser.serves(config, kind));
+                .rposition(|(browser, _)| browser.serves(config, kind, pinned.as_ref()));
             at.map(|at| idle.remove(at).0)
         };
         if warm.is_none() {
@@ -198,7 +208,7 @@ impl Renderer {
                 browser.set_turn(Some(turn.clone()));
                 Ok(browser)
             }
-            None => Sealed::launch(config, kind, turn).await,
+            None => Sealed::launch(config, kind, pinned, turn).await,
         }
     }
 

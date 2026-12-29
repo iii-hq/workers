@@ -56,11 +56,72 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 }
 
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
+    Ok(stored_config(iii).await?.unwrap_or_else(|| {
+        tracing::info!("no configuration value found; using built-in defaults");
+        WorkerConfig::default()
+    }))
+}
+
+async fn stored_config(iii: &IIIClient) -> Result<Option<WorkerConfig>, String> {
     match try_get_value(iii).await? {
-        Some(v) if !v.is_null() => WorkerConfig::from_json(&v),
-        _ => {
-            tracing::info!("no configuration value found; using built-in defaults");
-            Ok(WorkerConfig::default())
+        Some(v) if !v.is_null() => WorkerConfig::from_json(&v).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// What holds from now on, by what is stored: see [`for_drawing`].
+fn applied(stored: Option<WorkerConfig>, known: &WorkerConfig) -> WorkerConfig {
+    stored.unwrap_or_else(|| WorkerConfig {
+        render_chromium: known.render_chromium.clone(),
+        ..WorkerConfig::default()
+    })
+}
+
+/// The settings to draw with, read now: they say which Chromium may
+/// (`render_chromium`). Where they can't be read, nobody can tell. A page that
+/// asks for no more than any Chromium is drawn with the ones known before, as
+/// long as those pin none. Only settings that are there and name none lift a
+/// pin that was known: a store that came back empty doesn't.
+pub async fn for_drawing(
+    iii: &IIIClient,
+    known: Arc<WorkerConfig>,
+    sandboxed: bool,
+) -> Result<Arc<WorkerConfig>, String> {
+    let read = iii.call(CallRequest {
+        function_id: "configuration::get".into(),
+        payload: json!({ "id": config_id() }),
+        action: None,
+        timeout_ms: Some(CONFIG_TIMEOUT_MS),
+    });
+    let read = match read.await {
+        Ok(entry) if entry["value"].is_null() => Ok(None),
+        Ok(entry) => WorkerConfig::from_json(&entry["value"]).map(Some),
+        Err(error) if is_not_found(&error.to_string()) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    };
+    drawn_with(read, known, sandboxed)
+}
+
+fn drawn_with(
+    read: Result<Option<WorkerConfig>, String>,
+    known: Arc<WorkerConfig>,
+    sandboxed: bool,
+) -> Result<Arc<WorkerConfig>, String> {
+    let unusable = |why: &str| {
+        let code = crate::chromium::MISSING_CODE;
+        Err(format!(
+            "{code}: the settings for drawing can't be used: {why}"
+        ))
+    };
+    let pinned = known.render_chromium.is_some();
+    match read {
+        Ok(Some(now)) => Ok(Arc::new(now)),
+        Ok(None) if pinned => unusable("they are gone, and they named the Chromium that draws"),
+        Ok(None) => Ok(Arc::default()),
+        Err(error) if sandboxed || pinned => unusable(&format!("they couldn't be read: {error}")),
+        Err(error) => {
+            tracing::warn!(%error, "the settings weren't read; drawing with the ones known before");
+            Ok(known)
         }
     }
 }
@@ -150,10 +211,19 @@ async fn on_config_change(
     config: &SharedConfig,
     guidance: &crate::scrapling::GuidanceState,
 ) -> bool {
-    match fetch_config(iii).await {
-        Ok(cfg) => {
+    match stored_config(iii).await {
+        Ok(stored) => {
+            let cfg = applied(stored, &config.load());
             crate::scrapling::adaptive::configure_quota(cfg.scrapling.adaptive_quota());
             let inject_guidance = cfg.scrapling.inject_guidance;
+            if cfg.render_chromium != config.load().render_chromium {
+                let now = cfg.render_chromium.as_ref();
+                tracing::warn!(
+                    executable = now.map_or("none", |pin| pin.executable.as_str()),
+                    sha256 = now.map_or("", |pin| pin.sha256.as_str()),
+                    "the Chromium for drawing was changed in the settings"
+                );
+            }
             config.store(std::sync::Arc::new(cfg));
             // Hot-apply: flipping browser.scrapling.inject_guidance in the
             // console observes or disposes the pre-generate guidance hook live.
@@ -240,6 +310,43 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../crates/config-client/tests/support/is_not_found_cases.rs"
     ));
+
+    use super::*;
+
+    // Prevents: a machine whose settings can't be read right now taken for one
+    // that pins no Chromium for drawing.
+    #[test]
+    fn settings_that_cant_be_read_pin_nothing_and_free_nothing() {
+        let pinned = WorkerConfig {
+            render_chromium: Some(crate::config::RenderChromium {
+                executable: "/opt/chrome".into(),
+                sha256: "a".repeat(64),
+            }),
+            ..WorkerConfig::default()
+        };
+        let gone = || Err("no answer".to_owned());
+        let plain = Arc::new(WorkerConfig::default());
+        let held = Arc::new(pinned.clone());
+        for (known, sandboxed) in [(&held, false), (&held, true), (&plain, true)] {
+            let error = drawn_with(gone(), known.clone(), sandboxed).unwrap_err();
+            assert!(error.starts_with("chromium_missing: "), "{error}");
+        }
+        // An entry that is missing is no word that the pin was taken away.
+        for sandboxed in [false, true] {
+            let error = drawn_with(Ok(None), held.clone(), sandboxed).unwrap_err();
+            assert!(error.contains("they are gone"), "{error}");
+            assert!(drawn_with(Ok(None), plain.clone(), sandboxed).is_ok());
+        }
+        assert!(drawn_with(gone(), plain.clone(), false).is_ok());
+        assert_eq!(applied(None, &held).render_chromium, pinned.render_chromium);
+        let lifted = applied(Some(WorkerConfig::default()), &held);
+        assert!(lifted.render_chromium.is_none());
+        // What stands there now counts, and not what was known.
+        let now = drawn_with(Ok(Some(pinned.clone())), plain, false).unwrap();
+        assert_eq!(now.render_chromium, pinned.render_chromium);
+        let now = drawn_with(Ok(Some(WorkerConfig::default())), held, false).unwrap();
+        assert!(now.render_chromium.is_none());
+    }
 
     /// The missing-entry classifier only seeds on the configuration worker's
     /// standalone `NOT_FOUND` envelope; every unrelated failure or compound

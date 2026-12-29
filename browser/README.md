@@ -714,6 +714,33 @@ a page that breaks Chromium and the worker's own access.
 - Chromium sees nothing of the worker's environment but `PATH`, where temporary
   files and fonts are, the language and the time zone.
 
+**One Chromium of your choice.** `render_chromium` in the settings names the only
+program that draws, by its path and its SHA-256:
+
+```yaml
+render_chromium:
+  executable: /opt/chrome-for-drawing/chrome
+  sha256: 3f1c…   # sha256sum /opt/chrome-for-drawing/chrome
+```
+
+- Every call is drawn by it, the ones without `sandboxed` too, and always as
+  `sandboxed` says above. So this works on Linux only. The tabs never use it.
+- It is the program itself, not a script that starts it: a script could leave
+  the sandbox out.
+- The file is read whole before each start, and what was read is what starts.
+  Before a warm one draws again, the worker looks whether the file is still the
+  same.
+- The checksum covers the program alone. Keep its folder, and the folders above
+  it, writable for nobody but root: Chromium loads libraries from there. The
+  worker logs a warning when its own user could change something there.
+- A file that is missing, can't be read or has another checksum is a refusal
+  (`chromium_missing`), and so are one value without the other, settings that
+  can't be read, and an entry that is gone where one named a Chromium before. No
+  other browser takes its place.
+- Whoever may write the `browser` settings may change it. The worker logs a
+  warning when it changes. Where agents may write settings, keep them from this
+  entry: deny `configuration::set` for it.
+
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
 has no route. The document comes with the Content-Security-Policy of the iii
@@ -778,7 +805,7 @@ with a code:
 | `measure_failed:` | `measure` threw, and what |
 | `busy:` | no turn in 90 s |
 | `stopping:` | the worker is stopping |
-| `chromium_missing:` | no Chromium on the machine; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
+| `chromium_missing:` | no Chromium on the machine, or the one `render_chromium` names is missing, changed or unreadable; see [No Chrome on the machine?](#no-chrome-on-the-machine) |
 | `failed:` | Chromium didn't start, or refused something it was asked |
 
 It draws with Chromium whatever engine the tabs run on.

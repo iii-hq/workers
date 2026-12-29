@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::pinned::{Mark, Pinned};
 use super::{Turn, room, sandbox};
 use crate::chromium;
 use crate::config::{BrowserEngine, WorkerConfig};
@@ -213,6 +214,8 @@ fn until(so: impl Fn() -> bool) {
 pub(super) struct Sealed {
     client: CdpClient,
     executable: PathBuf,
+    /// Set for the one the settings pin.
+    pinned: Option<Mark>,
     kind: Kind,
     /// What it had before any page.
     first: Held,
@@ -402,6 +405,7 @@ impl Sealed {
     pub(super) async fn launch(
         config: &WorkerConfig,
         kind: Kind,
+        pinned: Option<Pinned>,
         turn: &Turn,
     ) -> Result<Self, String> {
         if kind == Kind::Sandboxed && !sandbox::CAN_TELL {
@@ -411,22 +415,30 @@ impl Sealed {
                     .to_owned(),
             );
         }
+        if let Some(pinned) = pinned {
+            let pinned = pinned.check().await?;
+            let found = chromium::Resolved {
+                path: pinned.path.clone(),
+                source: chromium::Source::Configured,
+            };
+            return Self::launch_sandboxed(&[found], Some(&pinned), turn).await;
+        }
         let found = kind.executables(config)?;
         match kind {
             Kind::Any => Self::launch_any(&found[0], turn).await,
-            Kind::Sandboxed => Self::launch_sandboxed(&found, turn).await,
+            Kind::Sandboxed => Self::launch_sandboxed(&found, None, turn).await,
         }
     }
 
     async fn launch_any(resolved: &chromium::Resolved, turn: &Turn) -> Result<Self, String> {
         let no_sandbox = chromium::needs_no_sandbox(resolved);
-        let launched = match Self::start(&resolved.path, Kind::Any, no_sandbox, turn).await {
+        let launched = match Self::start(&resolved.path, None, Kind::Any, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
                     && crate::session::sandbox_abort_on_cache_copy(resolved, &error, true) =>
             {
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
-                Self::start(&resolved.path, Kind::Any, true, turn).await
+                Self::start(&resolved.path, None, Kind::Any, true, turn).await
             }
             started => started,
         };
@@ -435,7 +447,11 @@ impl Sealed {
 
     /// The first of `found` that starts and runs in a sandbox. None is ever
     /// started without one, and what each says of itself is not taken for it.
-    async fn launch_sandboxed(found: &[chromium::Resolved], turn: &Turn) -> Result<Self, String> {
+    async fn launch_sandboxed(
+        found: &[chromium::Resolved],
+        pinned: Option<&Pinned>,
+        turn: &Turn,
+    ) -> Result<Self, String> {
         let mut no_sandbox = false;
         let mut failed = None;
         for resolved in found {
@@ -443,8 +459,13 @@ impl Sealed {
                 no_sandbox = true;
                 continue;
             }
-            let error = match Self::start(&resolved.path, Kind::Sandboxed, false, turn).await {
+            let start = Self::start(&resolved.path, pinned, Kind::Sandboxed, false, turn);
+            let error = match start.await {
                 Ok(sealed) => match sealed.is_sandboxed().await {
+                    Ok(true) if !sealed.runs(pinned) => {
+                        sealed.end().await;
+                        "another program than the pinned one runs in it".to_owned()
+                    }
                     Ok(true) => return Ok(sealed),
                     Ok(false) => {
                         tracing::warn!(chromium = %resolved.path.display(), "it runs without a sandbox, so it draws no page of a stranger");
@@ -486,6 +507,16 @@ impl Sealed {
             })
     }
 
+    /// Whether the browser is the pinned program, where there is one. It
+    /// starts its other processes from the file it runs itself; those that run
+    /// pages close themselves in so far that nobody can ask which.
+    fn runs(&self, pinned: Option<&Pinned>) -> bool {
+        pinned.is_none_or(|pinned| {
+            let browser = self.client.process_id();
+            browser.is_some_and(|process| pinned.runs_as(process))
+        })
+    }
+
     /// By the system's word. A process that starts closes itself in a moment
     /// later.
     async fn is_closed_in(&self) -> Result<bool, CdpError> {
@@ -522,6 +553,7 @@ impl Sealed {
 
     async fn start(
         executable: &Path,
+        pinned: Option<&Pinned>,
         kind: Kind,
         no_sandbox: bool,
         turn: &Turn,
@@ -539,7 +571,7 @@ impl Sealed {
         let stderr = log
             .try_clone()
             .map_err(|e| format!("cannot write in the browser's folder: {e}"))?;
-        let mut command = Command::new(executable);
+        let mut command = pinned.map_or_else(|| Command::new(executable), Pinned::command);
         command
             .args(ARGS)
             .arg(format!("--proxy-server={nowhere}"))
@@ -564,6 +596,7 @@ impl Sealed {
             let mut sealed = Self {
                 client: running.client.clone(),
                 executable: executable.to_path_buf(),
+                pinned: pinned.map(|pinned| pinned.mark.clone()),
                 kind,
                 first: Held {
                     pages: Vec::new(),
@@ -714,9 +747,20 @@ impl Sealed {
     }
 
     /// Whether it still runs, and is what `config` and `kind` ask for now.
-    pub(super) fn serves(&self, config: &WorkerConfig, kind: Kind) -> bool {
-        !self.client.is_closed()
-            && self.kind.serves(kind)
+    pub(super) fn serves(
+        &self,
+        config: &WorkerConfig,
+        kind: Kind,
+        pinned: Option<&Pinned>,
+    ) -> bool {
+        if self.client.is_closed() || !self.kind.serves(kind) {
+            return false;
+        }
+        if let Some(pinned) = pinned {
+            // The same file, unchanged since it was read whole.
+            return self.executable == pinned.path && self.pinned.as_ref() == Some(&pinned.mark);
+        }
+        self.pinned.is_none()
             && kind
                 .executables(config)
                 .is_ok_and(|found| found.iter().any(|it| it.path == self.executable))
@@ -929,7 +973,7 @@ mod tests {
     async fn no_strangers_page_is_drawn_where_the_system_cant_be_asked() {
         let turns = Arc::new(tokio::sync::Semaphore::new(1));
         let turn: Turn = Arc::new(turns.acquire_owned().await.unwrap());
-        let launched = Sealed::launch(&WorkerConfig::default(), Kind::Sandboxed, &turn).await;
+        let launched = Sealed::launch(&WorkerConfig::default(), Kind::Sandboxed, None, &turn).await;
         let error = launched.err().expect("nobody can tell");
         assert!(error.starts_with("no_sandbox:"), "{error}");
     }
@@ -1017,7 +1061,9 @@ mod tests {
             return;
         };
         let only = [scripts.one("open", OPEN)];
-        let error = Sealed::launch_sandboxed(&only, &scripts.turn).await.err();
+        let error = Sealed::launch_sandboxed(&only, None, &scripts.turn)
+            .await
+            .err();
         let error = error.expect("it has no sandbox");
         assert!(error.starts_with("no_sandbox:"), "{error}");
         assert_eq!(scripts.ran(), "open\n", "it ran, and was looked at");
@@ -1038,7 +1084,7 @@ mod tests {
             scripts.one("closed", CLOSED),
             scripts.one("later", CLOSED),
         ];
-        let sealed = Sealed::launch_sandboxed(&found, &scripts.turn)
+        let sealed = Sealed::launch_sandboxed(&found, None, &scripts.turn)
             .await
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(sealed.executable, found[2].path);
@@ -1046,7 +1092,7 @@ mod tests {
         assert_eq!(scripts.ran(), "broken\nopen\nclosed\n");
 
         // Alone, a broken one is told as that.
-        let error = Sealed::launch_sandboxed(&[broken], &scripts.turn)
+        let error = Sealed::launch_sandboxed(&[broken], None, &scripts.turn)
             .await
             .err();
         assert!(error.is_some_and(|error| error.starts_with("failed:")));
@@ -1065,7 +1111,7 @@ mod tests {
         };
         let start = async |does: &str, no_sandbox| {
             let one = scripts.one("one", does);
-            Sealed::start(&one.path, Kind::Any, no_sandbox, &scripts.turn)
+            Sealed::start(&one.path, None, Kind::Any, no_sandbox, &scripts.turn)
                 .await
                 .unwrap_or_else(|error| panic!("{error}"))
         };
