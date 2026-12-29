@@ -580,6 +580,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         match id {
             // A path is written or deleted, not both.
             "github::commit::create" => full["delete"] = json!(["y"]),
+            // Nobody is asked to review a draft.
+            "github::pr::ready" => full["undo"] = json!(false),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}

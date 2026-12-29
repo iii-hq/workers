@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   draftWithPulledBack,
+  filesWithPulledBack,
+  missingFromComposer,
   pullBackQueued,
   pulledBackNotice,
 } from './stop-queued'
@@ -55,5 +57,54 @@ describe('pulledBackNotice', () => {
     expect(pulledBackNotice(2)).toBe(
       'Your 2 queued messages were not sent. They are back in the composer.',
     )
+  })
+})
+
+describe('filesWithPulledBack', () => {
+  const file = (id: string, offset?: number) => ({
+    id,
+    name: id,
+    size: 1,
+    type: 'text/plain',
+    ...(offset === undefined ? {} : { offset }),
+  })
+
+  it('keeps each file at its place in its own message', () => {
+    const rows = [
+      { id: '1', text: 'one', attachments: [file('a', 2)] },
+      { id: '2', text: ' two ', attachments: [file('b', 1), file('c')] },
+    ]
+    const text = draftWithPulledBack('typed', rows)
+    const places = filesWithPulledBack([file('d')], rows).map((f) => [
+      f.id,
+      text.slice(f.offset),
+    ])
+    expect(places).toEqual([
+      ['a', 'e\n\ntwo\n\ntyped'],
+      ['b', 'wo\n\ntyped'],
+      ['c', 'two\n\ntyped'],
+      ['d', 'typed'],
+    ])
+  })
+})
+
+describe('missingFromComposer', () => {
+  const file = { id: 'a', name: 'a', size: 1, type: 'text/plain', offset: 2 }
+  const copy = { id: '1', text: 'the plums', attachments: [file] }
+
+  it.each([
+    ['nothing, when words and file are there', 'the plums', [file], null],
+    ['nothing, with more written around it', 'And the plums!', [file], null],
+    ['all of it, when both are gone', '', [], copy],
+    ['all of it, beside longer words', 'the plumsy ones', [], copy],
+    ['the words alone', '', [file], { ...copy, attachments: [] }],
+    [
+      'the file alone',
+      'the plums',
+      [],
+      { ...copy, text: '', attachments: [{ ...file, offset: 0 }] },
+    ],
+  ])('is %s', (_what, typed, attached, missing) => {
+    expect(missingFromComposer(copy, typed, attached)).toEqual(missing)
   })
 })

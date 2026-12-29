@@ -1,9 +1,19 @@
 /** What is worked out without a screen: where a canvas is looked at, the table, the shelves' pictures, the times. */
+import {
+  type Camera,
+  drag,
+  enlarge,
+  goTo,
+  LINES,
+  type Rect,
+  regionOf,
+  type World as Seen,
+} from '@iii-dev/native-ui/surface'
 import { describe, expect, it } from 'vitest'
 import { type Canvas, readDrawing, readListing } from '../src/model/api'
 import { withHues } from '../src/model/hues'
 import { type Group, goesOn, groupsOf, inColumns, recent, strip, thumb, tight } from '../src/model/library'
-import { firstLook } from '../src/model/look'
+import { firstLook, restsAt } from '../src/model/look'
 import { boardId, canvasOf, tableOf as drawn, FEW, planOf, softIn, type TableGiven } from '../src/model/table'
 import { momentText, whenText } from '../src/model/time'
 import { acme, answer, at, checkout, DAY, loans, MINUTE, NOW, repair, SAO_PAULO, type World, world } from './world'
@@ -403,4 +413,49 @@ describe('a row that scrolls', () => {
     ])
     expect(row([300], 330)).toEqual([[16, 316]])
   })
+})
+
+describe('whether a surface is where it was asked to be', () => {
+  const small = checkout('drawn')
+  const SCENES = {
+    'eight screens in three sections': checkout('calm'),
+    'four in a line': { ...small, sections: [] },
+    'a tall column': repair(),
+    'a button': { ...small, scene: [{ ...small.scene[0], w: 120, h: 44 }], sections: [] },
+  }
+  const ROOMS = [
+    [390, 500],
+    [390, 300],
+    [514, 700],
+    [779, 700],
+    [711, 180],
+    [600, 126],
+    [1104, 780],
+  ]
+  /** The person's letters, as large as usual and twice as large: the words over the screens take that much. */
+  const LETTERS = [1, 2].map((n) => Object.fromEntries(Object.entries(LINES).map(([role, h]) => [role, h * n])))
+  const all = Object.entries(SCENES).flatMap(([scene, { scene: boards, sections }]) => {
+    const named = sections.flatMap(({ id }) => {
+      const on = boards.filter((b) => b.section === id)
+      return on.length ? [{ id, x: Math.min(...on.map((b) => b.x)), y: Math.min(...on.map((b) => b.y)), text: id }] : []
+    })
+    const world = { boards: boards.map((b) => ({ ...b, title: b.id })), labels: named } as unknown as Seen
+    return ROOMS.map(([w, h]) => [scene, `${w} × ${h}`, world, { x: 0, y: 0, w, h }] as const)
+  })
+  it.each(all)('%s, in %s dp: where the host shows all of it, and one of them', (_, __, world, free) => {
+    for (const lines of LETTERS)
+      for (const view of [{ all: true }, { boards: [world.boards[0].id as string], pad: 24 }] as const) {
+        const camera = goTo(view, { world, free, lines } as never) as Camera
+        const is = (at: Camera) => restsAt(view, zoomed(regionOf(at, free)), world.boards as unknown as Rect[])
+        expect(is(camera)).toBe(true)
+        const middle = [free.w / 2, free.h / 2] as [number, number]
+        expect(is(drag(camera, [30, 0], world, free))).toBe(false)
+        // Nor where a hand took it from there: all of it may be in sight there too. A very low one has little to tell by.
+        if (free.h < 300) continue
+        const by = [0.01, 2].map((n) => enlarge(camera, n, middle, world, free, lines as never))
+        for (const one of [...by, drag(by[0], [0, 70], world, free)])
+          if (Math.abs(one.zoom / camera.zoom - 1) > 0.4) expect(is(one)).toBe(false)
+      }
+  })
+  const zoomed = ([x, y, w, h, zoom]: ReturnType<typeof regionOf>) => ({ x, y, w, h, zoom })
 })

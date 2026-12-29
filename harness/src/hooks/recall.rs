@@ -75,14 +75,19 @@ fn full_stamp(entry: &LoadedEntry) -> Option<String> {
 }
 
 fn full_message_stamp(message: &AgentMessage) -> Option<String> {
+    Some(format!(
+        "{:x}",
+        Sha256::digest(stored_text(message)?.as_bytes())
+    ))
+}
+
+/// The text of a user message that has any.
+fn stored_text(message: &AgentMessage) -> Option<String> {
     let AgentMessage::User(user) = message else {
         return None;
     };
     let text = ContentBlock::join_text(&user.content);
-    if text.trim().is_empty() {
-        return None;
-    }
-    Some(format!("{:x}", Sha256::digest(text.as_bytes())))
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn acknowledged_policy(
@@ -169,7 +174,7 @@ pub(super) async fn acknowledge_extraction(
         if context["query"] != serde_json::to_value(&current_query).expect("source query") {
             return Ok(None);
         }
-        let current_query = current_query.map(stamp);
+        let current_query = entry.message.as_ref().and_then(|m| stamp(entry_id, m));
         let Some(row) = rows.iter_mut().find(|r| {
             r.session_id == session
                 && r.entry_id == entry_id
@@ -311,8 +316,7 @@ async fn extraction_history(
                 != entry
                     .message
                     .as_ref()
-                    .and_then(|m| query(&entry.entry_id, m))
-                    .map(stamp)
+                    .and_then(|m| stamp(&entry.entry_id, m))
         {
             continue;
         }
@@ -348,11 +352,16 @@ struct QueryStamp {
     digest: String,
 }
 
-fn stamp(q: Query) -> QueryStamp {
-    QueryStamp {
-        entry_id: q.entry_id,
-        digest: format!("{:x}", Sha256::digest(q.text.as_bytes())),
-    }
+/// Over the text as it is stored, never the names [`query`] has for its files:
+/// receipts outlive a release, and how a name is written may change in one.
+fn stamp(entry_id: &str, message: &AgentMessage) -> Option<QueryStamp> {
+    Some(QueryStamp {
+        entry_id: entry_id.into(),
+        digest: format!(
+            "{:x}",
+            Sha256::digest(bounded(&stored_text(message)?).as_bytes())
+        ),
+    })
 }
 
 fn key(session: &str) -> String {
@@ -415,23 +424,24 @@ fn bounded_receipts(mut rows: Vec<Receipt>, incoming: Receipt) -> Vec<Receipt> {
     rows
 }
 
+/// The words the recall query has for `message`, with the names of its files.
 fn query(entry_id: &str, message: &AgentMessage) -> Option<Query> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    let text = ContentBlock::join_text(&user.content);
-    if text.trim().is_empty() {
-        return None;
-    }
+    let text = crate::types::attachment_names::words(&user.content);
+    (!text.trim().is_empty()).then(|| Query {
+        entry_id: entry_id.into(),
+        text: bounded(&text).to_owned(),
+    })
+}
+
+fn bounded(text: &str) -> &str {
     let mut end = text.len().min(MAX_TEXT_BYTES);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let text = text[..end].to_owned();
-    Some(Query {
-        entry_id: entry_id.into(),
-        text,
-    })
+    &text[..end]
 }
 
 /// This session's receipts, read once.
@@ -500,7 +510,7 @@ pub(crate) async fn record_delivery(
             .rev()
             .take(REFERENCE_WINDOW)
             .find(|e| e.entry_id == prior_id)
-            .and_then(|e| Some((e, query(prior_id, e.message.as_ref()?)?)))
+            .and_then(|e| Some((e, stamp(prior_id, e.message.as_ref()?)?)))
             .ok_or_else(|| {
                 HarnessError::InvalidRequest(
                     "continuation is not a recent user entry on this active path".into(),
@@ -510,7 +520,7 @@ pub(crate) async fn record_delivery(
             .await?
             .filter(|r| {
                 r.channel == delivery.channel
-                    && r.query.as_ref() == Some(&stamp(prior.clone()))
+                    && r.query.as_ref() == Some(&prior)
                     && receipt_matches_full_text(r, prior_entry)
             })
             .ok_or_else(|| {
@@ -524,7 +534,7 @@ pub(crate) async fn record_delivery(
         entry_id: entry.into(),
         channel: delivery.channel,
         full_text_sha256: full_message_stamp(delivery.message),
-        query: query(entry, delivery.message).map(stamp),
+        query: stamp(entry, delivery.message),
         continuation,
         extraction: Vec::new(),
     };
@@ -578,12 +588,12 @@ pub(crate) async fn edit_direct(
         if r.channel != DeliveryChannel::Direct {
             return Ok(None);
         }
-        if r.query == query(entry, new_message).map(stamp)
+        if r.query == stamp(entry, new_message)
             && r.full_text_sha256 == full_message_stamp(new_message)
         {
             return Ok(None);
         }
-        if r.query != query(entry, old_message).map(stamp)
+        if r.query != stamp(entry, old_message)
             || r.full_text_sha256
                 .as_ref()
                 .is_some_and(|digest| Some(digest) != full_message_stamp(old_message).as_ref())
@@ -592,7 +602,7 @@ pub(crate) async fn edit_direct(
                 "queued edit does not match its direct delivery receipt".into(),
             ));
         }
-        r.query = query(entry, new_message).map(stamp);
+        r.query = stamp(entry, new_message);
         r.full_text_sha256 = full_message_stamp(new_message);
         // Replacing the instruction is a new request, never implicit continuation.
         r.continuation = None;
@@ -636,14 +646,12 @@ fn envelope(
     target: Option<&Receipt>,
     entries: &[LoadedEntry],
 ) -> Value {
-    let current = entry
-        .message
-        .as_ref()
-        .and_then(|m| query(&entry.entry_id, m));
+    let message = entry.message.as_ref();
+    let current = message.and_then(|m| query(&entry.entry_id, m));
     let valid = authority.filter(|r| {
         r.session_id == record.session_id
             && r.entry_id == entry.entry_id
-            && r.query == current.clone().map(stamp)
+            && r.query == message.and_then(|m| stamp(&entry.entry_id, m))
             // The query is bounded; an unrefreshed edit past the bound shows
             // only here. Legacy receipts carry no digest and still resolve.
             && receipt_matches_full_text(r, entry)
@@ -666,8 +674,8 @@ fn envelope(
             }
             e.message
                 .as_ref()
+                .filter(|m| stamp(&e.entry_id, m).as_ref() == Some(prior))
                 .and_then(|m| query(&e.entry_id, m))
-                .filter(|q| stamp(q.clone()) == *prior)
         });
     // A reference that left the active path must not silently revert to the
     // current chatter or inherit an unrelated history topic.
@@ -794,10 +802,10 @@ mod tests {
                     entry_id: format!("e{n}"),
                     channel: DeliveryChannel::Direct,
                     full_text_sha256: None,
-                    query: Some(stamp(Query {
-                        entry_id: format!("e{n}"),
-                        text: "Sensitive topic".into(),
-                    })),
+                    query: stamp(
+                        &format!("e{n}"),
+                        &AgentMessage::user_text("Sensitive topic"),
+                    ),
                     continuation: None,
                     extraction: Vec::new(),
                 },
@@ -830,7 +838,7 @@ mod tests {
                 entry_id: e.entry_id.clone(),
                 channel,
                 full_text_sha256: full_stamp(&e),
-                query: e.message.as_ref().and_then(|m| query("e1", m)).map(stamp),
+                query: e.message.as_ref().and_then(|m| stamp("e1", m)),
                 continuation: None,
                 extraction: Vec::new(),
             };
@@ -876,18 +884,11 @@ mod tests {
             entry_id: e.entry_id.clone(),
             channel: DeliveryChannel::Direct,
             full_text_sha256: full_stamp(e),
-            query: e
-                .message
-                .as_ref()
-                .and_then(|m| query(&e.entry_id, m))
-                .map(stamp),
+            query: e.message.as_ref().and_then(|m| stamp(&e.entry_id, m)),
             continuation,
             extraction: Vec::new(),
         };
-        let r = receipt_of(
-            &current,
-            old.message.as_ref().and_then(|m| query("e0", m)).map(stamp),
-        );
+        let r = receipt_of(&current, old.message.as_ref().and_then(|m| stamp("e0", m)));
         let entries = [old.clone(), current.clone()];
         let resolved =
             |target: Option<&Receipt>| envelope(&record, &current, Some(&r), target, &entries);
@@ -918,12 +919,8 @@ mod tests {
             entry_id: "e1".into(),
             channel: DeliveryChannel::Direct,
             full_text_sha256: full_stamp(&current),
-            query: current
-                .message
-                .as_ref()
-                .and_then(|m| query("e1", m))
-                .map(stamp),
-            continuation: old.message.as_ref().and_then(|m| query("e0", m)).map(stamp),
+            query: current.message.as_ref().and_then(|m| stamp("e1", m)),
+            continuation: old.message.as_ref().and_then(|m| stamp("e0", m)),
             extraction: Vec::new(),
         };
         assert_eq!(

@@ -327,6 +327,34 @@ async fn an_orchestrator_session_with_many_child_notifications_compacts_to_a_sma
 // Status mapping
 // ---------------------------------------------------------------------------
 
+/// Prevents: a notice the harness logs after a question taken for the start
+/// of the last exchange, so that the question is summarised as still open.
+#[tokio::test]
+async fn a_forced_compaction_keeps_the_question_a_notice_came_after() {
+    let deps = deps(Arc::new(FakeSummarizer::new()));
+    let messages = [
+        user("What is in notes.md?"),
+        assistant("Three lines."),
+        user("And in plan.md?"),
+        user("[harness] the registry changed"),
+        call("c1", "coder::read"),
+        result("c1", "coder::read", 40),
+        assistant("Two lines."),
+    ];
+    let compacted = |options: Value| {
+        let mut options = options;
+        options["preserve_recent_tokens"] = json!(0);
+        options["tail_turns"] = json!(1);
+        compact_json(&deps, &messages, inline_model(), options)
+    };
+    let reply = compacted(json!({ "notice_indices": [3] })).await;
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert_eq!(reply["tail_start_index"], 2);
+    assert_eq!(reply["tokens_before"], tokens(&messages[..2]));
+    // A caller that doesn't say which messages are notices.
+    assert_eq!(compacted(json!({})).await["tail_start_index"], 3);
+}
+
 /// A blank summary is a summariser failure, yet it maps to `empty` — the
 /// same status as "nothing to compact" — so the console tells the user the
 /// session is too small to summarise.
