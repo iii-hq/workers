@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::media::{blank_images, not_shown, unresolved};
 use crate::permission::single_line;
+use crate::quoted::as_written;
 use crate::wire::{MAX_TERMINAL_BYTES, shown};
 
 /// Tool results are capped like iii's own.
@@ -434,6 +435,11 @@ impl Mapper {
         if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
             out.extend(self.close(StopReason::FunctionCall));
         }
+        let last = self.open.as_ref().and_then(|m| m.blocks.last());
+        let before = last.filter(|b| b["type"] == kind);
+        let before = before.and_then(|b| b["text"].as_str()).unwrap_or_default();
+        let chunk = as_written(before, chunk);
+        let chunk = chunk.as_ref();
         if kind == "text" {
             let last = self.open.as_ref().and_then(|m| m.blocks.last());
             if !last.is_some_and(|b| b["type"] == kind) {

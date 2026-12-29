@@ -4,8 +4,10 @@
 //! (`agy`) runs one it knows wherever it stands in the prompt, as T3 Code found
 //! (pingdotgg/t3code#64048), so a `/goal` somebody once wrote would start with
 //! the earlier messages. An invisible character behind the slash keeps it a
-//! word. Only the prompt gets it: the chat keeps its text.
+//! word. Only the prompt gets it: the chat keeps its text, also where the agent
+//! quotes the prompt ([`as_written`]).
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use serde_json::Value;
@@ -28,14 +30,18 @@ pub(crate) struct Quoted {
 
 impl Quoted {
     /// None for an agent that reads a command only at the start. `listed` is
-    /// what the session listed so far (ACP `availableCommands`).
-    pub(crate) fn of(entry: &AgentEntry, listed: Option<&[Value]>) -> Option<Quoted> {
+    /// what the agent listed so far (ACP `availableCommands`).
+    pub(crate) fn of<'a>(
+        entry: &AgentEntry,
+        listed: impl IntoIterator<Item = &'a Value>,
+    ) -> Option<Quoted> {
         let program = Path::new(&entry.command).file_name()?.to_str()?;
         if !matches!(program, "agy" | "agy.exe" | "agy.cmd") {
             return None;
         }
-        let listed = listed.unwrap_or_default().iter();
-        let listed = listed.filter_map(|command| command["name"].as_str());
+        let listed = listed
+            .into_iter()
+            .filter_map(|command| command["name"].as_str());
         let names = ANTIGRAVITY.into_iter().chain(listed);
         let names = names.map(|name| name.trim_start_matches('/').to_string());
         Some(Quoted {
@@ -47,11 +53,19 @@ impl Quoted {
     /// looks like one stays as it is.
     pub(crate) fn quiet(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
-        // Of the word so far: it has a slash that starts no command, and it
-        // has the parameters of an address.
-        let (mut path, mut query) = (false, false);
+        // Of the word so far: it has a slash that starts no command, it has the
+        // parameters of an address, and it is in the `<id>` of a path.
+        let (mut path, mut query, mut blank) = (false, false, false);
         for (at, c) in text.char_indices() {
             out.push(c);
+            if c == '<' && path && text[..at].ends_with('/') {
+                blank = true;
+                continue;
+            }
+            if c == '>' && blank {
+                blank = false;
+                continue;
+            }
             if c == '/' {
                 match self.starts(&text[at + 1..]) {
                     true if !in_path(&text[..at], path, query) => out.push(JOINER),
@@ -59,7 +73,7 @@ impl Quoted {
                     false => path = true,
                 }
             } else if !in_a_word(c) {
-                (path, query) = (false, false);
+                (path, query, blank) = (false, false, false);
             } else if matches!(c, '?' | '&') {
                 query = true;
             }
@@ -86,6 +100,24 @@ impl Quoted {
     }
 }
 
+/// What the agent says after `before`, without the character: it may quote what
+/// it was sent, and nobody would see why a copied command does nothing.
+pub(crate) fn as_written<'a>(before: &str, said: &'a str) -> Cow<'a, str> {
+    if !said.contains(JOINER) {
+        return Cow::Borrowed(said);
+    }
+    let mut last = before.chars().next_back();
+    let mut kept = said.to_string();
+    kept.retain(|c| {
+        let ours = c == JOINER && last == Some('/');
+        if !ours {
+            last = Some(c);
+        }
+        !ours
+    });
+    Cow::Owned(kept)
+}
+
 /// Whether the slash after `before` goes on with a path or an address.
 fn in_path(before: &str, path: bool, query: bool) -> bool {
     let Some(last) = before.chars().next_back() else {
@@ -96,8 +128,8 @@ fn in_path(before: &str, path: bool, query: bool) -> bool {
         // A tool's input is JSON, where a line's end is a `\n` of two characters.
         'n' | 'r' | 't' if is_escaped(before) => false,
         '/' | '\\' => true,
-        // `./plan` and `../plan`, not the end of a sentence.
-        '.' => path || !ends_in_letter(before.trim_end_matches('.')),
+        // `./plan`, `../plan` and `…/plan`, not the end of a sentence.
+        '.' | '…' => path || !ends_in_letter(before.trim_end_matches(['.', '…'])),
         // `~/plan`, not the end of ~~struck~~ text.
         '~' if !before.ends_with("~~") => true,
         // `C:/plan`.
@@ -145,7 +177,7 @@ mod tests {
 
     fn quoted(command: &str, listed: &[Value]) -> Option<Quoted> {
         let entry = check_agent("k", &json!({"command": command})).unwrap();
-        Quoted::of(&entry, Some(listed))
+        Quoted::of(&entry, listed)
     }
 
     fn agy() -> Quoted {
@@ -180,6 +212,7 @@ mod tests {
             "{\"command\":\"echo a\\n/!goal\\n/!plan\"}",
             "src/a.ts, /!goal",
             "src/(/!goal)",
+            "a/b </!goal> wait…/!goal",
         ] {
             let plain = text.replace("/!", "/");
             assert_eq!(agy().quiet(&plain), joined(text), "{text}");
@@ -200,6 +233,8 @@ mod tests {
             "https://example.com/a/goal?x=1#top",
             "https://example.com/?next=/plan&back=/goal",
             "?next=/plan",
+            "/users/<id>/plan https://example.com/<org>/plan?x=1",
+            "…/plan",
             "example.com:8080/plan",
             "app/[slug]/plan [slug]/plan (group)/plan {id}/plan",
             "a/$1/plan a/*/plan a/@b/plan my_/plan 100%/plan",
@@ -238,6 +273,20 @@ mod tests {
         }
         for command in ["opencode", "codex-acp", "agy-other", "/agy/opencode"] {
             assert!(quoted(command, &[]).is_none(), "{command}");
+        }
+    }
+
+    // Prevents: the character kept in the chat, where a later agent gets it.
+    #[test]
+    fn what_the_agent_quotes_is_as_it_was_written() {
+        for (before, said, kept) in [
+            ("", "/\u{2060}goal and /\u{2060}plan", "/goal and /plan"),
+            ("try /", "\u{2060}goal", "goal"),
+            ("try", "\u{2060}goal", "\u{2060}goal"),
+            ("", "a\u{2060}b", "a\u{2060}b"),
+            ("/", "goal", "goal"),
+        ] {
+            assert_eq!(as_written(before, said), kept, "{before}{said}");
         }
     }
 

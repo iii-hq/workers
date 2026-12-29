@@ -139,7 +139,8 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
     assert!(!transcript.contains("EARLIER"), "{transcript}");
 }
 
-/// The person's own command still starts one, and nothing of this is kept.
+/// The person's own words go as they are, and the chat keeps nothing of it,
+/// also where the agent quotes what it got.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
@@ -147,7 +148,8 @@ async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join(name);
         std::os::unix::fs::symlink(support::fake_agent::BIN, &program).unwrap();
-        let s = boot(says("ok"), json!({"command": program}), fast_run()).await;
+        let quotes = json!({"prompts": [{"updates": [msg("You wrote /"), msg("\u{2060}goal.")]}]});
+        let s = boot(quotes, json!({"command": program}), fast_run()).await;
         s.host
             .answer(RENDER, json!({"text": "User: /goal", "omitted": null}));
         s.turn("s1", "t1", says_text("then /goal on"))
@@ -160,6 +162,7 @@ async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
             "{name}"
         );
         let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+        assert!(transcript.contains("You wrote /goal."), "{transcript}");
         assert!(!transcript.contains('\u{2060}'), "{transcript}");
     }
 }

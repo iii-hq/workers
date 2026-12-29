@@ -1447,8 +1447,14 @@ impl Turn {
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
         prompt.extend(said_block(self.req.said.as_deref()));
+        let known = self.manager.cache(&self.entry.key).await;
         let live = slot.as_mut().expect("the turn's process is up");
-        let quoted = Quoted::of(&self.entry, live.values.available_commands.as_deref());
+        // The session's own list may still be on its way.
+        let lists = [
+            live.values.available_commands.as_deref(),
+            known.as_ref().and_then(|c| c.available_commands.as_deref()),
+        ];
+        let quoted = Quoted::of(&self.entry, lists.into_iter().flatten().flatten());
         let from_iii = |text: String| match &quoted {
             Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
             None => json!({"type": "text", "text": text}),

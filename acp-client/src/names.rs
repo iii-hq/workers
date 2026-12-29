@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::history::FRAMING;
 use crate::host::Host;
+use crate::quoted::as_written;
 use crate::turn::NOTE_HEAD;
 
 pub(crate) const UPDATE: &str = "session_info_update";
@@ -36,6 +37,7 @@ impl Names {
         let Some(title) = title(update) else {
             return;
         };
+        let title = as_written("", title);
         {
             let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(waiting) = waiting.get_mut(session_id) {
