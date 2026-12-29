@@ -1163,6 +1163,7 @@ fn write_project_file(
     journaled: Option<&str>,
     text: &str,
 ) -> Result<(), String> {
+    let _writes = crate::sources::lock_agent_writes();
     let now = match std::fs::read(abs) {
         Ok(bytes) => Some(sha256_hex(&bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

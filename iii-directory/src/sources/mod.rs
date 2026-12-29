@@ -11,7 +11,7 @@ pub mod registry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// User-agent string sent on every outbound HTTP request from this
@@ -174,6 +174,15 @@ pub fn is_staging_name(name: &str) -> bool {
         && uuid.bytes().all(|b| b.is_ascii_hexdigit())
         && !pid.is_empty()
         && pid.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Held by whatever in this worker reads a profile of the agents folder,
+/// decides, and writes the file: what it read is then still there when it
+/// writes. (An editor outside this worker takes no part in it.)
+static AGENT_WRITES: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_agent_writes() -> MutexGuard<'static, ()> {
+    AGENT_WRITES.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Atomically write `contents` to `dest` through a temporary file named by
