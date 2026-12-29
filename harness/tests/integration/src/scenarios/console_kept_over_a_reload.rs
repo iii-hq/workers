@@ -22,6 +22,14 @@ const TEXTS: [&str; 3] = ["orchard started", "berries picked", "pears picked"];
 const GATE: &str = "kept-over-a-reload";
 const LET_GO: &str = "console-e2e::let-go";
 
+/// The turn's step `step`. Which prompt and tools it has is for other scenarios.
+fn request(step: u64) -> Request {
+    Request::new()
+        .turn_request_step(step)
+        .system_prompt_regex(".")
+        .tools_subset([])
+}
+
 pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         "UI-012",
@@ -45,17 +53,13 @@ pub(super) fn scenario() -> ScenarioFixture {
     .terminal_turns(2)
     .generation(
         Generation::new(1)
-            .expect(
-                Request::new()
-                    .turn_request()
-                    .messages_exact([Message::user(MESSAGE)]),
-            )
+            .expect(request(0).messages_exact([Message::user(MESSAGE)]))
             .gate(GATE)
             .respond(Response::text(TEXTS[0], 10, 3)),
     )
     .generation(
         Generation::new(2)
-            .expect(Request::new().turn_request_step(1).messages_subset([
+            .expect(request(1).messages_subset([
                 Message::user(MESSAGE),
                 json!({ "role": "assistant" }),
                 Message::user(EDITED),
@@ -64,7 +68,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .generation(
         Generation::new(3)
-            .expect(Request::new().turn_request().messages_subset([
+            .expect(request(0).messages_subset([
                 Message::user(MESSAGE),
                 json!({ "role": "assistant" }),
                 Message::user(EDITED),
