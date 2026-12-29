@@ -47,6 +47,7 @@ use serde_json::json;
 
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::events;
+use crate::frontmatter_list::{ListEdit, edit_string_list};
 use crate::fs_source::{self, FsAgent, FsSkill};
 use crate::functions::error::{
     NextAction, conflict_message, invalid_input_message, not_found_message,
@@ -63,6 +64,12 @@ use crate::sources::{lock_agent_writes, mark_self_write, write_file_atomic};
 const AGENT_NOT_FOUND_NEXT: &[NextAction] = &[NextAction::new(
     "directory::agents::list",
     "browse agent profile ids",
+)];
+
+/// Attached when the list cannot be changed without the rest of the file.
+const AGENT_EDIT_WHOLE_NEXT: &[NextAction] = &[NextAction::new(
+    "directory::agents::update",
+    "send the whole file, as directory::agents::get gives it with raw: true, with the list changed",
 )];
 
 /// Recovery pointer attached to a `directory::agents::functions::*` miss.
@@ -1084,8 +1091,19 @@ fn edit_agent_functions(
     } else {
         existing.abs_path.clone()
     };
-    let content = fs_source::set_frontmatter_string_list(&raw, "functions", &next)?;
+    let change = match edit {
+        FunctionsEdit::Add => ListEdit::Add(&added),
+        FunctionsEdit::Remove => ListEdit::Remove(&removed),
+    };
+    let content = edit_string_list(&raw, "functions", change)
+        .map_err(|why| not_editable_alone(&req.id, &why))?;
     let agent = validate_agent_content(&req.id, &content, &dest)?;
+    if agent.functions != next {
+        return Err(not_editable_alone(
+            &req.id,
+            "the list would not be as asked",
+        ));
+    }
     write_file_atomic(&dest, content.as_bytes())?;
     Ok(AgentFunctionsOutput {
         id: agent.name.clone(),
@@ -1097,6 +1115,18 @@ fn edit_agent_functions(
         sha256: sha256_hex(content.as_bytes()),
         modified_at: fs_modified_at(&agent.abs_path),
     })
+}
+
+/// `functions::add` / `::remove` change one list of the file or nothing.
+fn not_editable_alone(id: &str, why: &str) -> String {
+    invalid_input_message(
+        "D416",
+        &format!(
+            "the `functions` of agent profile {id:?} cannot be changed alone: {why}. \
+             Nothing was written; edit the file whole."
+        ),
+        AGENT_EDIT_WHOLE_NEXT,
+    )
 }
 
 // ---------- validation ----------
@@ -2640,6 +2670,300 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    /// One edit of the `functions` of a profile whose frontmatter is `fm`:
+    /// `+a::b` adds, `-a::b` removes. The frontmatter that is there then, or
+    /// the refusal (and then the file is as it was).
+    fn edited(fm: &str, edit: &str) -> Result<String, String> {
+        let eol = if fm.contains("\r\n") { "\r\n" } else { "\n" };
+        let (head, tail) = (
+            format!("---{eol}"),
+            format!("---{eol}Body.{eol}- not::mine{eol}"),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agents/x.md");
+        let text = format!("{head}{fm}{tail}");
+        write_fixture(tmp.path(), "agents/x.md", &text);
+        let (cfg, req) = (cfg_for(tmp.path()), functions_req("x", &[&edit[1..]]));
+        let done = match &edit[..1] {
+            "+" => add_agent_functions(&cfg, &req),
+            _ => remove_agent_functions(&cfg, &req),
+        };
+        let now = std::fs::read_to_string(&file).unwrap();
+        match done {
+            Ok(out) => {
+                assert_eq!(out.sha256, sha256_hex(now.as_bytes()));
+                let inside = now.strip_prefix(&head).and_then(|n| n.strip_suffix(&tail));
+                Ok(inside.expect("only the frontmatter changes").to_string())
+            }
+            Err(why) => {
+                assert_eq!(now, text, "a refused edit writes nothing");
+                Err(why)
+            }
+        }
+    }
+
+    /// Every form YAML has for a list, each edited right, with everything
+    /// else (comments, quotes, order, line ends) byte for byte as it was.
+    #[test]
+    fn functions_edits_know_the_forms_of_a_list() {
+        let cases = [
+            // At the margin, after another list at the margin.
+            (
+                "name: X\nskills:\n- s\nfunctions:\n- a::b\n",
+                "-a::b",
+                "name: X\nskills:\n- s\n",
+            ),
+            (
+                "name: X\nskills:\nfunctions:\n- a::b\n",
+                "-a::b",
+                "name: X\nskills:\n",
+            ),
+            (
+                "name: X\nskills:\n- s\nfunctions:\n- a::b\n- c::d\ncolor: blue\n",
+                "-a::b",
+                "name: X\nskills:\n- s\nfunctions:\n- c::d\ncolor: blue\n",
+            ),
+            (
+                "functions:\n- a::b\nskills:\n- s\nname: X\n",
+                "+c::d",
+                "functions:\n- a::b\n- c::d\nskills:\n- s\nname: X\n",
+            ),
+            // Comments at the margin, inside a list.
+            (
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n",
+                "+e::f",
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n- e::f\n",
+            ),
+            (
+                "name: X\nfunctions:\n- a::b\n# why\n- c::d\n",
+                "-c::d",
+                "name: X\nfunctions:\n- a::b\n# why\n",
+            ),
+            (
+                "name: X\nfunctions:\n  - a::b\n# why\n  - c::d\ncolor: blue\n",
+                "-a::b",
+                "name: X\nfunctions:\n# why\n  - c::d\ncolor: blue\n",
+            ),
+            // Comments beside, between and after the items; blank lines.
+            (
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+                "+e::f",
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n  - e::f\n\n# The look\nname: X\n",
+            ),
+            (
+                "functions: # known\n  - a::b # reads\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+                "-a::b",
+                "functions: # known\n\n  # writes\n  - c::d # all\n\n# The look\nname: X\n",
+            ),
+            (
+                "color: blue\nfunctions:\n  # reads\n  - a::b\n\n# The look\nname: X\n",
+                "-a::b",
+                "color: blue\n  # reads\n\n# The look\nname: X\n",
+            ),
+            // Other indents, items over two lines, the same id twice.
+            (
+                "name: X\nfunctions:\n    -   a::b\n    -   c::d\n",
+                "+e::f",
+                "name: X\nfunctions:\n    -   a::b\n    -   c::d\n    - e::f\n",
+            ),
+            (
+                "name: X\nfunctions:\n- >-\n  a::b\n-\n  c::d\n",
+                "-a::b",
+                "name: X\nfunctions:\n-\n  c::d\n",
+            ),
+            (
+                "name: X\nfunctions:\n  - a::b\n  - c::d\n  - a::b\n",
+                "-a::b",
+                "name: X\nfunctions:\n  - c::d\n",
+            ),
+            // Quotes.
+            (
+                "name: X\nfunctions:\n- \"a::b\"\n- 'c::d'\n",
+                "-a::b",
+                "name: X\nfunctions:\n- 'c::d'\n",
+            ),
+            (
+                "name: X\nfunctions: [\"a::b\", 'c,d]#e' ] # known\n",
+                "+e::f",
+                "name: X\nfunctions: [\"a::b\", 'c,d]#e', e::f ] # known\n",
+            ),
+            // Flow lists stay flow lists.
+            (
+                "functions: [a::b, c::d]\nname: X\n",
+                "-a::b",
+                "functions: [c::d]\nname: X\n",
+            ),
+            (
+                "name: X\nfunctions: [ a::b, c::d ]\nskills: [s]\n",
+                "-c::d",
+                "name: X\nfunctions: [ a::b ]\nskills: [s]\n",
+            ),
+            (
+                "name: X\nfunctions: [a::b, c::d, a::b]\n",
+                "-a::b",
+                "name: X\nfunctions: [c::d]\n",
+            ),
+            (
+                "name: X\nfunctions: [a::b,]\n",
+                "+c::d",
+                "name: X\nfunctions: [a::b, c::d,]\n",
+            ),
+            (
+                "name: X\nskills: [s]\nfunctions: [a::b]\n",
+                "-a::b",
+                "name: X\nskills: [s]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d\n]\n",
+                "+e::f",
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d, e::f\n]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  a::b, # reads\n  # writes\n  c::d\n]\n",
+                "-a::b",
+                "name: X\nfunctions: [\n  # writes\n  c::d\n]\n",
+            ),
+            (
+                "name: X\nfunctions: [\n  # reads\n  a::b\n]\n",
+                "-a::b",
+                "name: X\nfunctions: [\n  # reads\n]\n",
+            ),
+            (
+                "name: X\nfunctions:\n  [a::b,\n   c::d]\ncolor: blue\n",
+                "-c::d",
+                "name: X\nfunctions:\n  [a::b]\ncolor: blue\n",
+            ),
+            // Nothing in the list yet, or no list.
+            (
+                "name: X\nfunctions: []\n",
+                "+a::b",
+                "name: X\nfunctions: [a::b]\n",
+            ),
+            (
+                "name: X\nfunctions:\ncolor: blue\n",
+                "+a::b",
+                "name: X\nfunctions:\n  - a::b\ncolor: blue\n",
+            ),
+            (
+                "functions: # none yet\n# The look\nname: X\n",
+                "+a::b",
+                "functions: # none yet\n  - a::b\n# The look\nname: X\n",
+            ),
+            (
+                "name: X\nskills:\n- s\n",
+                "+a::b",
+                "name: X\nskills:\n- s\nfunctions:\n  - a::b\n",
+            ),
+            (
+                "name: X\ndescription: |\n  Two\n  lines\n",
+                "+a::b",
+                "name: X\ndescription: |\n  Two\n  lines\nfunctions:\n  - a::b\n",
+            ),
+            (
+                "name: X\nfunctions::x: 1\n",
+                "+a::b",
+                "name: X\nfunctions::x: 1\nfunctions:\n  - a::b\n",
+            ),
+            // Text that looks like the field, inside another one.
+            (
+                "name: X\ndescription: |\n  functions:\n  - no::no\nfunctions:\n- a::b\n- c::d\n",
+                "-c::d",
+                "name: X\ndescription: |\n  functions:\n  - no::no\nfunctions:\n- a::b\n",
+            ),
+            // An anchor nobody uses.
+            (
+                "name: X\nfunctions: &known\n- a::b\n",
+                "+c::d",
+                "name: X\nfunctions: &known\n- a::b\n- c::d\n",
+            ),
+            (
+                "name: X\nfunctions: &known [a::b]\n",
+                "+c::d",
+                "name: X\nfunctions: &known [a::b, c::d]\n",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (before, edit, after) in cases {
+            let crlf = |t: &str| t.replace('\n', "\r\n");
+            for (before, after) in [
+                (before.to_string(), after.to_string()),
+                (crlf(before), crlf(after)),
+            ] {
+                match edited(&before, edit) {
+                    Ok(now) if now == after => {}
+                    other => wrong.push(format!(
+                        "{edit} in {before:?}\n  got  {other:?}\n  want {after:?}"
+                    )),
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// What cannot be changed alone is refused, and the file stays as it was.
+    #[test]
+    fn functions_edits_refuse_what_would_change_something_else() {
+        let cases = [
+            // The list is another field's too.
+            ("name: X\nfunctions: &f\n- a::b\nskills: *f\n", "+c::d"),
+            ("name: X\nfunctions: &f [a::b, c::d]\nskills: *f\n", "-a::b"),
+            ("name: X\nskills: &f [a::b]\nfunctions: *f\n", "+c::d"),
+            ("name: X\nskills: &f [a::b]\nfunctions: *f\n", "-a::b"),
+            (
+                "name: X\nfunctions: [&i a::b, c::d]\nskills: [*i]\n",
+                "-a::b",
+            ),
+            // Fields written in another way.
+            ("name: X\n\"functions\": [a::b]\n", "+c::d"),
+            ("{name: X, functions: [a::b]}\n", "+c::d"),
+            ("{name: X}\n", "+c::d"),
+            (" name: X\n functions:\n - a::b\n", "-a::b"),
+            // The comment would become a line of the description.
+            (
+                "name: X\ndescription: |\n  Text\nfunctions:\n  # why\n  - a::b\n",
+                "-a::b",
+            ),
+        ];
+        for (before, edit) in cases {
+            match edited(before, edit) {
+                Err(why) => {
+                    assert!(why.starts_with("D416 invalid_input:"), "{before:?}: {why}");
+                    assert!(why.contains("Nothing was written"), "{before:?}: {why}");
+                    assert!(
+                        why.contains("directory::agents::update"),
+                        "{before:?}: {why}"
+                    );
+                }
+                Ok(now) => panic!("{edit} in {before:?} gave {now:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn functions_edits_leave_a_file_without_a_last_line_end_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agents/x.md");
+        for (before, after) in [
+            (
+                "---\nname: X\nfunctions:\n- a::b\n---",
+                "---\nname: X\nfunctions:\n- a::b\n- c::d\n---",
+            ),
+            (
+                "---\nname: X\n---\nBody.",
+                "---\nname: X\nfunctions:\n  - c::d\n---\nBody.",
+            ),
+        ] {
+            write_fixture(tmp.path(), "agents/x.md", before);
+            add_agent_functions(&cfg_for(tmp.path()), &functions_req("x", &["c::d"])).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        }
     }
 
     #[test]
