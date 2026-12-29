@@ -177,6 +177,13 @@ describe('Markdown from a file', () => {
     expect(blocks[1].textContent).toContain('graph TD')
   })
 
+  it('shows code whose language is the name of something every object has', async () => {
+    for (const language of ['constructor', '__proto__', 'toString']) {
+      await render(`\`\`\`${language}\nlet a = 1\n\`\`\``)
+      expect(container.querySelector('pre')?.textContent).toContain('let a = 1')
+    }
+  })
+
   it('shares nothing with a chat that shows the same text', async () => {
     const text = '![a](/ui-files/stories/x)'
     await act(async () => root.render(<Markdown>{text}</Markdown>))
