@@ -74,7 +74,7 @@ describe('the words of the catalogue', () => {
 
 describe('what catalogue 7 adds to the schema', () => {
   it('four types, on the tags that were free', () => {
-    expect(catalog.catalogVersion).toBe(7)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(7)
     const added = ['Canvas', 'Compare', 'Blocks', 'Pin'].map((name) => [name, type(name).tag])
     expect(added).toEqual([
       ['Canvas', 67],

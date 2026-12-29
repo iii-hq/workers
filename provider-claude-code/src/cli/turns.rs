@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
+use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -25,6 +27,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -43,7 +46,7 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
-const CANCEL_GRACE_MS: u64 = 8_000;
+const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -1657,12 +1660,20 @@ impl Worker {
     }
 
     /// Whether `turn_id` is the running turn, and the Chat has not stopped it.
-    fn turn_runs(&self, id: &str, turn_id: &str) -> bool {
+    pub(crate) fn turn_runs(&self, id: &str, turn_id: &str) -> bool {
         self.with(id, |s| {
             s.turn
                 .as_ref()
                 .is_some_and(|t| t.id == turn_id && !t.stopping)
         }) == Some(true)
+    }
+
+    /// Whether the Chat stops a turn of `id`, or did since `before` (its
+    /// `stopped_ms` then). A turn also ends without a Stop, for a card say.
+    pub(crate) fn stopped_since(&self, id: &str, before: u64) -> bool {
+        self.with(id, |s| {
+            s.stopped_ms != before || s.turn.as_ref().is_some_and(|t| t.stopping)
+        }) != Some(false)
     }
 
     /// Starts Claude Code when needed and types the message of `turn_id`,
@@ -1734,11 +1745,14 @@ impl Worker {
                 return;
             }
         };
-        let said = self.prompt_for(id, message).await;
+        // Stopped while Claude Code started or the files came: nothing is
+        // typed, and the Stop's grace ends the turn as cancelled.
+        let stopped = || !self.turn_runs(id, &turn_id);
+        let Some(said) = unless(stopped, self.prompt_for(id, message)).await else {
+            return;
+        };
         let text = pane::typed_text(&said);
-        // Stopped while Claude Code started: nothing is typed, and the Stop's
-        // grace ends the turn as cancelled.
-        if !self.turn_runs(id, &turn_id) {
+        if stopped() {
             return;
         }
         if text.trim().is_empty() {
@@ -1790,10 +1804,28 @@ impl Worker {
             self.watch_slash(id, &turn_id);
         }
         let typed = match self.pane(id) {
-            Some(pane) => pane
-                .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
-                .await
-                .map_err(|e| e.to_string()),
+            Some(pane) => {
+                let stopped = || !self.turn_runs(id, &turn_id);
+                self.clear_prompt(id, &pane, stopped).await;
+                if stopped() {
+                    Ok(false)
+                } else {
+                    // Known before the Enter: a short command is over at once.
+                    let message = Typed::new(&prompt);
+                    let paste = message.id.clone();
+                    self.with(id, |s| s.typed = Some(message));
+                    self.save_state();
+                    let entered = pane.paste_command_and_enter(&prompt, stopped).await;
+                    self.with(id, |s| {
+                        pane.note_paste(&prompt, &mut s.pasted);
+                        if !matches!(entered, Ok(true)) {
+                            s.typed.take_if(|typed| typed.id == paste);
+                        }
+                    });
+                    self.save_state();
+                    entered.map_err(|e| e.to_string())
+                }
+            }
             None => Err("no terminal attached".to_string()),
         };
         match typed {
@@ -2826,6 +2858,9 @@ impl Worker {
         }
         self.with(&id, |s| {
             s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+            if pressed {
+                crate::cli::put_back::stopped(s);
+            }
         });
         self.save_state();
         let me = self.clone();
@@ -2835,7 +2870,16 @@ impl Worker {
             tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
         }
         tokio::spawn(async move {
-            sleep_ms(CANCEL_GRACE_MS).await;
+            // Put back in the prompt: Claude Code stopped, and says no more.
+            let until = now_ms() + CANCEL_GRACE_MS;
+            while me.turn_is(&id, &turn_id) && now_ms() < until {
+                sleep_ms(100).await;
+                if let Some(pane) = me.pane(&id)
+                    && me.take_back(&id, &pane, true).await
+                {
+                    break;
+                }
+            }
             if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }
@@ -3420,6 +3464,24 @@ impl Worker {
     }
 }
 
+/// `work`, or `None` as soon as `over`, which is asked before each of its steps:
+/// what comes after a Stop is not handled, and what it had begun is dropped.
+pub(crate) async fn unless<T>(
+    over: impl Fn() -> bool,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    let mut look = tokio::time::interval(Duration::from_millis(100));
+    std::future::poll_fn(|cx| {
+        if over() {
+            return Poll::Ready(None);
+        }
+        while look.poll_tick(cx).is_ready() {}
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
 // Before typing, and while a turn's prompt has not shown.
 impl Worker {
     /// For a turn whose prompt Claude Code has not shown yet: answers the
@@ -3925,6 +3987,15 @@ mod tests {
         assert!(files.starts_with("In every reply, "), "{files}");
         // The form the console opens (`parseMarkdownFileLink`).
         assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
+    }
+
+    // Prevents: a chat named by an id the person cannot read or open.
+    #[test]
+    fn the_iii_note_says_how_to_link_a_chat() {
+        assert!(
+            III_NOTE
+                .contains(r#"@session(id="<its iii session id>"), never by a bare or guessed id"#)
+        );
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

@@ -17,7 +17,7 @@ use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
-use crate::types::content::ContentBlock;
+use crate::types::attachment_names::words;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -424,7 +424,7 @@ pub(crate) async fn send_and_settle(
 /// dropped), `harness-tui` (a person's terminal client) and
 /// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
 /// own sessions, which hold no card of the iii model).
-pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
+pub(crate) const AUTOMATED_SENDERS: [&str; 12] = [
     // A surface action, as a custom row (never text).
     "a2ui",
     // Another agent's task (`<ns>::task`).
@@ -441,6 +441,8 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "iii-cloud",
     // A board card's dispatch.
     "kanban",
+    // What a message in a queue calls: it doesn't say who queued it, and guest code can.
+    "queue",
     "security-scan",
     // Investigations.
     "sentinel",
@@ -650,7 +652,7 @@ fn message_text(message: &MessageInput) -> String {
     match message {
         MessageInput::Text(text) => text.trim().to_string(),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            AgentMessage::User(user) => words(&user.content).trim().to_string(),
             _ => String::new(),
         },
     }
@@ -2290,7 +2292,7 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = words(&user.content);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     (!preview.is_empty()).then_some(preview)
@@ -3577,6 +3579,8 @@ mod tests {
             let automated = ctx(None, false, Some(worker));
             assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
         }
+        let queued = ctx(None, false, Some("queue"));
+        assert_eq!(person_text(Some(&queued), &text), None);
         for other in [
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
@@ -4332,6 +4336,21 @@ mod tests {
 
         let empty = normalize_message(MessageInput::Text("   ".into())).unwrap();
         assert_eq!(message_preview(&empty), None);
+    }
+
+    #[test]
+    fn a_file_goes_by_its_name_in_the_preview_and_the_persons_words() {
+        let input: MessageInput = serde_json::from_value(serde_json::json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+        .unwrap();
+        assert_eq!(message_text(&input), "read plan.md first");
+        let message = normalize_message(input).unwrap();
+        assert_eq!(
+            message_preview(&message).as_deref(),
+            Some("read plan.md first")
+        );
     }
 
     #[test]

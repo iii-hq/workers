@@ -704,6 +704,10 @@
     "message": "iii cloud is unreachable: connection refused"
   },
   {
+    "code": "UNKNOWN_KEY",
+    "message": "iii cloud does not list the key this token is signed with. If it changed its key, the machine that sent it has a new token in a few minutes."
+  },
+  {
     "code": "VAULT_UNAVAILABLE",
     "message": "the vault did not answer"
   },
@@ -958,5 +962,9 @@
   {
     "code": "PERSONS_DATA",
     "message": "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
+  },
+  {
+    "code": "NOT_ALLOWED",
+    "message": "Only the identity worker calls this: ask identity::token or identity::verify."
   }
 ]

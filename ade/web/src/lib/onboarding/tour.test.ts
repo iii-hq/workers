@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const harness = vi.hoisted(() => ({
   registered: false,
+  pagesOff: false,
   commands: [] as {
     key: string
     source: 'worker' | 'page'
@@ -18,7 +19,10 @@ const harness = vi.hoisted(() => ({
   panel: vi.fn(),
 }))
 
-vi.mock('@/lib/ui-slots', () => ({
+vi.mock('@/lib/ui-slots', async (original) => ({
+  WORKER_PAGES_OFF: (await original<typeof import('@/lib/ui-slots')>())
+    .WORKER_PAGES_OFF,
+  getWorkerPagesOff: () => harness.pagesOff,
   getExtPage: (id: string) =>
     harness.registered && id === 'learn-iii' ? { id } : undefined,
   whenExtPage: harness.wait,
@@ -45,6 +49,7 @@ function registerCommand(run = vi.fn()) {
 
 beforeEach(() => {
   harness.registered = false
+  harness.pagesOff = false
   harness.commands = []
   harness.listeners.clear()
   harness.add.mockClear()
@@ -96,6 +101,12 @@ describe('prepareTour', () => {
     await prepareTour()
     expect(harness.add).not.toHaveBeenCalled()
     expect(harness.wait).not.toHaveBeenCalled()
+  })
+
+  it('adds nothing where worker pages are off, and says how to turn them on', async () => {
+    harness.pagesOff = true
+    await expect(prepareTour()).rejects.toThrow('turn on Trust this engine')
+    expect(harness.add).not.toHaveBeenCalled()
   })
 
   it('passes a failed add on, for the step to show', async () => {
