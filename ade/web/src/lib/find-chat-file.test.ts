@@ -145,10 +145,6 @@ describe('findChatFile', () => {
   it.each<[string, unknown]>([
     ['fails', new Error('too slow')],
     ['is cut off with nothing', { path_matches: [], truncated: true }],
-    [
-      'is cut off after one',
-      { path_matches: [{ path: '/repo/src/a.ts' }], truncated: true },
-    ],
   ])(
     'opens nothing from elsewhere when the search in the chat’s folder %s',
     async (_, answer) => {
@@ -167,7 +163,36 @@ describe('findChatFile', () => {
     const files = ['/old/a.ts', '/new/.git', '/new/api/a.ts']
     await expect(find('a.ts', files, '/new', '/old')).rejects.toMatchObject({
       more: false,
-      files: ['/old/a.ts', '/new/api/a.ts'],
+      files: ['/new/api/a.ts', '/old/a.ts'],
+    })
+  })
+
+  it('names those of the checkout it works in too, and first', async () => {
+    const files = ['/repo/a/x.ts', '/repo/b/x.ts', '/new/.git', '/new/api/x.ts']
+    await expect(find('x.ts', files, '/new', '/repo/b')).rejects.toMatchObject({
+      files: ['/new/api/x.ts', '/repo/b/x.ts', '/repo/a/x.ts'],
+      more: false,
+    })
+  })
+
+  it('names eight, and says that there are more', async () => {
+    const files = Array.from({ length: 12 }, (_, i) => `/repo/${i}/x.ts`)
+    const { files: named, more } = await find('x.ts', files).catch((e) => e)
+    expect([named, more]).toEqual([files.slice(0, 8), true])
+    const few = findChatFile(
+      'x.ts',
+      '/repo',
+      worker(files.slice(0, 2), { truncated: true }),
+    )
+    await expect(few).rejects.toMatchObject({ more: true })
+  })
+
+  it('leaves the choice open when the search is cut off after one', async () => {
+    const disk = worker(['/other/a.ts', '/repo/src/a.ts'], { truncated: true })
+    const found = findChatFile('a.ts', '/repo', disk, async () => ['/other'])
+    await expect(found).rejects.toMatchObject({
+      files: ['/other/a.ts', '/repo/src/a.ts'],
+      more: true,
     })
   })
 

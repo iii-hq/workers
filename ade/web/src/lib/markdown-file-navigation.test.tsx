@@ -527,7 +527,26 @@ describe('chat file navigation', () => {
 
     it('says when there are more', async () => {
       await ask(true)
-      expect(document.body.textContent).toContain('More files fit')
+      const menu = document.querySelector('[role="menu"]')
+      const said = menu?.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(said)?.textContent).toBe('More files fit')
+    })
+
+    it('opens no menu under the hands of somebody who writes by now', async () => {
+      const box = document.body.appendChild(document.createElement('textarea'))
+      findChatFile.mockImplementationOnce(async () => {
+        box.focus()
+        throw new SeveralFilesError(files, '/repo', false)
+      })
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click()
+      expect(document.activeElement).toBe(box)
+      expect(rows()).toHaveLength(0)
+      box.remove()
     })
 
     it('shows no menu for a link that another click has left behind', async () => {

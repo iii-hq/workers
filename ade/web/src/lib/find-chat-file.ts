@@ -100,9 +100,7 @@ export async function findChatFile(
     const files = path_matches
       .filter((match) => match.kind !== 'dir')
       .map((match) => match.path)
-    // Cut off before a second one: there can be another.
-    if (truncated && files.length <= 1) throw new Error('unclear')
-    return files
+    return { files, cut: truncated === true }
   }
   /** The files `path` names in a folder the agent worked in, and whether the
       folder is a checkout. */
@@ -121,6 +119,7 @@ export async function findChatFile(
     return { where, hit, checkout, unclear: first && !hit }
   }
   let found: string[] = []
+  let cut = false
   // Whatever isn't clear is for the IDE to say, about the path as written. The
   // worker answers alike for a file that isn't there and one it protects.
   try {
@@ -128,22 +127,39 @@ export async function findChatFile(
     if (own) return own.there ? own.place : written
     const folders = (await worked?.().catch(() => [])) ?? []
     const looked = await Promise.all(folders.map(lookWhereItWorked))
-    found = await search(root)
-    if (found.length === 0) {
-      if (looked.some((at) => at.unclear)) return written
-      // Another checkout is worth a walk; `/tmp` or a home folder isn't.
+    const hits = looked.flatMap(({ hit }) => hit ?? [])
+    const inFolder = await search(root)
+    if (inFolder.files.length === 0 && looked.some((at) => at.unclear))
+      return written
+    found = [...new Set([...hits, ...inFolder.files])]
+    cut = inFolder.cut
+    // One in the chat's folder is enough. Another checkout is worth a walk
+    // otherwise; `/tmp` or a home folder isn't.
+    if (inFolder.files.length === 0 || found.length > 1) {
       const outside = looked.filter(
         ({ where, checkout }) =>
           checkout && !`${where}/`.startsWith(`${root}/`),
       )
-      found = (await Promise.all(outside.map((at) => search(at.where)))).flat()
+      const more = await Promise.all(
+        outside.map((at) =>
+          search(at.where).catch(() => ({ files: [], cut: true })),
+        ),
+      )
+      found = [...new Set([...found, ...more.flatMap((at) => at.files)])]
+      cut ||= more.some((at) => at.cut)
     }
-    found = [...new Set([...looked.flatMap(({ hit }) => hit ?? []), ...found])]
+    // Cut off before a second one: there can be another.
+    if (cut && found.length <= 1) return written
+    const place = (file: string) => {
+      const at = folders.findIndex((folder) => file.startsWith(`${folder}/`))
+      return at < 0 ? folders.length : at
+    }
+    found.sort((a, b) => place(a) - place(b))
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written
   }
   if (found.length <= 1) return found[0] ?? written
   const shown = found.slice(0, MATCHES - 1)
-  throw new SeveralFilesError(shown, root, found.length > shown.length)
+  throw new SeveralFilesError(shown, root, cut || found.length > shown.length)
 }

@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import { type RefObject, useId } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,12 +20,14 @@ export function FileChoiceMenu({
   link: RefObject<HTMLButtonElement | null>
   onChoose: (path: string) => void
 }) {
+  const moreId = useId()
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuContent
         anchor={link}
         finalFocus={link}
         aria-label="Files this link can mean"
+        aria-describedby={choice.more ? moreId : undefined}
         className="max-w-[min(32rem,calc(100vw-20px))]"
       >
         {choice.files.map((path) => {
@@ -35,20 +37,20 @@ export function FileChoiceMenu({
               key={path}
               title={path}
               onSelect={() => onChoose(path)}
+              // Nothing is cut: two rows may differ in any part of the folder.
+              className="flex-wrap items-baseline gap-x-2 gap-y-0 [overflow-wrap:anywhere]"
             >
-              <span className="shrink-0">{path.slice(at + 1)}</span>
-              {/* Cut at its beginning: folders differ at their end. */}
-              <span
-                dir="rtl"
-                className="min-w-0 truncate text-left text-xs text-ink-faint"
-              >
-                <bdi dir="ltr">{folderOf(path.slice(0, at), choice.root)}</bdi>
+              <span>{path.slice(at + 1)}</span>
+              <span className="min-w-0 text-xs text-ink-faint">
+                {folderOf(path.slice(0, at), choice.root)}
               </span>
             </DropdownMenuItem>
           )
         })}
         {choice.more ? (
-          <p className="px-2 py-1 text-xs text-ink-faint">More files fit</p>
+          <p id={moreId} className="px-2 py-1 text-xs text-ink-faint">
+            More files fit
+          </p>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

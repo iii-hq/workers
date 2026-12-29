@@ -256,12 +256,15 @@ function FileReferenceButton({
   const id = useId()
   const open = async (path?: string) => {
     setError(null)
+    const focused = document.activeElement
     try {
       if (problem) throw new Error(problem)
       if (reference) await openFile?.(path ? { ...reference, path } : reference)
     } catch (cause) {
       if (cause instanceof SeveralFilesError) {
-        setChoice({ of: cause, open: true })
+        // Not under the hands of somebody who writes elsewhere by now.
+        if (document.activeElement === focused)
+          setChoice({ of: cause, open: true })
         return
       }
       setError(
