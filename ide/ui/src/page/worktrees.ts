@@ -169,7 +169,7 @@ export function worktreePathFor(mainPath: string, branch: string): string {
   return `${mainPath.replace(/\.git$/, '')}.${branch.replace(/[/\\]/g, '-')}`
 }
 
-async function readWorktrees(host: Host, cwd: string): Promise<Worktree[]> {
+export async function readWorktrees(host: Host, cwd: string): Promise<Worktree[]> {
   const out = await git(host, cwd, ['worktree', 'list', '--porcelain', '-z'])
   // `-z` came with git 2.36; an older git rejects it as a usage error.
   if (out.exit_code === 129) throw new Error('the Worktrees view needs git 2.36 or newer')
@@ -842,8 +842,14 @@ async function network(host: Host, cwd: string, args: string[], operation: strin
 /** Update, as WebStorm's: fetches the branch's upstream, then
     fast-forwards the branch to it, in the worktree holding it if one does.
     A branch that diverged from its upstream is left for a merge or a
-    rebase in its worktree. Returns what happened, in a few words. */
-export async function updateBranch(host: Host, list: WorktreeList, branch: string): Promise<string> {
+    rebase in its worktree. `ready` is asked after the fetch, which can take
+    long, and stops it by throwing. Returns what happened, in a few words. */
+export async function updateBranch(
+  host: Host,
+  list: WorktreeList,
+  branch: string,
+  ready: () => Promise<void> = async () => {},
+): Promise<string> {
   const cwd = list.worktrees[0]?.path
   if (!cwd) throw new Error('not a git repository')
   const up = await upstreamOf(host, cwd, branch)
@@ -855,6 +861,7 @@ export async function updateBranch(host: Host, list: WorktreeList, branch: strin
   if (tip === upstream) return `${branch} is up to date with ${up.name}`
   const behindOnly = await git(host, cwd, ['merge-base', '--is-ancestor', tip, upstream])
   if (behindOnly.exit_code === 0) {
+    await ready()
     await fastForward(host, cwd, branch, upstream)
     return `updated ${branch} to ${up.name} (${upstream.slice(0, 9)})`
   }
