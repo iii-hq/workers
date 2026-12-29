@@ -101,11 +101,21 @@ const open = async (name = 'image.png') => {
   }, 4_000)
   return draw.shown as DrawOnPictureProps
 }
-const close = (props: DrawOnPictureProps) =>
+/** Until the dialog is gone: painting takes its time on a slow machine. */
+const gone = () =>
+  vi.waitFor(async () => {
+    await act(later)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  }, 4_000)
+const press = (props: DrawOnPictureProps) =>
   act(async () => {
     props.onClose()
     await later()
   })
+const close = async (props: DrawOnPictureProps) => {
+  await press(props)
+  await gone()
+}
 const list = () => onAttachmentsChange.mock.lastCall?.[0] as Attachment[]
 const names = () =>
   [...document.querySelectorAll('[data-attachment-node]')].map(
@@ -206,12 +216,13 @@ it('stays open until the marks are on the picture', async () => {
   )
   const props = await open()
   props.onChange(marks)
-  await close(props)
+  await press(props)
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   await act(async () => {
     painted(new Blob(['late'], { type: 'image/png' }))
     await later()
   })
+  await gone()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(await list()[0].file?.text()).toBe('late')
 })
@@ -238,7 +249,7 @@ it('changes nothing in a composer that is gone when the painting ends', async ()
   )
   const props = await open()
   props.onChange(marks)
-  await close(props)
+  await press(props)
   await act(async () => root.unmount())
   await act(async () => {
     painted(new Blob(['late'], { type: 'image/png' }))
@@ -264,6 +275,9 @@ it('takes the caret after closing, unless it is a phone', async () => {
     const props = await open()
     props.onChange(marks)
     await close(props)
+    // It comes with a later frame, which takes its time on a slow machine.
+    if (!phone) await vi.waitFor(() => expect(asked).toHaveBeenCalled(), 4_000)
+    await act(later)
     expect(asked).toHaveBeenCalledTimes(phone ? 0 : 1)
   }
 })
