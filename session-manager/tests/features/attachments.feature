@@ -498,3 +498,78 @@ Feature: session attachments — keep the original files a message was sent with
       """
     Then the response field "attachment.name" is "mock.png"
     And the response field "data" is "aGVsbG8="
+
+  # Prevents: "look at image.png" naming three pictures — a message points at
+  # its files by name, so a session never has two with the same one.
+  Scenario: a name the session already has is numbered
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "caf\u00e9.tar.gz", "mime": "", "data": "aGVsbG8=" }
+      """
+    When I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "Cafe\u0301.tar.gz", "mime": "", "data": "aGVsbG8=" }
+      """
+    Then the response field "attachment.name" is "Café-2.tar.gz"
+    And the response field "block.name" is "Café-2.tar.gz"
+    When I call "session::upload-start" with:
+      """
+      { "session_id": "s_001", "name": "café.tar.gz", "mime": "", "size": 5 }
+      """
+    Then the response field "name" is "café-3.tar.gz"
+    When I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "café.tar.gz", "mime": "", "data": "aGVsbG8=" }
+      """
+    Then the response field "attachment.name" is "café-4.tar.gz"
+
+  # Prevents: a large file being asked for in one message the engine drops.
+  Scenario: a piece of an attachment is read by offset and length
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "hello.txt", "mime": "text/plain", "data": "aGVsbG8=" }
+      """
+    When I call "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "offset": 3, "length": 8 }
+      """
+    Then the response field "data" is "bG8="
+    And the response field "offset" is 3
+    And the response field "attachment.size" is 5
+    When I call "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "length": 8388609 }
+      """
+    Then the call fails with code "session/invalid_request"
+    When I call "session::get-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001" }
+      """
+    Then the response has no field "offset"
+
+  # Prevents: a fork that shares its files with the source losing them with it.
+  Scenario: a fork keeps its files when the source is deleted
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "kept.txt", "mime": "text/plain", "data": "aGVsbG8=" }
+      """
+    And I call "session::append" with:
+      """
+      { "session_id": "s_001", "message": { "role": "user", "timestamp": 1, "content": [
+        { "type": "file", "attachment_id": "a_001", "name": "kept.txt", "mime": "text/plain", "size": 5 }
+      ] } }
+      """
+    And I call "session::fork" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_001" }
+      """
+    When I call "session::delete" with:
+      """
+      { "session_id": "s_001" }
+      """
+    And I call "session::get-attachment" with:
+      """
+      { "session_id": "s_002", "attachment_id": "a_001" }
+      """
+    Then the response field "attachment.name" is "kept.txt"
+    And the response field "data" is "aGVsbG8="

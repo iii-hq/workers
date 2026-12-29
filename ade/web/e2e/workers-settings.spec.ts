@@ -88,9 +88,11 @@ async function selectWorker(page: Page, name = 'ade') {
       has: page.locator('span', { hasText: new RegExp(`^${name}$`) }),
     })
     .first()
-  if (!(await worker.isVisible())) {
-    await page.getByRole('button', { name: 'Workers', exact: true }).click()
-  }
+  // A narrow pane shows one worker at a time, with this button back to the
+  // list. Until the page has drawn one of the two, neither says which it is.
+  const back = page.getByRole('button', { name: 'Workers', exact: true })
+  await expect(worker.or(back).filter({ visible: true }).first()).toBeVisible()
+  if (!(await worker.isVisible())) await back.click()
   await worker.click()
 }
 
@@ -3498,9 +3500,9 @@ test('reveals Settings results and review inside the worker pane without scrolli
     .last()
   await scrollRenderedLineIntoView(last)
   const clickLast = async () => {
-    const box = await last.boundingBox()
-    if (!box) throw new Error('The last rendered YAML line must be visible')
-    await page.mouse.click(box.x + 20, box.y + box.height / 2)
+    // The locator's click, not the mouse at a box read once: Monaco can be
+    // replacing the line's node right now.
+    await last.click({ position: { x: 20, y: 9 } })
     await page.keyboard.press('End')
   }
   await clickLast()

@@ -13,6 +13,7 @@ use super::{
 };
 use crate::config::BrowserEngine;
 use crate::profiles::DEFAULT_ID;
+use crate::recorder::Recording;
 
 /// One profile's browser while it runs. Locked while it launches and until its
 /// process is gone, so a profile never has two.
@@ -227,7 +228,12 @@ impl Sessions {
     async fn is_held(&self, session: &Session) -> bool {
         session.watched()
             || !self.waiting_handoffs(&session.id).is_empty()
-            || session.recording.lock().await.is_some()
+            || !session
+                .recording
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(Recording::over)
     }
 
     /// Only the tabs that run in the profile's browser: closing an attached one,
