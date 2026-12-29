@@ -23,7 +23,7 @@ use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
-use super::git::{At, Pipe, command};
+use super::git::{At, PART, Pipe, command};
 use super::index_stat::{Index, os_path};
 use crate::config::ShellConfig;
 
@@ -511,7 +511,7 @@ async fn run<S: AsRef<OsStr>>(
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     // Nobody waits for its end: an ssh that git started for a partial clone can
     // stay for the next connection, and holds it open.
-    let said = Pipe::read(child.stderr.take());
+    let said = Pipe::read(child.stderr.take(), PART);
     // Both at once: git answers while it still reads.
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
