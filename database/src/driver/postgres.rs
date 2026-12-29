@@ -790,7 +790,9 @@ async fn attempt_transaction(
         // inside BEGIN back to the pool (the Fast recycler issues no ROLLBACK),
         // and every later caller drawing it would fail with "current
         // transaction is aborted, commands ignored".
-        match run_tx_step(session, stmt, reads_as_new).await {
+        // A function of an earlier step may have changed a setting unnoticed.
+        let fits = reads_as_new && (idx == 0 || !pg_session::has_string(&stmt.sql));
+        match run_tx_step(session, stmt, fits).await {
             Ok(step) => results.push(step),
             Err(e) => {
                 let _ = session.batch_execute("ROLLBACK").await;
@@ -818,9 +820,9 @@ async fn attempt_transaction(
 async fn run_tx_step(
     session: &mut PgSession,
     stmt: &TxStatement,
-    reads_as_new: bool,
+    kept_fits: bool,
 ) -> Result<TxStepResult, DbError> {
-    let result = if reads_as_new {
+    let result = if kept_fits {
         write(session, &stmt.sql, &stmt.params).await?
     } else {
         write_once(session, &stmt.sql, &stmt.params).await?
@@ -2489,9 +2491,9 @@ mod tests {
         assert_eq!(text_of(&p, last).await, before, "one was prepared again");
     }
 
-    /// A result with other columns, a parameter of another type, and statements
-    /// that are gone: the caller sees none of it. The table changes behind the
-    /// pool's back, by another connection.
+    /// A result with other columns or a parameter of another type: the caller
+    /// sees none of it. The table changes behind the pool's back, by another
+    /// connection.
     #[tokio::test(flavor = "multi_thread")]
     async fn pg_a_kept_statement_survives_a_changed_table() {
         let Some(p) = pool_that_keeps().await else {
@@ -2567,13 +2569,14 @@ mod tests {
         )
         .await
         .unwrap();
-        // Gone from the server, not from the pool.
+        // Gone from the server, not from the pool: that is an error once.
         let client = p.acquire().await.unwrap();
         client.batch_execute("DEALLOCATE ALL").await.unwrap();
         drop(client);
-        execute(&p, insert, &[JsonParam::Text("z".into())], &[])
-            .await
-            .unwrap();
+        let z = [JsonParam::Text("z".into())];
+        let error = execute(&p, insert, &z, &[]).await.unwrap_err();
+        assert_eq!(code_of(&error), "26000");
+        execute(&p, insert, &z, &[]).await.unwrap();
         assert_eq!(text_of(&p, count).await, "4");
         change("DROP TABLE db_s_shape").await;
     }
@@ -2626,7 +2629,33 @@ mod tests {
             text_of(&p, "SELECT count(*)::text FROM db_s_once").await,
             "2"
         );
-        write_all(&p, &["DROP TABLE db_s_once", "DROP SEQUENCE db_s_runs"]).await;
+
+        // A function can raise the codes of an outdated statement too.
+        write_all(
+            &p,
+            &["CREATE OR REPLACE FUNCTION db_s_refuse(code TEXT) RETURNS BIGINT LANGUAGE plpgsql AS \
+               $$ DECLARE n BIGINT := nextval('db_s_runs'); BEGIN \
+               IF code <> '' THEN RAISE EXCEPTION 'no' USING ERRCODE = code; END IF; \
+               RETURN n; END $$"],
+        )
+        .await;
+        let call = "SELECT db_s_refuse($1)";
+        for (n, code) in ["0A000", "26000", "42804"].into_iter().enumerate() {
+            let text = |code: &str| [JsonParam::Text(code.into())];
+            execute(&p, call, &text(""), &[]).await.unwrap();
+            let error = execute(&p, call, &text(code), &[]).await.unwrap_err();
+            assert_eq!(code_of(&error), code);
+            assert_eq!(text_of(&p, runs).await, (10 + 2 * n).to_string(), "{code}");
+        }
+        write_all(
+            &p,
+            &[
+                "DROP TABLE db_s_once",
+                "DROP FUNCTION db_s_refuse",
+                "DROP SEQUENCE db_s_runs",
+            ],
+        )
+        .await;
     }
 
     /// A column that became wider would get its values through the old type.
@@ -2692,10 +2721,20 @@ mod tests {
             return;
         };
         let sql = "SELECT ('2026-01-01 00:00'::timestamptz AT TIME ZONE 'UTC')::text";
+        write_all(
+            &p,
+            &[
+                "CREATE OR REPLACE FUNCTION db_s_tokyo() RETURNS TEXT LANGUAGE sql AS \
+               $$ SELECT set_config('timezone', 'Asia/Tokyo', true) $$",
+            ],
+        )
+        .await;
         let as_new = text_of(&p, sql).await;
         for set in [
             "SET LOCAL timezone = 'Asia/Tokyo'",
             "SELECT set_config('timezone', 'Asia/Tokyo', true)",
+            "SELECT U&\"set\\005fconfig\"('timezone', 'Asia/Tokyo', true)",
+            "SELECT db_s_tokyo()",
         ] {
             let done = transaction(&p, steps(&[set, sql]), None).await.unwrap();
             assert!(
@@ -2704,6 +2743,7 @@ mod tests {
             );
             assert_eq!(text_of(&p, sql).await, as_new, "{set}");
         }
+        write_all(&p, &["DROP FUNCTION db_s_tokyo"]).await;
     }
 
     /// Its statement was running: that is for the caller to know, and it does

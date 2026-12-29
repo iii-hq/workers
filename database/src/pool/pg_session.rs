@@ -260,29 +260,37 @@ impl Statements {
     /// Whether `sql` failed because it was prepared for an earlier call and no
     /// longer fits its tables. Then it did nothing, and may run again.
     ///
-    /// Most of these errors are the caller's own, and a statement that failed
-    /// while it ran must not run twice. So the server prepares it once more, and
-    /// only if that has other types was the kept one out of date.
+    /// Most of these errors are the caller's own (a function can raise any
+    /// code), and a statement that failed while it ran must not run twice. So
+    /// the server prepares it once more, and only if that has other types was
+    /// the kept one out of date.
     pub(crate) async fn outdated(&mut self, client: &Client, sql: &str, error: &DbError) -> bool {
         let DbError::DriverError { code, message, .. } = error else {
             return false;
         };
-        let never_ran = match code.as_deref() {
-            // "cached plan must not change result type", and a statement that is
-            // not there (`DEALLOCATE` in a function, a pooler in between).
-            Some("0A000" | "26000") => true,
-            Some(code) if code.starts_with("22") || code.starts_with("42") => false,
+        let may_be_outdated = match code.as_deref() {
+            // "cached plan must not change result type".
+            Some("0A000") => true,
+            // It is not there any more (`DEALLOCATE ALL` in a function), and the
+            // others may be gone too. The next calls prepare them again.
+            Some("26000") => {
+                self.kept.clear();
+                false
+            }
+            Some(code) => code.starts_with("22") || code.starts_with("42"),
             // Not sent: the value can't be written as the type it had.
-            None if message.starts_with("error serializing parameter") => false,
-            _ => return false,
+            None => message.starts_with("error serializing parameter"),
         };
+        if !may_be_outdated {
+            return false;
+        }
         let Some(old) = self.kept.remove(sql).filter(|kept| kept.reused) else {
             return false;
         };
         let Ok(new) = self.prepare(client, sql).await else {
             return false;
         };
-        never_ran || !same_types(&old.statement, &new)
+        !same_types(&old.statement, &new)
     }
 
     /// `sql` has run: what was prepared before may be of another schema. Inside
@@ -300,7 +308,7 @@ fn same_types(a: &Statement, b: &Statement) -> bool {
     let columns = |s: &Statement| -> Vec<_> {
         s.columns()
             .iter()
-            .map(|c| (c.name().to_string(), c.type_().clone()))
+            .map(|c| (c.name().to_string(), c.type_().clone(), c.type_modifier()))
             .collect()
     };
     a.params() == b.params() && columns(a) == columns(b)
@@ -320,10 +328,17 @@ fn has_a_plan(sql: &str) -> bool {
 
 /// Whether a later statement of the same transaction may read otherwise than on
 /// a new session: after `SET LOCAL timezone`, `'2026-01-01'::timestamptz` is
-/// another constant from the moment the statement is prepared. A function that
-/// changes a setting by itself goes unnoticed.
+/// another constant from the moment the statement is prepared. A function or a
+/// trigger that changes a setting by itself goes unnoticed: see [`has_string`].
 pub(crate) fn may_change_reading(sql: &str) -> bool {
     !has_a_plan(sql) || sql.to_ascii_lowercase().contains("set_config")
+}
+
+/// Whether `sql` has a string constant, or may have one. Only these are read by
+/// the settings of the moment.
+pub(crate) fn has_string(sql: &str) -> bool {
+    let mut after_dollar = sql.split('$').skip(1);
+    sql.contains('\'') || after_dollar.any(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// A query that calls a function which changes the schema goes unnoticed.
@@ -361,6 +376,16 @@ mod tests {
         assert!(may_change_reading(
             "SELECT Set_Config('timezone', 'UTC', true)"
         ));
+    }
+
+    #[test]
+    fn a_string_constant_is_seen() {
+        for sql in ["SELECT 'a'", "SELECT $$a$$", "SELECT $1, $a$b$a$"] {
+            assert!(has_string(sql), "{sql}");
+        }
+        for sql in ["SELECT 1", "SELECT $1, $23 FROM \"a\""] {
+            assert!(!has_string(sql), "{sql}");
+        }
     }
 
     #[test]

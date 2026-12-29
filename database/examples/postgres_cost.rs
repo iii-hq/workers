@@ -68,7 +68,8 @@ async fn call(state: &AppState, function: &str, n: usize) -> Result<(), String> 
         _ => {
             let read = json!({ "sql": READ, "params": [id, "none"] });
             let req = json!({ "statements": [read, write] });
-            transaction::handle(state, serde_json::from_value(req).unwrap()).await?;
+            let done = transaction::handle(state, serde_json::from_value(req).unwrap()).await?;
+            assert!(done.committed);
         }
     }
     Ok(())
