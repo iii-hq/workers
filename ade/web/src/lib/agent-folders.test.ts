@@ -66,6 +66,13 @@ describe('foldersOfCall', () => {
       ['/a', '/b'],
     ],
     [{ command: 'time { timeout 5 git -C /a pull; }' }, ['/a']],
+    [
+      {
+        command:
+          'timeout 600 slot env -C /a git status; time { sudo -D /b make; }',
+      },
+      ['/a', '/b'],
+    ],
     [{ command: 'sudo ionice --class idle git -C /a gc' }, ['/a']],
     [{ command: 'timeout 9 docker run x sh -c "cd /srv"', cwd: '/a' }, ['/a']],
     [{ command: 'env; timeout; sudo -u; nice -n 5' }, []],
