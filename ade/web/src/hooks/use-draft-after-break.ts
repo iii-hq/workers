@@ -198,16 +198,26 @@ export function useDraftAfterBreak(drafts: {
       failures: number,
     ) => {
       await Promise.race([latest.current.idle(id), wait(OLD_SAVE_MS)])
-      // Its answer has come after all: that is what the session held.
-      if (since.isSaving && latest.current.attempts(id).length === 0) {
+      /** The answer of a save from before the break came after all: that is
+       *  what the session held. */
+      const hasOldSaveArrived = () => {
+        if (!since.isSaving || latest.current.attempts(id).length > 0)
+          return false
         since.isSaving = false
         since.confirmed = latest.current.confirmed(id)
+        return true
       }
+      hasOldSaveArrived()
       let meta = await getSession(id)
       let news: (NewMessages & { asked: DraftContent }) | undefined
       let hasLookedAgain = false
       for (let round = 1; ; round++) {
         if (!isCurrent()) return
+        if (hasOldSaveArrived()) {
+          // What was read may be from before it.
+          meta = await getSession(id)
+          continue
+        }
         const { written, attempts } = latest.current
         if (!meta) {
           forget(id)

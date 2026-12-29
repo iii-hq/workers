@@ -21,6 +21,8 @@ it.each([
   await act(async () => root.render(<Shown />))
   await act(async () => setLaunch({ kind: 'refused', error, lost: true }))
   await act(async () => leaveRefusal('overview'))
+  // A page that closes before it knows its screen forgets nothing.
+  await act(async () => leaveRefusal(null))
   expect(launch?.kind).toBe('refused')
   await act(async () => returnToRefusal(opened))
   expect(launch?.kind).toBe(kind)

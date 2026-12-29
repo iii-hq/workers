@@ -89,6 +89,32 @@ describe('approval cards after a break in the connection', () => {
     stop()
   })
 
+  it('brings none back that is answered while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    handlers.get('iii::console::approval_pending_resolved')?.({
+      ...waits('a'),
+      outcome: 'allow',
+      resolved_at: 2,
+    })
+    answer({ pending: [waits('a'), waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).not.toContain('fcall-start a')
+    stop()
+  })
+
+  it('shows what the first page has when the second one fails', async () => {
+    call.mockImplementation(async (_id, { cursor }: { cursor?: string }) => {
+      if (cursor) throw new Error('away')
+      return { pending: [waits('c')], next_cursor: 'more' }
+    })
+    engineReturned()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-start c'])
+    stop()
+  })
+
   it('keeps its cards when the read fails', async () => {
     call.mockRejectedValue(new Error('away'))
     engineReturned()

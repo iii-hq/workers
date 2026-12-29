@@ -215,9 +215,23 @@ it('keeps a change that comes in while it reads again after a break', async () =
   let answer: (value: unknown) => void = () => {}
   engine.server = new Promise((resolve) => (answer = resolve))
   act(() => engineReturned())
+  engine.server = { settings: settings(true) }
   act(() => engine.onChanged.at(-1)?.({ settings: settings(true) }))
   expect(api.claudeCode).toEqual({ skipPermissions: true })
   answer({ settings: settings(false) })
   await flush()
   expect(api.claudeCode).toEqual({ skipPermissions: true })
+})
+
+it('shows what the harness holds when the answer to a change was lost', async () => {
+  const on = { mode: 'tokens' as const, tokens: 400_000 }
+  act(() => void api.setAutocompact(on).catch(() => {}))
+  await flush()
+  // It was stored, and the break took its answer: the change is taken back
+  // while the settings are read.
+  engine.server = { settings: settings(false, on) }
+  act(() => engineReturned())
+  act(() => engine.sets.at(-1)?.reject(new Error('lost')))
+  await flush()
+  expect(api.settings?.autocompact).toEqual(on)
 })
