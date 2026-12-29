@@ -355,7 +355,7 @@ fn members_to_be(
     Ok((found, missing))
 }
 
-fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
+pub(super) fn refuse_child(meta: &SessionMeta, what: &str) -> Result<(), SessionError> {
     if !archive::is_child(meta) {
         return Ok(());
     }

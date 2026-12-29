@@ -74,6 +74,10 @@ pub struct ListRequest {
     /// When true, only sessions in a chat group (`metadata.chat_group`).
     /// Omit or set false for every session.
     pub grouped: Option<bool>,
+    /// When true, only pinned sessions (`metadata.pinned`), archived ones
+    /// among them unless `archived` leaves them out. The order is theirs to
+    /// read: `position`, the lowest on top.
+    pub pinned: Option<bool>,
     /// Sort order. Default `updated_desc`.
     pub order: Option<ListOrder>,
     /// Give each listed session `size`: its tree's disk space. Only the

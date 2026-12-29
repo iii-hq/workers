@@ -122,6 +122,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
+        // What the person keeps at the top of their list.
+        || function_id == "session::pin"
+        || function_id == "session::unpin"
         || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"

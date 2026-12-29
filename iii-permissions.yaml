@@ -192,6 +192,9 @@ rules:
   - '!session::groups::save'
   - '!session::groups::assign'
   - '!session::groups::delete'
+  # So is what they keep at the top of their list.
+  - '!session::pin'
+  - '!session::unpin'
   - '!session::set-harness'
   - '!session::set-draft'
   - '!session::set-status'

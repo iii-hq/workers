@@ -1,22 +1,24 @@
 //! The metadata keys only their own functions write: the archive mark, the
-//! settled mark, the snooze and the chat group. Every other writer refuses them (`create`,
-//! `ensure` when it creates, `patch-meta`, `set-harness`) or keeps the stored
-//! value (`set-meta`), so a client holding an old copy changes none of them
-//! by writing it back.
+//! settled mark, the snooze, the chat group and the pin. Every other writer
+//! refuses them (`create`, `ensure` when it creates, `patch-meta`,
+//! `set-harness`) or keeps the stored value (`set-meta`), so a client holding
+//! an old copy changes none of them by writing it back.
 
 use crate::archive::ARCHIVED_AT_KEY;
 use crate::error::SessionError;
 use crate::groups::GROUP_KEY;
+use crate::pins::PINNED_KEY;
 use crate::settled::SETTLED_KEY;
 use crate::snooze::SNOOZED_KEY;
 use crate::types::JsonMap;
 
 /// Each key with the functions that write it.
-const RESERVED: [(&str, &str); 4] = [
+const RESERVED: [(&str, &str); 5] = [
     (ARCHIVED_AT_KEY, "session::archive and session::unarchive"),
     (SETTLED_KEY, "session::settle and session::reopen"),
     (SNOOZED_KEY, "session::snooze and session::unsnooze"),
     (GROUP_KEY, "the session::groups functions"),
+    (PINNED_KEY, "session::pin and session::unpin"),
 ];
 
 /// `session/invalid_request` when a write by another function names one.
