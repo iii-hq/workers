@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  asItsChat,
   claudeCodePermissions,
+  NO_APPROVAL_WORKER,
+  permissionNoteLeadsTo,
   projectDecides,
   settingSkips,
 } from './chat-permissions'
@@ -32,7 +35,8 @@ describe('claudeCodePermissions', () => {
     ['default', false, 'Claude Code asks', false],
     ['acceptEdits', null, 'Accepts edits', false],
     ['plan', null, 'Plans first', false],
-    ['dontAsk', null, 'Allowed only', false],
+    ['dontAsk', null, 'Only what rules allow', false],
+    ['manual', false, 'Claude Code asks', false],
     // Nothing known, or a later mode: no claim either way.
     [null, null, 'Claude Code decides', false],
     ['somethingNew', false, 'Claude Code decides', false],
@@ -44,6 +48,20 @@ describe('claudeCodePermissions', () => {
     )
   })
 })
+
+// Prevents: "Skips prompts" over a chat that shows a card for each command.
+it.each([
+  ['default', true, 'Claude Code asks'],
+  [null, true, 'Claude Code asks'],
+  ['acceptEdits', true, 'Accepts edits'],
+  // What its worker says it runs in still counts.
+  ['bypassPermissions', false, 'Skips prompts'],
+])(
+  'a chat held to asking, mode %s, skip setting %s: %s',
+  (mode, skips, label) => {
+    expect(claudeCodePermissions(mode, skips, null, true).label).toBe(label)
+  },
+)
 
 describe('where a click leads', () => {
   const project = (mode: unknown) => ({
@@ -66,5 +84,15 @@ describe('where a click leads', () => {
       'settings',
     )
     expect(projectDecides(null)).toBeNull()
+  })
+
+  it.each([
+    [claudeCodePermissions(null, true, 'p_1'), "Opens the project's settings."],
+    [claudeCodePermissions(null, true), 'Opens Settings.'],
+    [asItsChat(null), 'Opens Settings.'],
+    [asItsChat('p_1'), "Opens the project's settings."],
+    [NO_APPROVAL_WORKER, 'Opens the Workers page.'],
+  ])('is said: %#', (note, words) => {
+    expect(permissionNoteLeadsTo(note)).toBe(words)
   })
 })

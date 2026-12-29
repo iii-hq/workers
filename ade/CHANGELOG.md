@@ -16,8 +16,9 @@
 - **The composer says what really holds for permissions.** A chat on Claude Code showed iii's
   "Manual", "Auto" or "Full", which have no effect there: Claude Code has a mode of its own. The
   composer now names that mode in its place, "Skips prompts" when Claude Code asks for nothing. A
-  chat on iii with no approval worker connected showed nothing; it now says "No prompts". A click
-  leads to the setting that decides, the project's or the general one, or to the workers page.
+  chat on iii with no approval worker connected showed nothing; it now says "No prompts", and a side
+  chat of another agent's chat says "Same as its chat". A click leads to the setting that decides,
+  the project's or the general one, or to the workers page, and the tooltip says which.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

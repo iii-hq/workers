@@ -121,6 +121,7 @@ import {
   SideChatQuotesContext,
   SideChatRepliesContext,
   selectionQuote,
+  sideChatConsults,
   sideChatMessages,
   sideChatOf,
   sideChatQuote,
@@ -131,6 +132,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import {
+  asItsChat,
   claudeCodePermissions,
   NO_APPROVAL_WORKER,
   projectDecides,
@@ -2248,7 +2250,7 @@ export function ChatView({
     ? harnessId
     : (conversation.harness ?? DEFAULT_HARNESS_ID)
   const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
-  const claudeMode = useClaudePermissionMode(
+  const claude = useClaudePermissionMode(
     onClaudeCode && conversation.draft !== true ? conversation.id : null,
     `${streamingIndicator}:${conversation.messages.length}`,
     backend.onAskChanged,
@@ -2262,6 +2264,7 @@ export function ChatView({
   const ruledBy = (main ?? conversation).projectId
   const rulingProject =
     chatProjects.projects.find((project) => project.id === ruledBy) ?? null
+  const consultsAChat = sideChatConsults(conversation)
   const permissionNote = useMemo(() => {
     if (onClaudeCode) {
       const inProject = ruledBy && ruledBy !== NO_PROJECT
@@ -2269,27 +2272,38 @@ export function ChatView({
       const skips = conversation.parentId
         ? null
         : settingSkips(
-            inProject && !rulingProject && !chatProjects.loaded
+            // Not read yet, or not readable: its own setting may say "off".
+            inProject &&
+              !rulingProject &&
+              (!chatProjects.loaded || chatProjects.error !== null)
               ? undefined
               : rulingProject,
             chatSettings.claudeCode?.skipPermissions ?? null,
           )
       return claudeCodePermissions(
-        claudeMode,
+        claude.mode,
         skips,
         conversation.parentId ? null : projectDecides(rulingProject),
+        claude.limited,
       )
     }
-    return realBackend &&
-      runsOn === DEFAULT_HARNESS_ID &&
-      conversationsCtx?.approvalGateMissing === true
-      ? NO_APPROVAL_WORKER
-      : null
+    if (
+      !realBackend ||
+      runsOn !== DEFAULT_HARNESS_ID ||
+      conversationsCtx?.approvalGateMissing !== true
+    )
+      return null
+    return consultsAChat
+      ? asItsChat(projectDecides(rulingProject))
+      : NO_APPROVAL_WORKER
   }, [
     onClaudeCode,
-    claudeMode,
+    claude.mode,
+    claude.limited,
+    consultsAChat,
     rulingProject,
     chatProjects.loaded,
+    chatProjects.error,
     chatSettings.claudeCode,
     ruledBy,
     conversation.parentId,

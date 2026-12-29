@@ -5,12 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const engine = vi.hoisted(() => ({
   call: vi.fn(),
+  limits: vi.fn(),
   worker: () => {},
   connected: (_state: string) => {},
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
-    call: engine.call,
+    call: (id: string, payload: unknown) =>
+      id === 'harness::limits::get'
+        ? engine.limits(payload)
+        : engine.call(id, payload),
     addConnectionStateListener: (listener: (state: string) => void) => {
       engine.connected = listener
       listener('connected')
@@ -28,13 +32,14 @@ import { useClaudePermissionMode } from './use-claude-permission-mode'
 
 let root: Root
 let mode: string | null
+let limited: boolean
 let card = () => {}
 const onAskChanged = (_id: string, onEvent: () => void) => {
   card = onEvent
   return () => {}
 }
 function Probe({ id, moment }: { id: string | null; moment: string }) {
-  mode = useClaudePermissionMode(id, moment, onAskChanged)
+  ;({ mode, limited } = useClaudePermissionMode(id, moment, onAskChanged))
   return null
 }
 const show = (id: string | null, moment = 'open') =>
@@ -46,6 +51,8 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   engine.call.mockReset()
+  engine.limits.mockReset()
+  engine.limits.mockRejectedValue(new Error('an older harness'))
   reports('default')
   root = createRoot(document.createElement('div'))
 })
@@ -105,6 +112,31 @@ it('keeps the last mode when a read fails, and never takes an older answer', asy
   await later()
   await act(async () => slow({ mode: 'auto' }))
   expect(mode).toBe('plan')
+})
+
+it('says whether the harness holds the chat to asking, and keeps it', async () => {
+  await show('s_1')
+  await later()
+  expect(limited).toBe(false)
+  engine.limits.mockResolvedValue({ limited: true, always: [] })
+  engine.call.mockRejectedValue(new Error('gone'))
+  await show('s_1', 'next')
+  await later()
+  expect([mode, limited]).toEqual(['default', true])
+  engine.limits.mockRejectedValue(new Error('gone'))
+  await show('s_1', 'later')
+  await later()
+  expect(limited).toBe(true)
+  await show('s_2')
+  await later()
+  expect(limited).toBe(false)
+})
+
+it('shows the mode while the harness has not said', async () => {
+  engine.limits.mockReturnValue(new Promise(() => {}))
+  reports('bypassPermissions')
+  await show('s_1')
+  expect(mode).toBe('bypassPermissions')
 })
 
 it('asks nothing for a chat that has none, and says nothing of another', async () => {

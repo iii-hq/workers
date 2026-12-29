@@ -22,7 +22,10 @@ import {
 } from '@/components/ui/SheetNavigation'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
-import type { PermissionNote } from '@/lib/chat-permissions'
+import {
+  type PermissionNote,
+  permissionNoteLeadsTo,
+} from '@/lib/chat-permissions'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { accountOf } from '@/lib/provider-accounts'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -276,7 +279,8 @@ export function ChatSettingsSheet({
                           {permissionNote.label}
                         </span>
                         <span className="block text-sm font-normal text-ink-faint">
-                          {permissionNote.description}
+                          {permissionNote.description}{' '}
+                          {permissionNoteLeadsTo(permissionNote)}
                         </span>
                       </span>
                     }
