@@ -16,7 +16,7 @@ export function SaveNotice({ state, onDismiss }: { state: SaveState; onDismiss: 
           {failed ? `${state.name} could not be downloaded` : `Downloading ${state.name}`}
         </span>
         <span className="shui-review-notice-detail">
-          {failed ? state.message : `${formatBytes(state.received)} of ${formatBytes(state.total)}`}
+          {failed ? state.message : state.total > 0 ? `${formatBytes(state.received)} of ${formatBytes(state.total)}` : 'Starting…'}
         </span>
       </span>
       <span className="shui-review-notice-actions">

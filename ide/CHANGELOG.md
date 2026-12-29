@@ -7,6 +7,10 @@
 - **A file can be downloaded.** "Download" in the menu of a file in the
   explorer, or of its tab, saves it to the computer the browser runs on, also
   when iii runs on a server. Up to 512 MB; a large one shows how far it is.
+  With several files picked it saves them all, one after the other.
+- **Several rows picked in the explorer stay picked** while at least two of them are
+  listed. The next change on the disk left only the open file selected, and picking a range could open
+  a file.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
