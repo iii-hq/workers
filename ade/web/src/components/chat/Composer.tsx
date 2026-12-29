@@ -101,6 +101,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -110,7 +111,11 @@ import {
 } from '@/components/shadcn/tooltip'
 import { composerCardClass } from './composer-chrome'
 import { stageComposerHandoff } from './composer-handoff'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import {
+  DirectoryPicker,
+  type FolderPickerProps,
+  type WorktreePickerOptions,
+} from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
@@ -351,7 +356,7 @@ interface ComposerProps {
    * picker (e.g. an embedded/read-only surface).
    */
   workingDirLocked?: boolean
-  /** Stale-dir validation failure; auto-opens the picker with the message. */
+  /** What is wrong with the folder (gone, can't be reached): the row says it. */
   workingDirError?: string | null
   /** Stack default folder — pinned "default" row in the picker. */
   defaultWorkingDir?: string | null
@@ -507,12 +512,18 @@ interface ComposerProps {
   composerControls?: ReactNode
   /**
    * The same slot's `placement: 'project'` controls, rendered in the
-   * working-directory strip right after the folder (so only while that
-   * strip shows).
+   * working-directory strip right after the folder.
    */
   projectControls?: ReactNode
   /** The chat's project colour: the folder chip's folder wears it. */
   projectColor?: ProjectColor
+  /**
+   * Off once the chat has started (`shouldShowFolderRow`): the folder and
+   * its controls are in the Context pane then.
+   */
+  folderRow?: boolean
+  /** An ask from the palette to change the folder or the branch here. */
+  folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -674,6 +685,8 @@ export function Composer({
   composerControls,
   projectControls,
   projectColor,
+  folderRow = true,
+  folderRequest,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -1515,7 +1528,30 @@ export function Composer({
   /* The tray above the card, at every width: the folder, the branch and,
      at its right end, the harness. A phone gets the same layout as the
      desktop, so its toolbar row keeps room for the agent and the model. */
-  const showTray = workingDirShown
+  const showTray = workingDirShown && folderRow
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (showTray) hadTray.current = true
+  const folderPicker: FolderPickerProps = {
+    value: workingDir ?? null,
+    onChange: (dir) => onWorkingDirChange?.(dir),
+    externalError: workingDirError,
+    defaultDir: defaultWorkingDir,
+    worktrees: worktreePicker,
+    noProject: workingDirNoProject,
+  }
+  const trayRef = useRef<HTMLDivElement>(null)
+  const handledFolderRequest = useRef(folderRequest)
+  // The row's picker takes a request for the folder itself.
+  useEffect(() => {
+    if (!folderRequest || handledFolderRequest.current === folderRequest) return
+    handledFolderRequest.current = folderRequest
+    if (showTray && folderRequest.part === 'branch') {
+      // After the palette has given the focus back.
+      requestAnimationFrame(() => focusProjectControl(trayRef.current))
+    }
+  }, [folderRequest, showTray])
 
   return (
     <div
@@ -1531,32 +1567,51 @@ export function Composer({
     >
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}
-      {showTray ? (
-        <div className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint">
+      {showTray || (hadTray.current && workingDirShown) ? (
+        <div
+          ref={trayRef}
+          className={
+            showTray
+              ? 'composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint'
+              : 'hidden'
+          }
+        >
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             {
               <>
                 <DirectoryPicker
-                  value={workingDir ?? null}
+                  {...folderPicker}
                   color={projectColor}
-                  onChange={(dir) => onWorkingDirChange?.(dir)}
                   locked={workingDirLocked}
-                  disabled={optionsDisabled || workingDirPending}
-                  externalError={workingDirError}
-                  defaultDir={defaultWorkingDir}
-                  worktrees={worktreePicker}
-                  noProject={workingDirNoProject}
+                  // Out of sight it takes no request, now or once it is back.
+                  disabled={optionsDisabled || workingDirPending || !showTray}
+                  openRequest={
+                    folderRequest?.part === 'folder'
+                      ? folderRequest.seq
+                      : undefined
+                  }
                   triggerAppearance="chip"
                   popoverAlign="start"
                   className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
                 />
-                {projectControls}
+                <div data-project-controls="" className="contents">
+                  {projectControls}
+                </div>
+                {showTray && workingDirError ? (
+                  <span
+                    role="status"
+                    title={workingDirError}
+                    className="min-w-0 truncate text-warn"
+                  >
+                    {workingDirError}
+                  </span>
+                ) : null}
               </>
             }
           </div>
           {/* Who answers sits at the tray's right end, opposite where the
               message runs; the card's own row keeps only the model. */}
-          {harnessPicker ? (
+          {showTray && harnessPicker ? (
             <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
               {harnessPicker}
             </div>
@@ -1822,7 +1877,7 @@ export function Composer({
                   providers={modelProviders}
                   showProviderConfiguration={modelProviders === undefined}
                   triggerAppearance="subtle"
-                  className="min-w-0 max-w-[20rem]"
+                  className="composer-model min-w-0 max-w-[20rem]"
                 />
               )}
               <ComposerActionsSlot layout="wide">
@@ -1874,21 +1929,14 @@ export function Composer({
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
-        showWorkingDir={showWorkingDir}
-        workingDir={workingDir}
         showMemoryBank={showMemoryBank}
         memoryBank={memoryBank}
-        workingDirLocked={workingDirLocked}
-        workingDirError={workingDirError}
-        defaultWorkingDir={defaultWorkingDir}
-        worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
           modelLocked || lockedModel !== undefined || !harnessControls.model
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
-        onWorkingDirChange={onWorkingDirChange}
         onThinkingLevelChange={onThinkingLevelChange}
         onPermissionModeChange={onPermissionModeChange}
         attachDisabled={inputDisabled}
