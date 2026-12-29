@@ -110,7 +110,14 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
 /// also for what it does in a worktree. `core.hooksPath` is often a folder in
 /// the repository itself: git looks a relative one up in the checkout it works
 /// in, so a new worktree's would come from the branch it starts from.
+///
+/// Set to nothing, it turns hooks off: git has no folder to name then, and
+/// that setting is handed on as it is.
 pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
+    let set = git(repo, &["config", "core.hooksPath"], QUICK).await?;
+    if set.ok() && set.stdout.trim_end_matches(['\r', '\n']).is_empty() {
+        return Ok("core.hooksPath=".into());
+    }
     let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
     let out = git(repo, &args, QUICK).await?;
     let folder = out.line().ok_or_else(|| out.failure())?;

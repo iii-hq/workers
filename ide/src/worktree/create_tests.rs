@@ -516,6 +516,43 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     }
 }
 
+/// A hook of the repository's own, as `sh`.
+#[cfg(unix)]
+fn after_checkout(r: &Repos, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Prevents: an error, or "cancelled", for a worktree that is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_breaks_the_settings_does_not_lose_the_worktree() {
+    let r = repos();
+    let config = r.repo.join(".git/config");
+    after_checkout(&r, &format!("echo '[broken' >> '{}'", config.display()));
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    assert!(made.created);
+    assert_eq!(made.commit, None);
+    assert!(made.note.unwrap().contains("which commit it is on"));
+    assert!(Path::new(&made.path).join("base.txt").exists());
+}
+
+/// An empty `core.hooksPath` turns hooks off, and is no reason to refuse.
+#[cfg(unix)]
+#[tokio::test]
+async fn with_hooks_turned_off_there_is_a_worktree_and_no_hook_runs() {
+    let r = repos();
+    after_checkout(&r, "touch ran.txt");
+    sh(&r.repo, &["config", "core.hooksPath", ""]);
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    assert_eq!(made.note, None);
+    assert!(Path::new(&made.path).join("base.txt").exists());
+    assert!(!Path::new(&made.path).join("ran.txt").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
@@ -654,6 +691,34 @@ async fn the_remotes_default_branch_counts_before_a_local_main() {
     sh(&r.repo, &["remote", "set-head", "origin", "develop"]);
     let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert_eq!(made.commit, Some(develop));
+}
+
+// Prevents: a new branch left behind because its base moved on just before.
+#[tokio::test]
+async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
+    let r = repos();
+    sh(&r.repo, &["config", "filter.no.clean", "cat"]);
+    sh(&r.repo, &["config", "filter.no.smudge", "false"]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let before = sh(&r.repo, &["rev-parse", "main"]);
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    commit(&r.repo, "file.no", "cannot be checked out");
+    let start = Start {
+        rev: "main".into(),
+        name: "main".into(),
+        commit: before,
+        note: None,
+    };
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let folder = folder_for(&r.repo, "a");
+    let refused = add(at, &folder, "a", Some(&start), None).await;
+    assert_eq!(refused.unwrap_err().code, "S216");
+    assert!(!folder.exists());
+    assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
 }
 
 /// Git makes the branch first and finds the folder taken after that.
