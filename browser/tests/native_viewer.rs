@@ -507,7 +507,13 @@ async fn a_lapsed_lease_stops_pinning_the_tab() {
         json!({ "session_id": id, "viewer_id": "android-gone" }),
     )
     .await;
-    assert!(!screencast_active(&client, &id).await);
+    // The start did not wait for the page: as it arrives, the worker asks the
+    // compositor for its picture, which counts as a viewer for a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while screencast_active(&client, &id).await {
+        assert!(Instant::now() < deadline, "still watched after its stop");
+        sleep(Duration::from_millis(50)).await;
+    }
     client.shutdown_async().await;
 }
 
@@ -2275,10 +2281,13 @@ async fn a_capture_granted_late_is_shared_and_then_let_go() {
         "(() => {
             const media = navigator.mediaDevices
             const grant = media.getUserMedia.bind(media)
-            window.grants = 0
+            window.asked = window.most = 0
+            let slow = 4000
             media.getUserMedia = async (wish) => {
-                if (!grants++) await new Promise((resolve) => setTimeout(resolve, 4000))
-                return grant(wish)
+                most = Math.max(most, ++asked)
+                await new Promise((resolve) => setTimeout(resolve, slow))
+                slow = 0
+                return grant(wish).finally(() => asked--)
             }
         })()",
     )
@@ -2291,8 +2300,8 @@ async fn a_capture_granted_late_is_shared_and_then_let_go() {
     assert!(offer["sdp"].is_string(), "{offer}");
     let state = |captures: u32| {
         format!(
-            "if (grants !== 1 || captures.size !== {captures} || capturing.size)\
-             throw new Error([grants, captures.size, capturing.size].join())"
+            "if (most !== 1 || captures.size !== {captures} || capturing.size)\
+             throw new Error([most, captures.size, capturing.size].join())"
         )
     };
     in_host(&h, &state(1)).await;
