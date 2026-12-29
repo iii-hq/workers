@@ -96,6 +96,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { withSentInPlace } from './sent-messages'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -614,9 +615,10 @@ export function MessageList({
   reducedMotionRef.current = reducedMotion
 
   // Every reader below sees the one list: todo calls folded into their
-  // notices (the checklist strip above the composer shows the list itself).
+  // notices (the checklist strip above the composer shows the list itself),
+  // and each sent message in the place of its call.
   const messages = useMemo(
-    () => withChecklistMarkers(rawMessages),
+    () => withSentInPlace(withChecklistMarkers(rawMessages)),
     [rawMessages],
   )
   // Read from the raw transcript: a checklist notice is a system row, which

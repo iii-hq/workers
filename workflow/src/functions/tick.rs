@@ -254,12 +254,14 @@ pub(crate) fn normalize_functions(functions: Option<Value>) -> Option<Value> {
     // "generate" its output, guessing unregistered model ids and burning turns. The
     // harness evaluates `allow && !deny`, so this wins even over `allow:["*"]`. (We
     // only deny the generate calls, not read-only router::models::* discovery.)
+    // `harness::message` shows a text in the node's own chat and tells the agent
+    // not to repeat it, but the next node reads only the final reply.
     if let Some(obj) = policy.as_object_mut() {
         let deny = obj
             .entry("deny")
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Some(arr) = deny.as_array_mut() {
-            for id in ["router::chat", "router::complete"] {
+            for id in ["router::chat", "router::complete", "harness::message"] {
                 if !arr.iter().any(|v| v.as_str() == Some(id)) {
                     arr.push(json!(id));
                 }
@@ -1451,7 +1453,7 @@ mod tests {
             got,
             Some(json!({
                 "allow": ["web::fetch", "coder::read-file"],
-                "deny": ["router::chat", "router::complete"]
+                "deny": ["router::chat", "router::complete", "harness::message"]
             }))
         );
     }
@@ -1461,7 +1463,9 @@ mod tests {
         let got = normalize_functions(Some(json!("web::fetch")));
         assert_eq!(
             got,
-            Some(json!({ "allow": ["web::fetch"], "deny": ["router::chat", "router::complete"] }))
+            Some(
+                json!({ "allow": ["web::fetch"], "deny": ["router::chat", "router::complete", "harness::message"] })
+            )
         );
     }
 
@@ -1475,7 +1479,7 @@ mod tests {
             got,
             Some(json!({
                 "allow": ["web::fetch"],
-                "deny": ["router::chat", "router::complete"],
+                "deny": ["router::chat", "router::complete", "harness::message"],
                 "expose": "agent_call"
             }))
         );
@@ -1491,6 +1495,7 @@ mod tests {
         let deny = got["deny"].as_array().unwrap();
         assert!(deny.iter().any(|v| v == "router::chat"));
         assert!(deny.iter().any(|v| v == "router::complete"));
+        assert!(deny.iter().any(|v| v == "harness::message"));
         assert_eq!(got["allow"], json!(["*"]));
     }
 
@@ -1635,7 +1640,9 @@ mod tests {
         assert_eq!(node_functions(&node, &def), json!({ "allow": [] }));
         assert_eq!(
             normalize_functions(Some(node_functions(&node, &def))),
-            Some(json!({ "allow": [], "deny": ["router::chat", "router::complete"] }))
+            Some(
+                json!({ "allow": [], "deny": ["router::chat", "router::complete", "harness::message"] })
+            )
         );
     }
 
@@ -2002,7 +2009,7 @@ mod tests {
                     "output": null,
                     "functions": {
                         "allow": ["web::fetch"],
-                        "deny": ["router::chat", "router::complete"]
+                        "deny": ["router::chat", "router::complete", "harness::message"]
                     },
                 },
                 "session": {
@@ -2053,6 +2060,7 @@ mod tests {
                     "harness::send",
                     "router::chat",
                     "router::complete",
+                    "harness::message",
                     "workflow::start",
                     "workflow::objective::raise"
                 ]),
@@ -2069,6 +2077,7 @@ mod tests {
                 "deny": [
                     "router::chat",
                     "router::complete",
+                    "harness::message",
                     "workflow::start",
                     "harness::send",
                     "workflow::objective::raise"

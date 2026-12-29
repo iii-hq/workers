@@ -265,7 +265,7 @@ export function assistantHeaderIds(
   // the person starts no longer repeats it on every reply.
   let author: string | null = null
   for (const message of messages) {
-    if (message.role !== 'assistant') continue
+    if (message.role !== 'assistant' || message.sent) continue
     const next = `${message.agent || agentName || ''}\u0000${message.model ?? ''}`
     if (next !== author) ids.add(message.id)
     author = next

@@ -135,6 +135,11 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
+/**
+ * Text an agent showed in full while its turn still ran. The harness stores it
+ * as an assistant message with this id as its `native_stop_reason`.
+ */
+export const SEND_MESSAGE_ID = 'harness::message'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
@@ -993,6 +998,14 @@ export function entrySegments(
         sessionId,
         item.elided === true,
       )
+      if (message.native_stop_reason === SEND_MESSAGE_ID) {
+        const callId = (item.origin as { call_id?: unknown } | undefined)
+          ?.call_id
+        for (const s of segments) {
+          if (s.role === 'assistant')
+            s.sent = typeof callId === 'string' ? { callId } : {}
+        }
+      }
       // Hook annotations from the entry origin: which memory bank and
       // memories fed this generate. Tag the first assistant segment so
       // the chat renders one memory chip per reply.
@@ -1618,7 +1631,12 @@ export function transcriptToMessages(
   let lastAssistantIdx = -1
   if (opts?.working) {
     for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].message?.role === 'assistant') {
+      const message = items[i].message
+      // A sent message sits between its call and the calls beside it.
+      if (
+        message?.role === 'assistant' &&
+        message.native_stop_reason !== SEND_MESSAGE_ID
+      ) {
         lastAssistantIdx = i
         break
       }

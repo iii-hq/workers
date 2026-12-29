@@ -1824,6 +1824,9 @@ pub const LATER: [&str; 14] = [
     "cron::schedules::resume",
     "cron::schedules::run",
 ];
+/// Not worth a wait: these chats go on by themselves for days, and a gate without a rule for it would hold the call,
+/// and the fix with it, until the person comes.
+const WAITS: &str = "harness::message";
 /// What a question may call: the worker's records, the agent's brief, and asking the person.
 const ASK_READS: [&str; 6] = [
     "iii-cloud::status",
@@ -1865,7 +1868,7 @@ pub fn function_policy(intent: Intent) -> Value {
     };
     let deny = DENY.iter().chain(&LATER).chain(&crate::power::PERSONS);
     let (allow, deny): (Vec<&str>, Vec<&str>) = match intent {
-        Intent::Fix => (vec!["*"], deny.copied().collect()),
+        Intent::Fix => (vec!["*"], deny.copied().chain([WAITS]).collect()),
         _ => (
             ASK_READS.iter().chain(reads).copied().collect(),
             deny.chain(&["fp::*"]).copied().collect(),

@@ -449,7 +449,9 @@ pub fn send_request(
         .collect();
     let mut options = json!({
         "agent": rule.agent(),
-        "functions": { "allow": ["*"] },
+        // Nobody watches this chat: a gate without a rule for `harness::message`
+        // would hold the call, and the run with it, until someone comes.
+        "functions": { "allow": ["*"], "deny": ["harness::message"] },
         "metadata": { "fs_scope": { "root": root } },
     });
     if let Some(tokens) = rule.max_total_tokens {
@@ -1318,6 +1320,10 @@ mod tests {
         assert_eq!(req["options"]["metadata"]["fs_scope"]["root"], "/repo");
         assert_eq!(req["options"]["max_total_tokens"], 3_000_000);
         assert_eq!(req["options"]["agent"], "deepwork");
+        assert_eq!(
+            req["options"]["functions"],
+            json!({ "allow": ["*"], "deny": ["harness::message"] })
+        );
         assert_eq!(req["session"]["kind"], "automation");
         assert_eq!(req["message"], "KAN-3\nargs: project=p1");
     }

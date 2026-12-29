@@ -5075,7 +5075,12 @@ async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
             .collect();
         assert_eq!(
             names,
-            ["agent_call", "harness::set-description", "harness::todo"]
+            [
+                "agent_call",
+                "harness::set-description",
+                "harness::todo",
+                "harness::message"
+            ]
         );
         let result = description_result(&calls);
         assert_eq!(result["function_id"], "harness::set-description");
@@ -5736,7 +5741,12 @@ async fn offered_tools(functions: Value) -> Vec<Value> {
         |deps| {
             step_one_with_registry(
                 deps,
-                Some(&["harness::set-description", "harness::todo", "session::get"]),
+                Some(&[
+                    "harness::message",
+                    "harness::set-description",
+                    "harness::todo",
+                    "session::get",
+                ]),
             )
         },
     )
@@ -5781,8 +5791,39 @@ async fn harness_todo_is_offered_once_to_a_turn_that_may_call_something() {
         } else if functions["allow"][0] == "*" {
             assert_eq!(
                 names,
-                ["agent_call", "harness::set-description", "harness::todo"]
+                [
+                    "agent_call",
+                    "harness::set-description",
+                    "harness::todo",
+                    "harness::message"
+                ]
             );
+        }
+    }
+}
+
+/// `harness::message` is offered once to every turn whose policy permits it, also
+/// where each call asks the person first, and to no turn that denies it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harness_message_is_offered_to_a_turn_that_may_ask_for_it() {
+    let id = crate::functions::message::ID;
+    for expose in ["agent_call", "native"] {
+        for (functions, offered) in [
+            (json!({"allow": ["*"], "expose": expose}), 1),
+            (json!({"ask": ["*"], "expose": expose}), 1),
+            (
+                json!({"allow": ["*"], "ask_each": [id], "expose": expose}),
+                1,
+            ),
+            // What `kanban` and `cron` send.
+            (json!({"allow": ["*"], "deny": [id], "expose": expose}), 0),
+            (json!({"ask": ["*"], "deny": [id], "expose": expose}), 0),
+            (json!({"ask": ["session::get"], "expose": expose}), 0),
+        ] {
+            let tools = offered_tools(functions.clone()).await;
+            let names = tool_names(&tools);
+            let found = names.iter().filter(|name| **name == id).count();
+            assert_eq!(found, offered, "{functions} {names:?}");
         }
     }
 }

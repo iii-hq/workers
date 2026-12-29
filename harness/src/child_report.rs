@@ -11,6 +11,7 @@ use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutc
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
+use crate::functions::message;
 use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
@@ -176,18 +177,28 @@ impl ChildTurn {
     /// failed read is an error, so the delivery retries.
     async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         match self {
-            ChildTurn::Iii(r) => Ok(Ending::of(r)),
-            ChildTurn::Foreign(r) => Ok(Ending::foreign(r, foreign_reply(deps, r).await?)),
+            // The record holds the reply: only a message needs the transcript.
+            ChildTurn::Iii(r) if !message::called_in(r) => Ok(Ending::of(r)),
+            ChildTurn::Iii(r) => {
+                let session = deps.session().await;
+                let sent = message::sent_in_turn(&session, &r.session_id, &r.turn_id).await?;
+                Ok(Ending::of(r).with_sent(&sent))
+            }
+            ChildTurn::Foreign(r) => {
+                let (reply, sent) = foreign_reply(deps, r).await?;
+                Ok(Ending::foreign(r, reply).with_sent(&sent))
+            }
         }
     }
 }
 
 /// The last assistant text a foreign turn's worker wrote after the message
-/// the turn started with: its final reply. `None` when it wrote none.
+/// the turn started with: its final reply. `None` when it wrote none. With it,
+/// what the turn sent with `harness::message`.
 async fn foreign_reply(
     deps: &Deps,
     record: &ExtTurnRecord,
-) -> Result<Option<String>, HarnessError> {
+) -> Result<(Option<String>, Vec<String>), HarnessError> {
     let session = deps.session().await;
     let after = match record.user_entry_id.as_deref() {
         Some(entry_id) => {
@@ -206,15 +217,18 @@ async fn foreign_reply(
             Some(record.started_at),
         ),
     };
-    Ok(last_reply(&entries, since))
+    let sent = message::sent_by(&entries, &record.turn_id);
+    Ok((last_reply(&entries, since), sent))
 }
 
-/// The last assistant message with text in `entries`, not older than `since`.
+/// The last assistant message with text in `entries`, not older than `since`
+/// and not sent with `harness::message`.
 fn last_reply(
     entries: &[crate::clients::session::LoadedEntry],
     since: Option<i64>,
 ) -> Option<String> {
     entries.iter().rev().find_map(|entry| match &entry.message {
+        Some(sent) if message::is_sent(sent) => None,
         Some(AgentMessage::Assistant(m)) if since.is_none_or(|t| m.timestamp >= t) => {
             let text = crate::types::content::ContentBlock::join_text(&m.content);
             (!text.trim().is_empty()).then_some(text)
@@ -234,6 +248,9 @@ pub struct Ending {
     /// Another harness ran it: its full reply is in its transcript, not in
     /// `harness::status`.
     foreign: bool,
+    /// `reply` also holds messages the turn sent on the way, which only its
+    /// transcript has in full.
+    has_sent: bool,
 }
 
 impl Ending {
@@ -304,7 +321,20 @@ impl Ending {
                 .is_some_and(|r| r.chars().nth(NOTIFICATION_TEXT_MAX).is_some()),
             reply: full.map(|r| truncate_chars(&r, NOTIFICATION_TEXT_MAX)),
             foreign,
+            has_sent: false,
         }
+    }
+
+    /// This ending with what the turn sent with `harness::message`.
+    fn with_sent(mut self, sent: &[String]) -> Self {
+        if sent.is_empty() {
+            return self;
+        }
+        let full = message::with_sent(self.reply.as_deref(), sent);
+        self.shortened |= full.chars().nth(NOTIFICATION_TEXT_MAX).is_some();
+        self.reply = Some(truncate_chars(&full, NOTIFICATION_TEXT_MAX));
+        self.has_sent = true;
+        self
     }
 
     fn cancelled(&self) -> bool {
@@ -475,7 +505,7 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     if e.failure() && mode(b) == Some(Mode::Failures) {
         out.push_str("\nIf an observer of yours observes its work, read that destination now: its result is there, or it ended without writing it.");
     }
-    if e.shortened && e.foreign {
+    if e.shortened && (e.foreign || e.has_sent) {
         out.push_str(&format!(
             "\n[shortened: this shows only the first {NOTIFICATION_TEXT_MAX} characters of the reply. Before answering anything about it, read it in full in the child's transcript with session::messages {{\"session_id\":\"{child}\"}}.]"
         ));
@@ -1553,6 +1583,32 @@ pub(crate) mod tests {
         assert_eq!(
             text(&all(), "s_c", &e),
             "[notification] child ended: session s_c (turn t_c) status=completed stop_reason=max_turns. Reader ran out of steps before finishing. Its last reply:\npartial"
+        );
+    }
+
+    #[test]
+    fn a_report_carries_what_the_child_sent_on_the_way() {
+        let r = finished(Some(json!("Done, the draft is above.")), None, None);
+        let t = text(
+            &all(),
+            "s_c",
+            &Ending::of(&r).with_sent(&["The draft".into()]),
+        );
+        assert!(
+            t.contains("Its final reply:\nDone, the draft is above."),
+            "{t}"
+        );
+        assert!(t.ends_with("The draft"), "{t}");
+        // `harness::status` holds only the reply: a cut report names the transcript.
+        let long = ["x".repeat(NOTIFICATION_TEXT_MAX)];
+        let t = text(&all(), "s_c", &Ending::of(&r).with_sent(&long));
+        assert!(
+            t.contains("Its final reply:\nDone, the draft is above."),
+            "{t}"
+        );
+        assert!(
+            t.contains("session::messages {\"session_id\":\"s_c\"}"),
+            "{t}"
         );
     }
 

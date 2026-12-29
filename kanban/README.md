@@ -682,7 +682,9 @@ and sends its first message: the card key, then
 card carries `dw:run` or `wf:run`, so dragging a finished or stopped deepwork
 or workflow run back to To do resumes it, and the card gets `▶ Resumed …`). The session is an `automation` session titled
 `<KEY> · <title>`, rooted at the project's `root`, with every function allowed
-as in a console session; the card gets `▶ Started deepwork — session …`.
+as in a console session except `harness::message`: nobody watches the chat, and
+a gate without a rule for that function would hold the run; the card gets
+`▶ Started deepwork — session …`.
 
 - **Queue.** A card past `max_running` stays in To do with the `queued` pill
   and starts, in board order, when a running card of the same root leaves In

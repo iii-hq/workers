@@ -1160,6 +1160,8 @@ impl UsageAccumulator {
 
     fn observe(&mut self, message: &AgentMessage) {
         match message {
+            // Said through a function: no generation of its own.
+            message if super::message::is_sent(message) => {}
             AgentMessage::Assistant(assistant) => {
                 self.steps.observe(assistant);
                 self.by_model
@@ -1446,6 +1448,22 @@ mod tests {
         assert_eq!(totals.output_tokens, Some(2));
         assert_eq!(totals.cost_usd, Some(0.1));
         assert_eq!(totals.cache_read_tokens, None);
+    }
+
+    #[test]
+    fn a_sent_message_is_no_generation() {
+        let mut usage = UsageAccumulator::default();
+        usage.observe(&message(json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "draft" }],
+            "stop_reason": "function_call",
+            "native_stop_reason": crate::functions::message::ID,
+            "model": "model",
+            "provider": "provider",
+            "timestamp": 1
+        })));
+        let totals = usage.finish_totals(1);
+        assert_eq!((totals.turns, totals.unreported_generations), (0, 0));
     }
 
     fn generation(usage: serde_json::Value) -> AgentMessage {

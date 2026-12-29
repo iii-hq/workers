@@ -4101,12 +4101,12 @@ mod tests {
     #[test]
     fn clamp_policy_narrows_every_shape_and_adds_the_callers_denies() {
         let narrow = caller(&["shell::*", "web::fetch"], &["shell::rm", "approval::*"]);
-        let router = ["router::chat", "router::complete"];
+        let always = ["router::chat", "router::complete", "harness::message"];
         assert_eq!(
             clamp_policy(json!(["*", "shell::exec"]), &narrow),
             json!({
                 "allow": ["shell::*", "web::fetch", "shell::exec"],
-                "deny": [router[0], router[1], "shell::rm", "approval::*"],
+                "deny": [always[0], always[1], always[2], "shell::rm", "approval::*"],
             })
         );
         assert_eq!(
@@ -4121,7 +4121,7 @@ mod tests {
             ),
             json!({
                 "allow": [],
-                "deny": ["approval::*", router[0], router[1], "shell::rm"],
+                "deny": ["approval::*", always[0], always[1], always[2], "shell::rm"],
                 "expose": "native",
             })
         );

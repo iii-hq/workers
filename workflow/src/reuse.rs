@@ -21,6 +21,18 @@ fn canonical(node: &NodeDef, def: &WorkflowDef, caller_fs_root: Option<&String>)
     (n.read_only, n.on_error) = (false, OnError::Fail);
     // The policy as dispatch sends it, so `["x"]` and `{"allow":["x"]}` compare equal.
     n.agent.functions = tick::normalize_functions(Some(tick::node_functions(node, def)));
+    // A deny list means the same in any order, and an earlier version of the worker
+    // stored its own denies elsewhere among the caller's.
+    if let Some(deny) = n
+        .agent
+        .functions
+        .as_mut()
+        .and_then(|policy| policy.get_mut("deny"))
+        .and_then(Value::as_array_mut)
+    {
+        deny.sort_by_cached_key(Value::to_string);
+        deny.dedup();
+    }
     n.agent.filesystem_root = node
         .agent
         .filesystem_root
@@ -154,6 +166,78 @@ pub fn reuse_finished(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::functions::start::{CallerPolicy, clamp_to_caller};
+    use serde_json::json;
+
+    /// A run stored before `harness::message` was denied to nodes, and the same
+    /// request sent again from the same chat.
+    // Prevents: an update making `from_run` repeat finished, paid nodes.
+    #[test]
+    fn a_node_stored_before_a_new_deny_is_reused_whatever_the_callers_denies() {
+        let def = |default_functions: Value, own: Value| -> WorkflowDef {
+            serde_json::from_value(json!({
+                "nodes": {
+                    "a": { "agent": { "model": "m" }, "input": { "from": "run_input" } },
+                    "b": {
+                        "agent": { "model": "m", "functions": own },
+                        "input": { "from": "node:a" },
+                        "depends_on": ["a"],
+                    },
+                },
+                "output": { "from": "b" },
+                "default_functions": default_functions,
+            }))
+            .unwrap()
+        };
+        let record = |nodes: Value| -> WorkflowRunRecord {
+            serde_json::from_value(json!({
+                "run_id": "r", "step": 0, "status": "running", "def_ref": "r", "input": {},
+                "nodes": nodes, "created_at": 0, "updated_at": 0,
+            }))
+            .unwrap()
+        };
+        let results = BTreeMap::from([("a".into(), json!("a out")), ("b".into(), json!("b out"))]);
+        let done = json!({ "a": { "state": "done" }, "b": { "state": "done" } });
+        let own = json!(["web::fetch"]);
+
+        let theirs = ["approval::resolve", "shell::rm"];
+        let caller = CallerPolicy {
+            allow: vec!["*".into()],
+            deny: theirs.map(String::from).to_vec(),
+        };
+        // As the worker stored it then: its own denies, then the caller's.
+        let old = def(
+            json!({
+                "allow": ["*"],
+                "deny": [
+                    "workflow::*", "configuration::*", "approval::*", "harness::hook::*",
+                    "harness::send", "router::chat", "router::complete", theirs[0], theirs[1],
+                ],
+            }),
+            json!({
+                "allow": ["web::fetch"],
+                "deny": ["router::chat", "router::complete", theirs[0], theirs[1]],
+            }),
+        );
+        let mut new = def(Value::Null, own.clone());
+        clamp_to_caller(&mut new, &caller);
+
+        let mut resumed = record(json!({}));
+        let copied = reuse_finished(&new, &mut resumed, &old, &record(done.clone()), &results, 5);
+        assert_eq!(copied, results);
+        assert!(resumed.nodes.values().all(|cp| cp.reused), "{resumed:?}");
+
+        // A caller with another deny is another policy: both nodes run again.
+        let mut narrower = def(Value::Null, own);
+        let caller = CallerPolicy {
+            deny: vec![theirs[0].into(), theirs[1].into(), "web::fetch".into()],
+            ..caller
+        };
+        clamp_to_caller(&mut narrower, &caller);
+        let mut resumed = record(json!({}));
+        let copied = reuse_finished(&narrower, &mut resumed, &old, &record(done), &results, 5);
+        assert!(copied.is_empty(), "{copied:?}");
+    }
 
     #[test]
     fn only_a_fanout_copy_reads_its_item_instead_of_the_run_input() {

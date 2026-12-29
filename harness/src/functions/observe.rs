@@ -356,6 +356,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +380,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call as the chat's transcript names it.
+    pub call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +390,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            call_id: None,
+        }
+    }
+
+    pub fn calling(self, call_id: &'a str) -> Self {
+        Self {
+            call_id: Some(call_id),
+            ..self
         }
     }
 }
@@ -481,6 +492,11 @@ pub async fn invoke(
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
                 let args = with_caller_session_id(arguments, session_id);
+                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+            }
+            crate::functions::message::ID => {
+                let args = with_caller_session_id(arguments, session_id);
+                let args = super::message::with_call_id(args, caller.and_then(|c| c.call_id));
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
             // Tag the job with its owner so `harness::stop` can reap it

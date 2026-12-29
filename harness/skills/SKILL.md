@@ -123,6 +123,10 @@ Consumer-facing:
   `Header: answer` line per question (`(skipped)` for a question the user
   passed on; a dismissed card sends a notice instead). Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
+- `harness::message { message }` — show the user a Markdown message (up to 4000
+  characters) in full and exactly as written, before your turn ends: a draft, a
+  code block, what a question refers to. Offered as a function of its own; it
+  always lands in your own chat. Don't repeat it in your reply.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the

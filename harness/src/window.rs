@@ -278,6 +278,9 @@ pub fn build(
         let model_message = match (&entry.message, &entry.custom) {
             _ if own_reply == Some(entry.entry_id.as_str()) => None,
             (Some(AgentMessage::Custom(_)), _) => None,
+            // Its text is in the arguments of the call that sent it, and an
+            // entry between a call and its result is a shape providers reject.
+            (Some(message), _) if crate::functions::message::is_sent(message) => None,
             // Failed generations can leave a blank streamed entry. Keep it in
             // the log for accounting and retry with the original model input.
             (Some(AgentMessage::Assistant(reply)), _) if !reply.has_content() => None,
@@ -622,6 +625,32 @@ mod tests {
         assert_eq!(
             ids(&build("s_test", &entries, 0, None, None)),
             ["question", "call", "result", "followup"]
+        );
+    }
+
+    /// A sent message sits between its call and the result, where providers
+    /// reject an entry; the call's arguments already hold its text.
+    #[test]
+    fn a_sent_message_is_not_sent_to_the_model_twice() {
+        let mut call = empty_assistant("p", "m");
+        call.content = vec![ContentBlock::FunctionCall {
+            id: "c1".into(),
+            function_id: crate::functions::message::ID.into(),
+            arguments: json!({ "message": "draft" }),
+        }];
+        let mut sent = empty_assistant("p", "m");
+        sent.content = vec![ContentBlock::text("draft")];
+        sent.native_stop_reason = Some(crate::functions::message::ID.into());
+        let entries = [
+            msg("u1", user("go")),
+            msg("call", AgentMessage::Assistant(call)),
+            msg("sent", AgentMessage::Assistant(sent)),
+            msg("result", result("shown")),
+            msg("a2", reply("Done.")),
+        ];
+        assert_eq!(
+            ids(&build("s_test", &entries, 0, None, None)),
+            ["u1", "call", "result", "a2"]
         );
     }
 

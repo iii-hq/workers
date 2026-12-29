@@ -10,8 +10,8 @@
 //!
 //! The unit of pagination is the *block*: one entry, or one *activity run*
 //! (a maximal stretch of assistant messages that call functions, the
-//! results answering them, and the observer notification entries that led
-//! the agent to them). A page never cuts inside a block, so a reader can never
+//! results answering them, the messages the agent sent with one of those
+//! calls, and the observer notification entries that led the agent to them). A page never cuts inside a block, so a reader can never
 //! receive a call without room for its result, or the tail half of a run
 //! whose head it would have collapsed together with. Runs mirror what the
 //! console collapses behind "show all", deliberately a little coarser: a
@@ -131,8 +131,13 @@ fn has_function_call(content: &[ContentBlock]) -> bool {
         .any(|b| matches!(b, ContentBlock::FunctionCall { .. }))
 }
 
+/// The harness's mark (`native_stop_reason`) on a message an agent sent with
+/// the function of that name. It is stored between the call and its result.
+const SENT_MESSAGE: &str = "harness::message";
+
 /// Whether `entry` belongs in an activity run: an assistant message that
-/// calls functions, a function result, or an observer notification entry.
+/// calls functions or was sent by such a call, a function result, or an
+/// observer notification entry.
 pub fn is_run_member(entry: &SessionEntry) -> bool {
     match entry {
         SessionEntry::Message {
@@ -141,7 +146,11 @@ pub fn is_run_member(entry: &SessionEntry) -> bool {
             message,
             ..
         } => match &**message {
-            AgentMessage::Assistant { content, .. } => has_function_call(content),
+            AgentMessage::Assistant {
+                content,
+                native_stop_reason,
+                ..
+            } => has_function_call(content) || native_stop_reason.as_deref() == Some(SENT_MESSAGE),
             AgentMessage::FunctionResult { .. } => true,
             AgentMessage::User { .. } => is_notification_entry(id, origin.as_ref()),
             AgentMessage::Custom { custom_type, .. } => {
@@ -382,6 +391,31 @@ mod tests {
                 (12, 16, BlockKind::ActivityRun),
             ]
         );
+    }
+
+    #[test]
+    fn a_message_sent_by_a_call_splits_no_run_and_keeps_its_text() {
+        let sent = entry(
+            "s1",
+            json!({ "role": "assistant", "content": [{ "type": "text", "text": "draft" }],
+                    "stop_reason": "function_call", "native_stop_reason": "harness::message",
+                    "model": "m", "provider": "p", "timestamp": 1 }),
+        );
+        // One reply made both calls; its second result follows the message.
+        let path = vec![
+            call("a1", "c1", None),
+            sent.clone(),
+            result("r1", "c1"),
+            result("r2", "c2"),
+        ];
+        assert_eq!(kinds(&path), vec![(0, 4, BlockKind::ActivityRun)]);
+        let SessionEntry::Message { message, .. } = sent else {
+            unreachable!()
+        };
+        let mut message = *message;
+        elide_message(&mut message);
+        let round = serde_json::to_value(&message).unwrap();
+        assert_eq!(round["content"][0]["text"], "draft");
     }
 
     #[test]

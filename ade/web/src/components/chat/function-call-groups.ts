@@ -124,6 +124,7 @@ export function functionCallGroups(
       message.role === 'assistant' &&
       message.content.trim().length > 0 &&
       calls.length > 0 &&
+      !message.sent &&
       isProgressUpdate(messages, index, message)
     ) {
       if (trailingThoughts.length === 0) {

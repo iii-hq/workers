@@ -1208,11 +1208,16 @@ async fn generate_step(
     // exposure mode, with their own descriptions, in place of any registry
     // copy: set-description while the policy allows it and the Chat setting
     // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
-    // to every turn that may call something and does not deny it.
+    // to every turn that may call something and does not deny it. So is
+    // `harness::message`, while the policy permits it, asking first or not; its
+    // calls take the ordinary path, hooks included.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
     let todo = todo_tool(&policy);
+    let message = crate::functions::message::tool(&policy);
     decision_tools.retain(|tool| {
-        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
+        tool.name != crate::description::SET_DESCRIPTION_ID
+            && tool.name != crate::todo::TODO_ID
+            && tool.name != crate::functions::message::ID
     });
     if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
         decision_tools.push(tool.clone());
@@ -1228,6 +1233,10 @@ async fn generate_step(
         decision_tools.push(tool.clone());
         decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    if let (Some(tool), ExposeMode::Native) = (&message, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     let mut tools = provider_tools(
         expose,
         &decision_tools,
@@ -1237,6 +1246,9 @@ async fn generate_step(
         tools.push(tool);
     }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
+        tools.push(tool);
+    }
+    if let (Some(tool), ExposeMode::AgentCall) = (message, expose) {
         tools.push(tool);
     }
     // Under any policy: they read the one conversation this side chat is of.
@@ -5479,7 +5491,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                 arguments,
                 &record.session_id,
                 true, // the caller holds this session's lock
-                Some(observe::CallerModel::from_options(&record.options)),
+                Some(observe::CallerModel::from_options(&record.options).calling(&call.id)),
             )
             .await;
             return Some(raw);
@@ -5498,7 +5510,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                     &arguments,
                     &session_id,
                     true, // as inline: only interceptions read it
-                    Some(observe::CallerModel::from_options(&options)),
+                    Some(observe::CallerModel::from_options(&options).calling(&call.id)),
                 )
                 .await
             }

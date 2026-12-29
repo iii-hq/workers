@@ -229,6 +229,11 @@ export interface AssistantMessage extends BaseMessage {
    */
   stopReason?: 'end' | 'length' | 'function_call' | 'aborted' | 'error'
   /**
+   * Sent with `harness::message`: always shown in full, on its own. `callId`
+   * is the call that sent it, when an agent of iii's own made it.
+   */
+  sent?: { callId?: string }
+  /**
    * What the memory worker fed this turn (from the entry origin's hook
    * annotations): the bank, how many memories were injected, and their
    * ids so the chip can fetch details on demand.

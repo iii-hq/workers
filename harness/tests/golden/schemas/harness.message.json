@@ -1,0 +1,37 @@
+{
+  "function_id": "harness::message",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "message": {
+        "description": "Markdown, 1 to 4000 characters, shown exactly as written.",
+        "maxLength": 4000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "session_id": {
+        "default": "",
+        "description": "Stamped by the harness for an agent call; operators supply it explicitly.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "MessageRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "note": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "note"
+    ],
+    "title": "MessageResponse",
+    "type": "object"
+  }
+}

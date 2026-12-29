@@ -1309,6 +1309,39 @@ The added profiles travel with the frozen identity: later sends and
 with the identity, and a spawned child that continues its parent's profile
 resolves the parent's added profiles again, under its own policy.
 
+## A message in the middle of a turn (`harness::message`)
+
+`harness::message { message }` shows the user a Markdown message, 1 to 4000
+characters, in full and exactly as written, while the turn still runs. An agent
+uses it for what must be read before the turn ends: a draft, a code block, what
+a question refers to. Text a model writes before a call is no safe place for
+that: some models return it as a short summary in a thinking block, which the
+console folds to one line. A function's arguments arrive as written.
+
+The harness stores the message as an assistant entry of the calling chat, so
+clients, search, export and `harness::handoff::render` read it as what the agent
+said. The entry comes after the whole reply that made the call; its
+`origin.call_id` names the call, and the console and the hand-off put it there,
+above a question asked in the same reply. Its `native_stop_reason` is `harness::message`:
+the console never folds such a message into a group of steps, and usage counts it
+as no generation. The model is not sent the entry, since the call's arguments
+hold the same text. The same text twice in one turn is one entry, so a call
+delivered twice shows once.
+
+A message an agent sends as a tool always lands in the agent's own chat: the
+harness writes `session_id` over one in the arguments, so a sub-agent's message
+stays in the sub-agent's chat. Its report to the parent carries the message after
+the final reply. Whoever calls the function over the engine names `session_id`
+itself. A session in which no turn runs is refused, in any harness.
+
+Every turn whose policy permits the function, in `allow` or in `ask`, gets it as a
+tool of its own, in both exposure modes. Its calls take the ordinary path: `on-pre-call` hooks see them,
+and an approval gate with no rule for `harness::message` holds each one for the
+person. A held call never expires. A deployment that wants messages to show at
+once allows it by that id. The turns `kanban` and `cron` start in chats of their
+own deny the function, since nobody is there to release the call, and so do the fixes
+`iii-cloud` sends its agent on.
+
 ## Execution list (`harness::todo`)
 
 `harness::todo { items }` lets an agent keep its own list of steps for the

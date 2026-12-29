@@ -18,6 +18,7 @@ pub mod function_resolve;
 pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
+pub mod message;
 pub mod metrics;
 pub mod observe;
 pub mod observer_deliver;
@@ -410,6 +411,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
     );
+    register(iii, deps, message::ID, message::DESC, |d, r| async move {
+        message::handle(&d, r).await
+    });
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
     // name the session they act for.
@@ -1138,6 +1142,7 @@ mod tests {
                 "harness::ask::list",
                 "harness::ask::withdraw",
                 "harness::link-card",
+                "harness::message",
                 "harness::metrics",
                 "harness::observe",
                 "harness::observers::dispose",

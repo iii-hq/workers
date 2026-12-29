@@ -85,6 +85,8 @@ export function functionCallsByAssistant(
   let currentId: string | null = null
   let leading: FunctionCallMessage[] = []
   for (const m of messages) {
+    // Copying a sent message copies that text alone.
+    if (m.role === 'assistant' && m.sent) continue
     if (m.role === 'assistant') {
       currentId = m.id
       if (leading.length > 0) {

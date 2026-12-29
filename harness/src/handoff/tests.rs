@@ -668,3 +668,128 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
 fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
 }
+
+// Prevents: the next agent reading a draft cut to a call's input limit, or
+// reading it twice; and a refused message shown as said.
+#[test]
+fn a_sent_message_renders_whole_as_what_the_agent_said() {
+    let draft = "word ".repeat(700);
+    let id = crate::functions::message::ID;
+    let call = |call_id: &str, message: &str| json!([{"type": "function_call", "id": call_id, "function_id": id, "arguments": {"message": message}}]);
+    let entries = [
+        person("e1", "Draft the note."),
+        assistant("e2", "openai", call("c1", &draft)),
+        assistant("e3", "openai", json!([{"type": "text", "text": draft}])),
+        result("e4", "c1", id, "shown", false),
+        assistant("e5", "openai", call("c2", "refused draft")),
+        result("e6", "c2", id, "denied", true),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert_eq!(text.matches(draft.trim()).count(), 1, "{text}");
+    assert!(text.contains("[assistant openai] e3"), "{text}");
+    assert!(!text.contains("[call openai] e2"), "{text}");
+    assert!(text.contains("[call openai] e5"), "{text}");
+}
+
+// Prevents: the next agent reading a question before the draft it is about.
+#[test]
+fn a_sent_message_is_told_before_a_question_asked_in_the_same_reply() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, origin: Value| {
+        entry.origin = Some(origin);
+        entry
+    };
+    let mut draft = assistant(
+        "e2",
+        "openai",
+        json!([{"type": "text", "text": "The draft"}]),
+    );
+    if let Some(AgentMessage::Assistant(message)) = &mut draft.message {
+        message.native_stop_reason = Some(id.into());
+    }
+    let entries = [
+        of(
+            assistant(
+                "e1",
+                "openai",
+                json!([
+                    {"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": "The draft"}},
+                    {"type": "function_call", "id": "c2", "function_id": "harness::ask",
+                        "arguments": {"questions": [{"question": "Publish it?"}]}}]),
+            ),
+            json!({"turn_id": "t_1"}),
+        ),
+        of(draft, json!({"turn_id": "t_1", "call_id": "c1"})),
+        result("e3", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    let (draft, question) = (text.find("The draft"), text.find("Publish it?"));
+    assert!(draft.is_some() && draft < question, "{text}");
+    assert_eq!(text.matches("The draft").count(), 1, "{text}");
+}
+
+// Prevents: a call missing from the hand-off because a later turn's message
+// came with the same call id, which a provider keeps unique only within a turn.
+#[test]
+fn a_message_hides_no_other_call_that_had_its_id() {
+    let id = crate::functions::message::ID;
+    let call = |function_id: &str, arguments: Value| json!([{"type": "function_call", "id": "c1", "function_id": function_id, "arguments": arguments}]);
+    let wrapped = |function: &str, payload: Value| {
+        call(
+            "agent_call",
+            json!({"function": function, "payload": payload}),
+        )
+    };
+    let entries = [
+        person("e1", "Clean up."),
+        assistant("e2", "kimi", call("shell::exec", json!({"command": "ls"}))),
+        result("e3", "c1", "shell::exec", "files", false),
+        assistant(
+            "e4",
+            "kimi",
+            wrapped("shell::exec", json!({"command": "pwd"})),
+        ),
+        result("e5", "c1", "shell::exec", "/repo", false),
+        assistant("e6", "kimi", call(id, json!({"message": "Done"}))),
+        assistant("e7", "kimi", wrapped(id, json!({"message": "Done"}))),
+        assistant("e8", "kimi", json!([{"type": "text", "text": "Done"}])),
+        result("e9", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e2"), "{text}");
+    assert!(text.contains("[call kimi] e4"), "{text}");
+    assert!(!text.contains("[call kimi] e6"), "{text}");
+    assert!(!text.contains("[call kimi] e7"), "{text}");
+}
+
+// Prevents: a message the person refused missing from the hand-off, or told as
+// shown, because a later turn's message came with the same call id.
+#[test]
+fn a_refused_message_stays_when_a_later_turn_reuses_its_id() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, turn: &str| {
+        entry.origin = Some(json!({ "turn_id": turn }));
+        entry
+    };
+    let call = |entry_id: &str, message: &str| {
+        assistant(
+            entry_id,
+            "kimi",
+            json!([{"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": message}}]),
+        )
+    };
+    let entries = [
+        of(call("e1", "first draft"), "t_1"),
+        of(result("e2", "c1", id, "denied by the person", true), "t_1"),
+        of(call("e3", "second draft"), "t_2"),
+        of(result("e4", "c1", id, "shown", false), "t_2"),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e1"), "{text}");
+    assert!(text.contains("first draft"), "{text}");
+    assert!(
+        text.contains("result (error):\ndenied by the person"),
+        "{text}"
+    );
+    assert!(!text.contains("[call kimi] e3"), "{text}");
+}

@@ -9,6 +9,11 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **An agent can show a message in full while its turn runs.** `harness::message
+  { message }` stores up to 4000 characters of Markdown as an assistant entry of
+  the calling chat, once per turn and text. Every turn whose policy permits it gets
+  the tool; an approval gate with no rule for it holds the call. A sub-agent's
+  report carries what it sent.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
