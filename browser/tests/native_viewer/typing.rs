@@ -689,6 +689,65 @@ async fn a_field_in_a_frame_or_a_shadow_root_is_one_like_any_other() {
     on.client.shutdown_async().await;
 }
 
+/// A page that gets another size (a phone turned, a fold opened) keeps its
+/// field in view, also one in a frame of another site.
+#[tokio::test]
+async fn a_field_stays_in_view_when_its_page_gets_another_size() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let inner = serve_html(
+        "<!doctype html><body style='margin:0'>\
+         <label style='position:absolute;top:180px'>Far <input></label>",
+    )
+    .replace("127.0.0.1", "localhost");
+    let page = format!(
+        "<!doctype html><meta name=viewport content='width=device-width'>\
+         <style>html{{scroll-behavior:smooth}}body{{margin:0;height:4000px}}\
+           body>*{{position:absolute}}</style>\
+         <iframe style='top:480px' height=220 src='{inner}'></iframe>\
+         <label style='top:710px'>Low <input id=low></label>"
+    );
+    let mut on = Typing::on(&h, Box::leak(page.into_boxed_str())).await;
+    on.tap("low").await;
+    let mut state = on.field("Low").await;
+    for label in ["Low", "Far"] {
+        if label == "Far" {
+            state = on.step(&state["field"]["id"], -1).await;
+            assert_eq!(state["field"]["label"], label, "{state}");
+        }
+        for (width, height) in [(412, 760), (760, 412), (412, 760), (412, 300)] {
+            let size =
+                json!({ "session_id": on.id, "width": width, "height": height, "mobile": true });
+            call(&on.client, "browser::resize", size).await;
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                sleep(Duration::from_millis(50)).await;
+                let now = on.get().await;
+                assert_eq!(now["field"]["label"], label, "{now}");
+                let side = |i: usize| now["field"]["rect"][i].as_f64().unwrap();
+                let sees = side(1) >= 0.0 && side(1) + side(3) <= f64::from(height);
+                let scrolled = on.page("scrollY").await;
+                if sees {
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "{width}x{height} at {scrolled}: {now}"
+                );
+            }
+        }
+    }
+    // One that is in view stays where it is.
+    let before = on.page("scrollY").await;
+    let size = json!({ "session_id": on.id, "width": 412, "height": 320, "mobile": true });
+    call(&on.client, "browser::resize", size).await;
+    sleep(Duration::from_millis(400)).await;
+    assert_eq!(on.page("scrollY").await, before);
+    on.client.shutdown_async().await;
+}
+
 /// The page is written in only by who is in the field: a page left by a link
 /// says no field, the next one's is said, and one that is gone takes nothing.
 #[tokio::test]

@@ -1230,6 +1230,16 @@ impl Fields {
         Ok(())
     }
 
+    /// The page has another size: its field stays in view.
+    pub fn reveal(self: &Arc<Self>) {
+        let found = self.find(&self.lock()).ok();
+        let Some((doc, _)) = found.and_then(|found| found.path.last().cloned()) else {
+            return;
+        };
+        let fields = self.clone();
+        tokio::spawn(async move { fields.script(&doc, "reveal()").await });
+    }
+
     async fn ask(self: &Arc<Self>, doc: &DocKey, step: Value) -> Result<Answer, String> {
         let answer = self.script(doc, &format!("step({step})")).await?;
         let answer: Answer =

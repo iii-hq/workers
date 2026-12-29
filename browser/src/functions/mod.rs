@@ -3214,6 +3214,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     sx.nudge_screencast(&session).await;
                 }
                 sx.resize_streams(&session).await;
+                session.fields.reveal();
                 Ok::<_, Error>(resize::ResizeOutput {
                     ok: true,
                     width,

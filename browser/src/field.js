@@ -638,6 +638,20 @@
     },
     edit,
     step,
+    /** The page has another size: its field stays in view, as on a phone. */
+    reveal() {
+      if (!field) return
+      const el = field
+      // How much of it can be seen, through the frames around this one too.
+      const sight = new IntersectionObserver(([{ boundingClientRect: all, intersectionRect: seen }]) => {
+        sight.disconnect()
+        const cut = all.height - seen.height > 1
+        if (!cut && all.width - seen.width <= 1) return
+        const block = cut && isInput(el) ? 'center' : 'nearest'
+        el.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
+      })
+      sight.observe(el)
+    },
     /** What has the focus, or the frame of a number, for the worker to ask
      * Chromium about. */
     element: (id) => named.get(id)?.deref() ?? focused(),
