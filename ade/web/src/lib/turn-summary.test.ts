@@ -309,15 +309,15 @@ describe('lastReplies', () => {
     ])
   })
 
-  it('takes what woke the agent for a new turn', () => {
-    const woken = {
+  it('takes a notice that sets off the agent for a new turn', () => {
+    const notice = {
       id: 'e_idem_cc_wake_1',
       role: 'system',
       kind: 'notice',
       content: 'The build is done.',
       createdAt: 1,
     } as Message
-    const chat = [asks('a'), does('c1'), says('cc_msg_1'), woken, does('c2')]
+    const chat = [asks('a'), does('c1'), says('cc_msg_1'), notice, does('c2')]
     expect(lines([...chat, says('cc_msg_2')])).toEqual([
       'cc_msg_1: c1',
       'cc_msg_2: c2',

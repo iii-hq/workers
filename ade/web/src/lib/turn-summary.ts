@@ -277,7 +277,7 @@ export function assistantHeaderIds(
   return ids
 }
 
-/** What woke an agent that is at rest and was written down for it: by the
+/** What set off an agent that is at rest and was written down for it: by the
  *  sender's key, the queue, or without a name (`e_idem_…`, `e_q_…`). */
 const isSentNotice = (m: Message) =>
   m.role === 'system' &&
