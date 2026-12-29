@@ -1621,9 +1621,92 @@ async fn a_viewer_that_pulls_gets_each_picture_once_and_never_an_old_one() {
     client.shutdown_async().await;
 }
 
-/// The other end of a live view's video, as a page: takes the offer, keeps
-/// the `input` channel as `ch` and counts the frames it shows.
-const VIEWER: &str = r#"(async (sdp) => {
+/// The middle of a base64 JPEG, as red, green and blue.
+fn middle(base64: &str) -> [u8; 3] {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .expect("base64 frame");
+    let picture = image::load_from_memory(&bytes)
+        .expect("a picture")
+        .to_rgb8();
+    picture
+        .get_pixel(picture.width() / 2, picture.height() / 2)
+        .0
+}
+
+/// Whoever comes to a page nobody watched sees it as it is: neither the first
+/// picture a viewer pulls nor a plain read is the last one of before.
+#[tokio::test]
+async fn whoever_comes_back_never_gets_the_picture_of_before() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(STATIC_PAGE)).await;
+    let near = |got: [u8; 3], want: [u8; 3]| {
+        got.iter()
+            .zip(want)
+            .all(|(got, want)| got.abs_diff(want) < 24)
+    };
+    let viewer = json!({ "session_id": id, "viewer_id": "returning", "scale": 1 });
+    let colours = [[200, 20, 20], [20, 160, 20], [20, 20, 200], [220, 220, 20]];
+    for (turn, colour) in colours.into_iter().enumerate() {
+        let [red, green, blue] = colour;
+        evaluate(
+            &client,
+            &id,
+            &format!(
+                "document.body.innerHTML = '';\
+                 document.documentElement.style.background = 'rgb({red},{green},{blue})'"
+            ),
+        )
+        .await;
+        // By then the picture of the turn before is an old one.
+        sleep(Duration::from_millis(1200)).await;
+        if turn % 2 == 0 {
+            let read = json!({ "session_id": id });
+            let seed = call(&client, "browser::frame", read.clone()).await;
+            assert_eq!(seed["active"], false, "nobody watches");
+            let shown = middle(seed["frame"].as_str().expect("a picture of now"));
+            assert!(
+                near(shown, colour),
+                "turn {turn}: read {shown:?}, not {colour:?}"
+            );
+            // Not a capture for each of those who ask at once.
+            let again = call(&client, "browser::frame", read).await;
+            assert_eq!(again["frame_seq"], seed["frame_seq"]);
+        }
+        call(&client, "browser::screencast::start", viewer.clone()).await;
+        let mut pull = viewer.clone();
+        pull["wait_ms"] = json!(5_000);
+        // The first may come back empty, to measure the way.
+        let mut picture = Value::Null;
+        for _ in 0..3 {
+            picture = call(&client, "browser::frame", pull.clone()).await;
+            if picture["frame"].is_string() {
+                break;
+            }
+        }
+        let shown = middle(picture["frame"].as_str().expect("a first picture"));
+        assert!(
+            near(shown, colour),
+            "turn {turn}: pulled {shown:?}, not {colour:?}"
+        );
+        call(
+            &client,
+            "browser::screencast::stop",
+            json!({ "session_id": id, "viewer_id": "returning" }),
+        )
+        .await;
+    }
+    client.shutdown_async().await;
+}
+
+/// The other end of a live view's video, as a page: takes the offer (with one
+/// codec only, when given), keeps the `input` channel as `ch`, counts the
+/// frames it shows and notes the size of the first.
+const VIEWER: &str = r#"(async (sdp, codec) => {
     const pc = (window.pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' }))
     window.said = []
     window.frames = 0

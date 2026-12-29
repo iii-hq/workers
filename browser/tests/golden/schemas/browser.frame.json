@@ -1,6 +1,6 @@
 {
   "function_id": "browser::frame",
-  "description": "Internal: newest screencast frame, or nothing when since_frame is still current. No capture round-trip: a viewer reads it once for its first paint, then frames arrive on browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture that viewer was not given yet, so a slow network never queues them. Not an agent function.",
+  "description": "Internal: newest screencast frame, or nothing when since_frame is still current (captured now while nobody watches). A viewer reads it once for its first paint, then frames arrive on browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture that viewer was not given yet, so a slow network never queues them. Not an agent function.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "FrameInput",

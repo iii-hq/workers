@@ -111,6 +111,12 @@ impl Pulls {
         self.lock().viewers.remove(viewer_id);
     }
 
+    /// A screencast is about to start: the last picture of the one before is
+    /// not a first one for its viewers.
+    pub fn forget(&self) {
+        self.lock().newest = None;
+    }
+
     /// The page closed.
     pub fn close(&self) {
         let mut inner = self.lock();
@@ -460,6 +466,21 @@ mod tests {
         let late = pulls.pull("b", None, 9, WAIT).await;
         assert!(matches!(late, Answer::Gone));
         assert_eq!(now.elapsed(), Duration::ZERO, "a closed page keeps nobody");
+    }
+
+    /// The page went on while nobody watched.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_screencast_owes_its_viewers_a_picture_of_its_own() {
+        let pulls = joined(&["a"]).await;
+        pulls.leave("a");
+        pulls.forget();
+        pulls.join("a");
+        let first = call(&pulls, "a", None).await;
+        assert!(matches!(first.await.unwrap(), Answer::Nothing), "the trip");
+        let call = call(&pulls, "a", None).await;
+        assert!(!call.is_finished(), "it got the last picture of before");
+        pulls.offer(&picture(3));
+        assert_eq!(seq(call).await, 3);
     }
 
     #[tokio::test(start_paused = true)]

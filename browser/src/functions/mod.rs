@@ -233,8 +233,8 @@ pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
 pub const FRAME_ID: &str = "browser::frame";
-pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
-     capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
+pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current \
+     (captured now while nobody watches). A viewer reads it once for its first paint, then frames arrive on \
      browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture \
      that viewer was not given yet, so a slow network never queues them. Not an agent function.";
 pub const STREAM_START_ID: &str = "browser::stream::start";
@@ -4256,31 +4256,20 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     return Ok(pulled_output(&session, answer, req.since_frame));
                 }
                 let active = session.screencast_on();
-                // Clone the Arc under the lock and release it before copying
-                // the base64 payload, so the push-rate pump never waits
-                // behind this copy.
-                let latest = {
-                    let slot = session
-                        .latest_frame
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    slot.as_ref()
-                        .map(|l| (l.frame.clone(), l.seq, l.timestamp, l.width(), l.height()))
-                };
-                let output = match latest {
-                    Some((frame, seq, timestamp, width, height)) => {
-                        let unchanged = req.since_frame == Some(seq);
+                let output = match sx.picture(&session).await {
+                    Some(latest) => {
+                        let unchanged = req.since_frame == Some(latest.seq);
                         frame::FrameOutput {
                             frame: if unchanged {
                                 None
                             } else {
-                                let data: &str = frame.data.as_ref();
+                                let data: &str = latest.frame.data.as_ref();
                                 Some(data.to_string())
                             },
-                            width,
-                            height,
-                            frame_seq: seq,
-                            timestamp,
+                            width: latest.width(),
+                            height: latest.height(),
+                            frame_seq: latest.seq,
+                            timestamp: latest.timestamp,
                             active,
                         }
                     }

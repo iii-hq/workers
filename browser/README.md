@@ -1317,7 +1317,10 @@ four calls of `browser::frame` waiting, each of them room for one picture.
 - At most four calls wait per viewer; a fifth sends the oldest home without a
   picture. A picture handed to a call whose connection died is handed out
   again after 2 s.
-- Without `wait_ms`, `browser::frame` is the plain read it always was.
+- Without `wait_ms`, `browser::frame` is a plain read: the newest picture of
+  the running screencast, or, while nobody watches the tab, one captured for
+  it (a picture up to a second old does; none in 1.5 s answers without). The
+  pictures of a screencast that ended are never the first of the next one.
 
 `browser::resize` with `mobile: true` makes the tab a phone the page can
 see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,

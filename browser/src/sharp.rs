@@ -182,6 +182,15 @@ impl Rest {
         show();
     }
 
+    /// A screencast is about to start: its viewers have seen nothing yet.
+    pub fn forget(&self) {
+        let mut inner = self.lock();
+        inner.last = None;
+        inner.pixels = None;
+        inner.sharp = false;
+        inner.shown = inner.changes;
+    }
+
     /// No capture came: the light picture has to do until the next change.
     pub fn give_up(&self) {
         let mut inner = self.lock();
@@ -333,5 +342,18 @@ mod tests {
         // In the middle of a movement it goes out.
         rest.sharp_picture(after(t, 1000));
         assert!(rest.light_picture(&page(50, 100), after(t, 1040)));
+    }
+
+    /// A new screencast: its viewers saw none of the last one's pictures, so
+    /// the same one again is new to them, and the page rests already.
+    #[test]
+    fn after_a_new_start_the_same_picture_goes_out_again() {
+        let (rest, t) = (Rest::default(), Instant::now());
+        rest.light_picture(&page(0, 100), t);
+        assert!(captured(&rest, &rest.capture(), after(t, 300)));
+        rest.forget();
+        assert_eq!(rest.next(after(t, 900)), Next::Nothing);
+        assert!(rest.light_picture(&page(0, 100), after(t, 1000)));
+        assert_eq!(rest.next(after(t, 1000)), Next::Now);
     }
 }

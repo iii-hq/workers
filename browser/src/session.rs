@@ -75,6 +75,12 @@ const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// that frame while the page has not laid out its new size yet.
 const FRESH_FRAME_ATTEMPTS: u32 = 10;
 const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// A picture of a page nobody watches is as good as new this long (ms) for a
+/// plain read, which captures another one after it.
+const SEED_AGE_MS: i64 = 1_000;
+/// How long a plain read waits for its capture. It is a viewer's first look
+/// before its own pictures come: late, it is worth nothing.
+const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
 
 /// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
 /// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
@@ -1609,6 +1615,14 @@ impl Session {
             self.pulls.offer(&latest);
         }
         latest
+    }
+
+    /// A screencast is about to start: the page went on unseen since the last
+    /// one, whose pictures would show it as it was.
+    fn forget_pictures(&self) {
+        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.pulls.forget();
+        self.rest.forget();
     }
 
     fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
@@ -3514,6 +3528,9 @@ impl Sessions {
     /// rolled back so it stays honest.
     pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
         let cast = session.cast.lock().await;
+        if !session.screencast_on() {
+            session.forget_pictures();
+        }
         let prev = session
             .screencast_consumers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3613,6 +3630,53 @@ impl Sessions {
                 tokio::time::sleep(FRESH_FRAME_RETRY).await;
             }
         });
+    }
+
+    /// The page's picture for a plain read (`browser::frame`): the newest of
+    /// the screencast, or one of now while nobody watches. None when there is
+    /// none to have in time.
+    pub async fn picture(&self, session: &Session) -> Option<LatestFrame> {
+        let newest = || {
+            let slot = session
+                .latest_frame
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            slot.clone().filter(|latest| {
+                session.screencast_on() || now_ms() - latest.timestamp <= SEED_AGE_MS
+            })
+        };
+        if let Some(latest) = newest() {
+            return Some(latest);
+        }
+        // A screencast that just started brings its first frame by itself.
+        if session.screencast_on()
+            || matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
+        {
+            return None;
+        }
+        let capture = async {
+            // As in `expect_fresh_frame`.
+            let _emulation = session.emulation.lock().await;
+            // Another read may have taken one meanwhile.
+            if let Some(latest) = newest() {
+                return Some(latest);
+            }
+            let density = session.frame_limits().0;
+            let captured = session.capture_frame(self.cast_quality(), density).await;
+            let frame = captured
+                .inspect_err(|error| tracing::debug!(session_id = %session.id, %error, "no picture for a plain read"))
+                .ok()?;
+            let mut slot = session
+                .latest_frame
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            // The frames of a screencast that started meanwhile are newer.
+            if !session.screencast_on() {
+                *slot = Some(session.numbered(Arc::new(frame), density));
+            }
+            slot.clone()
+        };
+        tokio::time::timeout(SEED_WAIT, capture).await.ok()?
     }
 
     /// The viewers changed: restart a running screencast whose density no
@@ -3776,7 +3840,6 @@ impl Sessions {
                 // Counted before the acquire so a first start already
                 // streams at this viewer's density.
                 session.note_viewer_scale(&viewers);
-                session.pulls.join(&lease.viewer_id);
                 let started = match self.acquire_screencast(session).await {
                     Ok(started) => started,
                     Err(error) => {
@@ -3786,6 +3849,8 @@ impl Sessions {
                         return Err(error);
                     }
                 };
+                // After the acquire: what is there now is of the running cast.
+                session.pulls.join(&lease.viewer_id);
                 if !preview {
                     session.pane_viewers.fetch_add(1, Ordering::Relaxed);
                 }
