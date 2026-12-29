@@ -27,6 +27,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'reac
 import { DayChart, tone } from './chart'
 import { ExportDialog } from './export'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
+import { PlanLimits } from './limits-section'
 import { ModelDialog } from './model'
 import { agentName, modelName } from './names'
 import { ShareBar } from './share-bar'
@@ -145,6 +146,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
       <PageBody side={panelSide}>
         <PageMain className="usage-ui-main">
           <div className="usage-ui-content">
+            <PlanLimits host={host} />
             <div className="usage-ui-choices">
               <SegmentedControl
                 aria-label="What to look at"
