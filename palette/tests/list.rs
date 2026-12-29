@@ -168,11 +168,8 @@ fn a_first_character_or_a_filter_chooses_the_kinds() {
         filtered("stget", &[Kind::Function]),
         ["Functions: state::get"]
     );
-    // The character is typed after the filter was chosen.
-    assert_eq!(
-        filtered(">theme", &[Kind::Page]),
-        ["Commands: Change theme"]
-    );
+    // The kinds were chosen: the character is of the text.
+    assert_eq!(filtered("/theme", &[Kind::Command]), [""; 0]);
 }
 
 #[test]

@@ -39,7 +39,7 @@ const MAX_ID: usize = 1024;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct SearchRequest {
     /// As typed. A first character may choose what is listed: `>` or `/`
-    /// commands, `#` files, `@` chats.
+    /// commands, `#` files, `@` chats. Not with `kinds`.
     #[serde(default)]
     pub query: String,
     /// Only these, as a filter of the palette chooses them. Left out:
@@ -84,7 +84,7 @@ pub struct PickedAnswer {
 pub struct Palette {
     engine: Engine,
     said: Said,
-    recents: Recents,
+    recents: Arc<Recents>,
 }
 
 impl Palette {
@@ -92,7 +92,7 @@ impl Palette {
         Self {
             engine: Engine::new(&bus),
             said: Said::new(bus.clone()),
-            recents: Recents::new(bus),
+            recents: Arc::new(Recents::new(bus)),
         }
     }
 
@@ -111,7 +111,7 @@ impl Palette {
                 false => Ok(Vec::new()),
             }
         };
-        let found = self.engine.rows(query.text.is_empty());
+        let found = self.engine.rows(query.opens());
         let ((found, mut missing), recent, said) = tokio::join!(found, recent, said);
         if said.is_err() {
             missing.push("messages");

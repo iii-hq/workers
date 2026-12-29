@@ -56,7 +56,8 @@ id `chat:<session id>`, `worker:<name>` or `function:<function id>`: the app ope
 | `@` | Chats. |
 | `#` | Files, when the app sends them. |
 
-`kinds` lists only those, as a filter of the palette does, and is how functions are asked for. `counts` says how many rows
+`kinds` lists only those, as a filter of the palette does, and is how functions are asked for. With it a first character
+chooses nothing: `/srv` is a path. `counts` says how many rows
 of every kind match, listed or not, to show beside each filter.
 
 A row is worth its best match, of these:
@@ -70,16 +71,18 @@ A row is worth its best match, of these:
 | Anywhere | 40 |
 | The letters in order (`ewl` finds `engine::workers::list`), for workers, functions and files | 20 |
 
-A match in the `detail` or the `keywords` counts three quarters. With several words, in any order, each has to be
+A match in the `detail` or the `keywords` counts three quarters, except a word that means the same, worth 45 anywhere. With several words, in any order, each has to be
 somewhere, and the row is worth the weakest. Of two rows worth the same, the one that came first stays first.
 
 ## Chats by what was said
 
 `messages: true` adds the chats where the words were said, each with the line (`snippet`). It searches every message, which
 may take seconds on an engine with many chats, so ask without it at each key, and again with it once typing pauses. The
-second answer only adds: no row of the first one moves. One such search runs at a time, however many palettes ask.
+second answer only adds: no row of the first one moves. One such search runs at a time, however many palettes ask, and only
+the last one asked for waits for its turn: the others are answered without it.
 
-`missing` names what did not answer in time (`chats`, `workers`, `functions`, `messages`). The rest is listed all the same.
+`missing` names what did not answer in time (`chats`, `workers`, `functions`, `messages`). The rest is listed all the same,
+and so are the rows it had the last time.
 
 ## Configuration
 

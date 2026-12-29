@@ -25,7 +25,9 @@ pub struct Query {
 
 impl Query {
     pub fn read(typed: &str, kinds: Option<Vec<Kind>>) -> Self {
-        let mode: Option<&[Kind]> = match typed.chars().next() {
+        // With kinds chosen the text is only text: a path begins with `/`.
+        let first = typed.chars().next().filter(|_| kinds.is_none());
+        let mode: Option<&[Kind]> = match first {
             Some('>' | '/') => Some(&[Kind::Command, Kind::Action]),
             Some('#') => Some(&[Kind::File]),
             Some('@') => Some(&[Kind::Chat]),
@@ -129,7 +131,7 @@ pub fn list(
 
     let mut groups = Vec::new();
     if query.opens() {
-        let picked = take_recent(&mut matched, recent);
+        let picked = take_recent(&mut matched, recent, limit);
         groups.extend(some(GroupId::Recent, picked));
     } else {
         matched.retain(|(_, row)| query.takes(row.kind));
@@ -168,10 +170,10 @@ fn add_said(matched: &mut Vec<(f32, Row)>, said: Vec<Row>) {
 }
 
 /// Takes out what was picked last and is offered now.
-fn take_recent(matched: &mut Vec<(f32, Row)>, recent: &[String]) -> Vec<Row> {
+fn take_recent(matched: &mut Vec<(f32, Row)>, recent: &[String], limit: usize) -> Vec<Row> {
     let mut picked = Vec::new();
     for id in recent {
-        if picked.len() == RECENT {
+        if picked.len() == RECENT.min(limit) {
             break;
         }
         if let Some(at) = matched.iter().position(|(_, row)| row.id == *id) {

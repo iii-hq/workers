@@ -89,6 +89,10 @@ fn engine() -> Arc<Fake> {
         { "name": "queue", "version": "0.22.0", "function_count": 28 },
         { "name": "iii-cli:call", "function_count": 0 },
         { "name": "iii-desktop-eacffa83", "function_count": 4 },
+        { "name": "ide-android-1f0c9d2ab34e-5d6e7f80", "function_count": 2 },
+        { "name": "ide-apple-1f0c9d2ab34e-5d6e7f80", "function_count": 2 },
+        { "name": "browser:1f0c9d2a", "function_count": 3 },
+        { "name": "sandbox-code-runner:run", "function_count": 0 },
         { "name": "iii-engine-functions", "function_count": 1 },
         { "name": null },
     ]);
@@ -206,6 +210,7 @@ async fn side_chats_and_homes_own_are_not_listed() {
     assert_eq!(chat.detail.as_deref(), Some("About it"));
     let asked = &fake.calls("session::list")[0];
     assert_eq!(asked["archived"], "exclude");
+    assert_eq!(asked["side_chats"], false);
     assert_eq!(asked["roots"], true);
 }
 
@@ -263,6 +268,44 @@ async fn keys_go_by_what_was_read_and_a_palette_that_opens_reads_again() {
     tokio::time::sleep(long).await;
     let answer = search(&palette, json!({ "query": "new" })).await;
     assert_eq!(ids(&answer), ["chat:new"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_during_a_read_has_its_answer() {
+    let fake = engine();
+    let long = Duration::from_millis(900);
+    let slow = json!({ "sessions": [{ "session_id": "a", "title": "Queue" }] });
+    fake.on("session::list", Does::After(long, slow));
+    let palette = palette(&fake);
+    let start = Instant::now();
+    let key = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let answer = search(&palette, json!({ "query": "queue" })).await;
+        (ids(&answer).contains(&"chat:a"), start.elapsed())
+    };
+    let (_, (found, took)) = tokio::join!(search(&palette, json!({})), key);
+    assert!(found);
+    assert_eq!(took, long);
+    assert_eq!(fake.calls("session::list").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rows_of_long_ago_are_given_and_said() {
+    let fake = engine();
+    let palette = palette(&fake);
+    search(&palette, json!({})).await;
+    fake.on("session::list", Does::Hangs);
+    let hour = Duration::from_secs(3600);
+    tokio::time::advance(hour).await;
+    // A filter alone is a key, which waits for nothing.
+    let start = Instant::now();
+    let answer = search(&palette, json!({ "query": "@" })).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert!(ids(&answer).contains(&"chat:Fix the queue"));
+    assert_eq!(answer.missing, ["chats", "workers", "functions"]);
+    let answer = search(&palette, json!({})).await;
+    assert!(ids(&answer).contains(&"chat:Fix the queue"));
+    assert_eq!(answer.missing, ["chats"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -325,7 +368,112 @@ async fn a_search_that_hangs_is_the_only_one_on_the_engine() {
     assert_eq!(fake.most.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn homes_chat_is_not_found_by_what_was_said_in_it() {
+    let fake = engine();
+    let home = json!({ "session_id": "home", "title": "Home", "metadata": { "home": { "v": 1 } } });
+    fake.on(
+        "session::list",
+        Does::Answers(json!({ "sessions": [home] })),
+    );
+    let hits = json!([
+        { "session_id": "home", "title": "Home" },
+        { "session_id": "a", "title": "  Deploy notes", "title_ranges": [[2, 8]] },
+        { "session_id": "b", "title": " ", "title_ranges": [[0, 1]] },
+    ]);
+    fake.on("session::search", Does::Answers(json!({ "results": hits })));
+    let ask = json!({ "query": "deploy", "messages": true });
+    let answer = search(&palette(&fake), ask).await;
+    assert_eq!(ids(&answer), ["chat:a", "chat:b"]);
+    let rows = &answer.groups[0].rows;
+    assert_eq!(rows[0].title, "  Deploy notes");
+    assert_eq!(rows[0].title_ranges, [[2, 8]]);
+    assert_eq!(rows[1].title, "Untitled");
+    assert_eq!(rows[1].title_ranges, [[0; 2]; 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_text_has_the_next_turn() {
+    let fake = engine();
+    let long = Duration::from_secs(3);
+    let none = json!({ "results": [] });
+    fake.on("session::search", Does::After(long, none));
+    let palette = palette(&fake);
+    let start = Instant::now();
+    let ask = |after: u64, query: &'static str| {
+        let palette = &palette;
+        async move {
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            let answer = search(palette, json!({ "query": query, "messages": true })).await;
+            (answer.missing.is_empty(), start.elapsed().as_millis())
+        }
+    };
+    let answers = tokio::join!(
+        ask(0, "qu"),
+        ask(300, "que"),
+        ask(600, "queu"),
+        ask(900, "queue")
+    );
+    assert_eq!(
+        answers,
+        ((true, 3000), (false, 600), (false, 900), (true, 6000))
+    );
+    let asked = fake.calls("session::search");
+    let asked: Vec<_> = asked.iter().map(|ask| &ask["query"]).collect();
+    assert_eq!(asked, ["qu", "queue"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_text_is_searched_by_its_first_words() {
+    let fake = engine();
+    fake.on("session::search", Does::Answers(json!({ "results": [] })));
+    let text = "one two three four five six seven eight nine ten one two three four five six seven";
+    search(&palette(&fake), json!({ "query": text, "messages": true })).await;
+    let asked = fake.calls("session::search")[0]["query"].clone();
+    assert_eq!(asked.as_str().unwrap().split(' ').count(), 16);
+}
+
 // ---- what was picked --------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_state_keeps_the_first_palettes_only_and_is_read_in_the_end() {
+    let fake = engine();
+    let stored = json!({ "v": 1, "picks": [{ "id": "worker:queue", "at": 1 }] });
+    fake.on("state::get", Does::After(Duration::from_secs(2), stored));
+    let palette = palette(&fake);
+    let start = Instant::now();
+    let took = async || {
+        let start = Instant::now();
+        search(&palette, json!({})).await;
+        start.elapsed().as_millis()
+    };
+    let first = tokio::join!(took(), took(), took());
+    assert_eq!(first, (500, 500, 500));
+    assert_eq!(took().await, 50);
+    tokio::time::sleep_until(start + Duration::from_secs(3)).await;
+    let answer = search(&palette, json!({})).await;
+    assert_eq!(answer.groups[0].title, "Recent");
+    assert_eq!(fake.calls("state::get").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_state_has_that_is_not_ours_is_no_pick() {
+    for stored in [json!("text"), json!(3), json!([1]), json!({ "picks": "a" })] {
+        let fake = engine();
+        *fake.state.lock().unwrap() = stored;
+        let palette = palette(&fake);
+        search(&palette, json!({})).await;
+        assert!(picks(&palette, "worker:queue").await);
+        assert!(picks(&palette, "chat:Fix the queue").await);
+        let answer = search(&palette, json!({ "limit": 1 })).await;
+        assert_eq!(answer.groups[0].title, "Recent");
+        assert_eq!(
+            answer.groups[0].rows.len(),
+            1,
+            "`limit` is of this group too"
+        );
+    }
+}
 
 #[tokio::test(start_paused = true)]
 async fn what_was_picked_leads_after_a_restart_too() {

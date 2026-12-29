@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, absent};
 use crate::row::{Kind, Row};
+use crate::turns::Turns;
 
 /// How long a palette that opens waits for what is new, before it shows what
 /// was there the last time.
@@ -20,6 +21,8 @@ const OPENING: Duration = Duration::from_millis(400);
 const FIRST: Duration = Duration::from_secs(2);
 /// One that is older is read again.
 const OLD: Duration = Duration::from_secs(10);
+/// One older than this is said not to have answered, though its rows are given.
+const STALE: Duration = Duration::from_secs(60);
 /// Two palettes that open together read once.
 const NEW: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -54,6 +57,7 @@ impl Source {
                     "order": "updated_desc",
                     "kinds": ["user"],
                     "roots": true,
+                    "side_chats": false,
                     "archived": "exclude",
                 }),
             ),
@@ -92,10 +96,15 @@ fn chat(session: &Value) -> Option<Row> {
 }
 
 pub fn chat_row(id: &str, title: &Value, updated_at: &Value) -> Row {
-    let title = text(title).unwrap_or_else(|| "Untitled".into());
+    // As it is: session-manager's ranges count from its start.
+    let title = title.as_str().filter(|title| !title.trim().is_empty());
     Row {
         updated_at: updated_at.as_i64(),
-        ..Row::new(format!("chat:{id}"), Kind::Chat, title)
+        ..Row::new(
+            format!("chat:{id}"),
+            Kind::Chat,
+            title.unwrap_or("Untitled").to_string(),
+        )
     }
 }
 
@@ -115,14 +124,22 @@ fn worker(worker: &Value) -> Option<Row> {
     })
 }
 
-/// A command line that is calling now, or a device with the iii app
-/// (`iii-desktop-eacffa83`): on the engine's list, and nothing to open.
+/// How the names begin of what is on the engine's list with nothing to open:
+/// the iii app on Android, on iPhone, iPad and Mac, and on desktops; a page in
+/// a browser; a command line and what an agent's code runs as, while they call.
+/// The home worker knows them by the same (`home/src/caller.rs`).
+const PASS_BY: [&str; 7] = [
+    "ide-android-",
+    "ide-apple-",
+    "iii-desktop-",
+    "browser:",
+    "iii-cli:",
+    "code-runner:",
+    "sandbox-code-runner:",
+];
+
 fn passes_by(name: &str) -> bool {
-    let of_a_device = |rest: &str| {
-        let id = rest.rsplit('-').next().unwrap_or_default();
-        id != rest && id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit())
-    };
-    name.starts_with("iii-cli:") || name.strip_prefix("iii-").is_some_and(of_a_device)
+    PASS_BY.iter().any(|start| name.starts_with(start))
 }
 
 fn function(function: &Value) -> Option<Row> {
@@ -149,14 +166,19 @@ struct Read {
     failed: bool,
 }
 
+impl Read {
+    fn is_of_now(&self) -> bool {
+        !self.failed && self.at.elapsed() < STALE
+    }
+}
+
 struct Kept {
     source: Source,
     bus: Arc<dyn Bus>,
     /// When it was asked for the first time.
     asked: OnceLock<Instant>,
     last: Mutex<Option<Read>>,
-    /// Held by whoever reads: the others wait for the same answer.
-    reading: tokio::sync::Mutex<()>,
+    reading: Turns,
 }
 
 impl Kept {
@@ -185,17 +207,12 @@ impl Kept {
         }
         // Goes on after this call stops waiting.
         let kept = self.clone();
-        let reading = tokio::spawn(async move { kept.read().await });
+        let reading = tokio::spawn(async move { kept.reading.share(kept.read()).await });
         let _ = tokio::time::timeout(wait, reading).await;
         self.last()
     }
 
     async fn read(&self) {
-        let asked = Instant::now();
-        let _reading = self.reading.lock().await;
-        if self.last().is_some_and(|read| read.at >= asked) {
-            return;
-        }
         let at = Instant::now();
         let (function_id, payload) = self.source.call();
         let answer = self.bus.call(function_id, payload, TIMEOUT).await;
@@ -237,7 +254,7 @@ impl Engine {
                     bus: bus.clone(),
                     asked: OnceLock::new(),
                     last: Mutex::default(),
-                    reading: tokio::sync::Mutex::default(),
+                    reading: Turns::default(),
                 })
             }),
         }
@@ -249,7 +266,7 @@ impl Engine {
         let read = tokio::join!(chats.get(opens), workers.get(opens), functions.get(opens));
         let (mut rows, mut missing) = (Vec::new(), Vec::new());
         for (source, read) in Source::ALL.into_iter().zip([read.0, read.1, read.2]) {
-            if read.as_ref().is_none_or(|read| read.failed) {
+            if !read.as_ref().is_some_and(Read::is_of_now) {
                 missing.push(source.name());
             }
             rows.extend(read.iter().flat_map(|read| read.rows.iter().cloned()));
