@@ -211,6 +211,7 @@ async fn main() -> Result<()> {
     harness::needs_you::rebuild_asks_at_boot(&deps)
         .await
         .context("rebuilding the Needs-you index's cards")?;
+    harness::functions::waiting::start_needs_person(&deps);
     deps.events.emit_ready().await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
@@ -269,6 +270,9 @@ async fn main() -> Result<()> {
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // What the person is told of all that, before the gate is asked for its
+    // held calls.
+    harness::notices::register(&deps);
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);

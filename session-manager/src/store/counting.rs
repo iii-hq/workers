@@ -1,5 +1,6 @@
 //! Test support: a store that counts its listings, the sizes it stats and
-//! what it is asked of attachments.
+//! what it is asked of attachments, and fails to write one session's metadata
+//! on demand.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,7 @@ pub(crate) struct CountingStore {
     list_metas: AtomicUsize,
     list_entries: AtomicUsize,
     sized: AtomicUsize,
+    broken: Mutex<Option<String>>,
     attachment_reads: Mutex<Vec<&'static str>>,
 }
 
@@ -26,8 +28,14 @@ impl CountingStore {
             list_metas: AtomicUsize::new(0),
             list_entries: AtomicUsize::new(0),
             sized: AtomicUsize::new(0),
+            broken: Mutex::default(),
             attachment_reads: Mutex::default(),
         }
+    }
+
+    /// From now on `put_meta` fails for this session, or for none.
+    pub(crate) fn fail_meta_of(&self, session_id: Option<&str>) {
+        *self.broken.lock().unwrap() = session_id.map(str::to_owned);
     }
 
     /// The attachment reads since the last time, by the name of each call.
@@ -59,6 +67,9 @@ impl SessionStore for CountingStore {
         self.inner.get_meta(session_id).await
     }
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
+        if self.broken.lock().unwrap().as_ref() == Some(&meta.session_id) {
+            return Err(StoreError("disk full".into()));
+        }
         self.inner.put_meta(meta).await
     }
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {

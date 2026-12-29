@@ -1,0 +1,141 @@
+{
+  "function_id": "session::groups::save",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "color": {
+        "default": null,
+        "description": "A colour name. Omitted or empty: none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "group_id": {
+        "default": null,
+        "description": "The group to change. Omit for a new one. An id no conversation carries makes a group with that id, which is how a deleted one comes back.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "icon": {
+        "default": null,
+        "description": "One or two letters or an emoji. Omitted or empty: none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "description": "1 to 80 characters on one line. A name another group has, whatever its case, is refused.",
+        "type": "string"
+      },
+      "position": {
+        "default": null,
+        "description": "Its place among the groups, the smallest first. Omitted: a group keeps its place, a new one goes on top.",
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "revision": {
+        "default": null,
+        "description": "The revision this change is based on: another one is `session/conflict`. Omit to change it in any case.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_ids": {
+        "default": null,
+        "description": "Root conversations that join it, at most 500. A new group needs one.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "SaveGroupRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChatGroup": {
+        "properties": {
+          "color": {
+            "description": "A colour name, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "description": "One or two letters or an emoji, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "description": "Groups are listed by it, the smallest first.",
+            "format": "double",
+            "type": "number"
+          },
+          "revision": {
+            "description": "Goes up by one with each change to the group itself.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "position",
+          "revision"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "group": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ChatGroup"
+          }
+        ],
+        "description": "The group after the call."
+      },
+      "missing": {
+        "description": "The given conversations that don't exist.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "group",
+      "missing"
+    ],
+    "title": "SaveGroupResponse",
+    "type": "object"
+  }
+}

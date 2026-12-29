@@ -4,11 +4,31 @@
 
 ### Added
 
+- **An agent can say what only the person can do.** `harness::waiting::needs-person
+  { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
+  is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
+  once the wait is over or the person writes. There is nothing to press or to type into.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
+  internal, names a chat's sub-agents, commands, observers, timers and the cards
+  that need a person, and says whether the agent goes on by itself afterwards
+  (`waiting`) or the thing only runs along (`running`, a dev server), so that
+  every client shows the same. A command goes by the agent's words or its
+  program's name, never by its command line.
+  `harness::waiting::stop { session_id, id }` ends one of them, and
+  `harness::on-waiting-changed` says when to read the list again.
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
+  from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
+  Only the turn loop sets that, also for a call the person released.
+  `shell::servers::stop`, the person's, is refused to agents, as a call, a
+  binding's target and an observed function.
+- **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
+  the harness puts the calling session on it, over one the model wrote, so a
+  server the command leaves running can be shown with its chat.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -58,6 +78,18 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **Notices** of what needs the person and of how a turn ended, decided once
+  for all their devices. `harness::notices::present`, `shown` and `list`
+  (internal, closed to agents) are for the consoles, and the private event
+  `harness::notices::on-changed {op, notice, ring?, show_on?}` says what to show,
+  what to take back, and which one device makes the sound. A notice holds ids and
+  a kind (`needs-you`, `done`, `failed`, `limit`), and in `asks` whether an
+  approval, input or something only the person can do is waited for, never a title or a word of the conversation.
+  Its `news` is the revision that last brought something new.
+  What only the person can do makes one sound while it waits, whatever words the agent finds for it, and
+  the next in that conversation comes an hour later at the earliest, or when the turn ends.
+  Turns that are done together are one notice, a quiet run of a schedule makes
+  none, and a restart neither rings again nor forgets.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -90,6 +122,13 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+- **A snoozed conversation is back when it needs the person**, with a
+  session-manager that has `session::snooze`. A question, an approval or
+  anything else in the Needs-you index ends the snooze of its main conversation,
+  a sub-agent's and a side chat's too, and so do a turn that failed and a message
+  the person sends. A question that was open when they put it to sleep does not.
+  `harness::needs-you::list` answers `wakes_snoozed: true`: a client offers snooze
+  only when it is there.
 
 ### Fixed
 

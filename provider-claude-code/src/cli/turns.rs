@@ -26,6 +26,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- When you wait for something only the person can do (wake their computer, approve a sign-in in their browser), say so before you end your turn: `iii call harness::waiting::needs-person session_id=<this conversation's> what="Wake the Mac"`. It needs something you already wait for, such as a background command.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.

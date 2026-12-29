@@ -2,9 +2,10 @@
 //! user's processes.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
+use super::output::stdout_of;
 use super::{SocketListener, parse_lsof};
 
 const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
@@ -12,30 +13,7 @@ const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
 /// `lsof <args>`'s stdout. lsof exits 1 when nothing matched; its stdout is
 /// still authoritative.
 fn lsof(args: &[&str]) -> Result<String, String> {
-    let mut child = Command::new("lsof")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("cannot run lsof: {error}"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > LSOF_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("lsof timed out".to_string());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(format!("lsof failed: {error}")),
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("lsof failed: {error}"))?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    stdout_of(Command::new("lsof").args(args), LSOF_TIMEOUT)
 }
 
 pub fn listeners() -> Result<Vec<SocketListener>, String> {
@@ -147,12 +125,64 @@ pub fn start_second(pid: u32) -> Option<u64> {
     bsd_info(pid).map(|info| info.pbi_start_tvsec)
 }
 
-pub fn environ_var(pid: u32, key: &str) -> Option<String> {
-    let buffer = procargs2(pid)?;
-    super::procargs2_env(&buffer).into_iter().find_map(|entry| {
-        entry
-            .strip_prefix(key)?
-            .strip_prefix('=')
-            .map(str::to_string)
-    })
+/// As finely as macOS keeps it: microseconds since the epoch.
+pub fn start_micros(pid: u32) -> Option<u64> {
+    bsd_info(pid).map(|info| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+pub fn same_user(pid: u32) -> bool {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    bsd_info(pid).is_some_and(|info| info.pbi_uid == unsafe { libc::getuid() })
+}
+
+/// Whether `pid` has a controlling terminal (`e_tdev`, `NODEV` without one).
+pub fn has_terminal(pid: u32) -> bool {
+    bsd_info(pid).is_some_and(|info| info.e_tdev != u32::MAX)
+}
+
+/// `PROC_PGRP_ONLY` of `<sys/proc_info.h>`, which `libc` doesn't have.
+const PROC_PGRP_ONLY: u32 = 2;
+
+/// The processes of group `group`, without the ended ones nobody has waited
+/// for yet.
+pub fn group_members(group: u32) -> Vec<u32> {
+    let mut pids: Vec<libc::pid_t> = vec![0; 1024];
+    loop {
+        let size = std::mem::size_of_val(pids.as_slice());
+        let Ok(size) = libc::c_int::try_from(size) else {
+            return Vec::new();
+        };
+        // SAFETY: the buffer is this function's own, `size` bytes long.
+        let got =
+            unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), size) };
+        let Ok(got) = usize::try_from(got) else {
+            return Vec::new();
+        };
+        if got < size as usize {
+            pids.truncate(got / std::mem::size_of::<libc::pid_t>());
+            break;
+        }
+        // Full: there may be more.
+        let more = pids.len() * 2;
+        pids.resize(more, 0);
+    }
+    pids.into_iter()
+        .filter_map(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0 && is_running(*pid))
+        .collect()
+}
+
+/// The system says "no such process" of one that ended and "not permitted" of
+/// another user's.
+pub fn is_running(pid: u32) -> bool {
+    match bsd_info(pid) {
+        Some(info) => info.pbi_status != libc::SZOMB,
+        None => std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM),
+    }
+}
+
+/// The whole environment `pid` was started with; `None` when macOS leaves it
+/// out, as it does for the programs that come with it.
+pub fn environ(pid: u32) -> Option<Vec<String>> {
+    Some(super::procargs2_env(&procargs2(pid)?)).filter(|environ| !environ.is_empty())
 }

@@ -1459,6 +1459,7 @@ async fn launch(
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
     let preview = message.and_then(|(message, _)| super::send::message_preview(message));
+    crate::notices::turn_started(deps, session_id);
     deps.events
         .emit_started(
             session_id,
@@ -1470,6 +1471,10 @@ async fn launch(
             0,
             account.as_ref(),
         )
+        .await;
+    // The event names no parent: a foreign conversation is in nobody's turn.
+    deps.events
+        .emit_waiting_changed(record.parent_session_id.as_deref())
         .await;
     deps.kicks.ext_turns.notify_one();
     if refused.is_some() {
@@ -2038,6 +2043,13 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    // One that holds its message for a retry too: only the person retries it.
+    if end.status == TurnStatus::Failed && queued.is_empty() {
+        crate::snooze::turn_failed(deps, session_id);
+    }
+    if queued.is_empty() {
+        crate::notices::foreign_turn_ended(deps, &done);
+    }
     deps.events
         .emit_completed(
             session_id,
@@ -2053,6 +2065,9 @@ async fn settle(
             open_asks,
             None,
         )
+        .await;
+    deps.events
+        .emit_waiting_changed(done.parent_session_id.as_deref())
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.

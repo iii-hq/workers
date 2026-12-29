@@ -682,9 +682,10 @@ pub struct TurnRecord {
     /// `continues`, cleared once that completion is sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owes_completion: bool,
-    /// Observers that notify the session whose fire this turn's own queue
-    /// drain delivered: their claimed record can outlive the delivery, and
-    /// must not park this turn. Read from records stored before the rename
+    /// Observers that notify the session whose fire this turn took: it opened
+    /// with it, or its own queue drain delivered it, or the turn it goes on
+    /// from had it. Their claimed record can outlive the delivery, and must
+    /// not park this turn. Read from records stored before the rename
     /// under `took_wakes` (only one of the two names is ever stored).
     #[serde(default, alias = "took_wakes", skip_serializing_if = "Vec::is_empty")]
     pub fired_observers: Vec<String>,

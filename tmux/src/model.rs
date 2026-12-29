@@ -1,6 +1,7 @@
 //! Wire shapes shared by `tmux::sessions::list`, `tmux::ports::list` and the
 //! `tmux::on-changed` live feed. Timestamps are milliseconds since the epoch.
 
+pub use iii_processes::AddressFamily;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -241,13 +242,6 @@ pub struct PaneRef {
     pub window_id: String,
     /// Pane id.
     pub pane_id: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AddressFamily {
-    Ipv4,
-    Ipv6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

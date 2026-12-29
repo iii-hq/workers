@@ -262,15 +262,19 @@ pub fn parks_turn(binding: &Binding, turn_created_at: i64, fired_observers: &[St
                 && !fired_observers.contains(&binding.id)))
 }
 
+/// The observer whose fire the message delivered as `entry_id` with `origin` is.
+pub fn fired_observer<'a>(entry_id: &str, origin: Option<&'a Value>) -> Option<&'a str> {
+    origin
+        .and_then(|o| o["binding"].as_str())
+        .filter(|_| entry_id.starts_with("e_fire_"))
+}
+
 /// Record on `turn` that it took the message delivered as `entry_id` with
 /// `origin`, when that message is an observer's notification: the turn consumes it whether
 /// or not the claimed record is gone yet (see [`parks_turn`]). True when the
 /// observer was new to the turn.
 pub fn note_fired_observer(turn: &mut TurnRecord, entry_id: &str, origin: Option<&Value>) -> bool {
-    let Some(binding) = origin
-        .and_then(|o| o["binding"].as_str())
-        .filter(|_| entry_id.starts_with("e_fire_"))
-    else {
+    let Some(binding) = fired_observer(entry_id, origin) else {
         return false;
     };
     if turn.fired_observers.iter().any(|id| id == binding) {

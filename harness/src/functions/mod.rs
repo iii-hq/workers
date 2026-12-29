@@ -34,6 +34,7 @@ pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
+pub mod waiting;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -403,6 +404,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::notices::PRESENT_ID,
+        crate::notices::PRESENT_DESC,
+        |d, r| async move { crate::notices::present(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::notices::SHOWN_ID,
+        crate::notices::SHOWN_DESC,
+        |d, r| async move { crate::notices::shown(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::notices::LIST_ID,
+        crate::notices::LIST_DESC,
+        |d, r| async move { crate::notices::list(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -426,6 +448,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observe::UNOBSERVE_ID,
         observe::UNOBSERVE_DIRECT_DESC,
         |d, r| async move { observe::direct_unobserve(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        waiting::NEEDS_PERSON_ID,
+        waiting::NEEDS_PERSON_DESC,
+        |d, r| async move { waiting::needs_person(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
@@ -512,6 +541,28 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_WAITING_ID,
         observers_list::OBSERVERS_WAITING_DESC,
         |d, r| async move { observers_list::waiting(&d, r).await },
+    );
+    // What a chat waits for: a client's row, and the person's Stop on one entry.
+    register_internal(
+        iii,
+        deps,
+        waiting::LIST_ID,
+        waiting::LIST_DESC,
+        |d, r| async move { waiting::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::STOP_ID,
+        waiting::STOP_DESC,
+        |d, r| async move { waiting::stop(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        waiting::ON_WORK_CHANGED_ID,
+        waiting::ON_WORK_CHANGED_DESC,
+        |d, r| async move { waiting::on_work_changed(&d, r).await },
     );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
@@ -1026,6 +1077,7 @@ mod tests {
             crate::side_chat::SUMMARIZE_ID,
             crate::accounts::ACCOUNT_SPLIT_ID,
             "harness::projects::on-changed",
+            crate::notices::ON_CHANGED_FN,
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
         ];
@@ -1099,6 +1151,13 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::notices::present",
+            "harness::notices::shown",
+            "harness::notices::list",
+            "harness::notices::on-changed",
+            "harness::waiting::list",
+            "harness::waiting::stop",
+            "harness::waiting::on-work-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
@@ -1148,6 +1207,7 @@ mod tests {
                 "harness::status",
                 "harness::todo",
                 "harness::unobserve",
+                "harness::waiting::needs-person",
             ]
         );
     }
