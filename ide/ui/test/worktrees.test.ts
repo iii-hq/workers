@@ -3,7 +3,18 @@
    page's tsconfig (DOM only) type-checks `src`. */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Host } from '@iii-dev/console-ui'
@@ -283,6 +294,51 @@ describe('worktrees', () => {
     // After the yes it goes as before.
     await removeWorktree(host, list, wt, true)
     expect(existsSync(path)).toBe(false)
+  })
+
+  it('keeps a worktree whose files git does not look at, also with force', async () => {
+    commit(repo, '.gitignore', '.env\n', 'ignore')
+    const { list, path } = await withBranch('feat/elsewhere')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    sh(repo, 'config', 'extensions.worktreeConfig', 'true')
+    // Another folder, the one around it, and one inside it.
+    for (const other of [repo, dir, join(path, 'sub')]) {
+      sh(path, 'config', '--worktree', 'core.worktree', other)
+      writeFileSync(join(path, '.env'), 'SECRET=1\n')
+      await expect(removeWorktree(host, list, wt)).rejects.toThrow(/has a core\.worktree setting/)
+      rmSync(join(path, '.env'))
+
+      writeFileSync(join(path, 'base.txt'), 'edited\n')
+      await expect(removeWorktree(host, list, wt, true)).rejects.toThrow(/has a core\.worktree setting/)
+      expect(readFileSync(join(path, 'base.txt'), 'utf8')).toBe('edited\n')
+    }
+
+    // With the setting gone, git sees the edit again.
+    sh(path, 'config', '--worktree', '--unset', 'core.worktree')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-elsewhere has uncommitted changes',
+    })
+    await removeWorktree(host, list, wt, true)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('removes a worktree that is reached through a link', async () => {
+    const { path } = await withBranch('feat/linked')
+    const link = `${dir}-link`
+    symlinkSync(dir, link)
+    try {
+      // As git keeps it when the folder above was moved and linked.
+      const admin = sh(path, 'rev-parse', '--absolute-git-dir').trim()
+      const linked = join(link, 'repo.feat-linked')
+      writeFileSync(join(admin, 'gitdir'), `${join(linked, '.git')}\n`)
+      const list = await listWorktrees(host, repo)
+      const wt = list.worktrees.find((entry) => entry.path === linked)!
+      await removeWorktree(host, list, wt)
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      rmSync(link)
+    }
   })
 
   it('asks for force before dropping commits only a detached HEAD holds, or submodules', async () => {

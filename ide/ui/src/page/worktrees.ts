@@ -458,7 +458,16 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
       `${where} (${nested.branch ?? 'detached'}) is a worktree inside ${name}; removing ${name} would delete it too`,
     )
   }
-  if (force || now.prunable) return
+  if (now.prunable) return
+  // Nor with force: whoever confirmed it was told nothing of these files. Git
+  // answers this itself, as paths can differ through links.
+  const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')
+  if (here.stdout.trim() !== 'true') {
+    throw new Error(
+      `${name} has a core.worktree setting, so git does not look at its files; remove that first with git -C ${wt.path} config --worktree --unset core.worktree`,
+    )
+  }
+  if (force) return
   // Each of these is lost with the folder, and only --force takes them. They
   // are named together, so a forced removal is confirmed knowing all of it.
   const lost: string[] = []
