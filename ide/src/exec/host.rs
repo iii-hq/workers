@@ -267,8 +267,14 @@ pub(crate) fn group_runs(pid: u32) -> bool {
             let mut info: libc::proc_bsdinfo = std::mem::zeroed();
             let size = std::mem::size_of_val(&info) as libc::c_int;
             let into = std::ptr::from_mut(&mut info).cast();
-            let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, into, size);
-            (read == size).then_some(info.pbi_status == libc::SZOMB)
+            // 1: one that ended and was not reaped is told of too. Without it,
+            // the un-reaped command itself is no process here.
+            if libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, into, size) == size {
+                Some(info.pbi_status == libc::SZOMB)
+            } else {
+                // Reaped since the listing.
+                (*libc::__error() == libc::ESRCH).then_some(true)
+            }
         }
     })
 }
