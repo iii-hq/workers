@@ -247,6 +247,23 @@ describe('findChatFile', () => {
     })
   })
 
+  it('names it first in the chat’s checkout too, where no command went', async () => {
+    const others = Array.from({ length: 9 }, (_, i) => `/repo/a/${i}/src/x.ts`)
+    const disk = worker([
+      '/other/.git',
+      '/other/b.ts',
+      '/repo/.git',
+      '/repo/web/b.ts',
+      ...others,
+      '/repo/src/x.ts',
+    ])
+    const found = findChatFile('src/x.ts', '/repo/web', disk, all('/other'))
+    await expect(found).rejects.toMatchObject({
+      files: ['/repo/src/x.ts', ...others.slice(0, 7)],
+      more: 'elsewhere',
+    })
+  })
+
   it('says when the others are only elsewhere', async () => {
     const there = Array.from({ length: 9 }, (_, i) => `/new/${i}/x.ts`)
     const files = ['/new/.git', ...there]

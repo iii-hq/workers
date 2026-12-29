@@ -204,6 +204,8 @@ export async function findChatFile(
         top === undefined || inside(home, top) ? [] : top,
       ),
     ]
+    const tops = [...looked, chats].flatMap(({ top }) => top ?? [])
+    const exact = [...hits, ...tops.flatMap((top) => placesIn(top, path))]
     const place = (file: string) => {
       const at = order.findIndex((folder) => inside(file, folder))
       return at < 0 ? order.length : at
@@ -211,7 +213,7 @@ export async function findChatFile(
     found.sort(
       (a, b) =>
         place(a) - place(b) ||
-        Number(hits.includes(b)) - Number(hits.includes(a)) ||
+        Number(exact.includes(b)) - Number(exact.includes(a)) ||
         a.localeCompare(b, 'en', { numeric: true }),
     )
   } catch {
