@@ -2212,11 +2212,12 @@ mod tests {
         let harness = Harness::with(&[json!({ "status": "completed" })]);
         let planned = Utc::now() - TimeDelta::hours(2);
         let schedule = schedule(Some("chat-7"), None);
+        let chat = chat_of(&schedule, &Log::default(), Some("r1"));
         let waited = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
-            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
+            chat: chat.as_deref(),
             scheduled_at: planned.timestamp_millis(),
             waited: true,
             by_hand: false,
@@ -2291,11 +2292,12 @@ mod tests {
         ]);
         let told = std::sync::Mutex::new(Vec::new());
         let schedule = schedule(None, None);
+        let chat = chat_of(&schedule, &Log::default(), Some("r1"));
         let firing = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
-            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
+            chat: chat.as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             by_hand: false,
@@ -2352,11 +2354,12 @@ mod tests {
         };
         let told = std::sync::Mutex::new(Vec::new());
         let schedule = schedule(Some("chat-7"), None);
+        let chat = chat_of(&schedule, &Log::default(), Some("r1"));
         let firing = Firing {
             definition: &schedule,
             authority: None,
             run_id: "r1",
-            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
+            chat: chat.as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             by_hand: false,
