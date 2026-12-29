@@ -1,8 +1,8 @@
 # Shared terminal
 
 One terminal for the places iii shows one, on the Ghostty VT engine
-(libghostty). The IDE and the pages of Claude Code and pi use it; tmux and the
-sign-in window follow, one at a time.
+(libghostty). All of them use it: the IDE, a chat's terminals, the pages of Claude
+Code and pi, tmux, and the window where an agent signs in.
 
 - `SharedTerminal.tsx` is the component: it starts the engine, keeps output that
   arrives before it, follows the app's theme, and falls back to xterm.

@@ -28,6 +28,11 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **The window where an agent signs in draws on the shared terminal.** Links still show their whole
+  address before they open, F6 still leaves the terminal, and of several windows on one sign-in
+  only the one that has it answers the program. If no terminal can be drawn, the window says so. A
+  smaller window that only watches now wraps long lines instead of scrolling. In a program that
+  uses the mouse, a link opens with Ctrl or ⌘ and a click, and a swipe sends arrow keys.
 
 ### Added
 

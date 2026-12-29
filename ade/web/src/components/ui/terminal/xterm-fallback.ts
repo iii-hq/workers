@@ -11,8 +11,10 @@ import { type TerminalKey, withModifier } from './touch-keys'
 export interface XtermFallbackOptions {
   theme: GhosttyTheme
   font?: GhosttyTerminalFont
-  /** Typed input and the terminal's own answers to the program, as a string. */
+  /** Typed input, as a string. */
   onData: (data: string) => void
+  /** The terminal's own answers to the program's queries. */
+  onReply: (data: string) => void
   /** Binary input (mouse reports), byte for byte in a string. */
   onBinary: (data: string) => void
   /** The grid that fits, once it settles. */
@@ -71,7 +73,7 @@ const ARROWS: Record<string, string> = {
   ArrowLeft: 'D',
 }
 
-/** What xterm sends for the keys of `TOUCH_KEYS`; it has no call for that. */
+/** What xterm sends for the keys of `TOUCH_KEYS` and Enter; it has no call for that. */
 export function xtermKey(key: TerminalKey, applicationKeys: boolean): string {
   const arrow = ARROWS[key.key]
   if (arrow) {
@@ -84,11 +86,22 @@ export function xtermKey(key: TerminalKey, applicationKeys: boolean): string {
       ? '\x1b'
       : key.key === 'Tab'
         ? '\t'
-        : key.ctrlKey
-          ? withModifier(key.key, 'ctrl')
-          : key.key
+        : key.key === 'Enter'
+          ? '\r'
+          : key.ctrlKey
+            ? withModifier(key.key, 'ctrl')
+            : key.key
   return key.altKey ? `\x1b${plain}` : plain
 }
+
+/**
+ * xterm hands over its answers like typed input. They have a form of their own:
+ * CSI ending in c, n, R or $y (DA, status, cursor position, DECRQM), DCS
+ * (DECRQSS) and OSC (colours). Modified F3 looks like a cursor position report.
+ */
+const REPLY =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences
+  /^(?:\x1b\[[?>]?[\d;]*(?:[cnR]|\$y)|\x1bP[\s\S]*?\x1b\\|\x1b\][\s\S]*?(?:\x07|\x1b\\))+$/
 
 /**
  * A terminal on xterm, for when the Ghostty engine can't start (no
@@ -126,11 +139,13 @@ export function createXtermFallback(
   )
   terminal.open(host)
 
-  const data = terminal.onData(options.onData)
+  /** xterm parses old output, whose queries get no answer. */
+  let replaying = false
+  const data = terminal.onData((text) => {
+    if (!REPLY.test(text)) options.onData(text)
+    else if (!replaying) options.onReply(text)
+  })
   const binary = terminal.onBinary(options.onBinary)
-  const resized = terminal.onResize(({ cols, rows }) =>
-    options.onResize(cols, rows),
-  )
   const scrolled = terminal.onScroll(() => options.onScroll())
   const selected = terminal.onSelectionChange(options.onSelectionChange)
 
@@ -144,20 +159,28 @@ export function createXtermFallback(
   })
 
   let grid: { cols: number; rows: number } | null = null
-  const apply = () => {
-    if (grid) {
-      terminal.resize(grid.cols, grid.rows)
-      return
-    }
+  let fitting = { cols: 0, rows: 0 }
+  /** The grid that fits the element; undefined while it can't be measured. */
+  const measure = () => {
     // In a hidden panel the addon reads the CSS size "100%" as 100px, and the
     // program would redraw at a few columns.
     const { width, height } = host.getBoundingClientRect()
     if (width < 40 || height < 24) return
     try {
-      fit.fit()
+      const { cols = NaN, rows = NaN } = fit.proposeDimensions() ?? {}
+      if (Number.isFinite(cols) && Number.isFinite(rows)) return { cols, rows }
     } catch {
       // Not measured yet: the next resize observes the real size.
     }
+  }
+  const apply = () => {
+    const fits = measure()
+    const drawn = grid ?? fits
+    if (drawn) terminal.resize(drawn.cols, drawn.rows)
+    if (!fits || (fits.cols === fitting.cols && fits.rows === fitting.rows))
+      return
+    fitting = fits
+    options.onResize(fits.cols, fits.rows)
   }
   const observer = new ResizeObserver(apply)
   observer.observe(host)
@@ -165,8 +188,15 @@ export function createXtermFallback(
 
   let disposed = false
   return {
-    write: (text) => {
-      if (!disposed) terminal.write(text)
+    write: (text, replayed = false) => {
+      if (disposed) return
+      // xterm parses a write later, and each one in its turn.
+      terminal.write('', () => {
+        replaying = replayed
+      })
+      terminal.write(text, () => {
+        replaying = false
+      })
     },
     setGrid: (next) => {
       if (disposed) return
@@ -189,6 +219,9 @@ export function createXtermFallback(
       terminal.blur()
       terminal.focus()
       terminal.input(word)
+    },
+    paste: (text) => {
+      if (!disposed) terminal.paste(text)
     },
     reset: () => {
       if (!disposed) terminal.reset()
@@ -217,7 +250,6 @@ export function createXtermFallback(
       observer.disconnect()
       data.dispose()
       binary.dispose()
-      resized.dispose()
       scrolled.dispose()
       selected.dispose()
       terminal.dispose()
