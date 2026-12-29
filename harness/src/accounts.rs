@@ -707,8 +707,8 @@ pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str, family: &str)
 }
 
 /// A metadata read that fails is a refusal like tmux's, not an error: the
-/// turn's message is already in the transcript (a queued one has left the
-/// queue), so the turn must fail with it kept for a retry.
+/// turn's message is already in the transcript (a queued one leaves the queue
+/// as this turn is written), so the turn must fail with it kept for a retry.
 async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Resolved {
     let session = deps.session().await;
     match session_metadata(&session, session_id).await {
