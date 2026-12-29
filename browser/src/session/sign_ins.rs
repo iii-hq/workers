@@ -108,7 +108,7 @@ impl Sessions {
                 .try_for_each(|dir| create_private_dir(dir))
                 .map_err(|e| format!("the profile's folder cannot be used: {e}"))?;
         }
-        let shared = self.ensure_browser(profile, None).await?;
+        let shared = self.ensure_browser(profile, None, None).await?;
         // One that was running already is used whatever the setting says now.
         if shared.engine != BrowserEngine::Chromium {
             return Err(
