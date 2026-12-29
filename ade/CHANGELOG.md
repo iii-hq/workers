@@ -101,6 +101,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **"Last hour" in Traces goes on listing new traces.** A time range stopped at the moment it was
+  picked, so under a "Live" badge nothing that started later was ever listed until you picked it
+  again.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
