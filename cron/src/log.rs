@@ -127,22 +127,25 @@ pub struct Waiting {
     pub before: Option<i64>,
     /// How many wait, `at` included.
     pub passed: u64,
-    /// Since when the fires of the schedule counted then, and by which times: a
-    /// later resume, of which these tell, ended the wait ([`Self::is_over`]).
+    /// The schedule it was last written under, and since when that one's fires
+    /// counted: they tell whether a pause ended the wait ([`Self::is_over`]).
+    #[serde(default)]
+    pub revision: u64,
     #[serde(default)]
     pub armed_at: i64,
-    #[serde(default)]
-    pub times_revision: u64,
 }
 
 impl Waiting {
-    /// Whether the schedule was paused since. Read from the schedule itself, so
-    /// it holds however the pause was written, and after a restart: other
-    /// times, which keep the run it owes, have a revision of their own.
+    /// Whether the schedule was paused since, or came back after its end. Read
+    /// from the schedule itself, so it holds after a restart too, and when a
+    /// change could not be written here. Its fires count anew then, as with
+    /// other times, which keep the run it owes: those are the one change since.
+    /// With more than one nobody can tell, and it counts as a pause.
     pub fn is_over(&self, definition: &Definition) -> bool {
-        let resumed =
-            definition.armed_at > self.armed_at && definition.times_revision == self.times_revision;
-        !definition.enabled || resumed
+        let changed = definition.revision != self.revision && self.armed_at > 0;
+        let other_times = definition.revision == self.revision + 1
+            && definition.times_revision == definition.revision;
+        !definition.enabled || (changed && definition.armed_at > self.armed_at && !other_times)
     }
 }
 
@@ -702,8 +705,8 @@ mod tests {
         let made = Definition::draft("s1".into(), wanted("0 0 9 * * *"), "Acme".into(), at(1));
         let made = made.unwrap_or_else(|refusal| panic!("{refusal:?}"));
         let waiting = Waiting {
+            revision: made.revision,
             armed_at: made.armed_at,
-            times_revision: made.times_revision,
             ..begins(1500)
         };
         let change = |definition: &Definition, wanted: Wanted, second: i64| {
@@ -718,7 +721,27 @@ mod tests {
         let paused = change(&made, on(false), 2);
         assert!(waiting.is_over(&paused));
         assert!(waiting.is_over(&change(&paused, on(true), 3)));
-        assert!(!waiting.is_over(&change(&made, wanted("0 0 10 * * *"), 2)));
+        let later = change(&made, wanted("0 0 10 * * *"), 2);
+        assert!(!waiting.is_over(&later));
+        // Resumed with other times in one go, or after them.
+        let at_once = Wanted {
+            enabled: Some(true),
+            ..wanted("0 0 10 * * *")
+        };
+        assert!(waiting.is_over(&change(&paused, at_once, 3)));
+        let off = change(&later, on(false), 3);
+        assert!(waiting.is_over(&change(&off, on(true), 4)));
+        // Another name is no pause, nor is a clock that was put right.
+        let named = Wanted {
+            name: Some("Other".to_string()),
+            ..Wanted::default()
+        };
+        assert!(!waiting.is_over(&change(&made, named, 2)));
+        let put_right = Definition {
+            armed_at: made.armed_at + 60_000,
+            ..made
+        };
+        assert!(!waiting.is_over(&put_right));
     }
 
     /// What says that a limit is lifted stays when a failure comes after it.
@@ -824,8 +847,8 @@ mod tests {
             at,
             before: None,
             passed: 0,
+            revision: 0,
             armed_at: 0,
-            times_revision: 0,
         }
     }
 
