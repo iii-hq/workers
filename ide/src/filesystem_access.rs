@@ -192,13 +192,18 @@ fn spellings(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The real path of `path`, also when it is a link to something that is not
-/// there: writing that would make it be there.
+/// The real path of `path`, also when it is a link, or a link to a link, to
+/// something that is not there: writing that would make it be there.
 fn leads_to(path: &Path) -> Option<PathBuf> {
-    canonicalize_with_fallback(path).ok().or_else(|| {
-        let target = std::fs::read_link(path).ok()?;
-        canonicalize_with_fallback(&path.parent()?.join(target)).ok()
-    })
+    let mut at = path.to_path_buf();
+    // 40 links in a row are the most Linux follows, and links can form a circle.
+    for _ in 0..=40 {
+        if let Ok(real) = canonicalize_with_fallback(&at) {
+            return Some(real);
+        }
+        at = at.parent()?.join(std::fs::read_link(&at).ok()?);
+    }
+    None
 }
 
 /// `path` as a file system that ignores letter case compares it. Upper case
@@ -362,12 +367,15 @@ mod tests {
         std::fs::create_dir(there("shared")).unwrap();
 
         // Settings files that are links: one permission entry, one other
-        // worker's, and one to a file that is not there yet.
+        // worker's, and two to a file that is not there yet, the second
+        // through one more link.
         std::fs::remove_file(at("config/default-harness.yaml")).unwrap();
         std::fs::write(there("mine.yaml"), fixture::entry("default-harness")).unwrap();
         symlink(there("mine.yaml"), at("config/default-harness.yaml")).unwrap();
         symlink(there("shared/state.yaml"), at("config/default-state.yaml")).unwrap();
         symlink(there("gone.yaml"), at("config/approval-gate.yaml")).unwrap();
+        symlink(there("hop.yaml"), at("config/harness-chat.yaml")).unwrap();
+        symlink("gone-too.yaml", there("hop.yaml")).unwrap();
         symlink(at("config"), at("settings")).unwrap();
         let own = OwnFiles::at(dir.path());
         for path in [
@@ -375,6 +383,8 @@ mod tests {
             at("settings/default-harness.yaml"),
             there("mine.yaml"),
             there("gone.yaml"),
+            there("hop.yaml"),
+            there("gone-too.yaml"),
         ] {
             assert!(own.holds(&path, false), "{}", path.display());
         }
