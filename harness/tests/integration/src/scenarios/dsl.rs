@@ -862,6 +862,7 @@ pub(super) struct Request {
     messages: Option<JsonMatcherV1>,
     tools: Option<JsonMatcherV1>,
     provider_options: Option<JsonMatcherV1>,
+    names_provider: bool,
 }
 
 impl Request {
@@ -874,7 +875,15 @@ impl Request {
             messages: None,
             tools: None,
             provider_options: None,
+            names_provider: true,
         }
+    }
+
+    /// The turn was started with a model's id alone (a schedule names no
+    /// provider): the request has none either, and the router looks it up.
+    pub(super) fn without_provider(mut self) -> Self {
+        self.names_provider = false;
+        self
     }
 
     /// Require the request's `provider_options` to contain `expected` (e.g.
@@ -1064,7 +1073,11 @@ impl Request {
                 }
             },
             model: exact(json!(model.id)),
-            provider: exact(json!(model.provider)),
+            provider: if self.names_provider {
+                exact(json!(model.provider))
+            } else {
+                JsonMatcherV1::Absent
+            },
             system_prompt: self
                 .system_prompt
                 .expect("system prompt matcher is required"),

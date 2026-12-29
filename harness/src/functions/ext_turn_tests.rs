@@ -4537,16 +4537,9 @@ async fn a_message_taken_back_leaves_the_held_one_before_it() {
     assert_eq!(turns[0]["message"]["content"][0]["text"], "the person's");
 }
 
-// Prevents: a message taken back while the end of the turn before starts it,
-// which then runs all the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_about_to_start_is_not_taken_back() {
-    let stack = claude_harness(json!({}), tmux_accounts()).await;
-    let first = send_text(&stack, "first").await;
-    let run = send_for_now(&stack, "a run").await;
-    // The turn's end, as its report has it: under the session's lock.
-    let ending = stack.deps.locks.guard("s1").await;
-    let end = TurnEnd {
+/// The end of a turn the person stopped.
+fn stopped() -> TurnEnd {
+    TurnEnd {
         status: TurnStatus::Cancelled,
         reason: Some("stopped".into()),
         result_error: None,
@@ -4557,19 +4550,91 @@ async fn a_message_about_to_start_is_not_taken_back() {
         phase: None,
         detail: None,
         undelivered: false,
-    };
-    let end_first = async {
-        let ended = finalize_locked(&stack.deps, "s1", &first.turn_id, end).await;
-        drop(ending);
-        ended.unwrap()
+    }
+}
+
+// Prevents: a message taken back while the end of the turn before starts it,
+// which then runs all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_about_to_start_is_not_taken_back() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    let run = send_for_now(&stack, "a run").await;
+    // The end of the turn stops here before it writes the message down.
+    let topology = stack.deps.topology.clone().lock_owned().await;
+    let take = async {
+        while stack.record("s1").await.status == TurnStatus::Running {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut taking = std::pin::pin!(take_back(&stack, run.entry_id));
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
+        assert!(early.is_err(), "answered while the message starts");
+        drop(topology);
+        let removed = taking.await;
+        // Whoever hears that it is gone reads its turn, not the one before.
+        let now = stack.record("s1").await;
+        assert_eq!(now.status, TurnStatus::Running);
+        assert_ne!(now.turn_id, first.turn_id);
+        removed
     };
 
-    let (removed, ended) = tokio::join!(take_back(&stack, run.entry_id), end_first);
+    let end_first = finalize_locked(&stack.deps, "s1", &first.turn_id, stopped());
+    let (ended, removed) = tokio::join!(end_first, take);
 
-    assert!(ended && !removed);
+    assert!(ended.unwrap() && !removed);
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["message"]["content"][0]["text"], "a run");
+    // Looking for the account can take seconds: the message is still queued.
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let last = |found: &dyn Fn(&(String, Value)) -> bool| calls.iter().rposition(found).unwrap();
+    let account = last(&|(function, _)| function == "tmux::accounts::list");
+    let gone = last(&|(function, sent)| {
+        function == "state::delete" && sent["scope"] == crate::state::QUEUE_SCOPE
+    });
+    assert!(account < gone);
+}
+
+// Prevents: the end of a turn starting a message somebody is just taking back,
+// or passing over the one behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_end_leaves_a_message_that_is_being_taken_back() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    send_for_now(&stack, "a run").await;
+    // Rows of one millisecond are read in id order.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    send_text(&stack, "second").await;
+    let iii = &stack.deps.iii;
+    let row = crate::state::list_queued(iii, "s1", 1000)
+        .await
+        .unwrap()
+        .remove(0);
+    let claim = crate::state::claim_queued(iii, &row, 1000).await.unwrap();
+    assert!(claim.is_some());
+    let take = async {
+        // The turn's end has the row on its list by then.
+        while stack.record("s1").await.status == TurnStatus::Running {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        crate::state::delete_queued(iii, "s1", &row.id, 1000)
+            .await
+            .unwrap();
+        drop(claim);
+    };
+
+    let end_first = finalize_locked(&stack.deps, "s1", &first.turn_id, stopped());
+    let (ended, ()) = tokio::join!(end_first, take);
+
+    assert!(ended.unwrap());
+    let turns = stack.calls("cc-fake::harness::turn");
+    let texts: Vec<_> = turns
+        .iter()
+        .map(|turn| &turn["message"]["content"][0]["text"])
+        .collect();
+    assert_eq!(texts, ["first", "second"]);
 }
 
 // ── Skipping Claude Code's permission prompts (claude-code-skip-permissions §3) ──

@@ -46,8 +46,8 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 const CLOCKS_APART_MS: i64 = 60_000;
 /// Set in a chat's status by [`look`].
 const OBSERVED_BEFORE: &str = "observed_before";
-/// How often a waiting prompt is asked back when nobody answers: a start may
-/// keep the harness from it for half a minute.
+/// How often a waiting prompt is asked back when nobody answers: the harness
+/// holds one that is starting while it looks for the account.
 const TAKE_BACK_TRIES: u32 = 3;
 /// How often a target that is not there yet is looked for.
 const LOOK_EVERY: Duration = Duration::from_millis(500);

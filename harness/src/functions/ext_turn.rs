@@ -1340,8 +1340,15 @@ pub(crate) async fn start_turn_locked(
     origin: Option<&Value>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, origin).await?;
-    let (turn_id, failed) =
-        launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
+    let (turn_id, failed) = launch(
+        deps,
+        target,
+        session_id,
+        Some((&message, &entry_id)),
+        None,
+        opts,
+    )
+    .await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -1371,11 +1378,16 @@ async fn append_user(
 /// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
 /// the worker did not take, or that has no account it can run on, comes
 /// back with how it ends.
+///
+/// `queued`: the message's row and the claim on it. It leaves the queue as the
+/// turn is written, not before the account is found, which can take seconds:
+/// whoever hears that it is gone then reads this turn, not the one before.
 async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
     message: Option<(&AgentMessage, &str)>,
+    queued: Option<(&str, crate::locks::LockGuard)>,
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
@@ -1450,11 +1462,16 @@ async fn launch(
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
     }
+    if let Some((id, _)) = &queued {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::delete_queued(&deps.iii, session_id, id, timeout).await?;
+    }
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
         )));
     }
+    drop(queued);
     // Only Claude Code's folders are removed through the harness: another
     // family's owner refuses a removal while its CLI runs there.
     if refused.is_none()
@@ -1906,15 +1923,13 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
-    let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
+    let Some((finished, mut following)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
     let target = finished.target();
-    let timeout = deps.cfg().await.session_timeout_ms;
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
-    while !queued.is_empty() {
-        let row = queued.remove(0);
+    while let Some((row, claim)) = following {
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,
@@ -1924,13 +1939,13 @@ pub(crate) async fn finalize_locked(
             row.origin.as_ref(),
         )
         .await?;
-        crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
         let (next, failed) = launch(
             deps,
             &target,
             session_id,
             Some((&row.message, &row.entry_id)),
+            Some((&row.id, claim)),
             opts,
         )
         .await?;
@@ -1938,26 +1953,50 @@ pub(crate) async fn finalize_locked(
             mark_launched(deps, session_id, &row.entry_id, &next).await;
         }
         let Some(end) = failed else { break };
-        queued = match settle(deps, session_id, &next, end).await? {
-            Some((_, rows)) => rows,
+        following = match settle(deps, session_id, &next, end).await? {
+            Some((_, following)) => following,
             None => break,
         };
     }
     Ok(true)
 }
 
+/// A queued message and the claim on its row
+/// ([`crate::state::claim_queued`]): while it is held, nobody takes the
+/// message back or edits it.
+type ClaimedMessage = (QueuedMessage, crate::locks::LockGuard);
+
+/// The oldest queued message, claimed for the turn that starts with it, as
+/// iii's own loop claims what it drains.
+async fn claim_next(
+    deps: &Deps,
+    session_id: &str,
+    timeout: u64,
+) -> Result<Option<ClaimedMessage>, HarnessError> {
+    loop {
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        if let Some(claim) = crate::state::claim_queued(&deps.iii, &row, timeout).await? {
+            return Ok(Some((row, claim)));
+        }
+        // Taken back or edited since it was listed: look again.
+    }
+}
+
 /// The end of one turn: its terminal record, the session status, the
 /// notices and `harness::on-turn-completed`. Answers the terminal record and
-/// the queued messages to start now, oldest first: none while the turn holds
-/// the queue ([`holds_queue`]), and none when the queue cannot be read (its
-/// messages then start when the session's next turn ends). `None` when the
-/// turn is not the running one.
+/// the queued message to start now, claimed before the event says that
+/// something follows: none while the turn holds the queue ([`holds_queue`]),
+/// and none when the queue cannot be read (its messages then start when the
+/// session's next turn ends). `None` when the turn is not the running one.
 async fn settle(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
     end: TurnEnd,
-) -> Result<Option<(ExtTurnRecord, Vec<QueuedMessage>)>, HarnessError> {
+) -> Result<Option<(ExtTurnRecord, Option<ClaimedMessage>)>, HarnessError> {
     let Some(live) = get_record(deps, session_id)
         .await?
         .filter(|r| r.turn_id == turn_id && r.status == TurnStatus::Running)
@@ -2026,16 +2065,16 @@ async fn settle(
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let queued = if holds_queue(&done) {
-        Vec::new()
+    let following = if holds_queue(&done) {
+        None
     } else {
         // Not `?`: the record already says ended, so an error here would
         // leave the end unannounced for good (a resend is stale).
-        crate::state::list_queued(&deps.iii, session_id, timeout)
+        claim_next(deps, session_id, timeout)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(session_id, %error, "could not read the queue of an ended turn; its messages wait for the session's next turn to end");
-                Vec::new()
+                None
             })
     };
     let open_asks = crate::ask_store::open_count(deps, session_id)
@@ -2054,7 +2093,7 @@ async fn settle(
     };
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
-    let terminal = !holds_queue(&done) && queued.is_empty();
+    let terminal = !holds_queue(&done) && following.is_none();
     deps.events
         .emit_completed(
             session_id,
@@ -2074,7 +2113,7 @@ async fn settle(
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
-    Ok(Some((done, queued)))
+    Ok(Some((done, following)))
 }
 
 /// A turn that failed with a classified failure (an account it could not
@@ -2180,7 +2219,7 @@ async fn relaunch_locked(
         person: failed.person,
         ..failed.opts()
     };
-    let (turn_id, refused) = launch(deps, target, session_id, message, opts).await?;
+    let (turn_id, refused) = launch(deps, target, session_id, message, None, opts).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
