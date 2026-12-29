@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 import {
   FINISHED_UNSEEN_KEY,
-  SCHEDULED_UNSEEN_KEY,
+  SCHEDULED_UNSEEN_PREFIX,
   useFinishedUnseen,
 } from './finished-unseen'
 import { chatListRow } from './quiet-run'
@@ -53,17 +53,15 @@ function tab() {
   }
 }
 
-function notify(key: string, oldValue: string | null = null) {
-  const newValue = localStorage.getItem(key)
+function notify(key: string) {
   act(() => {
-    window.dispatchEvent(
-      new StorageEvent('storage', { key, oldValue, newValue }),
-    )
+    window.dispatchEvent(new StorageEvent('storage', { key }))
   })
 }
 
-const stored = () => localStorage.getItem(SCHEDULED_UNSEEN_KEY)
-const dates = (...times: number[]) => JSON.stringify({ [id]: times })
+const key = (at: number, chatId = id) =>
+  `${SCHEDULED_UNSEEN_PREFIX}${chatId}:${at}`
+const stored = (at: number) => localStorage.getItem(key(at))
 
 beforeEach(() => {
   localStorage.clear()
@@ -77,26 +75,35 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('a late verdict in one tab keeps the other tab’s newer finding', () => {
+it('keeps a finding written between reading and removing a quiet mark', () => {
   const a = tab()
   const b = tab()
   for (const reader of [a, b]) {
     reader.show(chat('working', 20))
     reader.show(chat('done', 30))
   }
-  expect(stored()).toBe(dates(30))
+  expect(stored(30)).toBe('1')
   b.show(chat('working', 40))
-  b.show(chat('done', 50))
-  expect(stored()).toBe(dates(30, 50))
-  // A has not received B's storage event yet.
+
+  // B writes after A picked the key to remove, before the removal lands.
+  const remove = localStorage.removeItem.bind(localStorage)
+  const interleave = vi.spyOn(Storage.prototype, 'removeItem')
+  interleave.mockImplementationOnce((name) => {
+    expect(name).toBe(key(30))
+    expect(stored(30)).toBe('1')
+    localStorage.setItem(key(50), '1')
+    remove(name)
+  })
   a.show(chat('done', 30, quiet))
-  expect(stored()).toBe(dates(50))
-  notify(SCHEDULED_UNSEEN_KEY, dates(30, 50))
+  expect(interleave).toHaveBeenCalledOnce()
+  expect(stored(30)).toBeNull()
+  expect(stored(50)).toBe('1')
+  notify(key(50))
+  notify(key(30))
   expect(a.state()).toBe('unread')
   expect(b.state()).toBe('unread')
-  expect(stored()).toBe(dates(50))
   b.show(chat('done', 50), true)
-  notify(SCHEDULED_UNSEEN_KEY, dates(50))
+  notify(key(50))
   expect(a.state()).toBe('read')
   expect(b.state()).toBe('read')
 })
@@ -105,15 +112,15 @@ it('uses server time and removes only the covered interval', () => {
   const reader = tab()
   reader.show(chat('working', 20))
   reader.show(chat('done', 30))
-  expect(stored()).toBe(dates(30))
+  expect(stored(30)).toBe('1')
   const row = chat('done', 30, quiet)
   expect(chatListRow(row).updatedAt).toBe(10)
   reader.show(row)
-  expect(stored()).toBeNull()
+  expect(stored(30)).toBeNull()
   expect(reader.state()).toBe('read')
-  localStorage.setItem(SCHEDULED_UNSEEN_KEY, dates(10, 20, 30, 50))
-  notify(SCHEDULED_UNSEEN_KEY)
-  expect(stored()).toBe(dates(10, 50))
+  for (const at of [10, 20, 30, 50]) localStorage.setItem(key(at), '1')
+  notify(key(20))
+  expect([10, 20, 30, 50].map(stored)).toEqual(['1', null, null, '1'])
 })
 
 it('an older console and a scheduled check keep each other’s marks', () => {
@@ -123,14 +130,17 @@ it('an older console and a scheduled check keep each other’s marks', () => {
   expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
   localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify(['other', id]))
   notify(FINISHED_UNSEEN_KEY)
-  expect(stored()).toBe(dates(30))
+  expect(stored(30)).toBe('1')
   localStorage.removeItem(FINISHED_UNSEEN_KEY)
   notify(FINISHED_UNSEEN_KEY)
   expect(reader.state()).toBe('unread')
-  expect(stored()).toBe(dates(30))
+  expect(stored(30)).toBe('1')
   localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify(['other', id]))
+  // Open before this tab receives either storage event.
+  localStorage.setItem(key(50), '1')
   reader.show(chat('done', 30), true)
-  expect(stored()).toBeNull()
+  expect(stored(30)).toBeNull()
+  expect(stored(50)).toBeNull()
   expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe('["other"]')
 })
 
@@ -140,35 +150,29 @@ it('a provisional finish cannot displace an older unread id', () => {
   const reader = tab()
   reader.show(chat('working', 20))
   reader.show(chat('done', 30))
-  expect(stored()).toBe(dates(30))
+  expect(stored(30)).toBe('1')
   reader.show(chat('done', 30, quiet))
   expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe(full)
 })
 
-it('merges an older tab’s write without losing a newer local finish', () => {
+it('moves the oldest mark to plain ids and forgets a new quiet finish', () => {
+  for (let i = 1_000; i > 0; i--) {
+    localStorage.setItem(key(i, `other:${i}`), '1')
+  }
   const reader = tab()
-  reader.show(chat('working', 40))
-  reader.show(chat('done', 50))
-  localStorage.setItem(SCHEDULED_UNSEEN_KEY, dates(30))
-  notify(SCHEDULED_UNSEEN_KEY)
-  expect(stored()).toBe(dates(30, 50))
-  reader.show(chat('done', 50, quiet))
-  expect(stored()).toBe(dates(50))
-  expect(reader.state()).toBe('unread')
-})
-
-it('keeps other chats unread when the scheduled list is full', () => {
-  const full = Object.fromEntries(
-    Array.from({ length: 200 }, (_, i) => [String(i), [10]]),
-  )
-  localStorage.setItem(SCHEDULED_UNSEEN_KEY, JSON.stringify(full))
-  const reader = tab()
-  reader.show(chat('working', 20))
-  reader.show(chat('done', 30))
-  expect(stored()).toBe(JSON.stringify(full))
-  expect(reader.state()).toBe('unread')
-  reader.show(chat('done', 30), true)
+  reader.show(chat('working', 1_001))
+  reader.show(chat('done', 1_002))
+  expect(stored(1_002)).toBe('1')
+  expect(localStorage.getItem(key(1, 'other:1'))).toBeNull()
+  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe('["other:1"]')
+  const row = chat('done', 1_002, { previous: 1_000, through: 1_002 })
+  reader.show(row)
+  expect(stored(1_002)).toBeNull()
   expect(reader.state()).toBe('read')
+  const reload = tab()
+  reload.show(row)
+  expect(reload.state()).toBe('read')
+  expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBe('["other:1"]')
 })
 
 it('keeps a finding in this tab when storage fills up', () => {
@@ -178,6 +182,7 @@ it('keeps a finding in this tab when storage fills up', () => {
   })
   reader.show(chat('working', 20))
   reader.show(chat('done', 30))
+  notify('unrelated')
   reader.show(chat('working', 40))
   reader.show(chat('done', 50, { previous: 30, through: 50 }))
   expect(reader.state()).toBe('unread')

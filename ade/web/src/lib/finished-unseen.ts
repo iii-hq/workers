@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { storageKeys } from '@/lib/engine-storage'
 import { quietRun } from '@/lib/quiet-run'
 import type { Conversation } from '@/types/chat'
 
 /** Older consoles read and write only the plain list of ids. */
 export const FINISHED_UNSEEN_KEY = 'iii-chat-finished-unseen'
-export const SCHEDULED_UNSEEN_KEY = 'iii-chat-scheduled-unseen'
+export const SCHEDULED_UNSEEN_PREFIX = 'iii-chat-scheduled-unseen:'
 const MAX_UNSEEN = 200
-const MAX_SCHEDULED = 200
+const MAX_SCHEDULED = 1_000
 
 type Row = Pick<
   Conversation,
@@ -19,58 +20,38 @@ type Row = Pick<
   | 'serverStatusUpdatedAt'
 >
 type Statuses = ReadonlyMap<string, Conversation['status']>
-type Finishes = Map<string, Set<number>>
+type Finish = { id: string; at: number }
 
-function finishes(raw: string | null): Finishes {
-  const map: Finishes = new Map()
+function load(local = new Map<string, Finish>()) {
+  const plain = new Set<string>()
+  const dated = new Map(local)
   try {
-    const value: unknown = raw && JSON.parse(raw)
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      for (const [id, times] of Object.entries(value)) {
-        if (!Array.isArray(times)) continue
-        const valid = times.filter((t): t is number => Number.isSafeInteger(t))
-        if (valid.length) map.set(id, new Set(valid))
-      }
+    for (const key of storageKeys(localStorage)) {
+      if (!key.startsWith(SCHEDULED_UNSEEN_PREFIX)) continue
+      const colon = key.lastIndexOf(':')
+      const id = key.slice(SCHEDULED_UNSEEN_PREFIX.length, colon)
+      const at = Number(key.slice(colon + 1))
+      if (id && Number.isSafeInteger(at)) dated.set(key, { id, at })
+    }
+    const raw = localStorage.getItem(FINISHED_UNSEEN_KEY)
+    const ids: unknown = raw && JSON.parse(raw)
+    if (Array.isArray(ids)) {
+      for (const id of ids) if (typeof id === 'string') plain.add(id)
     }
   } catch {
-    // A broken value cannot tell us which replies were read.
+    // Storage may be unavailable. This tab can still keep its marks.
   }
-  return map
+  return { plain, dated, local }
 }
 
-// A full store can still be read. Keep a failed write in this tab until
-// the stored value actually changes.
-type Snapshot = { stored: string | null; value: string | null }
-
-function read(key: string, prior?: Snapshot): Snapshot {
+function write(key: string, value: string | null): boolean {
   try {
-    const stored = window.localStorage.getItem(key)
-    return prior && prior.stored === stored ? prior : { stored, value: stored }
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+    return true
   } catch {
-    return prior ?? { stored: null, value: null }
+    return false
   }
-}
-
-function write(key: string, prior: Snapshot, value: string | null): Snapshot {
-  if (value === prior.value) return prior
-  try {
-    if (value === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, value)
-    return { stored: value, value }
-  } catch {
-    return { stored: prior.stored, value }
-  }
-}
-
-function ids(raw: string | null): Set<string> {
-  try {
-    const value: unknown = raw && JSON.parse(raw)
-    if (Array.isArray(value))
-      return new Set(value.filter((v) => typeof v === 'string'))
-  } catch {
-    // Use the other key even if this one cannot be read.
-  }
-  return new Set()
 }
 
 function scheduled(c: Row): boolean {
@@ -89,6 +70,10 @@ function finished(c: Row, previous: Statuses): boolean {
     c.status === 'done' &&
     c.statusReason !== 'stopped'
   )
+}
+
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>) {
+  return a.size === b.size && [...a].every((id) => b.has(id))
 }
 
 /** A scheduled check cannot clear an older, undated unread answer. */
@@ -116,77 +101,70 @@ export function nextFinishedUnseen(
   return sameIds(capped, unseen) ? unseen : capped
 }
 
-function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>) {
-  return a.size === b.size && [...a].every((id) => b.has(id))
+type Marks = ReturnType<typeof load>
+
+function unread({ plain, dated }: Marks) {
+  const ids = new Set(plain)
+  for (const { id } of dated.values()) ids.add(id)
+  return ids
 }
 
-/** Another tab may have missed a finish this tab saw. Merge its additions
- * and honour removals only for times that its write actually replaced. */
-function mergeFinishes(stored: Finishes, local: Finishes, event: StorageEvent) {
-  const before = finishes(event.oldValue)
-  const after = finishes(event.newValue)
-  for (const [id, times] of local) {
-    for (const time of times) {
-      if (before.get(id)?.has(time) && !after.get(id)?.has(time)) continue
-      const merged = stored.get(id) ?? new Set<number>()
-      merged.add(time)
-      stored.set(id, merged)
-    }
-  }
-}
-
-function updateFinishes(
-  scheduledMarks: Finishes,
-  plain: Set<string>,
+/** A verdict can race another tab writing a newer finish. Each write or
+ * removal touches only the one finish it knows about. */
+function update(
+  marks: Marks,
   previous: Statuses,
-  conversations: readonly Row[],
+  rows: readonly Row[],
   visible: ReadonlySet<string>,
 ) {
-  for (const c of conversations) {
-    if (visible.has(c.id)) {
-      scheduledMarks.delete(c.id)
-      continue
-    }
-    const times = scheduledMarks.get(c.id) ?? new Set<number>()
+  const { dated, local } = marks
+  const quiet = new Map(rows.map((c) => [c.id, quietRun(c)]))
+  for (const c of rows) {
     const at = c.serverStatusUpdatedAt
     if (
+      !visible.has(c.id) &&
       scheduled(c) &&
       finished(c, previous) &&
       at !== undefined &&
       Number.isSafeInteger(at)
-    )
-      times.add(at)
+    ) {
+      const key = `${SCHEDULED_UNSEEN_PREFIX}${c.id}:${at}`
+      const finish = { id: c.id, at }
+      dated.set(key, finish)
+      if (!write(key, '1')) local.set(key, finish)
+    }
+  }
+  for (const [key, { id, at }] of dated) {
+    const run = quiet.get(id)
+    if (visible.has(id) || (run && run.previous < at && at <= run.through)) {
+      write(key, null)
+      dated.delete(key)
+      local.delete(key)
+    }
+  }
 
-    const quiet = quietRun(c)
-    if (quiet) {
-      for (const time of times) {
-        if (quiet.previous < time && time <= quiet.through) times.delete(time)
+  const next = new Set(nextFinishedUnseen(marks.plain, previous, rows, visible))
+  // Keep the newest dates. Save the older ids before retiring their keys.
+  const oldest =
+    dated.size > MAX_SCHEDULED
+      ? [...dated].sort((a, b) => a[1].at - b[1].at).slice(0, -MAX_SCHEDULED)
+      : []
+  for (const [, { id }] of oldest) next.add(id)
+  if (oldest.length || !sameIds(next, marks.plain)) {
+    const saved = write(
+      FINISHED_UNSEEN_KEY,
+      next.size ? JSON.stringify([...next]) : null,
+    )
+    marks.plain = next
+    if (saved) {
+      for (const [key] of oldest) {
+        write(key, null)
+        dated.delete(key)
+        local.delete(key)
       }
     }
-    if (!times.size) scheduledMarks.delete(c.id)
-    else if (
-      times.size > MAX_SCHEDULED ||
-      (!scheduledMarks.has(c.id) && scheduledMarks.size >= MAX_SCHEDULED)
-    ) {
-      // Out of space for dates: keep an unread id until the chat is opened.
-      plain.add(c.id)
-      scheduledMarks.delete(c.id)
-    } else scheduledMarks.set(c.id, times)
   }
-}
-
-function load() {
-  return {
-    plain: read(FINISHED_UNSEEN_KEY),
-    scheduled: read(SCHEDULED_UNSEEN_KEY),
-  }
-}
-
-function unread(marks: ReturnType<typeof load>) {
-  return new Set([
-    ...ids(marks.plain.value),
-    ...finishes(marks.scheduled.value).keys(),
-  ])
+  return unread(marks)
 }
 
 /** The list's green check is per browser and shared across its tabs. */
@@ -194,54 +172,27 @@ export function useFinishedUnseen(
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
 ): ReadonlySet<string> {
-  const [initial] = useState(load)
+  const [initial] = useState(() => load())
   const marks = useRef(initial)
   const [unseen, setUnseen] = useState(() => unread(initial))
   const previous = useRef<Statuses>(new Map())
+  const onScreen = useRef(visible)
 
   useEffect(() => {
-    function sync(before: Statuses, event?: StorageEvent) {
-      // Read both keys just before writing. A newer finish may already be
-      // stored even though this tab has yet to receive the storage event.
-      const plain = read(FINISHED_UNSEEN_KEY, marks.current.plain)
-      const dated = read(SCHEDULED_UNSEEN_KEY, marks.current.scheduled)
-      const times = finishes(dated.value)
-      if (event?.key === SCHEDULED_UNSEEN_KEY) {
-        mergeFinishes(times, finishes(marks.current.scheduled.value), event)
-      }
-      const next = new Set(
-        nextFinishedUnseen(ids(plain.value), before, conversations, visible),
-      )
-      updateFinishes(times, next, before, conversations, visible)
-      const entries = [...times].map(([id, dates]) => [
-        id,
-        [...dates].sort((a, b) => a - b),
-      ])
-      marks.current = {
-        plain: write(
-          FINISHED_UNSEEN_KEY,
-          plain,
-          next.size ? JSON.stringify([...next]) : null,
-        ),
-        scheduled: write(
-          SCHEDULED_UNSEEN_KEY,
-          dated,
-          times.size ? JSON.stringify(Object.fromEntries(entries)) : null,
-        ),
-      }
-      const all = new Set([...next, ...times.keys()])
-      setUnseen((current) => (sameIds(current, all) ? current : all))
+    function sync(before: Statuses) {
+      const next = update(marks.current, before, conversations, visible)
+      setUnseen((current) => (sameIds(current, next) ? current : next))
     }
-
-    const before = previous.current
+    // A mark can already be stored when the chat opens, before its event.
+    if (!sameIds(onScreen.current, visible)) {
+      marks.current = load(marks.current.local)
+      onScreen.current = visible
+    }
+    sync(previous.current)
     previous.current = new Map(conversations.map((c) => [c.id, c.status]))
-    sync(before)
-    const onStorage = (event: StorageEvent) => {
-      if (
-        event.key === FINISHED_UNSEEN_KEY ||
-        event.key === SCHEDULED_UNSEEN_KEY
-      )
-        sync(new Map(), event)
+    const onStorage = () => {
+      marks.current = load(marks.current.local)
+      sync(new Map())
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)

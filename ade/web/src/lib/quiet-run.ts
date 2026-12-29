@@ -17,7 +17,6 @@ export function quietRun(c: Row) {
     typeof mark.through !== 'number' ||
     !Number.isSafeInteger(mark.through) ||
     c.serverStatusUpdatedAt === undefined ||
-    mark.through > c.serverStatusUpdatedAt ||
     !('previous' in mark) ||
     typeof mark.previous !== 'number' ||
     !Number.isSafeInteger(mark.previous) ||
@@ -40,7 +39,8 @@ export function chatListRow(c: Conversation): Conversation {
     !mark ||
     c.status !== 'done' ||
     c.statusReason === 'stopped' ||
-    mark.through !== c.serverStatusUpdatedAt ||
+    // A metadata write can put the session clock ahead of the done event.
+    (c.serverStatusUpdatedAt ?? Infinity) > mark.through ||
     (c.serverActivityAt ?? -Infinity) > mark.through
   )
     return c

@@ -6,7 +6,7 @@ import { rowActivity } from '@/lib/chat-row-activity'
 import { buildConversationTree } from '@/lib/conversation-tree'
 import {
   FINISHED_UNSEEN_KEY,
-  SCHEDULED_UNSEEN_KEY,
+  SCHEDULED_UNSEEN_PREFIX,
   useFinishedUnseen,
 } from '@/lib/finished-unseen'
 import { getIiiClient } from '@/lib/iii-client'
@@ -293,6 +293,7 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
 })
 
 describe('a scheduled check in the chat list', () => {
+  const finish = (at: number) => `${SCHEDULED_UNSEEN_PREFIX}${id}:${at}`
   const schedule = { cron_schedule: 'daily' }
   const initial = { ...meta, metadata: schedule }
   const quiet = { ...schedule, cron_quiet: { previous: 2, through: 30 } }
@@ -346,6 +347,31 @@ describe('a scheduled check in the chat list', () => {
     expect(host.textContent).toBe(before)
   })
 
+  it('agrees with a reload after a write just before the verdict', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(localStorage.getItem(finish(30))).toBe('1')
+    const metadata = { ...schedule, cron_quiet: { previous: 2, through: 31 } }
+    const snapshot = { ...finished, updated_at: 31, metadata }
+    vi.mocked(getSession).mockResolvedValue(snapshot)
+    const calls = vi.mocked(getSession).mock.calls.length
+    await patch(schedule, 31)
+    await patch(metadata, 35)
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    expect(localStorage.getItem(finish(30))).toBeNull()
+    await vi.waitFor(() =>
+      expect(api.conversationRecords.find((c) => c.id === id)?.updatedAt).toBe(
+        31,
+      ),
+    )
+    expect(getSession).toHaveBeenCalledTimes(calls + 1)
+    const live = host.textContent
+    expect(live).toBe(`other ${id} 2 idle`)
+    await load(snapshot)
+    expect(host.textContent).toBe(live)
+  })
+
   it('a later write moves the row without a status change', async () => {
     await load(finished)
     expect(host.textContent).toBe(`other ${id} 2 idle`)
@@ -360,7 +386,7 @@ describe('a scheduled check in the chat list', () => {
     await status('done', 30)
     await load(finished)
     expect(host.textContent).toBe(`other ${id} 2 idle`)
-    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
+    expect(localStorage.getItem(finish(30))).toBeNull()
   })
 
   it('keeps a question visible after a check and reload', async () => {
@@ -383,14 +409,12 @@ describe('a scheduled check in the chat list', () => {
 
   it('ignores a late unread mark from a tab missing the verdict', async () => {
     await load(finished)
-    localStorage.setItem(SCHEDULED_UNSEEN_KEY, JSON.stringify({ [id]: [30] }))
+    localStorage.setItem(finish(30), '1')
     await act(async () => {
-      window.dispatchEvent(
-        new StorageEvent('storage', { key: SCHEDULED_UNSEEN_KEY }),
-      )
+      window.dispatchEvent(new StorageEvent('storage', { key: finish(30) }))
     })
     expect(host.textContent).toBe(`other ${id} 2 idle`)
-    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
+    expect(localStorage.getItem(finish(30))).toBeNull()
   })
 
   it('keeps unread answers across reloads until opened', async () => {
@@ -424,13 +448,12 @@ describe('a scheduled check in the chat list', () => {
     expect(host.textContent).toBe(`${id} other 30 finished`)
     await act(async () => root.render(<List open />))
     await act(async () => root.render(<List />))
-    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
+    expect(localStorage.getItem(finish(30))).toBeNull()
     await status('working', 40)
     await status('done', 50)
-    const latest = JSON.stringify({ [id]: [50] })
-    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBe(latest)
+    expect(localStorage.getItem(finish(50))).toBe('1')
     await patch(quiet, 55)
-    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBe(latest)
+    expect(localStorage.getItem(finish(50))).toBe('1')
     expect(host.textContent).toBe(`${id} other 50 finished`)
   })
 })
