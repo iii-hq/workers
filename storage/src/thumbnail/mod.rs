@@ -1,11 +1,12 @@
 //! Light copies of pictures (`storage::thumbnail`).
 //!
-//! Two are made at a time, on threads of their own. A place is held by the
+//! Two are made at a time, on two threads of their own. A place is held by the
 //! work itself, not by the call that asked for it: a caller that gave up, or
 //! a picture that took too long, leaves nothing running behind the count.
 
 pub mod cache;
 pub mod picture;
+mod threads;
 
 use crate::backend::{Backend, BackendError, ByteRange, GetReq, HeadReq};
 use crate::error::{StorageError, backend_error_to_storage};
@@ -18,6 +19,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use threads::Threads;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// The largest file a thumbnail is made of.
@@ -69,6 +71,7 @@ struct Of {
 pub struct Thumbnails {
     cache: Arc<Cache>,
     places: Arc<Semaphore>,
+    threads: Threads,
     /// In MiB.
     memory: Arc<Semaphore>,
     /// The ones being made, by name.
@@ -89,6 +92,7 @@ impl Thumbnails {
         Self {
             cache: Arc::new(Cache::new(folder, cache::MAX_BYTES)),
             places: Arc::new(Semaphore::new(AT_A_TIME)),
+            threads: Threads::new(AT_A_TIME),
             memory: Arc::new(Semaphore::new(MEMORY_MIB as usize)),
             making: Mutex::default(),
             longest: LONGEST,
@@ -210,7 +214,7 @@ impl Thumbnails {
             of.etag.clone(),
             of.edge,
         );
-        let made = tokio::task::spawn_blocking(move || {
+        let made = self.threads.run(move || {
             // Held here, on the thread that does the work: a timeout ends the
             // wait for it, not the work.
             let _held = (place, memory);

@@ -185,17 +185,21 @@ async fn a_folder_that_cannot_be_written_only_costs_time() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_same_picture_asked_for_at_once_is_made_once() {
     let shelf = shelf();
     shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
-    *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(1);
+    let hold = Hold::default();
+    *shelf.objects.hold_get.lock().unwrap() = Some(hold.clone());
     let mut first = Box::pin(get(&shelf, "a.jpg"));
-    let gone = tokio::time::timeout(Duration::from_millis(500), &mut first).await;
-    assert!(gone.is_err());
+    tokio::select! {
+        _ = &mut first => unreachable!("it waits for the bytes"),
+        () = hold.reached() => {}
+    }
     let others = futures_util::future::join_all((0..10).map(|_| get(&shelf, "a.jpg")));
     // The one who asked first leaves; the others get it all the same.
     drop(first);
+    hold.release();
     for answer in others.await {
         assert_eq!(answer.unwrap().width, 320);
     }
@@ -203,43 +207,47 @@ async fn the_same_picture_asked_for_at_once_is_made_once() {
     assert!(shelf.state.thumbnails.making.lock().unwrap().is_empty());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn two_at_a_time_and_whoever_waits_too_long_hears_so() {
-    let shelf = shelf();
-    *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(3);
-    for n in 0..8 {
-        shelf.objects.add_bytes(&format!("{n}.jpg"), jpeg(64, 64));
-    }
+    let shelf = shelf_with(|thumbnails| thumbnails.longest_wait = Duration::from_millis(200));
+    let hold = Hold::default();
+    *shelf.objects.hold_get.lock().unwrap() = Some(hold.clone());
     let keys: Vec<String> = (0..8).map(|n| format!("{n}.jpg")).collect();
-    let began = tokio::time::Instant::now();
-    let answers = futures_util::future::join_all(keys.iter().map(|key| get(&shelf, key))).await;
-    // Two every three seconds: the last two would begin at nine.
+    for key in &keys {
+        shelf.objects.add_bytes(key, jpeg(64, 64));
+    }
+    let answers = futures_util::future::join_all(keys.iter().map(|key| get(&shelf, key)));
+    let release = async {
+        // Long after the six that wait have given up.
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(shelf.objects.gets(), AT_A_TIME);
+        hold.release();
+        hold.release();
+    };
+    let (answers, ()) = tokio::join!(answers, release);
     let (made, busy): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
-    assert_eq!((made.len(), busy.len()), (6, 2));
+    assert_eq!((made.len(), busy.len()), (2, 6));
     for error in busy {
         let error = error.unwrap_err();
         assert_eq!(code(&error), "THUMBNAIL_BUSY");
         assert!(error.contains("retry_after_seconds"));
     }
-    assert!(began.elapsed() < Duration::from_secs(10));
-    assert_eq!(shelf.objects.gets(), 6);
+    *shelf.objects.hold_get.lock().unwrap() = None;
+    assert!(get(&shelf, &keys[7]).await.is_ok() && get(&shelf, &keys[6]).await.is_ok());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_provider_that_does_not_answer_gives_its_place_back() {
-    let shelf = shelf();
+    let shelf = shelf_with(|thumbnails| thumbnails.longest = Duration::from_millis(500));
     shelf.objects.add_bytes("a.jpg", jpeg(64, 64));
     *shelf.objects.get_takes.lock().unwrap() = Duration::from_secs(600);
-    let began = tokio::time::Instant::now();
     let error = get(&shelf, "a.jpg").await.unwrap_err();
     assert_eq!(code(&error), "THUMBNAIL_TIMEOUT");
-    assert!(began.elapsed() < Duration::from_secs(21));
     *shelf.objects.get_takes.lock().unwrap() = Duration::ZERO;
-    assert_eq!(shelf.state.thumbnails.places.available_permits(), AT_A_TIME);
-    assert!(
-        get(&shelf, "a.jpg").await.is_ok(),
-        "a timeout is not for ever"
-    );
+    let places = &shelf.state.thumbnails.places;
+    assert_eq!(places.available_permits(), AT_A_TIME);
+    let again = get(&shelf, "a.jpg").await;
+    assert!(again.is_ok(), "a timeout is not for ever");
 }
 
 /// The work a timeout leaves behind still holds its place, so no more than
