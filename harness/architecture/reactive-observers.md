@@ -22,13 +22,13 @@ calls one plain function. Outside a turn, a direct call names the session in
   "label": "explorer-messages",             // optional identity, echoed in the notification
   "action": "new Explorer message received",// optional user-facing text for each delivery
   "rule": { "text": "every time …, do …" }, // optional: the user's sentence, for a standing rule
-  "once": true,                             // shorthand for lifecycle.once
+  "once": false,                            // shorthand for lifecycle.once
 
   //   omit `target`                         → notify me
   //   target: { function_id, payload?, event_into? }  → call a function
 
   "conditions": [ ],
-  "lifecycle":  { }
+  "lifecycle":  { "expires_in_ms": 2592000000 }   // the end of a standing rule: 30 days
 }
 ```
 
