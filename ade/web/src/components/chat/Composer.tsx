@@ -899,11 +899,8 @@ export function Composer({
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
-  const handleAttach = useCallback(
-    (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
-      if (picked.length === 0) return
-      const { fit: next, notice } = splitOversized(picked)
-      setAttachNotice(notice)
+  const addChips = useCallback(
+    (next: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (next.length === 0) return
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
@@ -915,6 +912,15 @@ export function Composer({
       })
     },
     [updateAttachments],
+  )
+  const handleAttach = useCallback(
+    (picked: Attachment[], placement?: AttachmentPlacement) => {
+      if (picked.length === 0) return
+      const { fit, notice } = splitOversized(picked)
+      setAttachNotice(notice)
+      addChips(fit, placement)
+    },
+    [addChips],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1147,15 +1153,14 @@ export function Composer({
 
   const attachFiles = useCallback(
     async (files: File[], folders: readonly string[] = []) => {
-      if (files.length > 0) handleAttach(await attachmentsFromFiles(files))
-      const left = foldersNotice(folders)
-      if (left === null) return
-      // Behind what the attach above says about files that are too big.
-      setAttachNotice((said) =>
-        files.length > 0 && said !== null ? `${said} ${left}` : left,
-      )
+      const { fit, notice } = splitOversized(files)
+      // Before the files are read: one that takes long would come back to a
+      // notice about what was dropped since.
+      const said = [notice, foldersNotice(folders)].filter(Boolean).join(' ')
+      setAttachNotice(said || null)
+      if (fit.length > 0) addChips(await attachmentsFromFiles(fit))
     },
-    [handleAttach],
+    [addChips],
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
