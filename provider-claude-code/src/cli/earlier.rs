@@ -3,8 +3,9 @@
 //! (`/clear`), as the harness renders them (`harness::handoff::render`).
 //!
 //! A session that starts without a transcript owes them ([`Owed`], saved with
-//! the conversation) until its transcript shows a message they came with. A
-//! resumed session and a copy have them already.
+//! the conversation) until its transcript shows a message they came with, and
+//! that it stays there: one stopped before an answer does not (`put_back.rs`).
+//! A resumed session and a copy have them already.
 
 use std::sync::Arc;
 
@@ -35,9 +36,16 @@ pub struct Owed {
 }
 
 /// The session's transcript shows the message on its way. True when it
-/// brought them.
+/// brought them. Not yet while Claude Code may put it back in its prompt: it
+/// takes the message out of the conversation then, and them with it.
 pub fn arrived(s: &mut Sess) -> bool {
-    s.earlier.take_if(|owed| owed.sent).is_some()
+    s.typed.is_none() && s.earlier.take_if(|owed| owed.sent).is_some()
+}
+
+/// Whether `text`, a message as it was typed or as the transcript has it,
+/// brings them.
+pub fn brings(text: &str) -> bool {
+    text.contains(BLOCK)
 }
 
 /// The person's prompt of the entry `entry`, typed in the terminal, is the
