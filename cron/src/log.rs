@@ -363,11 +363,16 @@ impl Log {
 
     /// The chat the newest run went to, of the runs that went to one `of_these`.
     pub fn newest_chat(&self, of_these: impl Fn(&str) -> bool) -> Option<&str> {
-        let runs = self.active.iter().chain(&self.latest).chain(&self.runs);
-        runs.filter_map(|run| Some((run.started_at, run.session_id.as_deref()?)))
-            .filter(|(_, chat)| of_these(chat))
-            .max_by_key(|(started_at, _)| *started_at)
-            .map(|(_, chat)| chat)
+        // By their order: a clock may have been put back.
+        let newest_first = self
+            .active
+            .iter()
+            .rev()
+            .chain(&self.latest)
+            .chain(&self.runs);
+        newest_first
+            .filter_map(|run| run.session_id.as_deref())
+            .find(|chat| of_these(chat))
     }
 
     /// Whether the run `id` is in it, answered or not.
