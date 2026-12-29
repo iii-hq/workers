@@ -47,7 +47,9 @@ export function forSession(session: string): ObserveSource {
  * `frames`, as before. Then a seed read, a leased viewer that renews every
  * 6 s, the resize that makes the tab a phone the size of the view, and the
  * input gestures of the pictures (a person's own: the worker draws no agent
- * cursor for them); over the video, input goes on its own connection.
+ * cursor for them); over the video, input goes on its own connection. `field`
+ * is the page's field that has the focus, for the phone's keyboard: what is
+ * written goes as edits, over the video too (`t: 'e'`).
  */
 export const WIRE = {
   stream: {
@@ -96,6 +98,18 @@ export const WIRE = {
     debounceMs: 180,
     minChangeDp: 4,
   },
+  field: {
+    events: { fn: 'browser::on-field-event', args: { session_id: '$session' } },
+    read: { fn: 'browser::field::get', args: { session_id: '$session', viewer_id: '$viewer' } },
+    edit: {
+      fn: 'browser::field::edit',
+      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', edits: '$edits' },
+    },
+    step: {
+      fn: 'browser::field::step',
+      args: { session_id: '$session', viewer_id: '$viewer', field: '$field', step: '$step' },
+    },
+  },
   input: {
     fn: 'browser::act',
     tap: {
@@ -116,8 +130,8 @@ export const WIRE = {
       delta_y: '$dy',
       ghost_cursor: false,
     },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', key: '$key' },
+    type: { session_id: '$session', action: 'type', text: '$text', ghost_cursor: false },
+    key: { session_id: '$session', action: 'press', key: '$key', ghost_cursor: false },
   },
 } as const satisfies JsonObject
 

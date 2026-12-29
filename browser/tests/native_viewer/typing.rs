@@ -501,7 +501,7 @@ async fn a_field_in_a_frame_or_a_shadow_root_is_one_like_any_other() {
             .into_boxed_str(),
     ));
     let page = format!(
-        "<!doctype html><meta name=viewport content='width=device-width'><body style='margin:0'>\
+        "<!doctype html><meta name=viewport content='width=device-width'><style>iframe{{display:block}}</style><body style='margin:0'>\
          <label>First <input id=first></label><div id=open></div><div id=shut></div>\
          <iframe id=near style='border:3px solid;padding:5px' height=90 \
            srcdoc='<label>Near <input></label>'></iframe>\
