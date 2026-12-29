@@ -102,8 +102,8 @@
 
 - **A message is not both taken back and run.** In another harness,
   `harness::unqueue` could answer `removed: true` for a message the end of the
-  turn before was just starting. It now waits for that end, and answers
-  `removed: false`.
+  turn before was just starting. The end of a turn now claims the message it
+  starts, as iii's own loop does, and one that is claimed is not taken back.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for
