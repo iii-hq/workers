@@ -106,7 +106,7 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         .map(|item| &item["custom"]["data"]["code"])
         .collect();
     anyhow::ensure!(
-        errors == ["llm.auth_expired"],
+        errors == ["auth_expired"],
         "expected one turn that failed at the sign-in: {errors:?}"
     );
     let asked = run.traces.spans_named("execute router::chat");

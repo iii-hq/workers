@@ -100,7 +100,7 @@ pub(super) fn limit_failure(resets_at_ms: Option<u64>) -> TurnFailure {
             usage_limit: true,
             window: Some("week".into()),
             resets_at_ms,
-            account: None,
+            ..Default::default()
         }),
     }
 }
@@ -206,6 +206,41 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     };
     let report = crate::functions::status::handle(&stack.deps, request).await;
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
+}
+
+// Prevents: a schedule that ends at an expired sign-in because the provider has a code
+// of its own for it, in iii's loop or from another harness's agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_is_known_whatever_its_code() {
+    for signed_out in [true, false] {
+        let stack = Stack::new().await;
+        let mut failed = failed_at_limit("s1", "t1");
+        failed.options.carry_on = true;
+        failed.failure = Some(TurnFailure {
+            code: "invalid_api_key".into(),
+            retryable: false,
+            details: Some(TurnFailureDetails {
+                signed_out,
+                ..Default::default()
+            }),
+        });
+        put_turn(&stack, &failed).await;
+        turn_ended(&stack.deps, &failed).await;
+        let reason = stored(&stack, "s1").await.map(|wait| wait.shown.reason);
+        assert_eq!(reason, signed_out.then_some(NotReady::SignedOut));
+    }
+
+    let stack = agent().await;
+    let sent = crate::functions::ext_turn::tests::request(json!({
+        "session_id": "s1", "message": "every morning", "options": { "carry_on": true } }));
+    let sent = crate::functions::send::handle(&stack.deps, sent).await;
+    let refused = json!({ "status": "failed", "reason": "sign in", "error_kind": "auth_required",
+        "failure": { "code": "invalid_api_key", "retryable": false } });
+    end(&stack, "s1", &sent.unwrap().turn_id, refused).await;
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!(wait.reason, NotReady::SignedOut);
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "invalid_api_key");
 }
 
 // Prevents: a run closed as failed by whoever goes by its events, while the chat

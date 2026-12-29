@@ -2290,7 +2290,7 @@ setting says, and not only at a usage limit:
 |---|---|
 | `limit` | of a usage limit, as above |
 | `provider_away` | the provider is down, busy or can't be reached, or the worker of another harness is away, after the turn's own retries |
-| `signed_out` | the provider or the agent wants a new sign-in or key (`llm.auth_expired`, `router/provider_auth_expired`, a report's `error_kind: "auth_required"`) |
+| `signed_out` | the provider or the agent wants a new sign-in or key (`llm.auth_expired`, `router/provider_auth_expired`, a report's `error_kind: "auth_required"`; with a code of the provider's own, the turn's `failure.details` say `signed_out: true`) |
 
 The same wait goes from one to the other as the tries meet them; `since_ms` stays.
 Without a time from the provider it tries after 2, 5, 15 and 30 minutes and then every
