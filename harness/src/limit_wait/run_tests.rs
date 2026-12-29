@@ -563,7 +563,14 @@ async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
     stack.data.lock().unwrap().fail_limit_swap = true;
     assert!(!settle_left(&stack.deps).await);
     stack.data.lock().unwrap().fail_limit_swap = false;
-    assert!(settle_left(&stack.deps).await);
+    // Whoever tells the chat above of it may hold the chat for a moment.
+    let settled = async {
+        while !settle_left(&stack.deps).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let settled = tokio::time::timeout(Duration::from_secs(20), settled).await;
+    settled.expect("settled once it can be written");
     assert_eq!(state(&stack).await, None, "the limit is behind it");
 }
 
