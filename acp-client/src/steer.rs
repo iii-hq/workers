@@ -88,6 +88,11 @@ impl Prompts {
     /// ends the turn. Keep the queue between polls of the turn's select.
     pub(crate) async fn answer(&mut self, rpc: &RpcClient, stopping: bool) -> Answer {
         while let Some(first) = self.0.front_mut() {
+            // fx can leave a steer open after the first prompt answered.
+            // On Stop, let the turn close the session and its sub-agents.
+            if stopping && first.plain.is_some() {
+                return Ok(json!({"stopReason": "cancelled"}));
+            }
             let result = first.answer.as_mut().await;
             if !stopping
                 && matches!(result, Err(RpcError::Remote { code: -32600, .. }))

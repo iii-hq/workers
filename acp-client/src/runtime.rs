@@ -309,7 +309,9 @@ pub struct SteerRequest {
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
-    /// As a turn's.
+    /// As on the first message of a turn.
+    #[serde(default)]
+    pub person: Option<bool>,
     #[serde(default)]
     pub said: Option<String>,
 }
@@ -584,14 +586,18 @@ pub(crate) enum TurnEvent {
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
     Answer(AnswerRequest, oneshot::Sender<bool>),
-    /// A message's text blocks the person sent while the turn runs, and the
-    /// person's row, written only when the turn accepts it.
-    Steer(
-        Vec<Value>,
-        Write,
-        oneshot::Sender<Result<(), &'static str>>,
-        tokio::time::Instant,
-    ),
+    Steer(SteerMessage),
+}
+
+/// The agent gets `prompt` and what was said aloud. The chat keeps the
+/// original message in `row`, and only when the turn accepts it.
+pub(crate) struct SteerMessage {
+    pub prompt: Vec<Value>,
+    pub person: Option<bool>,
+    pub said: Option<String>,
+    pub row: Write,
+    pub reply: oneshot::Sender<Result<(), &'static str>>,
+    pub deadline: tokio::time::Instant,
 }
 
 impl TurnEvent {
@@ -777,7 +783,7 @@ impl Manager {
         }
         let content = req.message.get("content").and_then(Value::as_array);
         let blocks: Vec<&Value> = content.into_iter().flatten().collect();
-        let mut prompt = uploads::plain(&blocks, false);
+        let prompt = uploads::plain(&blocks, false);
         let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
         if prompt.iter().all(blank) {
             return refuse("the message is empty");
@@ -785,14 +791,20 @@ impl Manager {
         if crate::turn::may_read_as_slash(&prompt) {
             return refuse("a slash command runs as a turn of its own");
         }
-        prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),
             content: content.cloned().unwrap_or_default(),
         };
         let deadline = tokio::time::Instant::now() + STEER_WAIT;
-        let event = TurnEvent::Steer(prompt, row, reply, deadline);
+        let event = TurnEvent::Steer(SteerMessage {
+            prompt,
+            person: req.person,
+            said: req.said,
+            row,
+            reply,
+            deadline,
+        });
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }

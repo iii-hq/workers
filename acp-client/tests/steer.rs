@@ -16,7 +16,8 @@ fn script(program: &str, offers: bool, step: Value) -> Value {
     let version = if offers { "1.5.0" } else { "1.4.99" };
     let mut init = json!({"protocolVersion":1, "agentInfo":{"name":program, "version":version}});
     if program == "fx" {
-        init["agentCapabilities"] = json!({"_meta":{"fx":{"steering":offers}}});
+        init["agentCapabilities"] = json!({"_meta":{"fx":{"steering":offers}},
+            "sessionCapabilities":{"close":{}, "resume":{}}});
     }
     let mut options = vec![];
     if program == "kiro-cli" && offers {
@@ -167,8 +168,9 @@ async fn fx_too_late_is_queued_once_without_a_second_user_row() {
 async fn a_steer_never_drops_a_file_and_does_not_block_stop() {
     for program in ["fx", "kiro-cli", "agy"] {
         let (_dir, entry) = as_program(program);
-        let step = json!({"updates":[msg("before")],"then":"stall","steer":{
-            "result":{"queued":true,"messageId":"steer-3"},"hold":program=="agy"}});
+        let end = if program == "fx" { "end" } else { "stall" };
+        let step = json!({"updates":[msg("before")],"then":end,"steer":{
+            "result":{"queued":true,"messageId":"steer-3"},"hold":program!="kiro-cli"}});
         let s = boot(script(program, true, step), entry, fast_run()).await;
         start(&s).await;
         let file = json!({"content":[{"type":"text","text":"read this"},
@@ -181,6 +183,18 @@ async fn a_steer_never_drops_a_file_and_does_not_block_stop() {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["_meta"]["fx"]["steer"] == true, program == "fx");
         assert!(s.methods().iter().any(|m| m == "session/cancel"));
+        if program == "fx" {
+            assert!(
+                s.methods()
+                    .ends_with(&["session/cancel".into(), "session/close".into()])
+            );
+            assert_eq!(s.manager.list().await.agents[0].live_sessions, 0);
+            s.agent
+                .rewrite(script("fx", true, json!({"updates":[msg("back")]})));
+            s.turn("s1", "t2", json!({})).await.unwrap();
+            assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+            assert!(s.methods().iter().any(|m| m == "session/resume"));
+        }
     }
 }
 
@@ -224,4 +238,58 @@ async fn fx_rejecting_after_the_harness_has_a_yes_gets_one_plain_prompt() {
     let rows = s.host.transcript("s1");
     assert_eq!(rows.iter().filter(|r| r["id"] == "e_extra").count(), 1);
     assert!(json!(rows).to_string().contains("next answer"));
+}
+
+#[tokio::test]
+async fn stop_drops_a_message_waiting_for_antigravity_to_start() {
+    let (_dir, entry) = as_program("agy");
+    let step = json!({"then":"stall"});
+    let s = boot(script("agy", true, step), entry, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("first prompt", || async { sent(&s).len() == 1 }).await;
+    let (accepted, ()) = tokio::join!(biased; steer(&s, says("also")), stop(&s));
+    assert_eq!(accepted, false);
+    assert_eq!(sent(&s).len(), 1);
+    assert!(s.host.transcript("s1").iter().all(|r| r["id"] != "e_extra"));
+}
+
+/// Both the probe's and the running session's command names count. Only
+/// the agent's copy of a quoted command changes.
+#[tokio::test]
+async fn antigravity_does_not_run_a_command_quoted_in_a_notification_or_said_aloud() {
+    let text = "They ran /goal /prior /recent";
+    let quiet = "They ran /\u{2060}goal /\u{2060}prior /\u{2060}recent";
+    let listed = |name: &str| json!({"sessionUpdate":"available_commands_update","availableCommands":[{"name":name}]});
+    for program in ["agy", "fx"] {
+        for person in [Some(true), Some(false), None] {
+            let (_dir, entry) = as_program(program);
+            let mut probe = script(program, true, json!({}));
+            probe["after"] = json!({"session/new":[listed("prior")]});
+            let s = boot(probe, entry, fast_run()).await;
+            let step = json!({"updates":[listed("recent"),msg("before")],
+                "steer":{"result":{"stopReason":"end_turn"},"after":[msg("after")]}});
+            s.agent.rewrite(script(program, true, step));
+            start(&s).await;
+            let mut input = json!({"session_id":"s1","turn_id":"t1","message":says(text),
+                "user_entry_id":"e_extra","said":text,"_caller_worker_id":"w"});
+            if let Some(person) = person {
+                input["person"] = json!(person);
+            }
+            let answer = s
+                .host
+                .invoke("acp-fake::harness::steer", input)
+                .await
+                .unwrap();
+            assert_eq!(answer["accepted"], true);
+            assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+            let said = if program == "agy" { quiet } else { text };
+            let sent_text = if person == Some(false) { said } else { text };
+            let messages = sent(&s);
+            let blocks = &messages[1]["prompt"];
+            assert_eq!(blocks[0]["text"], sent_text);
+            assert_eq!(blocks[1]["text"], said);
+            let rows = s.host.transcript("s1");
+            assert_eq!(rows[1]["message"]["content"], says(text)["content"]);
+        }
+    }
 }

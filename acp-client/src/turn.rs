@@ -36,8 +36,8 @@ use crate::quoted::Quoted;
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
-    Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
-    clear_turn, lock, save_row, stop_idle,
+    Conversation, Live, Phase, RunTimings, SessionRow, SteerMessage, TurnEvent, TurnRequest,
+    TurnSender, clear_turn, lock, save_row, stop_idle,
 };
 use crate::subagents::Subagents;
 use crate::transcript::{
@@ -1886,7 +1886,11 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
-        let known = self.manager.cache(&self.entry.key).await;
+        let known = self
+            .manager
+            .cache(&self.entry.key)
+            .await
+            .and_then(|c| c.available_commands);
         // All of the above takes a while, and the chat's mode can have changed
         // in it. Nothing waits between this and the prompt.
         let checked = tokio::select! {
@@ -1905,32 +1909,15 @@ impl Turn {
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         }
         let live = slot.as_mut().expect("the turn's process is up");
-        // The session's own list may still be on its way.
-        let lists = [
-            live.values.available_commands.as_deref(),
-            known.as_ref().and_then(|c| c.available_commands.as_deref()),
-        ];
-        let quoted = Quoted::of(&self.entry, lists.into_iter().flatten().flatten());
-        let from_iii = |text: String| match &quoted {
-            Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
-            None => json!({"type": "text", "text": text}),
-        };
-        // A message no person wrote only quotes a command, but for one at its
-        // start: that is what it was sent for.
-        if let Some(quoted) = quoted.as_ref().filter(|_| self.req.person == Some(false)) {
-            let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
-            if let Some(first) = texts.next() {
-                let text = first["text"].as_str().unwrap_or_default();
-                first["text"] = json!(quoted.quiet_after(text));
-            }
-            for block in texts {
-                let text = block["text"].as_str().unwrap_or_default();
-                block["text"] = json!(quoted.quiet(text));
-            }
-        }
-        prompt.extend(self.req.said.clone().map(from_iii));
+        let quoted = quoted_commands(&self.entry, &live.values, known.as_deref());
+        prepare_message(
+            &mut prompt,
+            self.req.person,
+            self.req.said.as_deref(),
+            quoted.as_ref(),
+        );
         if let Some(r) = &earlier {
-            prompt.insert(0, from_iii(r.text.clone()));
+            prompt.insert(0, from_iii(&r.text, quoted.as_ref()));
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
@@ -1945,7 +1932,7 @@ impl Turn {
             _ => None,
         };
         if let Some(note) = note {
-            prompt.insert(0, from_iii(note));
+            prompt.insert(0, from_iii(&note, quoted.as_ref()));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
@@ -2089,7 +2076,7 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, row, reply, deadline) => {
+                    TurnEvent::Steer(message) => {
                         let refusal = if !v2 && steering.is_none() {
                             Some("this ACP version 1 agent takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
@@ -2114,8 +2101,22 @@ impl Turn {
                             None
                         };
                         if let Some(why) = refusal {
-                            let _ = reply.send(Err(why));
-                        } else if v2 {
+                            let _ = message.reply.send(Err(why));
+                            continue;
+                        }
+                        // Concurrent prompts can be read in either order.
+                        if !v2 && !begun && steering.is_some_and(|how| how.waits_for_work()) {
+                            if held.is_none() {
+                                held = Some(TurnEvent::Steer(message));
+                            } else {
+                                let _ = message.reply.send(Err("another message waits for the turn to start"));
+                            }
+                            continue;
+                        }
+                        let SteerMessage { mut prompt, person, said, row, reply, deadline } = message;
+                        let quoted = quoted_commands(&self.entry, &live.values, known.as_deref());
+                        prepare_message(&mut prompt, person, said.as_deref(), quoted.as_ref());
+                        if v2 {
                             // The harness waits under its lock. Write before the echo arrives.
                             if reply.send(Ok(())).is_err() {
                                 continue;
@@ -2131,15 +2132,6 @@ impl Turn {
                             });
                             tracker.sent();
                         } else if let Some(how) = steering && !reply.is_closed() {
-                            // Concurrent prompts can be read in either order.
-                            if how.waits_for_work() && !begun {
-                                if held.is_none() {
-                                    held = Some(TurnEvent::Steer(prompt, row, reply, deadline));
-                                } else {
-                                    let _ = reply.send(Err("another message waits for the turn to start"));
-                                }
-                                continue;
-                            }
                             let sent = requests.send(how, &rpc, &acp_session_id, prompt, deadline).await;
                             let _ = reply.send(sent);
                             if sent.is_ok() {
@@ -3241,10 +3233,44 @@ pub(crate) fn starts_with_slash(prompt: &[Value]) -> bool {
     first_text(prompt).is_some_and(|text| text.starts_with('/'))
 }
 
-/// What was said aloud, as the end of a prompt: first, it would be what the
-/// agent names its session after, and in the message, words of the person's.
-pub(crate) fn said_block(said: Option<&str>) -> Option<Value> {
-    said.map(|text| json!({"type": "text", "text": text}))
+/// The session may list commands only after the first prompt. Include
+/// both its latest list and the one known when the turn began.
+fn quoted_commands(
+    entry: &AgentEntry,
+    session: &AgentCache,
+    known: Option<&[Value]>,
+) -> Option<Quoted> {
+    let lists = [session.available_commands.as_deref(), known];
+    Quoted::of(entry, lists.into_iter().flatten().flatten())
+}
+
+fn from_iii(text: &str, quoted: Option<&Quoted>) -> Value {
+    match quoted {
+        Some(quoted) => json!({"type": "text", "text": quoted.quiet(text)}),
+        None => json!({"type": "text", "text": text}),
+    }
+}
+
+/// Only a command at the start of a message can be intentional in a
+/// notification. A steer starting with one was already refused.
+fn prepare_message(
+    prompt: &mut Vec<Value>,
+    person: Option<bool>,
+    said: Option<&str>,
+    quoted: Option<&Quoted>,
+) {
+    if let Some(quoted) = quoted.filter(|_| person == Some(false)) {
+        let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
+        if let Some(first) = texts.next() {
+            let text = first["text"].as_str().unwrap_or_default();
+            first["text"] = json!(quoted.quiet_after(text));
+        }
+        for block in texts {
+            let text = block["text"].as_str().unwrap_or_default();
+            block["text"] = json!(quoted.quiet(text));
+        }
+    }
+    prompt.extend(said.map(|text| from_iii(text, quoted)));
 }
 
 /// The first text block starts with `/` after leading blanks: the agent may
