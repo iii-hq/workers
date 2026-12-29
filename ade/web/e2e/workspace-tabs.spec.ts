@@ -193,9 +193,17 @@ test('a window on screen follows an engine-side open once the one used last is c
   await expect(tabs(other)).toHaveCount(2)
   await expect(tabs(page)).toHaveCount(1)
 
+  // Nobody clicks. The one left takes the closed one's place by itself.
+  const usedLast = async () => {
+    const { value } = (await stack.invoke('ade::workspace::get', {})) as {
+      value: { windowId?: string } | null
+    }
+    return value?.windowId
+  }
+  const closed = await usedLast()
+  expect(closed).toBeTruthy()
   await other.close({ runBeforeUnload: true })
-  // Nobody clicks. It takes the closed one's place after three seconds.
-  await page.waitForTimeout(5_000)
+  await expect.poll(usedLast).not.toBe(closed)
   await stack.invoke('ade::workspace::open', {
     screen: 'ext:second',
     placement: 'new-tab',
