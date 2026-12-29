@@ -20,6 +20,7 @@ mod note;
 mod place;
 mod process;
 mod progress;
+mod redirect;
 mod restart;
 mod run;
 mod status;

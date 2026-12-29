@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::address::Address;
 use super::failure::{Failure, Reason};
-use super::follow::{Follow, Note, Stopped, Tell};
+use super::follow::{Ended, Follow, Note, Stopped, Tell};
 use super::guard::{Guard, Through, is_here};
 use super::lines::ADDRESS;
 use super::place::Made;
 use super::progress::{Stage, step};
+use super::redirect::{HOPS, next, refused};
 use super::text::shown;
 use crate::config::ShellConfig;
 use crate::worktree::git::At;
@@ -68,29 +69,14 @@ pub async fn run(
         cfg: job.cfg,
     };
     let mut follow = Follow::new(&job.made.place, job.cfg, stop, note);
-    let guard = Guard::new(at, job.address, job.through).await?;
-    let address = job.address.to_string();
-    let mut args = vec![
-        "clone",
-        "--progress",
-        "--no-checkout",
-        "--no-recurse-submodules",
-        "--template=",
-        "--origin",
-        "origin",
-    ];
-    if job.older_files_later {
-        args.push("--filter=blob:none");
-    }
-    args.extend(["--", &address, "."]);
-    let goal = guard.goal(at, job.address).await;
-    let clone = guard.command(at, &args)?;
-    let led_to = follow.counters(clone, tell, goal.as_ref()).await?;
+    let from = fetch(job, at, &mut follow, tell).await?;
 
     // Anew: the person can have settings for repositories in some folders,
     // which count from now on. And files are written without anything of a
     // relay's around.
-    let guard = Guard::new(at, job.address, None).await?;
+    let mut guard = Guard::new(at, job.address, None).await?;
+    // Files of older versions can still come from there.
+    guard.goal(at, &from.address).await;
     let whole = guard.command(at, &["rev-parse", "--git-dir"])?;
     if !is_here(follow.answer(whole).await?.as_deref()) {
         return Err(Failure::failed("what git made cannot be read"));
@@ -100,11 +86,9 @@ pub async fn run(
     let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
     let head = follow.answer(guard.command(at, &head)?).await?;
     // A mirror's new name says nothing about the address that was asked for.
-    let typed = goal.is_some_and(|goal| !goal.rewritten);
-    let renamed_to = led_to
-        .filter(|new| typed && !new.same_as(job.address))
-        .map(|new| new.to_string())
-        .filter(|new| new.len() <= ADDRESS);
+    let renamed = !from.rewritten && !from.address.same_as(job.address);
+    let renamed_to = Some(from.address.to_string());
+    let renamed_to = renamed_to.filter(|new| renamed && new.len() <= ADDRESS);
     let mut found = Found {
         branch: branch.map(|name| shown(name.trim(), SHOWN)),
         empty: head.is_none(),
@@ -122,13 +106,75 @@ pub async fn run(
         .await?;
         let checkout = ["checkout", "--force", "--progress", "HEAD", "--"];
         let checkout = guard.command(at, &checkout)?;
-        follow.counters(checkout, tell, None).await?;
+        follow.counters(checkout, tell, false).await?;
+    }
+    if from.address != *job.address {
+        // As git itself does it: it can lead somewhere else tomorrow.
+        let typed = job.address.to_string();
+        let origin = guard.command(at, &["config", "remote.origin.url", &typed])?;
+        if follow.answer(origin).await?.is_none() {
+            return Err(Failure::failed("its address could not be written down"));
+        }
     }
     tell(step(Stage::Finishing));
     let large = ["ls-files", "-z", "--", ":(attr:filter=lfs)"];
     found.placeholders = names(&mut follow, guard.command(at, &large)?).await?;
     follow.whole().await?;
     Ok(found)
+}
+
+/// Where the repository was in the end.
+struct Source {
+    address: Address,
+    /// A rule of the person's led there, so nothing of it is shown.
+    rewritten: bool,
+}
+
+/// Fetches everything, and no file is written yet. When the server leads on, git
+/// says so and ends, and the next address is asked anew.
+async fn fetch(
+    job: &Job<'_>,
+    at: At<'_>,
+    follow: &mut Follow<'_>,
+    tell: &Tell<'_>,
+) -> Result<Source, Failure> {
+    let mut guard = Guard::new(at, job.address, job.through).await?;
+    let mut from = Source {
+        address: job.address.clone(),
+        rewritten: false,
+    };
+    for _ in 0..=HOPS {
+        let address = from.address.to_string();
+        let mut args = vec![
+            "clone",
+            "--progress",
+            "--no-checkout",
+            "--no-recurse-submodules",
+            "--template=",
+            "--origin",
+            "origin",
+        ];
+        if job.older_files_later {
+            args.push("--filter=blob:none");
+        }
+        args.extend(["--", &address, "."]);
+        let goal = guard.goal(at, &from.address).await;
+        let clone = guard.command(at, &args)?;
+        let ended = follow.counters(clone, tell, goal.is_some()).await?;
+        let Some(mut goal) = goal else {
+            return Ok(from);
+        };
+        goal.rewritten |= from.rewritten;
+        from.rewritten = goal.rewritten;
+        if ended == Ended::Whole {
+            return Ok(from);
+        }
+        let said = follow.location(guard.look(at, &address)?).await?;
+        from.address = next(said.as_deref(), &goal)?;
+    }
+    Err(refused(
+        "The server leads from one address to the next, and that comes to no end.",
+    ))
 }
 
 /// Before any file is written: a few folders that hold each other many times

@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,7 +15,9 @@ interface CloneStatus {
   login_removed: boolean;
   state: string;
   revision: number;
+  ended_at?: number;
   failure?: { reason: string; message: string };
+  found?: { renamed_to?: string };
 }
 
 /** Everything `shell::repository::on-changed` tells an observer with `args`. */
@@ -83,6 +88,74 @@ export const REPOSITORY_CASES: TestCase[] = [
       expect(isDeepStrictEqual(again, made), `the same key: ${JSON.stringify(again)}`);
       expectEqual(readdirSync(parent), ['grosse-buro'], 'and no second folder');
       await expectError(() => call('shell::repository::create', { ...ask, name: 'other' }), 'S210');
+    },
+  },
+  {
+    name: 'repository_clone_asks_only_the_same_host_when_it_is_led_on',
+    async run(ctx) {
+      const { call } = ctx;
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'iii-shell-redirect-')));
+      const run = (file: string, ...args: string[]) => execFileSync(file, args, { cwd: dir, stdio: 'pipe' }).toString();
+      run('git', 'init', '-q', '-b', 'main', 'source');
+      const as = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
+      run('git', '-C', 'source', ...as, 'commit', '-q', '--allow-empty', '-m', 'first');
+      run('git', 'clone', '-q', '--bare', 'source', 'www/team/new');
+      run('git', '-C', 'www/team/new', 'update-server-info');
+      const names = ['-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-subj', '/CN=localhost'];
+      const files = ['-keyout', 'key.pem', '-out', 'cert.pem'];
+      run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', ...files, ...names);
+
+      const asked: string[] = [];
+      const [key, cert] = ['key.pem', 'cert.pem'].map((name) => readFileSync(join(dir, name)));
+      const server = createServer({ key, cert }, (request, answer) => {
+        const { host = '' } = request.headers;
+        const [path, query] = (request.url ?? '').split('?');
+        asked.push(`${host.split(':')[0]}${path}`);
+        const [, , name, rest] = path.match(/^\/(team)\/([^/]+)(\/.*)$/) ?? [];
+        const lead = (to: string) => answer.writeHead(301, { location: `${to}${rest}?${query}` }).end();
+        if (name === 'old') return lead('/team/older');
+        if (name === 'older') return lead(`https://localhost:${port}/team/new`);
+        if (name === 'round') return lead('/team/round');
+        if (name === 'away') return lead(`https://127.0.0.1:${port}/team/s3cret`);
+        const file = join(dir, 'www', path);
+        if (!existsSync(file)) return answer.writeHead(404).end();
+        answer.end(readFileSync(file));
+      });
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const { port } = server.address() as AddressInfo;
+      const home = `https://localhost:${port}`;
+      // The person's own settings: they trust this server, and follow it anywhere.
+      const own = `http.${home}/`;
+      run('git', 'config', '--global', `${own}.sslCAInfo`, join(dir, 'cert.pem'));
+      run('git', 'config', '--global', `${own}.followRedirects`, 'true');
+      try {
+        const all = await observed(ctx, 'e2e::redirected-changed');
+        const clone = async (name: string) => {
+          const started = await call('shell::repository::clone', { url: `${home}/team/${name}`, path: join(dir, name) });
+          const id = started.clone.id as string;
+          return until(ctx, `the end of ${name}`, () => all.find((s) => s.id === id && s.ended_at !== undefined));
+        };
+
+        const moved = await clone('old');
+        expectEqual([moved.state, moved.found?.renamed_to], ['done', `${home}/team/new`], JSON.stringify(moved));
+        const origin = run('git', '-C', 'old', 'config', 'remote.origin.url').trim();
+        expectEqual(origin, `${home}/team/old`, 'the address that was asked for');
+
+        const away = await clone('away');
+        expectEqual([away.state, away.failure?.reason], ['failed', 'address_refused'], JSON.stringify(away));
+        expect(away.failure?.message.includes(`on 127.0.0.1:${port} now`) ?? false, `names it: ${away.failure?.message}`);
+        expect(!JSON.stringify(away).includes('s3cret'), 'and not the path');
+        expect(!asked.some((what) => what.startsWith('127.0.0.1')), `nobody went there: ${asked.join(', ')}`);
+
+        const before = asked.length;
+        const round = await clone('round');
+        expectEqual([round.state, round.failure?.reason], ['failed', 'address_refused'], JSON.stringify(round));
+        expectEqual(asked.length - before, 12, 'asked six times, each time with a look');
+        expect(!existsSync(join(dir, 'round')), 'no folder is left');
+      } finally {
+        run('git', 'config', '--global', '--remove-section', own);
+        server.close();
+      }
     },
   },
 ];

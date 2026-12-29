@@ -9,12 +9,11 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 
-use super::address::Address;
 use super::failure::{Failure, Reason, of_git};
-use super::guard::Goal;
-use super::lines::{Lines, led_away};
+use super::lines::Lines;
 use super::process::Process;
 use super::progress::Progress;
+use super::redirect::{Location, is_moved};
 use crate::config::ShellConfig;
 use crate::exec::host::kill_process_group;
 use crate::worktree::disk::{MB, size};
@@ -137,6 +136,14 @@ pub struct Heard {
     /// one can pack for long before it sends. One that makes them up is ended
     /// by `repositories.max_secs`.
     pub moved: bool,
+}
+
+/// How a git that was to fetch ended, when it did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Whole,
+    /// The server leads to another address, and git did not go there.
+    Moved,
 }
 
 type Hear<'a> = dyn FnMut(&[u8]) -> Heard + Send + 'a;
@@ -275,15 +282,15 @@ impl<'a> Follow<'a> {
         Ok(status.is_ok_and(|status| status.success()))
     }
 
-    /// Runs git and tells its counters. With `goal` it may be led to another
-    /// name on the same host, and gives that.
+    /// Runs git and tells its counters. Over `https` git itself says that the
+    /// server leads elsewhere.
     pub async fn counters(
         &mut self,
         git: Command,
         tell: &Tell<'_>,
-        goal: Option<&Goal>,
-    ) -> Result<Option<Address>, Failure> {
-        let mut lines = Lines::new(goal.is_some());
+        https: bool,
+    ) -> Result<Ended, Failure> {
+        let mut lines = Lines::default();
         let mut last = None;
         let cfg = self.cfg;
         let mut hear = |bytes: &[u8]| {
@@ -296,23 +303,28 @@ impl<'a> Follow<'a> {
                 tell(*progress);
                 heard.over = progress.received_bytes.and_then(|b| too_large(b, cfg));
             }
-            if let (Some(to), Some(goal)) = (&lines.led_to, goal) {
-                heard.over = heard.over.or_else(|| led_away(to, goal));
-            }
             heard
         };
         let done = self.git(git, Listen::Words, &mut hear).await?;
         lines.line_ends();
-        // Its last line can be without an end.
-        if let (Some(to), Some(goal)) = (&lines.led_to, goal)
-            && let Some(away) = led_away(to, goal)
-        {
-            return Err(away);
+        match done {
+            true => Ok(Ended::Whole),
+            false if https && is_moved(&lines.printed) => Ok(Ended::Moved),
+            false => Err(of_git(&lines.printed)),
         }
-        if !done {
-            return Err(of_git(&lines.printed));
-        }
-        Ok(lines.led_to.and_then(|to| Address::parse(&to).ok()))
+    }
+
+    /// Runs git, which prints the server's answers, and gives where the last one
+    /// leads.
+    pub async fn location(&mut self, git: Command) -> Result<Option<String>, Failure> {
+        let mut location = Location::default();
+        let mut hear = |bytes: &[u8]| {
+            let much = || Failure::failed("the server says more than it should");
+            let over = (!location.feed(bytes)).then(much);
+            Heard { over, moved: true }
+        };
+        self.git(git, Listen::Words, &mut hear).await?;
+        Ok(location.to)
     }
 
     /// Runs git and gives its answer to `hear`, however long it is. This is

@@ -42,7 +42,7 @@ impl Through {
 }
 
 /// Where git goes for an address, by the person's own rules (`insteadOf`), if
-/// that is `https`: only there git itself says of a redirect.
+/// that is `https`: only there git itself says that the server leads elsewhere.
 pub struct Goal {
     pub address: Address,
     /// It is another than the one that was asked for. A rule can have a login
@@ -93,9 +93,8 @@ impl Guard {
             ("fetch.uriProtocols", ""),
             ("core.askPass", ""),
             ("credential.interactive", "false"),
-            // To another name of the repository. Another host is not followed
-            // either: that is seen when git says so.
-            ("http.followRedirects", "initial"),
+            // Where a server leads is looked at first, see `redirect`.
+            ("http.followRedirects", "false"),
             // No name in it stands for `.git` on any system.
             ("core.protectHFS", "true"),
             ("core.protectNTFS", "true"),
@@ -143,7 +142,6 @@ impl Guard {
                 ("http.extraHeader".into(), String::new()),
                 (format!("http.{there}.extraHeader"), through.header.clone()),
                 (format!("http.{there}.proxy"), String::new()),
-                ("http.followRedirects".into(), "false".into()),
                 // The relay has the login.
                 ("credential.helper".into(), String::new()),
             ] {
@@ -178,8 +176,15 @@ impl Guard {
         Some(to.trim().to_string())
     }
 
-    pub async fn goal(&self, at: At<'_>, address: &Address) -> Option<Goal> {
+    /// From now on git follows no redirect there.
+    pub async fn goal(&mut self, at: At<'_>, address: &Address) -> Option<Goal> {
         let to = self.goes_to(at, address).await?;
+        // By the whole address: a setting of the person's for that server would
+        // win over one for all.
+        if to.starts_with("http") {
+            let key = format!("http.{to}.followRedirects");
+            self.settings.push((key, "false".into()));
+        }
         let goal = Address::parse(&to).ok().filter(Address::is_https)?;
         Some(Goal {
             address: goal,
@@ -210,6 +215,17 @@ impl Guard {
             command.env(format!("GIT_CONFIG_VALUE_{n}"), value);
         }
         command.args(args);
+        Ok(command)
+    }
+
+    /// Asks the server once more, only to see where it leads: git prints its
+    /// answers, but not their content and no login.
+    pub fn look(&self, at: At<'_>, address: &str) -> Result<Command, Failure> {
+        let mut command = self.command(at, &["ls-remote", "--", address, "HEAD"])?;
+        command
+            .env("GIT_TRACE_CURL", "1")
+            .env("GIT_TRACE_CURL_NO_DATA", "1")
+            .env("GIT_TRACE_REDACT", "1");
         Ok(command)
     }
 
@@ -518,8 +534,12 @@ mod tests {
         set_person(person);
         let goal = async |text: &str| {
             let address = Address::parse(text).unwrap();
-            let guard = Guard::new(at, &address, None).await.unwrap();
+            let mut guard = Guard::new(at, &address, None).await.unwrap();
             let goal = guard.goal(at, &address).await;
+            // For the very address, or a setting for that server would win.
+            let all = guard.settings.iter().filter(|(_, value)| value == "false");
+            let own = all.filter(|(key, _)| key.ends_with("/web.followRedirects"));
+            assert_eq!(own.count(), usize::from(goal.is_some()), "{text}");
             goal.map(|goal| (goal.address.to_string(), goal.rewritten))
         };
         let mirror = ("https://mirror.test/gh/acme/web".to_string(), true);
