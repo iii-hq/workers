@@ -1342,6 +1342,23 @@ cannot capture another browser context), attached browsers, the Lightpanda
 and Obscura engines, a browser without WebRTC, or
 `localStorage['iii.browser.live-view'] = 'screencast'` in the console.
 
+A viewer with a touch screen sends its fingers as they are, on the ordered
+channel, and the page gets real touches (`Input.dispatchTouchEvent`): the
+page scrolls, flings, swipes, pinches and focuses its fields as on a phone.
+
+```json
+{ "t": "t", "k": "m", "p": [[0, 120.5, 340]], "ts": 81234.5 }
+```
+
+`k` is `s` (a finger went down), `m` (moved), `e` (lifted) or `c` (the
+gesture was taken away); `p` the fingers still on the page after it, as
+`[id, x, y]` in CSS pixels (empty for the last lift and for `c`); `ts`
+milliseconds on the viewer's own clock: only the distances count, and they
+reach the page as they were, so a fling keeps its speed over an uneven
+network. One viewer's fingers are on a tab at a time, and fingers left behind
+by a stream that ends are cancelled. The `size` message says `touch: true`
+when the page takes them.
+
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
 coturn); media never passes through the iii engine either way.
@@ -1364,8 +1381,8 @@ three interleaved rounds):
 | Resize until the picture matches (ms) | 334 | 383 (the page reflows live while dragging, below) |
 
 The screencast's clicks wait out the console's double-click window; on the
-video path a click is a real press, delivered within about 10 ms. Three
-things keep the video path close to a local window:
+video path a click is a real press, delivered within about 10 ms. These
+keep the video path close to a local window:
 
 - **No playout buffer.** The host's Chromium runs with
   `WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/`, so every frame carries
@@ -1376,6 +1393,10 @@ things keep the video path close to a local window:
 - **Wheel and hover at the frame rate.** Chromium acks a synthetic wheel or
   move about two frames after sending it, so up to three of each are kept in
   flight; awaiting each one let the page scroll at 29 Hz in double steps.
+- **A first frame at once.** The capture hands out a frame when the page
+  paints, or once a second, so a page at rest kept a new viewer waiting up to
+  that second. The track goes off and on the sender when the connection is
+  up, which asks the capture for a frame.
 - **No lock-in after a long scroll.** Once a region has repainted steadily
   for about a second (a held scroll), Chromium's tab capture keeps only
   frames that repaint that region, and for 250 ms after it stops drops every

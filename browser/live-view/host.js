@@ -8,7 +8,7 @@
 // sends it peer-to-peer to the viewer: no frame ever crosses the worker or
 // the iii engine, which carry only the offer and the answer.
 //
-// The viewer's mouse, wheel and keyboard come back on the same peer
+// The viewer's fingers, mouse, wheel and keyboard come back on the same peer
 // connection's data channels and are dispatched into the tab with
 // `chrome.debugger` (CDP `Input.*`), so input skips the bus as well.
 // Events the worker should hear about (a stream ended, a viewer left) go
@@ -405,6 +405,75 @@ async function pulseDamage(debuggee) {
 const IN_FLIGHT = 3
 
 /**
+ * Finger moves go out as they come: Chromium folds what a slow page has not
+ * taken yet, and it reads the speed of a fling from every one of them (a hole
+ * of 40 ms between two makes it think the finger had stopped). Only a page
+ * that is stuck holds them back, `TOUCH_IN_FLIGHT` unanswered, and then the
+ * last `TOUCH_KEPT` wait: the tenth of a second a fling is measured on.
+ */
+const TOUCH_IN_FLIGHT = 24
+const TOUCH_KEPT = 8
+
+/** The fingers of a message as CDP takes them. */
+function touchPoints(list) {
+  if (!Array.isArray(list)) return []
+  return list
+    .filter((point) => Array.isArray(point) && point.length >= 3 && point.every(Number.isFinite))
+    .slice(0, 10)
+    .map(([id, x, y]) => ({ id, x, y }))
+}
+
+/**
+ * The hand on a tab: whose fingers are on the page, and its clock. One at a
+ * time per tab: Chromium has one touch screen per debugger, and reads each
+ * event as the whole of it, so two viewers' fingers in turn would lift each
+ * other's. The first to touch keeps the page until its last finger goes.
+ *
+ * `begin`: this event may start a gesture. Null when the fingers are not
+ * this stream's to move.
+ */
+function takeHand(stream, begin) {
+  const debuggee = debuggees.get(stream.tabId)
+  if (!debuggee) return null
+  if (debuggee.hand) return debuggee.hand.stream === stream ? debuggee.hand : null
+  if (!begin) return null
+  let offset = Infinity
+  let last = 0
+  debuggee.hand = {
+    stream,
+    /**
+     * When the fingers moved, on this machine's clock, from the time the
+     * device gave (`ts`, ms from any origin): the distances are the
+     * device's, so a packet that comes late does not change the speed of a
+     * fling. Never later than now: a first packet slower than the ones after
+     * it (a radio waking up) would put those in the future, and Chromium
+     * draws a scroll from there as if the finger were still behind.
+     * `performance`, not `Date`: Chromium's event clock stands still while
+     * the machine sleeps.
+     */
+    time(ts) {
+      const now = performance.now()
+      if (!Number.isFinite(ts)) ts = now - (offset === Infinity ? 0 : offset)
+      offset = Math.min(offset, now - ts)
+      last = Math.max(last, offset + ts)
+      return (performance.timeOrigin + last) / 1000
+    },
+  }
+  return debuggee.hand
+}
+
+/** The hand leaves the page: its last finger was lifted (`touchEnd`), or the
+ * gesture is off (`touchCancel`: the viewer took it, or went away). */
+function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
+  const debuggee = debuggees.get(stream.tabId)
+  if (debuggee?.hand?.stream !== stream) return
+  debuggee.hand = null
+  chrome.debugger
+    .sendCommand(debuggee.target, 'Input.dispatchTouchEvent', { type, touchPoints: [], timestamp })
+    .catch(() => {})
+}
+
+/**
  * The input pump of one stream. Ordered events (buttons, keys, text) are
  * dispatched at once and never awaited one by one: chrome.debugger keeps
  * them in order, and awaiting each would cost a renderer frame per event.
@@ -464,10 +533,53 @@ function inputPump(stream) {
     wheelLane(params)
   }
 
+  const sendTouch = (type, touchPoints, timestamp) =>
+    send('Input.dispatchTouchEvent', { type, touchPoints, timestamp }).catch(() => {})
+  let touchesOut = 0
+  let heldMoves = []
+  const flushMoves = () => {
+    for (const [points, timestamp] of heldMoves.splice(0)) moveFingers(points, timestamp)
+  }
+  const moveFingers = (points, timestamp) => {
+    touchesOut++
+    sendTouch('touchMove', points, timestamp).finally(() => {
+      touchesOut--
+      flushMoves()
+    })
+  }
+  /** Fingers (see `takeHand`): every message names those still on the page,
+   * and Chromium works out from the list which one went down, moved or left. */
+  const touch = ({ k: kind, p, ts }) => {
+    const points = touchPoints(p)
+    const hand = takeHand(stream, kind === 's' && points.length > 0)
+    if (!hand) return
+    const timestamp = hand.time(ts)
+    if (kind === 'm') {
+      if (!points.length) return
+      if (touchesOut < TOUCH_IN_FLIGHT) moveFingers(points, timestamp)
+      else heldMoves = [...heldMoves, [points, timestamp]].slice(-TOUCH_KEPT)
+      return
+    }
+    // The moves still held go before what comes after them.
+    flushMoves()
+    if (kind === 's' && points.length) {
+      sendTouch('touchStart', points, timestamp)
+    } else if (kind === 'e' && points.length) {
+      // One of several was lifted: an end takes no points, so a move without
+      // that finger is how Chromium hears of it.
+      sendTouch('touchMove', points, timestamp)
+    } else {
+      dropHand(stream, kind === 'e' ? 'touchEnd' : 'touchCancel', timestamp)
+    }
+  }
+
   return (message) => {
     if (!stream.inputAllowed) return
     const modifiers = message.m | 0
     switch (message.t) {
+      case 't':
+        touch(message)
+        return
       case 'm':
         move({
           type: 'mouseMoved',
@@ -574,6 +686,22 @@ function preferCodecs(transceiver, order) {
   }
 }
 
+/**
+ * The page's picture, now. The capturer hands out a frame when the page
+ * paints, or once a second: a page at rest would leave the viewer that just
+ * connected waiting that second for its first frame. A track put on the
+ * sender asks the capturer for a frame, so the same track goes off and on.
+ */
+async function showNow(stream) {
+  const { sender } = stream.transceiver
+  try {
+    await sender.replaceTrack(null)
+    await sender.replaceTrack(stream.track)
+  } catch {
+    // Closed meanwhile.
+  }
+}
+
 function waitForIce(pc, ms) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve()
   return new Promise((resolve) => {
@@ -590,6 +718,7 @@ function closeStream(id, reason) {
   if (!stream) return false
   streams.delete(id)
   stopPad(stream)
+  dropHand(stream)
   try {
     stream.pc.close()
   } catch {}
@@ -683,9 +812,13 @@ async function openStream(options) {
     stream.control.onmessage = onMessage
     stream.hover.onmessage = onMessage
     stream.control.onopen = () => sendSize(stream)
+    // Fingers nobody will lift: the page must not feel them held.
+    stream.control.onclose = () => dropHand(stream)
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState
       emit({ event: 'state', stream_id: id, state })
+      if (state === 'connected') showNow(stream)
+      if (state === 'disconnected') dropHand(stream)
       if (state === 'failed' || state === 'closed') closeStream(id, state)
     }
     const params = transceiver.sender.getParameters()
@@ -772,6 +905,7 @@ function sendSize(stream) {
       ? { w: stream.pad.width, h: stream.pad.height, d: stream.pad.density }
       : false,
     input: stream.inputAllowed,
+    touch: stream.inputAllowed,
     mac: isMac,
   })
 }
@@ -995,7 +1129,9 @@ async function warmUp(codecs = ['H264', 'VP8'], ms = 6000) {
   return { ms: took, encoder: warmEncoder }
 }
 
-const warm = warmUp().catch(() => -1)
+// Only a Mac has an encoder that is slow to start; elsewhere the warm-up would
+// compete with the first stream, which is what opens this page there.
+const warm = isMac ? warmUp().catch(() => -1) : Promise.resolve(null)
 
 globalThis.iiiLive = {
   version: 1,
