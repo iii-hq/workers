@@ -11,6 +11,7 @@ use futures::StreamExt;
 
 use super::resume::SavedPage;
 use super::{Page, Session, SessionKind, Sessions, cdp_page, runtime};
+use crate::recorder::Recording;
 
 const WORLD: &str = "iii-sleep";
 const PROBE: Duration = Duration::from_millis(500);
@@ -171,7 +172,10 @@ impl Sessions {
         session.watched()
             || session.tab.opening.try_lock().is_err()
             || session.playing_audio.load(Ordering::Relaxed)
-            || !session.recording.try_lock().is_ok_and(|r| r.is_none())
+            || !session
+                .recording
+                .try_lock()
+                .is_ok_and(|r| r.as_ref().is_none_or(Recording::over))
             || session.navigation_lock.try_lock().is_err()
             || session.page_navigation.try_lock().is_err()
             || !self.waiting_handoffs(&session.id).is_empty()

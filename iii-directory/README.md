@@ -493,7 +493,8 @@ iii call directory::download-kit kit=acme/kanban-team@1.3.0    # or a tag, or a 
 
 Nothing is written by that call: it builds a **plan** and answers with it.
 Review the plan in the ADE (**Agents & Skills → Kits**) or apply it from a script
-with `iii call directory::kits::apply plan_id=kp_…`. `apply=true` on
+with `iii call directory::kits::apply plan_id=kp_…`, and a choice in
+`decisions` for each file the plan has no default for. `apply=true` on
 `download-kit` applies at once only when the plan has no warnings, nothing
 blocking it and no file that needs a decision.
 
@@ -733,12 +734,17 @@ profiles it wrote, with their sha256), or the project itself (`local`).
 
 | The kit writes a path that… | Warning | Default |
 |---|---|---|
-| a worker's bundle wrote | `agent_overwrite` — "came from worker kanban 0.1.18 and will be replaced" | replace |
-| another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace |
-| was created in this project | `agent_overwrite_local` (the strongest) | replace |
+| a worker's bundle wrote | `agent_overwrite` — "came from worker kanban 0.1.18 and will be replaced" | replace; none when it was edited here |
+| another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace; none when it was edited here |
+| was created in this project | `agent_overwrite_local` (the strongest) | none |
 | a user-global profile (`~/.iii/agents`) has | `agent_shadows_global` | replace |
 | is `default`, `iii` or `iii-minimal` | `builtin_override` — replaces a built-in profile project-wide (not for `iii/base`'s `default`, which is that profile) | replace |
-| exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | replace |
+| exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | none |
+
+What a person wrote has no default (`default: null`): `apply` without a choice
+for it is refused with `D513`, and nothing is written. Where nobody can be
+asked (the base kit and the copies that install by themselves) what is there
+is kept, with a warning in the log.
 
 Every collision can be answered **keep**: the kit's file is not written and
 the lock marks it `skipped`; later updates respect that until it is reverted.
@@ -783,11 +789,15 @@ chat cards:
 
 - `change`: `added`, `modified`, `removed`, or `kept` (a `skipped` file whose
   kit version changed). `local`: `absent`, `intact`, `edited`, `missing`, or
-  `occupied` (someone else's file). File bodies are not in the plan;
+  `occupied` (someone else's file). `default: null` means that `apply` needs a
+  decision for the file. File bodies are not in the plan;
   `directory::kits::plan { plan_id, contents: true }` serves them.
 - An update merges a file you edited with the kit's change three ways
   (`diffy`): `merge: clean` defaults to `merged`; `merge: conflicts` has no
-  default and needs `kit`, `mine`, or `merged` with the resolved text. Conflict
+  default and needs `kit`, `mine`, or `merged` with the resolved text. A merged
+  text that would not load is refused with `D513`: a profile has to pass what
+  `directory::agents::update` checks, a skill what `directory::skills::update`
+  does. Conflict
   markers read `<<<<<<< yours` / `||||||| installed` / `>>>>>>> kit`. A file
   you edited that the kit did not change is not in the plan. A removed file
   you did not edit defaults to `remove`; one you edited defaults to `keep`
@@ -821,6 +831,11 @@ a time:
    `compose::operation`. A failure stops here, before any file is written.
 4. **Files**, one atomic write or delete at a time, journaled in the plan so a
    retried apply recognises what it already wrote (the apply is idempotent).
+   Each file is read again right before it is deleted: one edited since the
+   plan was made, while the workers installed for example, stays as an
+   ordinary local file, in `files_kept` and with an `edited_file_kept` warning
+   in the report. So does one somebody put back after an attempt that stopped
+   midway had deleted it.
 5. **`kits.lock`**, last; then the plan is deleted and `on-change` fires.
 
 Workers added or moved get their own skills and profiles downloaded right after
@@ -849,7 +864,8 @@ its badge counts plans waiting for review plus available updates.
   Files (the coding agents' copies too: intact / edited / missing / kept, with
   "View my changes" for edited ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with
-  replace / keep and a split diff for each, the permissions the kit asks for
+  replace / keep and a split diff for each ("Install" stays disabled while
+  one has neither a default nor a choice), the permissions the kit asks for
   (workers and binaries it adds or moves, functions its profiles preload), the
   contents in three columns with a preview that shows frontmatter as fields
   and the prompt as markdown (a coding agent's copy of a skill is listed
@@ -911,19 +927,19 @@ other adapter.
 | Function ID | Description |
 |---|---|
 | `directory::agents::list` | Metadata-only listing of every agent profile — fs-backed plus the bundled `default` / `iii` / `iii-minimal` profiles (`builtin: true` until a local file shadows one): `{ id, name, description, logo, skill_count, model, reasoning_effort, icon, color, extends, hidden, composer_placeholder, modified_at }` per row (`hidden` and `composer_placeholder` omitted when unset; `composer_placeholder` never inherits), `skill_count`/`model`/`reasoning_effort` resolved through `extends` (`skill_count: null` = every skill; `model: null` = the send decides). A row whose chain does not resolve carries `inheritance_error`. Every row carries `source: { kind: kit \| worker \| local \| global \| builtin, kit?, worker?, version?, modified? }` — see [Precedence and collisions](#precedence-and-collisions). |
-| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (preloaded ids matching no visible skill — warnings), `skills_index` (resolved through `extends`; `false` = sessions start without the skills index, omitted when unset), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), the profile's own `options` (composer run settings; never inherited, omitted when none), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile), and the same `source` as `list`. Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. |
-| `directory::agents::update` | Overwrite one EXISTING agent profile file with new full-file content: `{ id, content }`. Same rules the scanner enforces (required frontmatter with non-empty `name`, emoji-only `logo`; the body — the system prompt — may be empty); the id stays the file stem. Updating a bundled profile creates the local file that shadows it. Atomic write; fans out `directory::agents::on-change` with `op: "update"`. |
-| `directory::agents::create` | Create a NEW agent profile at `<agents_folder>/<id>.md` from full-file content: `{ id, content }`. Refuses an `id` that already exists in the configured agent-profile root, and a target path that already exists on disk even if the scanner would skip it; creating a bundled id shadows the bundled copy. Atomic write; fans out `directory::agents::on-change` with `op: "create"`. Returns `{ id, name, description, logo, bytes, modified_at }`. |
+| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (preloaded ids matching no visible skill — warnings), `skills_index` (resolved through `extends`; `false` = sessions start without the skills index, omitted when unset), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), the profile's own `options` (composer run settings; never inherited, omitted when none), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile), and the same `source` as `list`. Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. `sha256` is the sum of that file, with or without `raw`: what `update` takes as `expected_sha256`. |
+| `directory::agents::update` | Overwrite one EXISTING agent profile file with new full-file content: `{ id, content, expected_sha256? }`. With `expected_sha256` (the `sha256` of the `get` or write the content was made from), a profile that changed since is left as it is and the call fails with `D417`, which carries the current sum; without it, whatever is there is replaced. Same rules the scanner enforces (required frontmatter with non-empty `name`, emoji-only `logo`; the body — the system prompt — may be empty); the id stays the file stem. Updating a bundled profile creates the local file that shadows it. Atomic write; fans out `directory::agents::on-change` with `op: "update"`. Returns the same shape as `create`. |
+| `directory::agents::create` | Create a NEW agent profile at `<agents_folder>/<id>.md` from full-file content: `{ id, content }`. Refuses an `id` that already exists in the configured agent-profile root, and a target path that already exists on disk even if the scanner would skip it; creating a bundled id shadows the bundled copy. Atomic write; fans out `directory::agents::on-change` with `op: "create"`. Returns `{ id, name, description, logo, bytes, sha256, modified_at }`. |
 | `directory::agents::delete` | Permanently remove one EXISTING agent profile file by `{ id }`. Resolves against the same configured root as `list`/`get`, fans out `directory::agents::on-change` with `op: "delete"`, and returns `{ id }`. Deleting the local shadow of a bundled profile falls back to the bundled copy; a bundled profile with no local file has nothing to delete (`D414`). Sessions already using the profile are unaffected; profiles extending it stop resolving until fixed. |
-| `directory::agents::functions::add` | `{ id, functions: ["coder::tree", …] }` — append engine function ids to one EXISTING profile's OWN `functions:` list (its *preloaded* functions: the contracts the harness pre-loads into the system prompt of every new session running as the profile). Ids already present are kept once; only that frontmatter field is rewritten (block style), every other byte of the file is untouched; writes atomically, copy-on-writes a bundled profile's shadow, fans out `on-change` with `op: "update"`. Returns `{ id, functions, added, unchanged?, bytes, modified_at }` — `unchanged: true` means nothing was written. `D416` for a request with no valid ids (entries must be non-empty and whitespace-free). |
-| `directory::agents::functions::remove` | `{ id, functions }` — drop ids from one EXISTING profile's OWN `functions:` list (absent ids are ignored; the field disappears when the list empties). Same write semantics and `D416`; returns `{ id, functions, removed, unchanged?, bytes, modified_at }`. Neither verb touches ids inherited through `extends` — those stay in the resolved union and are removed on the parent that declares them. |
+| `directory::agents::functions::add` | `{ id, functions: ["coder::tree", …] }` — append engine function ids to one EXISTING profile's OWN `functions:` list (its *preloaded* functions: the contracts the harness pre-loads into the system prompt of every new session running as the profile). Ids already present are kept once; only that list is edited, in the style it is written in (indented or not, or in brackets), and every other byte of the file, comments and order included, is untouched; writes atomically, copy-on-writes a bundled profile's shadow, fans out `on-change` with `op: "update"`. Returns `{ id, functions, added, unchanged?, bytes, sha256, modified_at }` — `unchanged: true` means nothing was written. `D416` for a request with no valid ids (entries must be non-empty and whitespace-free), and for a list that cannot be changed alone (an alias of another field, for example): nothing is written then, and `update` takes the whole file. |
+| `directory::agents::functions::remove` | `{ id, functions }` — drop ids from one EXISTING profile's OWN `functions:` list (absent ids are ignored; the field disappears when the list empties). Same write semantics and `D416`; returns `{ id, functions, removed, unchanged?, bytes, sha256, modified_at }`. Neither verb touches ids inherited through `extends` — those stay in the resolved union and are removed on the parent that declares them. |
 
 ### Kits — `directory::download-kit`, `directory::kits::*`
 
 | Function | Description |
 |---|---|
 | `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
-| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` or `agents-skills/<name>/` decides a whole skill folder of the coding agents); files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its skills for coding agents (`claude_skills`, `claude_skills_folder`, `agents_skills`, `agents_skills_folder`), the `backups` of replaced files of theirs and any `warnings` (`claude_marker_not_updated`: such a skill's ownership marker could not be updated after the write). |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }` (`claude-skills/<name>/` or `agents-skills/<name>/` decides a whole skill folder of the coding agents); files left out take the plan's `default`, and one without a default (`null`) has to be there (`D513`). The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, the agent ids the kit now provides, its skills for coding agents (`claude_skills`, `claude_skills_folder`, `agents_skills`, `agents_skills_folder`), the `backups` of replaced files of theirs and any `warnings` (`claude_marker_not_updated`: such a skill's ownership marker could not be updated after the write; `existing_file_kept`: an install nobody reviewed left a file that was there). |
 | `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
 | `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
 | `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
@@ -1040,16 +1056,16 @@ catalog with `engine::functions::list`.
 |---|---|---|
 | `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
-| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. |
+| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. A listed function whose contract gets no answer keeps its previous one and is asked for again with growing pauses, up to seven times in a row without an answer. While a listed function has no contract at all, every search says in `guidance` how many are not loaded yet. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
 
 Lexical/Hybrid ranking pipeline:
 
 1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
    snapshot is loaded a search returns no candidates and says in `guidance` that
-   it is still loading, or that loading failed; if the engine stops answering
-   during the first load, what was read is searched and `guidance` says that it
-   is only a part),
+   it is still loading, or that loading failed; if only a part of it could be
+   read, that part is searched and `guidance` says how many functions are not
+   loaded yet),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are

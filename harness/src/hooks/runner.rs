@@ -26,7 +26,7 @@ use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capt
 use crate::clients::session::LoadedEntry;
 use crate::filesystem_scope::is_scoped_function;
 use crate::types::content::ContentBlock;
-use crate::types::turn::TurnRecord;
+use crate::types::turn::{FunctionPolicy, TurnRecord};
 
 /// Bounds the harness's call of a hook function. Each target call inside the
 /// chain has its own `timeout_ms`; this only catches a chain that never
@@ -399,6 +399,9 @@ impl HookRegistry {
             arguments,
         );
         input["call"] = with_description(input["call"].take(), description);
+        if (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks) {
+            input["limited"] = Value::Bool(true);
+        }
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }

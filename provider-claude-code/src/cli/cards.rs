@@ -50,7 +50,7 @@ pub(crate) fn is_hook_card(question: &str) -> bool {
 }
 
 /// Whether `question` is a card the tick opened for a dialog with no card.
-fn is_terminal_card(question: &str) -> bool {
+pub(crate) fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
 }
 const ANSWERED_IN_TERMINAL: &str = "Answered in the terminal.";
@@ -689,6 +689,7 @@ impl Worker {
     /// `harness::ask::answer`, which settles the card and hands the answer to
     /// `<ns>::harness::answer` (and so to the hook).
     pub async fn answer_by_message(self: &Arc<Self>, id: &str, message: &Value) {
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
         let open: Vec<(String, Value)> = self
             .with(id, |s| {
                 s.asks
@@ -722,7 +723,12 @@ impl Worker {
         };
         // Picks read from the person's words; what was attached (or could
         // not be) reaches Claude Code in the free text, and the person in a notice.
-        let text = self.message_text(id, message).await;
+        let stopped = || self.stopped_since(id, before);
+        let text = crate::cli::turns::unless(stopped, self.message_text(id, message)).await;
+        // The Stop that ended the message's turn dropped the card's hook too.
+        let Some(text) = text else {
+            return;
+        };
         let answers = Value::Array(crate::cli::ask::answers_with_attachments(
             &request,
             &text.words,
@@ -813,7 +819,14 @@ impl Worker {
         // conversations are loaded before the hook socket opens, and that
         // is all they need. The other hooks wait for the resume below.
         let gate = event[crate::cli::hooks::GATE] == true;
-        let claude = event["session_id"].as_str()?;
+        // Of a conversation with limits, whatever the worker knows of it.
+        let unanswered = || {
+            let limited = gate && event[crate::cli::hooks::LIMITED] == true;
+            crate::cli::limited::unanswered(&event).filter(|_| limited)
+        };
+        let Some(claude) = event["session_id"].as_str() else {
+            return unanswered();
+        };
         // A session no conversation has (its state lost) that the gate's
         // file names is not a copy on its way, whose id nothing has named
         // yet: no hook adopts it, and the gate answers from the file.
@@ -824,9 +837,11 @@ impl Worker {
             .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
-            return answer.filter(|_| gate);
+            return answer.filter(|_| gate).or_else(unanswered);
         }
-        let id = self.conversation_of_claude(claude, event["cwd"].as_str())?;
+        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
+            return unanswered();
+        };
         if gate {
             // A Stop, and not known to be for the turn that calls: the
             // transcript may say so. Off this answer, which has its deadline
@@ -840,7 +855,8 @@ impl Worker {
                 let read = tokio::spawn(async move { me.catch_up(&id).await });
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
-            return self.gate(&id, &event);
+            let answer = self.gate(&id, &event);
+            return self.limits_gate(&id, &event, answer).await;
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.
@@ -860,7 +876,17 @@ impl Worker {
                 });
                 let prompt = event["prompt"].as_str().unwrap_or_default();
                 self.prompt_submitted(&id, prompt);
-                self.bg_prompt_context(&id, prompt)
+                let notes = self.bg_stop_notes(&id, prompt);
+                let notes: Vec<_> = notes
+                    .into_iter()
+                    .chain(self.take_said(&id, prompt))
+                    .collect();
+                (!notes.is_empty()).then(|| {
+                    json!({ "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": notes.join("\n"),
+                    } })
+                })
             }
             (Some("PreToolUse"), Some("AskUserQuestion")) => {
                 self.ask_questions(&id, &event, abort).await
@@ -959,7 +985,16 @@ impl Worker {
             .get("file_path")
             .or_else(|| req.input.get("notebook_path"))
             .and_then(Value::as_str);
-        if let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file) {
+        // A call of iii's in a conversation with limits: "always" is the
+        // harness's to offer and to keep, not a rule of Claude Code's.
+        let limits = self.limits_of_card(id, event).await;
+        if let Some(limits) = &limits {
+            req.suggestions.clear();
+            req.here = Some(limits["choice"].clone()).filter(Value::is_object);
+        }
+        if limits.is_none()
+            && let Some((text, mut entries)) = self.rearm_rule(id, &req.suggestions, &tool, file)
+        {
             entries.extend(self.undo_entries(id));
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
@@ -996,6 +1031,12 @@ impl Worker {
                 &req.suggestions,
             )
         };
+        if let Some(limits) = &limits
+            && !answer.cancelled
+            && permission::chose_here(&request, &card_answer_json(&answer))
+        {
+            self.allow_here(id, limits).await;
+        }
         if !answer.cancelled {
             self.record_rule(id, &decision, answer.by.as_deref(), &question, &tool);
             // Claude Code may not take it from the hook (`permit.rs`): the

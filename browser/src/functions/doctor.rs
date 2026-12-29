@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chromium::Source;
 use crate::config::{BrowserEngine, WorkerConfig};
+use crate::recorder::encoder::{self, Ffmpeg, Format};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DoctorInput {}
@@ -59,21 +60,32 @@ pub struct DoctorOutput {
     /// How many proxies an incognito tab may be opened through
     /// (`allowed_proxies`); 0 = per-tab proxies are off.
     pub allowed_proxy_count: u64,
-    /// Whether ffmpeg is on PATH, which browser::recording requires.
+    /// Whether browser::recording::start can record a tab of the configured
+    /// engine: it draws the page, and ffmpeg is on PATH and makes mp4. When
+    /// false, one of `issues` says why and what to do.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,
 }
 
-/// Whether ffmpeg is invokable, gating `browser::recording`. Blocking; call
-/// from spawn_blocking.
-pub fn ffmpeg_available() -> bool {
-    std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+/// Why a tab cannot be recorded right now, or None when it can: what a
+/// screen shows before the person presses record.
+pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
+    if cfg.engine == BrowserEngine::Lightpanda {
+        return Some(DoctorIssue {
+            what: "Lightpanda draws no page, so its tabs cannot be recorded".to_string(),
+            enable_how: "set the worker config `engine` to chromium or obscura; a tab attached \
+                         from a Chromium that runs already can be recorded as it is"
+                .to_string(),
+        });
+    }
+    let found = match Ffmpeg::find().await {
+        Ok(ffmpeg) => ffmpeg.check(Format::Mp4),
+        Err(error) => Err(error),
+    };
+    found.err().map(|what| DoctorIssue {
+        what,
+        enable_how: encoder::MISSING_HOW.to_string(),
+    })
 }
 
 /// Resolve the engine binary the worker would launch: for Chromium, the

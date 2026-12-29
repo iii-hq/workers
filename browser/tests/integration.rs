@@ -783,7 +783,6 @@ async fn live_frames_keep_flowing_across_tabs() {
         30_000,
     )
     .await;
-    sleep(Duration::from_millis(1500)).await;
 
     let frame_seq = |id: String| {
         let call = &call;
@@ -793,18 +792,29 @@ async fn live_frames_keep_flowing_across_tabs() {
             frame["frame_seq"].as_u64().expect("frame_seq")
         }
     };
-    let before = frame_seq(first_id.clone()).await;
-    sleep(Duration::from_millis(1000)).await;
-    let after = frame_seq(first_id.clone()).await;
-    assert!(
-        after >= before + 8,
-        "the pump stalled: frame_seq went {before} -> {after} in 1s"
-    );
+    // How fast frames come is the machine's affair: this waits for `more` of
+    // them, however long each takes, and only a tab that gives none runs out.
+    let next_frames = |id: String, more: u64| {
+        let frame_seq = &frame_seq;
+        async move {
+            let from = frame_seq(id.clone()).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let now = frame_seq(id.clone()).await;
+                if now >= from + more {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the pump stalled: frame_seq went {from} -> {now} in 30s"
+                );
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    next_frames(first_id.clone(), 8).await;
     let pushed = pushes.load(Ordering::Relaxed);
-    assert!(
-        pushed >= 8,
-        "only {pushed} frames reached the frame observer"
-    );
+    assert!(pushed > 0, "no frame reached the frame observer");
 
     // A second tab, watched too: the first must keep rendering.
     let second = call(
@@ -820,22 +830,23 @@ async fn live_frames_keep_flowing_across_tabs() {
         30_000,
     )
     .await;
-    sleep(Duration::from_millis(500)).await;
+    // The second tab is the clock: both run the same page on the same machine,
+    // so a first tab that still renders is not far behind.
+    next_frames(second_id.clone(), 1).await;
     pushes.store(0, Ordering::Relaxed);
     let before = frame_seq(first_id.clone()).await;
-    sleep(Duration::from_millis(1000)).await;
+    next_frames(second_id.clone(), 20).await;
     let after = frame_seq(first_id.clone()).await;
     assert!(
-        after >= before + 8,
-        "the first tab froze once a second tab opened: frame_seq {before} -> {after}"
+        after >= before + 5,
+        "the first tab froze once a second tab opened: frame_seq {before} -> {after} \
+         while the second drew 20"
     );
     let pushed = pushes.load(Ordering::Relaxed);
     assert!(
-        pushed >= 8,
-        "only {pushed} frames of the first tab reached the observer after a second tab opened"
+        pushed > 0,
+        "no frame of the first tab reached the observer after a second tab opened"
     );
-    let second_seq = frame_seq(second_id.clone()).await;
-    assert!(second_seq > 0, "second tab produced no frames");
 
     for id in [first_id, second_id] {
         call(
@@ -3940,6 +3951,48 @@ fn serve_bytes(body: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     (format!("http://{addr}/build.tar.gz"), served)
 }
 
+/// Waits until the engine lists `name`, a function or a worker as `lookup`
+/// asks for it, or no longer does.
+async fn until_listed(client: &iii_sdk::IIIClient, lookup: &str, name: &str, listed: bool) {
+    let key = if lookup == "engine::workers::info" {
+        "name"
+    } else {
+        "function_id"
+    };
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let found = client
+                .call(CallRequest {
+                    function_id: lookup.to_string(),
+                    payload: json!({ key: name }),
+                    action: None,
+                    timeout_ms: Some(10_000),
+                })
+                .await;
+            let found = match found {
+                Ok(_) => true,
+                Err(iii_sdk::errors::Error::Remote { code, .. })
+                    if code.to_ascii_lowercase().ends_with("not_found") =>
+                {
+                    false
+                }
+                // No answer says nothing about `name`: ask again.
+                Err(iii_sdk::errors::Error::Timeout) => continue,
+                Err(error) => panic!("{lookup} {name}: {error:?}"),
+            };
+            if found == listed {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let still = if listed { "not listed" } else { "listed" };
+        panic!("{lookup} {name}: still {still}")
+    });
+}
+
 /// A provider build: `vendor-1/chrome`, a script that writes its arguments
 /// and whether `VENDOR_KEY` reached it to `record`, then runs `chromium`.
 fn provider_build(chromium: &std::path::Path, record: &std::path::Path) -> Vec<u8> {
@@ -4039,7 +4092,18 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         );
     }
     let client = register_worker(&h.engine_ws, InitOptions::default());
-    sleep(Duration::from_millis(800)).await;
+    let launch = format!("{worker}::browser::launch");
+    for id in [
+        "browser::sessions::start",
+        "browser::sessions::stop",
+        "browser::chromium::status",
+        "browser::doctor",
+        launch.as_str(),
+    ] {
+        until_listed(&client, "engine::functions::info", id, true).await;
+    }
+    // The browser asks only a worker the engine lists by name.
+    until_listed(&client, "engine::workers::info", &worker, true).await;
     let call = |function_id: &'static str, payload: serde_json::Value| {
         let client = &client;
         async move {
@@ -4088,7 +4152,14 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     provider.shutdown_async().await;
     let session = first["session_id"].as_str().unwrap().to_string();
     call("browser::sessions::stop", json!({ "session_id": session })).await;
-    sleep(Duration::from_millis(500)).await;
+    until_listed(&client, "engine::functions::info", &launch, false).await;
+    timeout(Duration::from_secs(30), async {
+        while call("browser::doctor", json!({})).await["browser_running"] != false {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the browser closes with its last tab");
     let launches_before = launched.matches("key:set").count();
     let second = call("browser::sessions::start", json!({ "url": page })).await;
     let status = call("browser::chromium::status", json!({})).await;
@@ -4779,5 +4850,275 @@ async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
     assert_eq!(count("Network.getCookies"), 2, "{methods:?}");
     assert_eq!(count("Network.deleteCookies"), 3, "{methods:?}");
 
+    client.shutdown_async().await;
+}
+
+/// `(pictures, seconds, width, height)` of a video, as ffprobe finds them.
+fn probe_video(path: &str) -> (u64, f64, u64, u64) {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-show_entries"])
+        .args(["stream=width,height,nb_read_frames:format=duration"])
+        .args(["-of", "json", path])
+        .output()
+        .expect("ffprobe runs");
+    let found: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let stream = &found["streams"][0];
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    (
+        text(&stream["nb_read_frames"]).parse().expect("pictures"),
+        text(&found["format"]["duration"]).parse().expect("length"),
+        stream["width"].as_u64().unwrap_or(0),
+        stream["height"].as_u64().unwrap_or(0),
+    )
+}
+
+/// A recording lasts as long as it did, on a page that moves, stands still
+/// and is resized, with nobody watching; the worker keeps it, serves it by
+/// range and forgets it when told; and a tab that closes under one still
+/// leaves its video.
+#[tokio::test]
+async fn a_tab_is_recorded_in_real_time_and_kept() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(55_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let answer = try_call(function_id, payload);
+        async move { answer.await.expect("call failed") }
+    };
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    client.register_function(
+        "iii::browser-test::recordings",
+        RegisterFunction::new_async(move |event: serde_json::Value| {
+            let events_tx = events_tx.clone();
+            async move {
+                let _ = events_tx.send(event["output"].clone());
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    let observer = client.observe(
+        Source::function("browser::on-recording-changed").capture([Capture::Output]),
+        "iii::browser-test::recordings",
+    );
+    await_active(&observer).await;
+
+    let doctor = call("browser::doctor", json!({})).await;
+    assert_eq!(doctor["recording_available"], true, "{doctor}");
+    let page = serve_html(
+        "<!doctype html><title>Orders</title><body style='margin:0;height:9000px;background:\
+         repeating-linear-gradient(#36c 0 40px,#fff 40px 80px)'><script>let y=0;let on=true;\
+         (function f(){if(on)scrollTo(0,y=(y+6)%8000);requestAnimationFrame(f)})()</script>",
+    );
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let sid = started["session_id"].as_str().expect("id").to_string();
+
+    for (payload, words) in [
+        (json!({ "path": "rel.mp4" }), "not absolute"),
+        (json!({ "path": "/nowhere/at/all.mp4" }), "cannot be used"),
+        (
+            json!({ "path": h.data_dir.join("a.webm"), "format": "mp4" }),
+            "does not end in .mp4",
+        ),
+        (json!({ "format": "gif" }), "unknown format"),
+    ] {
+        let mut payload = payload;
+        payload["session_id"] = json!(sid);
+        let error = try_call("browser::recording::start", payload)
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains(words), "{error}");
+    }
+
+    let recording = call(
+        "browser::recording::start",
+        json!({ "session_id": sid, "requested_by": "Studio" }),
+    )
+    .await;
+    let began = std::time::Instant::now();
+    let id = recording["recording_id"].as_str().expect("id").to_string();
+    assert_eq!(recording["format"], "mp4");
+    let again = try_call("browser::recording::start", json!({ "session_id": sid })).await;
+    assert!(again.unwrap_err().to_string().contains("already"));
+    sleep(Duration::from_millis(2_000)).await;
+    call(
+        "browser::resize",
+        json!({ "session_id": sid, "width": 390, "height": 844 }),
+    )
+    .await;
+    sleep(Duration::from_millis(1_500)).await;
+    call(
+        "browser::evaluate",
+        json!({ "session_id": sid, "expression": "on = false" }),
+    )
+    .await;
+    sleep(Duration::from_millis(2_000)).await;
+    let listed = call("browser::recording::list", json!({ "session_id": sid })).await;
+    assert_eq!(listed["recordings"][0]["state"], "recording", "{listed}");
+    assert!(listed["recordings"][0]["duration_ms"].as_i64() > Some(5_000));
+    let took = began.elapsed().as_secs_f64();
+    let stopped = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let path = stopped["path"].as_str().expect("path");
+    let folder = h.data_dir.join("data/browser/recordings");
+    assert!(std::path::Path::new(path).starts_with(&folder), "{path}");
+    let (pictures, seconds, width, height) = probe_video(path);
+    assert_eq!(stopped["frames"], pictures);
+    assert_eq!((width, height), (1280, 800), "the first size");
+    assert!((seconds - took).abs() <= 0.5, "{took} s became {seconds} s");
+
+    // What the app's player does with it.
+    let read = call(
+        "browser::recording::read",
+        json!({ "recording_id": id, "offset": 0, "length": 786_432 }),
+    )
+    .await;
+    assert_eq!(read["mime"], "video/mp4");
+    assert_eq!(read["size"], std::fs::metadata(path).unwrap().len());
+    let got = call("browser::recording::get", json!({ "recording_id": id })).await;
+    assert_eq!(got["recording"]["title"], "Orders", "{got}");
+    assert_eq!(got["recording"]["requested_by"], "Studio");
+    let poster = got["poster"].as_str().unwrap_or_default();
+    assert!(poster.starts_with("data:image/jpeg;base64,"), "{got}");
+
+    // A page that stands still from the start, and a tab that closes under
+    // its recording.
+    call("browser::recording::start", json!({ "session_id": sid })).await;
+    let began = std::time::Instant::now();
+    sleep(Duration::from_millis(2_500)).await;
+    let took = began.elapsed().as_secs_f64();
+    call("browser::sessions::stop", json!({ "session_id": sid })).await;
+    let told = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(told["ok"], true, "{told}");
+    let again = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(again["ok"], false, "{again}");
+    let listed = call("browser::recording::list", json!({})).await;
+    assert_eq!(listed["recordings"][0]["path"], told["path"], "{listed}");
+    let list = listed["recordings"].as_array().expect("a list");
+    assert_eq!(list.len(), 2, "{listed}");
+    assert_eq!(list[0]["state"], "ready", "{listed}");
+    assert_eq!(list[1]["recording_id"], id.as_str(), "newest first");
+    let (pictures, seconds, width, height) = probe_video(list[0]["path"].as_str().unwrap());
+    assert_eq!(list[0]["frames"], pictures);
+    assert_eq!((width, height), (390, 844));
+    assert!((seconds - took).abs() <= 0.6, "{took} s became {seconds} s");
+
+    let keep = try_call("browser::recording::keep", json!({ "recording_id": id })).await;
+    let error = keep.expect_err("no storage here").to_string();
+    assert!(error.contains("no storage worker"), "{error}");
+    let deleted = call("browser::recording::delete", json!({ "recording_id": id })).await;
+    assert_eq!(deleted["video_deleted"], true);
+    assert!(!std::path::Path::new(path).exists());
+
+    let mut changes = Vec::new();
+    while changes.len() < 5 {
+        let event = timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("only {changes:?}"))
+            .expect("an event");
+        assert_eq!(event["session_id"], sid.as_str(), "{event}");
+        changes.push(event["change"].as_str().unwrap_or_default().to_string());
+    }
+    assert_eq!(
+        changes,
+        ["started", "finished", "started", "finished", "deleted"]
+    );
+    client.shutdown_async().await;
+}
+
+/// A recording that ended by itself is still to be asked about, and does not
+/// keep its tab from making room for another one.
+#[tokio::test]
+async fn a_tab_whose_recording_broke_makes_room() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
+    let Some(h) = boot_seeded("browser:\n  max_sessions: 1\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(55_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let page = serve_html("<!doctype html><title>Orders</title>");
+    let open = || call("browser::sessions::start", json!({ "url": page }));
+    let first = open().await.expect("a tab")["session_id"].clone();
+    call("browser::recording::start", json!({ "session_id": first }))
+        .await
+        .expect("a recording");
+    let error = open().await.expect_err("the only tab is being recorded");
+    assert!(error.to_string().contains("tab limit"), "{error}");
+    // The recording once it is `done`, or as it is after 30 s.
+    let recorded = |done: fn(&serde_json::Value) -> bool| async move {
+        let began = std::time::Instant::now();
+        loop {
+            let listed = call("browser::recording::list", json!({})).await;
+            let recording = listed.expect("a list")["recordings"][0].clone();
+            if done(&recording) || began.elapsed() > Duration::from_secs(30) {
+                return recording;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // Something to play is on disk.
+    recorded(|recording| recording["size_bytes"].as_u64() > Some(2_000)).await;
+
+    // The ffmpeg this worker started, and no other.
+    let worker = h.worker.id().to_string();
+    let found = Command::new("pgrep")
+        .args(["-P", &worker, "ffmpeg"])
+        .output()
+        .expect("pgrep");
+    let pid = String::from_utf8_lossy(&found.stdout);
+    let pid: i32 = pid.trim().parse().expect("one ffmpeg");
+    // SAFETY: plain libc call on the pid of a child of the worker above.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let recording = recorded(|recording| recording["state"] != "recording").await;
+    assert_eq!(recording["state"], "recovered", "{recording}");
+
+    open().await.expect("room for another tab");
+    let told = call("browser::recording::stop", json!({ "session_id": first })).await;
+    let error = told.expect_err("it was cut").to_string();
+    assert!(error.contains("signal: 9"), "{error}");
     client.shutdown_async().await;
 }

@@ -56,7 +56,12 @@ async fn a_profile_closed_to_agents_refuses_them() {
         );
     }
     let mut observers = Vec::new();
-    for source in [events::ON_NAVIGATED_FN, functions::SESSIONS_LIST_ID] {
+    for source in [
+        events::ON_NAVIGATED_FN,
+        events::ON_RECORDING_CHANGED_FN,
+        functions::SESSIONS_LIST_ID,
+        functions::recording::RECORDING_LIST_ID,
+    ] {
         for target in [AN_AGENTS, A_PAGES] {
             let observer = caller.observe(Source::function(source), target);
             timeout(Duration::from_secs(30), observer.ready())
@@ -137,6 +142,58 @@ async fn a_profile_closed_to_agents_refuses_them() {
     let read = ask(false, "browser::evaluate", read).await.unwrap();
     assert_eq!(read["value"], "nobody", "the tab is as it was");
 
+    // A recording outlives its tab and goes by an id of its own.
+    let ffmpeg = required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH");
+    let mut filmed_tab = None;
+    if ffmpeg.is_some() {
+        let start = json!({ "url": url, "profile": private });
+        let tab = ask(false, "browser::sessions::start", start).await.unwrap();
+        let tab = &tab["session_id"];
+        let film = json!({ "session_id": tab, "format": "webm" });
+        let filmed = ask(false, "browser::recording::start", film)
+            .await
+            .expect("a person records the tab");
+        let filmed = &filmed["recording_id"];
+        for its_tab_is_there in [true, false] {
+            if !its_tab_is_there {
+                let stop = json!({ "session_id": tab });
+                ask(false, "browser::sessions::stop", stop).await.unwrap();
+            }
+            for function in ["get", "read", "keep", "delete"] {
+                let function = format!("browser::recording::{function}");
+                let answer = ask(true, &function, json!({ "recording_id": filmed })).await;
+                let refused = format!("{:?}", answer.expect_err(&function));
+                assert!(refused.contains("no recording"), "{function}: {refused}");
+            }
+            for of_one_tab in [json!({}), json!({ "session_id": tab })] {
+                let listed = ask(true, "browser::recording::list", of_one_tab.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(listed, json!({ "recordings": [], "total_bytes": 0 }));
+                let listed = ask(false, "browser::recording::list", of_one_tab)
+                    .await
+                    .unwrap();
+                assert_eq!(&listed["recordings"][0]["recording_id"], filmed);
+            }
+            let stop = json!({ "session_id": tab });
+            let stopped = ask(true, "browser::recording::stop", stop).await;
+            assert_ne!(stopped.unwrap_or_default()["ok"], true);
+        }
+        let stopped = ask(
+            false,
+            "browser::recording::stop",
+            json!({ "session_id": tab }),
+        )
+        .await
+        .expect("its end is still told to the person");
+        assert_eq!(&stopped["recording"]["recording_id"], filmed, "{stopped}");
+        let deleted = json!({ "recording_id": filmed });
+        ask(false, "browser::recording::delete", deleted)
+            .await
+            .expect("a person deletes it");
+        filmed_tab = tab.as_str().map(|tab| format!("\"{tab}\""));
+    }
+
     // An agent names no profile and gets the default one.
     let own = ask(true, "browser::sessions::start", json!({ "url": url }))
         .await
@@ -157,13 +214,15 @@ async fn a_profile_closed_to_agents_refuses_them() {
     .await
     .expect("an agent is told of its own tab");
     let private_tab = format!("\"{}\"", id.as_str().unwrap());
-    let told = |who: &str| {
+    let told = |who: &str, tab: &str| {
         let seen = seen.lock().unwrap();
         seen.iter()
-            .any(|(target, event)| *target == who && event.to_string().contains(&private_tab))
+            .any(|(target, event)| *target == who && event.to_string().contains(tab))
     };
-    assert!(told(A_PAGES), "the person's page hears of it");
-    assert!(!told(AN_AGENTS), "an agent's observer does not");
+    for tab in [Some(private_tab), filmed_tab].iter().flatten() {
+        assert!(told(A_PAGES, tab), "the person's page hears of {tab}");
+        assert!(!told(AN_AGENTS, tab), "an agent's observer hears of {tab}");
+    }
 
     // What an agent may use it may also clear, and nothing else goes with it.
     let cleared = ask(true, "browser::clear-browser-data", json!({}))
