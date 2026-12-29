@@ -783,6 +783,8 @@ export interface Conversation {
   serverMetadataUpdatedAt?: number
   /** Last authoritative lifecycle timestamp for unordered status events. */
   serverStatusUpdatedAt?: number
+  /** List only. A quiet schedule run ended here. updatedAt shows the activity before it. */
+  quietThrough?: number
   messages: Message[]
   /** Whether authoritative session metadata established root vs child. */
   hierarchyResolved?: boolean

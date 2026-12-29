@@ -84,6 +84,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { chatListRow } from '@/lib/quiet-run'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -3802,7 +3803,9 @@ export function useConversations(
      them (chat-archive §7). */
   const listedConversations = useMemo(() => {
     void archiveVersion
-    return visibleConversations(conversations, archiveRef.current)
+    return visibleConversations(conversations, archiveRef.current).map(
+      chatListRow,
+    )
   }, [conversations, archiveVersion])
 
   /* Ensure there's always a sensible "active" pointer at the start: a chat

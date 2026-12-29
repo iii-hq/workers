@@ -2,6 +2,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { rowActivity } from '@/lib/chat-row-activity'
+import { buildConversationTree } from '@/lib/conversation-tree'
+import { FINISHED_UNSEEN_KEY, useFinishedUnseen } from '@/lib/finished-unseen'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -282,6 +285,117 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
     await act(async () => projectEvent('prj_acme', 99))
     expect(time()).toBe(2)
     await vi.waitFor(() => expect(time()).toBe(40))
+  })
+})
+
+describe('a scheduled check in the chat list', () => {
+  const schedule = { cron_schedule: 'daily' }
+  const initial = { ...meta, metadata: schedule }
+  const quiet = { ...schedule, cron_quiet: { previous: 2, through: 30 } }
+  const finished = { ...meta, metadata: quiet, updated_at: 30 }
+  const other = { ...meta, session_id: 'other', updated_at: 10 }
+  const away = new Set<string>()
+
+  function List({ open = false }: { open?: boolean }) {
+    api = useConversations(undefined, false, true)
+    const rows = api.conversations.filter((c) => !c.draft)
+    const unread = useFinishedUnseen(rows, open ? new Set([id]) : away)
+    const chat = rows.find((c) => c.id === id)
+    if (!chat) return null
+    const order = buildConversationTree(rows).map((n) => n.conversation.id)
+    const activity = rowActivity(chat, { finishedUnseen: unread.has(id) })
+    return <div>{[...order, chat.updatedAt, activity].join(' ')}</div>
+  }
+
+  async function load(chat: SessionMeta) {
+    await act(async () => root.unmount())
+    vi.mocked(listSessions).mockResolvedValue([chat, other])
+    vi.mocked(getSession).mockResolvedValue(chat)
+    root = createRoot(host)
+    await act(async () => root.render(<List />))
+  }
+
+  const status = (next: 'working' | 'done', timestamp: number) =>
+    act(async () =>
+      handlers.onStatusChanged?.({
+        session_id: id,
+        status: next,
+        previous_status: next === 'working' ? 'done' : 'working',
+        timestamp,
+      }),
+    )
+  const patch = (metadata: Record<string, unknown>, timestamp: number) =>
+    act(async () => handlers.onMetaUpdated?.({ ...meta, metadata, timestamp }))
+
+  it('returns to its old place without Done, also on a second device', async () => {
+    await load(initial)
+    const before = host.textContent
+    expect(before).toBe(`other ${id} 2 idle`)
+    await status('working', 20)
+    expect(host.textContent).toContain('thinking')
+    await status('done', 30)
+    await patch(quiet, 35)
+    expect(host.textContent).toBe(before)
+    expect(api.conversationRecords.find((c) => c.id === id)?.updatedAt).toBe(30)
+    localStorage.clear()
+    await load(finished)
+    expect(host.textContent).toBe(before)
+  })
+
+  it('removes a new mark even when reloaded before cron answered', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
+  })
+
+  it('ignores a late unread mark from a tab that missed the verdict', async () => {
+    await load(finished)
+    localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify([[id, 30]]))
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: FINISHED_UNSEEN_KEY }),
+      )
+    })
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
+  })
+
+  it('keeps an older unread answer until opened, even across a reload', async () => {
+    localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify([id]))
+    await load(initial)
+    expect(host.textContent).toBe(`other ${id} 2 finished`)
+    await status('working', 20)
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 finished`)
+    await act(async () => root.render(<List open />))
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+  })
+
+  it('keeps a finding unread through the next quiet finish', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await status('working', 40)
+    await patch({ ...schedule, cron_quiet: { previous: 30, through: 50 } }, 55)
+    await status('done', 50)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+  })
+
+  it('treats a missing mark, an invalid one and a later reply as usual', async () => {
+    await load(initial)
+    await status('working', 20)
+    await status('done', 30)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await patch({ ...schedule, cron_quiet: { previous: '2', through: 30 } }, 35)
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    await status('working', 40)
+    await status('done', 50)
+    await patch(quiet, 55)
+    expect(host.textContent).toBe(`${id} other 50 finished`)
   })
 })
 
