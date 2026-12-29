@@ -61,10 +61,12 @@ export function parseDelimited(text: string, delimiter: Delimiter, limits: Delim
   while (at < text.length && rows.length < limits.rows) {
     const record: string[] = []
     let fields = 0
+    let quoted = false
     for (;;) {
       let value = ''
       if (text.charCodeAt(at) === QUOTE) {
         const opened = at
+        quoted = true
         at++
         for (;;) {
           const close = text.indexOf('"', at)
@@ -92,8 +94,9 @@ export function parseDelimited(text: string, delimiter: Delimiter, limits: Delim
     }
     if (text.charCodeAt(at) === CR) at++
     if (text.charCodeAt(at) === LF) at++
-    // A blank line is no record, except where a single column has no value.
-    if (fields === 1 && record[0] === '' && columns !== 1) continue
+    // A blank line is no record, except where a single column has no value. A
+    // value in quotes is one, also when it is empty.
+    if (fields === 1 && record[0] === '' && !quoted && columns !== 1) continue
     columns = Math.max(columns, record.length)
     if (header === null) header = record
     else rows.push(record)
@@ -103,7 +106,11 @@ export function parseDelimited(text: string, delimiter: Delimiter, limits: Delim
 
 function lineAt(text: string, index: number): number {
   let line = 1
-  for (let at = text.indexOf('\n'); at !== -1 && at < index; at = text.indexOf('\n', at + 1)) line++
+  for (let at = 0; at < index; at++) {
+    const code = text.charCodeAt(at)
+    // CRLF is one line ending.
+    if (code === LF || (code === CR && text.charCodeAt(at + 1) !== LF)) line++
+  }
   return line
 }
 
