@@ -26,7 +26,16 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
-import { readSaved, runLabel, type Schedule, scheduleLine, viewerTimezone, wentWrong, works } from '../lib/schedules'
+import {
+  chatToOpen,
+  readSaved,
+  runLabel,
+  type Schedule,
+  scheduleLine,
+  viewerTimezone,
+  wentWrong,
+  works,
+} from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
 
@@ -214,12 +223,7 @@ function SavedRow({
     }
   }
   const { broken, last } = schedule
-  // An empty run need not have made a chat at all.
-  // With a new one for each run it is the latest run's, which is named after it.
-  const current = schedule.functionId ? undefined : schedule.runningIds.at(-1)
-  const latest = current ? `cron-${schedule.id}-${current}` : last?.chat
-  const hasChat = schedule.chatChosen || (schedule.fires > 0 && (!last?.nothingToDo || current))
-  const chat = hasChat ? (schedule.chat ?? latest) : undefined
+  const chat = chatToOpen(schedule)
   // While it waits, what went wrong before is no news: it goes on by itself.
   const working = works(schedule)
   const waits = schedule.waiting !== undefined && !working

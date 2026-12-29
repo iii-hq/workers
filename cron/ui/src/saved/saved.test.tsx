@@ -531,6 +531,30 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('offers a profile and no chat link when the first run was empty', async () => {
+    schedules = [row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true } })]
+    await render({ first: { id: 'a' } })
+    expect(field('Runs as').textContent).toContain('Operations')
+    expect(button('Open its chat')).toBeUndefined()
+  })
+
+  it('keeps the existing chat after an empty run and offers no new profile', async () => {
+    const last = { status: 'ok', nothing_to_do: true, previous_session_id: 'cron-a' }
+    schedules = [row('a', { fires: 2, last })]
+    await render({ first: { id: 'a' } })
+    expect(field('Runs as').textContent).not.toContain('Operations')
+    await press('Open its chat')
+    expect(openConversation).toHaveBeenCalledWith('cron-a')
+  })
+
+  it('links to the last chat that ran when each run has its own', async () => {
+    const last = { status: 'ok', nothing_to_do: true, previous_session_id: 'cron-a-1' }
+    schedules = [row('a', { fires: 3, last, target: { agent: { each_run: 'new_chat' } } })]
+    await render()
+    await press('Open its latest chat')
+    expect(openConversation).toHaveBeenCalledWith('cron-a-1')
+  })
+
   it('offers no profile once the chat of its own is made', async () => {
     schedules = [row('a', { fires: 2 })]
     await render({ first: { id: 'a' } })

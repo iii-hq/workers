@@ -17,9 +17,8 @@ import {
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Field, TextArea } from '../components'
-import { readSchedules, viewerTimezone } from '../lib/schedules'
+import { chatToOpen, readSchedules, viewerTimezone } from '../lib/schedules'
 import type { Editing } from '.'
-import { OnlyIf } from './only-if'
 import { asRecord, type Choices, PROFILES, useChatTitles, useChoices, withCurrent } from './choices'
 import {
   type Before,
@@ -37,6 +36,7 @@ import {
   updateRequest,
   withMode,
 } from './draft'
+import { OnlyIf } from './only-if'
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const MODES: { value: Mode; label: string; icon: false }[] = [
@@ -339,8 +339,7 @@ function Fields({
       : []),
   ]
   // A profile only says how a chat is made. An empty run makes none.
-  const made =
-    own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0 && !before?.schedule.last?.nothingToDo
+  const made = before && own !== undefined && !draft.newChat && chatToOpen(before.schedule) === own
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
   return (
     <>

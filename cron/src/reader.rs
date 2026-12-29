@@ -151,6 +151,7 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: _,
         session_id: _,
+        previous_session_id: _,
         quiet,
         nothing_to_do,
         check: _,
@@ -168,6 +169,7 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: None,
         session_id: None,
+        previous_session_id: None,
         quiet,
         nothing_to_do,
         check: None,
@@ -599,6 +601,7 @@ mod tests {
             took_ms: Some(3),
             error: Some(SECRET.into()),
             session_id: Some(SECRET.into()),
+            previous_session_id: Some(SECRET.into()),
             quiet: true,
             nothing_to_do: true,
             check: Some(SECRET.into()),
@@ -743,7 +746,7 @@ mod tests {
             &run(),
             &run_of_others(run()),
             "id status scheduled_at started_at took_ms quiet nothing_to_do late count until waited_for",
-            "error session_id check skipped_by",
+            "error session_id previous_session_id check skipped_by",
         );
         classified(
             &waiting(),

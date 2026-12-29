@@ -420,7 +420,9 @@ only reads what it needs. **Run now** bypasses the check.
 - Only `false` or an object with `"run": false` means **Nothing to do**.
   Cron leaves the chat alone and starts no agent. This counts towards
   `max_fires` and shows as `ok` with `nothing_to_do: true` in the history and
-  `cron::on-run`.
+  `cron::on-run`. The schedule keeps a link to its last chat, if any, in
+  `last.previous_session_id`. An empty first run leaves the choice of profile
+  open until the first prompt makes the chat.
 - Every other answer, including `true` and `null`, starts the agent. So does
   a missing function, an error or a timeout. Cron waits up to half the run's
   `timeout_ms`, at most 60 seconds, leaving time to send the prompt. If the

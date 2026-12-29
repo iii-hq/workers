@@ -58,7 +58,15 @@ export interface Schedule {
   /** The runs in progress, the latest last. */
   runningIds: string[]
   /** How its latest run went, as the worker calls it: a newer one may have a word this page doesn't know. */
-  last?: { status: string; error?: string; quiet?: boolean; nothingToDo?: boolean; check?: string; chat?: string }
+  last?: {
+    status: string
+    error?: string
+    quiet?: boolean
+    nothingToDo?: boolean
+    check?: string
+    chat?: string
+    previousChat?: string
+  }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
   /** Somebody chose that chat; otherwise it is its own, made for its first prompt. */
@@ -108,6 +116,7 @@ function readLast(value: unknown): Schedule['last'] {
     nothingToDo: raw?.nothing_to_do === true,
     check: asText(raw?.check),
     chat: asText(raw?.session_id),
+    previousChat: asText(raw?.previous_session_id),
   }
 }
 
@@ -263,6 +272,18 @@ export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIV
   if (at === undefined) return `${what}, tries again by itself`
   if (at >= endsAt && !waiting.started) return `${what}, and ends before it is back`
   return at <= now ? `${what}, ${goesOn} in a moment` : `${what}, ${goesOn} at ${momentLabel(at, now)}`
+}
+
+/** An empty run uses no chat. Its predecessor may have made one. */
+export function chatToOpen(schedule: Schedule): string | undefined {
+  if (schedule.chatChosen) return schedule.chat
+  if (schedule.functionId || !schedule.fires) return undefined
+  const current = schedule.runningIds.at(-1)
+  if (current) return schedule.chat ?? `cron-${schedule.id}-${current}`
+  const { last } = schedule
+  if (!last?.nothingToDo) return schedule.chat ?? last?.chat
+  // A change of harness may have given it another chat of its own.
+  return schedule.chat && schedule.chat !== last.previousChat ? undefined : last.previousChat
 }
 
 /** Whether a run is at work, and not waiting for its model. */
