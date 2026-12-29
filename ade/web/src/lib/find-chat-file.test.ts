@@ -96,6 +96,7 @@ describe('findChatFile', () => {
     (...folders: string[]) =>
     async () => ({
       folders,
+      former: [],
       complete: true,
     })
   /** The file it opens, or those of its menu: one alone when it may not be
@@ -262,7 +263,8 @@ describe('findChatFile', () => {
         truncated: all.length > (payload.max_matches as number),
       } as Awaited<ReturnType<typeof disk>>
     })
-    const found = findChatFile('x.ts', '/repo', call, all('/repo/z'))
+    // The chat's own folder tells nothing about where.
+    const found = findChatFile('x.ts', '/repo', call, all('/repo', '/repo/z'))
     const { files: named, more } = await found.catch((error) => error)
     expect([named[0], more]).toEqual(['/repo/z/deep/x.ts', 'here'])
   })
@@ -298,7 +300,11 @@ describe('findChatFile', () => {
   ])(
     'is careful when not all folders are known and the file %s',
     async (_, file, expected) => {
-      const some = async () => ({ folders: ['/old'], complete: false })
+      const some = async () => ({
+        folders: ['/old'],
+        former: [],
+        complete: false,
+      })
       const found = findChatFile('a.ts', '/repo', worker([file]), some)
       expect(await orChoice(found)).toEqual(expected)
     },
@@ -320,6 +326,18 @@ describe('findChatFile', () => {
     await expect(found).rejects.toMatchObject({
       files: [`${folder}/x/a.ts`, '/m/web/src/a.ts'],
     })
+  })
+
+  it('counts a former folder of the chat only when it has none where it is', async () => {
+    const chat = (files: string[]) =>
+      findChatFile('x.ts', '/wt', worker(files), async () => ({
+        folders: [],
+        former: ['/wt', '/main'],
+        complete: true,
+      }))
+    const files = ['/main/.git/HEAD', '/main/src/x.ts', '/wt/.git']
+    expect(await chat(files)).toBe('/main/src/x.ts')
+    expect(await chat([...files, '/wt/src/x.ts'])).toBe('/wt/src/x.ts')
   })
 
   it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {

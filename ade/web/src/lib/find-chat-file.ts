@@ -146,12 +146,19 @@ export async function findChatFile(
     home = looks.pop()?.real ?? root
     const own = looks.find((at) => !at.missing)
     if (own) return own.there ? own.place : written
-    const { folders, complete } = (await worked?.().catch(() => undefined)) ?? {
+    const { folders, former, complete } = (await worked?.().catch(
+      () => undefined,
+    )) ?? {
       folders: [],
+      former: [],
       complete: worked === undefined,
     }
     const looked = await Promise.all(folders.map(lookWhereItWorked))
     inFolder = await search(root)
+    // Where the chat was once only counts when it has none where it is now: a
+    // worktree has the files of the checkout it came from.
+    if (inFolder.files.length === 0)
+      looked.push(...(await Promise.all(former.map(lookWhereItWorked))))
     // Another checkout is worth a walk, also one inside the chat's folder, where
     // Git ignores it. Of the chat's own it is the folder the agent was in, or
     // all when the chat's folder has none. `/tmp` or a home folder isn't.
@@ -191,7 +198,7 @@ export async function findChatFile(
     doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
     // Where it stood, then the rest of those checkouts, then the chat's folder.
     const order = [
-      ...looked.map(({ where }) => where),
+      ...looked.flatMap(({ where }) => (inside(home, where) ? [] : where)),
       ...looked.flatMap(({ top }) =>
         top === undefined || inside(home, top) ? [] : top,
       ),

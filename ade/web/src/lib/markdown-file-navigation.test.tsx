@@ -489,6 +489,7 @@ describe('chat file navigation', () => {
     await click('button[title^="open gate.ts"]')
     expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual({
       folders: ['/other'],
+      former: [],
       complete: true,
     })
     expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
@@ -581,6 +582,31 @@ describe('chat file navigation', () => {
       expect(document.activeElement).toBe(back ? link() : box)
       expect(rows()).toHaveLength(0)
       box.remove()
+    })
+
+    it('shows the menu after the question about the folder', async () => {
+      findChatFile.mockRejectedValue(
+        new SeveralFilesError(files, '/repo', false, 'x.ts'),
+      )
+      const messages: Message[] = [
+        { id: 'old', role: 'assistant', content: 'See `x.ts`', createdAt: 0 },
+      ]
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled messages={messages}>
+          <MessageList messages={messages} />
+        </ChatFileNavigation>,
+      )
+      const link = container.querySelector<HTMLButtonElement>(
+        'button[title^="open x.ts"]',
+      )
+      link?.focus()
+      await act(async () => link?.click())
+      const accept = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Open file',
+      )
+      accept?.focus()
+      await act(async () => accept?.click())
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
     })
 
     it('shows no menu for a link that another click has left behind', async () => {

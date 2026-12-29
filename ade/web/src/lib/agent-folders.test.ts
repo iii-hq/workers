@@ -115,11 +115,13 @@ describe('agentFolders', () => {
     ]
     expect(await agentFolders(messages, 'reply', load)).toEqual({
       folders: ['/a', '/b'],
+      former: [],
       complete: true,
     })
     expect(load).not.toHaveBeenCalled()
     expect(await agentFolders(messages, 'gone', load)).toEqual({
       folders: [],
+      former: [],
       complete: true,
     })
   })
@@ -135,6 +137,7 @@ describe('agentFolders', () => {
     ]
     expect(await agentFolders(messages, 'reply', load)).toEqual({
       folders: ['/new', '/old'],
+      former: [],
       complete: true,
     })
     expect(load).toHaveBeenCalledWith(['1'])
@@ -149,18 +152,21 @@ describe('agentFolders', () => {
     ]
     expect(await agentFolders(messages, 'reply', load)).toEqual({
       folders: ['/new'],
+      former: [],
       complete: false,
     })
   })
 
-  it('counts the folder the chat had at each call', async () => {
+  it('names the folders the chat had, apart from where commands went', async () => {
     const messages = [
       call('1', { command: 'ls' }, { root: '/other' }),
-      call('2', { command: 'ls' }, { root: '/repo' }),
+      call('2', { cwd: '/repo/z' }, { root: '/repo' }),
+      call('3', { path: 'a.ts' }, { root: '/repo' }),
       reply,
     ]
     expect(await agentFolders(messages, 'reply', vi.fn())).toEqual({
-      folders: ['/repo', '/other'],
+      folders: ['/repo/z'],
+      former: ['/repo', '/other'],
       complete: true,
     })
   })

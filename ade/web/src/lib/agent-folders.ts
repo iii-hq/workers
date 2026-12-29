@@ -7,7 +7,10 @@ import type { FunctionCallMessage, Message } from '@/types/chat'
 import { entryIdOfMessage } from './sessions/entry-mapper'
 
 export interface AgentFolders {
+  /** Where its commands went. */
   folders: string[]
+  /** The chat's own folders at the time, when they are not among those. */
+  former: string[]
   /** False when a call, or where a command went, could not be read: there may
       be another folder. */
   complete: boolean
@@ -169,7 +172,7 @@ class Trail {
 }
 
 /** Where one call ran. */
-export function foldersOfCall(input: unknown): AgentFolders {
+export function foldersOfCall(input: unknown): Omit<AgentFolders, 'former'> {
   const { folders, complete } = new Trail().call(input)
   return { folders: [...new Set(folders)], complete }
 }
@@ -197,16 +200,19 @@ export async function agentFolders(
     ids.size > 0 ? await load([...ids]).catch(() => undefined) : undefined
   const trail = new Trail()
   for (const call of calls) {
-    // The folder the chat had then. A command without one of its own ran there.
-    if (call.root) trail.go(call.root, null)
     const id = call.functionCallId ?? ''
     if (!call.unloaded) trail.call(call.input)
     else if (loaded?.has(id)) trail.call(loaded.get(id))
     else trail.complete = false
   }
   const folders = [...new Set(trail.folders.reverse())]
+  // A command without a folder of its own ran in the chat's.
+  const roots = calls.flatMap(({ root }) => root ?? []).reverse()
+  const former = [...new Set(roots)].filter((root) => !folders.includes(root))
   return {
     folders: folders.slice(0, FOLDERS),
-    complete: trail.complete && folders.length <= FOLDERS,
+    former: former.slice(0, FOLDERS),
+    complete:
+      trail.complete && Math.max(folders.length, former.length) <= FOLDERS,
   }
 }
