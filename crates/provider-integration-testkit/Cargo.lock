@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "provider-claude-code"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

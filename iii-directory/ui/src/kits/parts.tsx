@@ -149,22 +149,26 @@ export function DecisionRadio({
   onChange: (decision: Decision) => void
   label?: string
 }) {
-  const value = effectiveDecision(file, choices) ?? file.options[0]
+  const decision = effectiveDecision(file, choices)
   return (
-    <SegmentedControl<Decision>
-      variant="radio"
-      value={value}
-      onChange={onChange}
-      options={file.options.map((d) => ({ value: d, label: decisionLabel(d, file), icon: false }))}
-      className="dir-ui-kit-radio"
-      aria-label={label ?? `What to do with ${file.path}`}
-    />
+    <>
+      {decision === null ? <span className="dir-ui-kit-fine">Choose one</span> : null}
+      <SegmentedControl<Decision>
+        variant="radio"
+        // No decision yet: nothing is selected.
+        value={(decision ?? '') as Decision}
+        onChange={onChange}
+        options={file.options.map((d) => ({ value: d, label: decisionLabel(d, file), icon: false }))}
+        className="dir-ui-kit-radio"
+        aria-label={label ?? `What to do with ${file.path}`}
+      />
+    </>
   )
 }
 
 /**
  * The collision block: always on top, never collapsible. One row per
- * existing file the kit would replace, its owner, a diff, and the choice.
+ * existing file in the kit's way, its owner, a diff, and the choice.
  */
 export function CollisionBlock({
   plan,
@@ -179,9 +183,9 @@ export function CollisionBlock({
 }) {
   const collided = plan.files.filter((f) => f.collision)
   if (collided.length === 0) return null
-  const strongest = collided.some((f) => f.collision?.owner === 'local') ? 'alert' : 'warn'
+  const strongest = collided.some((f) => f.collision && collisionTone(f.collision) === 'alert') ? 'alert' : 'warn'
   return (
-    <section className="dir-ui-kit-block" data-tone={strongest} aria-label="Files that will be replaced">
+    <section className="dir-ui-kit-block" data-tone={strongest} aria-label="Files that already exist">
       <header className="dir-ui-kit-block-head">
         <TriangleAlert aria-hidden />
         <span>{collisionHeadline(plan)}</span>
