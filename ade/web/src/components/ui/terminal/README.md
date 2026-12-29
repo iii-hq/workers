@@ -1,8 +1,10 @@
 # Shared terminal
 
 One terminal for the places iii shows one, on the Ghostty VT engine
-(libghostty). The IDE uses it; tmux, the agent terminals and the sign-in window
-follow, one at a time.
+(libghostty). The IDE and the window where an agent signs in use it; the pages
+of Claude Code and pi follow. tmux keeps its own xterm with WebGL: it repaints
+whole screens all the time, and with a graphics chip that is 2.7 ms of work for
+a full pane there against 15.3 ms here (macOS runner, December 2026).
 
 - `SharedTerminal.tsx` is the component: it starts the engine, keeps output that
   arrives before it, follows the app's theme, and falls back to xterm.
