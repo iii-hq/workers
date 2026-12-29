@@ -116,6 +116,19 @@ def test_the_shared_case_tables_run_memory_consolidate(
     assert "memory-consolidate" not in payload["source_changed"]
 
 
+@pytest.mark.parametrize("path", ["browser/tests/golden/schemas/browser.render-html.json"])
+def test_what_the_app_picture_test_reads_of_others_runs_harness(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "harness" in payload["changed_workers"]
+    assert "harness" not in payload["source_changed"]
+
+
 @pytest.mark.parametrize(
     "path", ["iii-permissions.yaml", "approval-gate/Cargo.toml", "approval-gate/src/decision.rs"]
 )
