@@ -177,6 +177,8 @@ fp::batch { calls: [
   `<worker>::secrets::*` (values, for the secrets worker alone; a machine's name in front, `laptop::secrets::list`,
   reads the same, so ask another machine's `secrets` with a call of its own and not in a step), `identity::*`
   except `team::get` and `servers::list` (who is on a team is a person's to say),
+  `chat-client::*` except `status` and `person::list` and `chat-server::*` except
+  `status` (the team would read an agent's message as the person's),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
