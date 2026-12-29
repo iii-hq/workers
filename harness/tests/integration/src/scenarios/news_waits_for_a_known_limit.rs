@@ -1,11 +1,10 @@
 //! INT-101 — a message nobody sits in front of isn't sent into a usage limit that
 //! is known: its turn waits for the end of it without asking the provider.
 //!
-//! The first turn fails with a usage limit that ends a little later. The setting
-//! `limits.carry_on` is off, so the conversation stays there. Then a message with
-//! `options.carry_on` comes, as from a schedule. The model is not asked for it: the
-//! conversation waits for the time that was named, and then both messages get
-//! their one reply.
+//! Both messages come with `options.carry_on`, as from a schedule. The first turn
+//! fails with a usage limit that ends a little later, and the conversation waits. The
+//! second message comes meanwhile. The model is not asked for it: the conversation
+//! waits on, for the time that was named, and then both get their one reply.
 
 use serde_json::json;
 
@@ -37,22 +36,20 @@ pub(super) fn scenario() -> ScenarioFixture {
         ScenarioDriver::Direct,
         Model::scripted("fixture-model"),
     )
-    .send(Send::message(MESSAGE).idempotency_key("{{run_id}}:integration-101"))
+    .send(
+        Send::message(MESSAGE)
+            .idempotency_key("{{run_id}}:integration-101")
+            .carry_on(),
+    )
     .terminal_turn_statuses(["failed", "failed", "completed"])
-    .parked_completions(1)
+    .parked_completions(2)
     .generation(
         Generation::new(1)
             .expect(request().messages_exact([Message::user(MESSAGE)]))
             .respond(Response::usage_limit("usage limit reached", "five_hour", 0))
             .limit_resets_in_ms(LIMIT_MS),
     )
-    .probe_after_matching(
-        1,
-        "harness::usage-limits::list",
-        json!({ "session_id": "{{session_id}}" }),
-        json!({ "waits": [{ "state": "off" }] }),
-    )
-    .probe_after(
+    .probe_after_parked(
         1,
         "harness::send",
         json!({
@@ -61,6 +58,12 @@ pub(super) fn scenario() -> ScenarioFixture {
             "idempotency_key": "{{run_id}}:integration-101-news",
             "options": { "carry_on": true },
         }),
+    )
+    .probe_after_parked_matching(
+        2,
+        "harness::usage-limits::list",
+        json!({ "session_id": "{{session_id}}" }),
+        json!({ "waits": [{ "state": "waiting", "by": "send" }] }),
     )
     .generation(
         Generation::new(2)
@@ -128,10 +131,10 @@ mod tests {
         );
         let limited = &fixture.script.generations[0];
         assert_eq!(limited.limit_resets_in_ms, Some(LIMIT_MS));
-        let news = &fixture.probe_actions[1];
+        let news = &fixture.probe_actions[0];
         assert_eq!(
-            (news.after_turns, news.function_id.as_str()),
-            (1, "harness::send")
+            (news.after_parked, news.function_id.as_str()),
+            (Some(1), "harness::send")
         );
         assert_eq!(news.payload["options"]["carry_on"], true);
     }
