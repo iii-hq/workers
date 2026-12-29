@@ -3767,11 +3767,16 @@ async fn drain_rows(
 /// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    // What was sent before a stop is over with it.
+    let counts = |row: &crate::state::QueuedMessage| {
+        row.carry_on && (record.stopped_at.is_none() || row.written_at >= record.stopped_at)
+    };
+    let carry_on = rows.iter().any(counts);
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
         | record
             .options
-            .carry_on_with(rows.iter().any(|row| row.carry_on))
+            .carry_on_with(carry_on)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -9265,6 +9270,29 @@ mod tests {
             record.options.metadata.unwrap()[VOICE_KEY],
             serde_json::json!({ "entry_id": "e_said", "heard": "The wait doubles" })
         );
+    }
+
+    // Prevents: a person's message after a Stop that carries on by itself, because one of
+    // a schedule waited before that Stop.
+    #[test]
+    fn only_what_came_after_a_stop_says_that_it_is_carried_on() {
+        for (stopped_at, written_at, expected) in [
+            (None, Some(5), true),
+            (None, None, true),
+            (Some(7), Some(5), false),
+            (Some(7), Some(9), true),
+        ] {
+            let mut record = crate::types::turn::tests::record();
+            record.stopped_at = stopped_at;
+            let row = crate::state::QueuedMessage {
+                written_at,
+                carry_on: true,
+                ..queued(AgentMessage::user_text("every morning"))
+            };
+            super::note_delivered(&mut record, &[row]);
+            let carried_on = record.options.carry_on;
+            assert_eq!(carried_on, expected, "{stopped_at:?}, {written_at:?}");
+        }
     }
 
     fn custom_notice(text: &str) -> AgentMessage {
