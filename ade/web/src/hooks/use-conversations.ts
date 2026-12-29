@@ -3165,7 +3165,13 @@ export function useConversations(
                 .filter((conversation) => conversation.hydrated)
                 .map((conversation) => conversation.id),
         )
-        readTranscriptsAgain(exactIds.filter((id) => !read.has(id)))
+        // Every read the break interrupted begins anew, whoever wanted it.
+        readTranscriptsAgain([
+          ...new Set([
+            ...exactIds.filter((id) => !read.has(id)),
+            ...hydrationRunsRef.current.keys(),
+          ]),
+        ])
         /** The cursor counts once all it stands for was taken in. */
         const askedAt = Date.now()
         const settleAll = (
