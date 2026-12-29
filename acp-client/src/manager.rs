@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
+use crate::codex::route::Route;
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
@@ -100,7 +101,7 @@ pub struct ManagerOptions {
 }
 
 /// A found file as a detection saw it: canonical path, length and modified time.
-type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
+type FileStamp = [(Option<PathBuf>, Option<(u64, SystemTime)>); 2];
 
 struct Inner {
     settings: Settings,
@@ -264,7 +265,11 @@ impl Manager {
         if !missed {
             self.lock().found_files = found
                 .iter()
-                .map(|f| (f.key.to_string(), (f.canonical.clone(), f.stamp)))
+                .map(|f| {
+                    let app_server = f.app_server.clone().unwrap_or_default();
+                    let files = [(f.canonical.clone(), f.stamp), app_server];
+                    (f.key.to_string(), files)
+                })
                 .collect();
         }
         // A CLI missing for a moment (mid reinstall) must not end a turn.
@@ -293,7 +298,7 @@ impl Manager {
             }
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone, shell, level_changed) = {
+        let (fresh, gone, shell, level_changed, rerouted) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -325,6 +330,15 @@ impl Manager {
                 inner.caches.remove(key);
             }
             let level_changed = inner.settings.auto_allow != new.auto_allow;
+            // Another program answers for these now. What the last one told
+            // stands until the probe ends.
+            let switched = inner.settings.codex_app_server != new.codex_app_server;
+            let rerouted: Vec<String> = (new.agents.values())
+                .filter(|e| switched && !e.disabled)
+                .filter(|e| crate::builtin::app_server(self.options.builtins, e).is_some())
+                .filter(|e| fresh.iter().all(|f| f.key != e.key))
+                .map(|e| e.key.clone())
+                .collect();
             inner.settings = new;
             let Inner {
                 settings,
@@ -333,7 +347,7 @@ impl Manager {
             } = &mut *inner;
             failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
-            (fresh, gone, shell, level_changed)
+            (fresh, gone, shell, level_changed, rerouted)
         };
         if level_changed {
             self.tell_level();
@@ -349,7 +363,12 @@ impl Manager {
             let manager = self.clone();
             tokio::spawn(async move { manager.read_shell(shell).await });
         }
-        let probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
+        let mut probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
+        for key in rerouted {
+            probed.push(key.clone());
+            let manager = self.clone();
+            tokio::spawn(async move { manager.run_probe(&key, true).await });
+        }
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
@@ -550,24 +569,15 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let mut cache = match missing_adapter(self.options.builtins, &entry) {
-            // Nothing to start: failed, so a recheck waits for its file to change.
-            Some(missing) => AgentCache {
-                status: ProbeStatus::Failed,
-                detail: Some(missing.to_string()),
-                ..AgentCache::new(&entry.fingerprint())
-            },
-            None => {
-                probe(
-                    &entry,
-                    engine_url.as_deref(),
-                    iii_cli_env(self.options.builtins, &entry),
-                    agent_path.as_deref(),
-                    &self.options.probe,
-                )
-                .await
-            }
-        };
+        let mut cache = probe(
+            &entry,
+            self.route(&entry),
+            engine_url.as_deref(),
+            iii_cli_env(self.options.builtins, &entry),
+            agent_path.as_deref(),
+            &self.options.probe,
+        )
+        .await;
         let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
@@ -913,6 +923,21 @@ impl Manager {
         )
     }
 
+    /// The program that runs `entry`'s turns in place of its command: Codex's
+    /// own app server, while the setting is on.
+    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<&'static str> {
+        let on = self.lock().settings.codex_app_server;
+        crate::builtin::app_server(self.options.builtins, entry).filter(|_| on)
+    }
+
+    /// What to start for `entry`, for a turn as for a look at the agent.
+    pub(crate) fn route(&self, entry: &AgentEntry) -> Route {
+        Route {
+            direct: self.app_server_of(entry),
+            missing: missing_adapter(self.options.builtins, entry),
+        }
+    }
+
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;
@@ -1019,7 +1044,12 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         agent: entry.key.clone(),
         harness: entry.harness_id(),
         name: entry.name.clone(),
-        command: crate::builtin::command_line(entry),
+        command: (cache.filter(|c| c.direct))
+            .and_then(|_| crate::builtin::app_server(crate::builtin::BUILTINS, entry))
+            .map_or_else(
+                || crate::builtin::command_line(entry),
+                |p| format!("{p} app-server"),
+            ),
         state,
         detail,
         agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),

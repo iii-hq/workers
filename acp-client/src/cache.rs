@@ -123,6 +123,10 @@ pub struct AgentCache {
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
     pub lent: BTreeSet<String>,
+    /// Codex's own app server told all this, not its adapter; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -351,6 +355,7 @@ impl AgentCache {
             model_lists: BTreeMap::new(),
             lists_of: None,
             lent: BTreeSet::new(),
+            direct: false,
         }
     }
 

@@ -57,6 +57,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name with a switch like Autopilot follows the chat with it as well. Later
   versions of fx keep their own mode: they save each one they are given for all
   new sessions.
+- **Codex can run without its adapter.** The new setting `codex_app_server`
+  (default `false`) runs a chat's turns through the installed Codex itself.
+  See "Codex without the adapter" in the README for what is different and
+  what isn't there yet.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -103,6 +112,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **Codex without its adapter needs no adapter.** With `codex_app_server` on,
+  the probe and signing in and out ask Codex itself too, so with Codex 0.156.0
+  or newer neither `codex-acp` nor `npx` has to be installed, and nothing is
+  downloaded.
+- **Old Codex sessions without the adapter.** With `codex_app_server` on, the
+  import dialog's list and a session's earlier messages come from Codex itself.
+  A session that is open elsewhere can be read too.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
