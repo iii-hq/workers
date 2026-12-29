@@ -20,7 +20,8 @@
   harness renders them (`harness::handoff::render`): after a fresh start, only
   what still runs. A first message that is a command goes alone, and the next
   one brings them. When the harness can't render them, the chat says so and the
-  next message tries again.
+  next message tries again. A message that is stopped before an answer, which
+  Claude Code takes out again, leaves them owed.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -176,10 +177,12 @@
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
-- **The message after a stopped `!` command is not run in the shell.** Claude
-  Code puts a command that was stopped back in its prompt, still for the shell,
-  and the next message was typed behind it and ran with it. The worker now
-  erases the command there.
+- **The message after a stopped one is read alone.** Claude Code puts a message
+  that was stopped before Claude answered back in its prompt, and a `!` command
+  that was not over, still for the shell. The next message was typed behind it:
+  Claude read the two as one, or the shell ran them. The worker now erases what
+  was put back, when nothing of the person's stands beside it, and such a Stop
+  ends the turn at once, not after 8 s.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
