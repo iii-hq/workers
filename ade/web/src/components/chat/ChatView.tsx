@@ -1162,6 +1162,9 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
+  // Counts what a send that waits must not outlast: the folder being gone, and
+  // a Stop.
+  const [heldSendDrops, setHeldSendDrops] = useState(0)
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2854,14 +2857,13 @@ export function ChatView({
           if (workingDirRef.current !== dir) return workingDirRef.current
 
           // Confirmed gone, whether or not a fallback resolved: a
-          // sub-agent's send stops here.
-          if (
-            keepMissingWorkingDir &&
-            (result.status === 'recovered' ||
-              (result.status === 'unavailable' && result.missing))
-          ) {
-            return undefined
-          }
+          // sub-agent's send stops here, and one that waited for this check
+          // does not go to another folder by itself.
+          const gone =
+            result.status === 'recovered' ||
+            (result.status === 'unavailable' && result.missing)
+          if (gone) setHeldSendDrops((count) => count + 1)
+          if (keepMissingWorkingDir && gone) return undefined
           const next = result.path
           if (result.status === 'unavailable') return next
           if (result.status === 'recovered') setDefaultWorkingDir(next)
@@ -4377,6 +4379,7 @@ export function ChatView({
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
+    setHeldSendDrops((count) => count + 1)
     setStopping(true)
     setStopRequested(true)
     setStopHolds(!!stopAndHold)
@@ -6308,8 +6311,12 @@ export function ChatView({
                   stopGoingOut
                 }
                 // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating || stopGoingOut}
+                // just opened), or while the folder is looked at after each
+                // turn, waits for that instead of doing nothing.
+                holdSubmit={
+                  sessionHydrating || stopGoingOut || workingDirResolving
+                }
+                dropHeldSubmit={heldSendDrops}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

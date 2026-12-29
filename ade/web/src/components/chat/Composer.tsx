@@ -390,6 +390,12 @@ interface ComposerProps {
    */
   holdSubmit?: boolean
   /**
+   * Goes up when a held send must not go by itself any more: the chat's folder
+   * is gone, or the person pressed Stop. The text stays, and only a new send
+   * sends it. The same goes for a `workingDir` that changed since.
+   */
+  dropHeldSubmit?: number
+  /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
@@ -671,6 +677,7 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  dropHeldSubmit,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -739,6 +746,8 @@ export function Composer({
   const pendingSubmitRef = useRef<string | null>(null)
   // Whether that send does the opposite of the follow-up setting.
   const pendingOppositeRef = useRef(false)
+  // The folder it was sent in; none was known while the chat still loaded.
+  const pendingFolderRef = useRef<string | null>(null)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
  the empty↔non-empty transition, and state updates for an unchanged
@@ -1034,7 +1043,9 @@ export function Composer({
         // A chat that has just opened is still reading its transcript: the
         // send is held and goes the moment it can (the pending-send effect
         // below), its text left in the editor until then.
-        if (holdSubmit && browseId === null && textRef.current.trim()) {
+        const written = textRef.current.trim() || attachments.length > 0
+        if (holdSubmit && browseId === null && written) {
+          pendingFolderRef.current = workingDir ?? null
           // Not `textRef`: a restored draft can be spelled otherwise.
           pendingSubmitRef.current =
             lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
@@ -1099,6 +1110,7 @@ export function Composer({
       returnToDraft,
       onTextChange,
       updateAttachments,
+      workingDir,
     ],
   )
   const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
@@ -1426,21 +1438,40 @@ export function Composer({
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
       pendingOppositeRef.current = false
+      pendingFolderRef.current = null
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
+  const droppedRef = useRef(dropHeldSubmit)
   useEffect(() => {
-    if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
+    const folder = pendingFolderRef.current
+    const moved = folder !== null && folder !== (workingDir ?? null)
+    if (moved || droppedRef.current !== dropHeldSubmit) {
+      droppedRef.current = dropHeldSubmit
       pendingSubmitRef.current = null
+      pendingFolderRef.current = null
+    }
+    if (submitDisabled || !model) return
+    const written = textRef.current.trim() || attachmentsRef.current.length > 0
+    if (pendingSubmitRef.current !== null && written) {
+      pendingSubmitRef.current = null
+      pendingFolderRef.current = null
       sendDraft(pendingOppositeRef.current)
     }
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, sendDraft, heldSendsRef])
+  }, [
+    dropHeldSubmit,
+    workingDir,
+    submitDisabled,
+    model,
+    onSubmit,
+    sendDraft,
+    heldSendsRef,
+  ])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1589,7 +1620,12 @@ export function Composer({
                 if (showResume) onResume?.()
                 else sendDraft(!!followUp && (event.metaKey || event.ctrlKey))
               }}
-              disabled={submitDisabled || (resuming && nothingWritten)}
+              // A click is held as an Enter is.
+              disabled={
+                (submitDisabled &&
+                  (inputDisabled || !holdSubmit || showResume)) ||
+                (resuming && nothingWritten)
+              }
               aria-busy={resuming || undefined}
               aria-label={
                 showResume

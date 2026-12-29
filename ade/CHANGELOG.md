@@ -223,6 +223,11 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
+  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
+  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
+  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
+  another one by then, or after a Stop.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as
