@@ -459,6 +459,15 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "workflow",
 ];
 
+/// The worker that runs the saved schedules.
+const CRON_WORKER: &str = "cron";
+
+/// Whether the cron worker sends it: a saved schedule's prompt.
+fn by_a_schedule(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
+    caller.and_then(|caller| caller.worker_name.as_deref()) == Some(CRON_WORKER)
+}
+
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
@@ -1106,7 +1115,17 @@ async fn start_with_delivery_lock(
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
-    if req.options.as_ref().and_then(|o| o.compact_first) == Some(true) && prev.is_some() {
+    let compact_first = req.options.as_ref().and_then(|o| o.compact_first);
+    if let Some(prev) = &prev
+        && match compact_first {
+            Some(asked) => asked,
+            None => {
+                prev.status.is_terminal()
+                    && by_a_schedule(iii_sdk::current_invocation().as_ref())
+                    && crate::autocompact::went_cold(deps, &prev.session_id).await
+            }
+        }
+    {
         crate::autocompact::mark_compact_first(&mut options);
     }
     if let Some(voice) = &voice {
@@ -1479,6 +1498,19 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
+    inject_from(deps, session_id, message, entry_id, origin, false).await
+}
+
+/// [`inject`]; `scheduled`: a schedule sends it, so a long conversation that
+/// went cold since compacts first. Nobody is there to be asked.
+pub async fn inject_from(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    origin: Option<&Value>,
+    scheduled: bool,
+) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
@@ -1489,15 +1521,24 @@ pub async fn inject(
     }
     let cfg = deps.cfg().await;
 
-    let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+    let last = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
                  inherit model/options from"
             ))
         })?;
+    let mut options = last.options;
+    // A turn that ended before its first step still has its own.
+    crate::autocompact::take_compact_first(&mut options);
+
+    if scheduled
+        && last.status.is_terminal()
+        && crate::autocompact::went_cold(deps, session_id).await
+    {
+        crate::autocompact::mark_compact_first(&mut options);
+    }
 
     deliver(
         deps,
@@ -3544,6 +3585,27 @@ mod tests {
             "timestamp": 1, "content": [{"type": "text", "text": "hi"}]}),
         );
         assert!(!is_person(None, &note));
+    }
+
+    #[test]
+    fn a_saved_schedule_is_told_by_its_worker() {
+        let by = |worker: Option<&str>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        assert!(by_a_schedule(Some(&by(Some("cron")))));
+        assert!(!by_a_schedule(Some(&by(Some("ade")))));
+        assert!(!by_a_schedule(Some(&by(None))));
+        assert!(!by_a_schedule(None));
     }
 
     // Prevents: a send that is no person's message settling the cards of the

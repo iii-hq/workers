@@ -2788,3 +2788,131 @@ async fn a_quiet_summary_from_long_ago_is_not_used_near_the_limit() {
     both.replies(800_000, 10 * TWO_MINUTES, true).await;
     wait_until("a newer one is written", || both.compactions_of() == 2).await;
 }
+
+/// A schedule that sends to a long conversation after its cache ended compacts
+/// it first: nobody is there to be asked. Any other notification, a short
+/// pause, a known cache and `never` leave it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_compacts_a_conversation_that_went_cold() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let hour = 60 * 60_000;
+    // (case, by a schedule, last request, end of its cache, setting, compacts)
+    use harness::config::IdleCompaction::{Never, OnReturn};
+    for (case, scheduled, asked, ends, idle, compacts) in [
+        ("cold", true, now - hour, Some(now - 1), OnReturn, true),
+        (
+            "not a schedule",
+            false,
+            now - hour,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "a short pause",
+            true,
+            now - hour / 2,
+            Some(now - 1),
+            OnReturn,
+            false,
+        ),
+        (
+            "still cached",
+            true,
+            now - hour,
+            Some(now + hour),
+            OnReturn,
+            false,
+        ),
+        ("nobody knows", true, now - hour, None, OnReturn, false),
+        ("never", true, now - hour, Some(now - 1), Never, false),
+    ] {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        snap["timestamp"] = json!(asked);
+        snap["cache_expires_at_ms"] = json!(ends);
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.compaction.idle = idle;
+        *stack.deps.config.write().await = Arc::new(cfg);
+        harness::functions::send::inject_from(
+            &stack.deps,
+            S,
+            harness::types::message::AgentMessage::user_text("The daily report is due."),
+            Some("fire-1"),
+            Some(&json!({ "notification": true, "binding": "b-1" })),
+            scheduled,
+        )
+        .await
+        .unwrap();
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        assert_eq!(
+            store.sent("context::compact").len(),
+            usize::from(compacts),
+            "{case}"
+        );
+        let assemble = &store.sent("context::assemble")[0];
+        let summary = assemble["options"].get("previous_summary");
+        assert_eq!(summary.is_some(), compacts, "{case}");
+        let last = assemble["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            last["content"][0]["text"], "The daily report is due.",
+            "{case}"
+        );
+    }
+}
+
+/// The cron worker's own send of a saved schedule's prompt, told by the name
+/// the engine gives its caller. Its own answer to `compact_first` wins, and a
+/// turn that ended before its first step passes its mark on to nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_schedule_compacts_first_and_no_other_worker() {
+    let by = |worker: &str| iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    for (worker, option, compacts) in [
+        ("cron", None, true),
+        ("cron", Some(false), false),
+        ("workflow", None, false),
+    ] {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        snap["cache_expires_at_ms"] = json!(2_000);
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        iii_sdk::scope(by(worker), send_back(&stack, option)).await;
+        stack.run(S, 0).await;
+        let asked = stack.store().sent("context::compact").len();
+        assert_eq!(asked, usize::from(compacts), "{worker} {option:?}");
+    }
+
+    let mut world = returned_world();
+    let mut turn = turn_record(&world, S);
+    turn["options"]["metadata"] = json!({ "compact_first": true });
+    world.put("harness_turn", S, turn);
+    let stack = Stack::new(world, projects(), global(None)).await;
+    harness::functions::send::inject(
+        &stack.deps,
+        S,
+        harness::types::message::AgentMessage::user_text("A report."),
+        Some("report-1"),
+        Some(&json!({ "notification": true, "binding": "b-1" })),
+    )
+    .await
+    .unwrap();
+    stack.run(S, 0).await;
+    assert!(stack.store().sent("context::compact").is_empty());
+}

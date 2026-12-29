@@ -803,6 +803,50 @@ async fn a_target_that_is_away_fails_its_run() {
     .await;
 }
 
+/// The harness knows a schedule's prompt by the name the engine gives its
+/// caller (`CRON_WORKER` in harness/src/functions/send.rs): a long chat that
+/// went cold compacts before it. Under another name it silently wouldn't.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_engine_names_cron_as_the_sender_of_a_chats_prompt() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    let senders = Arc::new(Mutex::new(Vec::new()));
+    let seen = senders.clone();
+    harness.register_function(
+        "harness::send",
+        RegisterFunction::new_async(move |input: Value| {
+            let caller = iii_sdk::current_invocation()
+                .and_then(|ctx| ctx.caller)
+                .and_then(|caller| caller.worker_name);
+            let message = input["message"].clone();
+            seen.lock().unwrap().push((message, caller));
+            async { Ok::<_, Error>(json!({ "accepted": true })) }
+        }),
+    );
+    let app = live.connect("acme-app").await;
+    ready(&live, &app).await;
+    let prompt = json!({
+        "name": "Daily look",
+        "expression": "0 0 9 * * *",
+        "target": { "agent": { "prompt": "Look at the failed runs", "session_id": "s-long" } },
+    });
+    let id = create(&app, prompt).await;
+    call(&app, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("the chat got its prompt", || async {
+        !senders.lock().unwrap().is_empty()
+    })
+    .await;
+    let sent = senders.lock().unwrap()[0].clone();
+    assert_eq!(
+        sent,
+        (json!("Look at the failed runs"), Some("cron".to_string()))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn an_agents_schedule_never_runs_without_the_harness() {

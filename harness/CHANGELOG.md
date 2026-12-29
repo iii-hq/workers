@@ -61,6 +61,10 @@
   turns, so the turn no longer waits for "compacting context". An edit, a
   branch switch or another compaction throws it away. Its tokens count toward
   the account's usage whether or not it is used.
+- **A schedule compacts a long conversation that went cold.** When it sends to one
+  over 200,000 tokens an hour or more after its last request, and the provider
+  no longer has it cached, the turn compacts first. `compaction.idle: "never"`
+  turns it off.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

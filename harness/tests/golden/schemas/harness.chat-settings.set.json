@@ -217,7 +217,7 @@
             "type": "string"
           },
           {
-            "description": "Nobody offers it.",
+            "description": "Nobody offers it, and no schedule does it by itself.",
             "enum": [
               "never"
             ],

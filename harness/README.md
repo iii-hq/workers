@@ -1040,6 +1040,12 @@ did, when the conversation was compacted meanwhile, when it would gain an automa
 too little, the next is written once the context grew by another 10 %. A restart loses it. Its tokens count toward the account's usage whether
 or not it is used.
 
+A schedule that sends to such a conversation (one the cron worker saved, or an
+observer of `cron::on-tick`) compacts it first by itself, since nobody is there
+to be asked: when it is over 200,000 tokens, its provider's cache ended and its
+last request is an hour or more ago. Not with `compaction.idle: "never"`, and
+only in iii's own conversations.
+
 **Failures and the back-off.** A failed automatic compaction says why:
 "Auto-compact failed: <cause>. The conversation goes on and compacts at the
 model's limit." A usage limit names the account and no clock time

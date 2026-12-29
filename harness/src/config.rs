@@ -476,7 +476,7 @@ pub enum IdleCompaction {
     /// has the conversation cached ([`crate::compaction::ahead`]). The
     /// conversation itself stays whole until somebody returns.
     BeforeCacheExpires,
-    /// Nobody offers it.
+    /// Nobody offers it, and no schedule does it by itself.
     Never,
 }
 

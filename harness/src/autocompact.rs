@@ -708,7 +708,7 @@ pub fn asks_to_compact_first(options: &crate::types::turn::TurnOptions) -> bool 
 
 /// Take the mark off, so that neither a redelivered step nor a later turn
 /// with these options compacts again. True when it was there.
-fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
+pub(crate) fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
     let marked = options
         .metadata
         .as_mut()
@@ -787,6 +787,26 @@ pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(
     let id = crate::ids::new_compaction_id();
     Box::pin(crate::compaction::run(deps, request, id)).await;
     Ok(())
+}
+
+/// The conversation is long, its provider no longer has it cached, and its
+/// last answer is an hour or more ago: the next request reads all of it
+/// again. False with `compaction.idle: "never"`, and where nobody knows how
+/// long the provider keeps it.
+pub async fn went_cold(deps: &Deps, session_id: &str) -> bool {
+    let cfg = deps.cfg().await;
+    if cfg.compaction.idle == crate::config::IdleCompaction::Never {
+        return false;
+    }
+    let last = crate::context_snapshot::get(&deps.iii, session_id, cfg.session_timeout_ms).await;
+    matches!(last, Ok(Some(last)) if is_cold(&last, AgentMessage::now_ms()))
+}
+
+fn is_cold(last: &ContextSnapshotV1, now: i64) -> bool {
+    let quiet_until = last.timestamp.saturating_add(IDLE_MIN_PAUSE_MS);
+    last.cache_expires_at_ms
+        .is_some_and(|ends| now >= ends.max(quiet_until))
+        && measure(last) >= IDLE_MIN_TOKENS
 }
 
 /// Until when the provider has what `snapshot`'s request sent cached, asked
