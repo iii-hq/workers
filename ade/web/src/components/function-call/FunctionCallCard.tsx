@@ -42,6 +42,7 @@ import {
   type FilesystemAccessAction,
   FilesystemAccessPrompt,
 } from '@/components/permissions/FilesystemAccessPrompt'
+import { MarkFunctionMenu } from '@/components/permissions/MarkFunctionMenu'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -1138,6 +1139,15 @@ export function FunctionCallCard({
           {submitError ? (
             <div className="font-inter text-body text-warn">{submitError}</div>
           ) : null}
+          {/* The function and the namespace the gate held this call in. */}
+          <MarkFunctionMenu
+            key={message.functionCallId}
+            call={{
+              functionId: message.functionId,
+              namespace: message.namespace,
+              eachTime: message.eachTime,
+            }}
+          />
         </div>
       ) : null}
       {chromiumMissing ? <ChromiumMissingAction /> : null}

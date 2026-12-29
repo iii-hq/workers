@@ -209,7 +209,7 @@ function questionText(
     description: text(
       `From the next call on, ${functionId} in namespace ${namespace} runs without asking in every chat, whatever the agent gives it, unless one of your rules denies the call.`,
       'This also counts for another worker that registers the same function there later.',
-      'A chat with limits of its own can still ask, and if its worker says later that it needs a person, it asks again, except in chats where you approved it always.',
+      'A chat with limits of its own can still ask, and if its worker says later that it needs a person, it asks again in Manual and Auto, except in chats where you approved it always.',
       'If its worker only takes back that it needs nobody, it stays like this until you change it in Settings.',
     ),
     confirmLabel: "Don't ask again",
