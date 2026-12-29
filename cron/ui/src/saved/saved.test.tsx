@@ -92,6 +92,7 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({
 
 let schedules: Record<string, unknown>[]
 let store: string
+let cadence: string
 let refuse: Record<string, { code?: string; message: string }>
 const asked = vi.fn((fn: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
   const no = refuse[fn]
@@ -114,6 +115,7 @@ const asked = vi.fn((fn: string, payload: Record<string, unknown> = {}): Promise
       schedule: { ...found, ...(agent ? { target: { agent: { ...agent, prompt: 'Look at it' } } } : {}) },
     })
   }
+  if (fn === 'cron::schedules::preview') return Promise.resolve({ description: { kind: cadence } })
   if (fn === 'session::get') return Promise.resolve({ meta: { title: 'Keep the release moving' } })
   return Promise.resolve({})
 })
@@ -128,6 +130,7 @@ let view: HTMLElement
 beforeEach(() => {
   schedules = []
   store = 'ready'
+  cadence = 'custom'
   refuse = {}
   asked.mockClear()
   openConversation.mockClear()
@@ -505,6 +508,34 @@ describe('the editor', () => {
     delete refuse['cron::schedules::update']
     await press('Save')
     expect(sent('cron::schedules::update').at(-1)).toEqual({ id: 'a', revision: 8, name: 'Mine' })
+  })
+
+  it('asks the worker whether an expression is one time, which must not be lost', async () => {
+    for (const [kind, missed] of [
+      ['once', 'run_once'],
+      ['custom', undefined],
+    ]) {
+      cadence = kind as string
+      await render({
+        first: { from: { name: 'A', prompt: 'Do it', mode: 'expression', expression: '0,0 0 9 30 12 * 2027' } },
+      })
+      await press('Save')
+      const asked = sent('cron::schedules::preview').at(-1)
+      expect(asked).toMatchObject({ expression: '0,0 0 9 30 12 * 2027' })
+      expect(sent('cron::schedules::create').at(-1)?.missed).toBe(missed)
+      await act(async () => root.unmount())
+      root = createRoot(view)
+    }
+  })
+
+  it('still renames one whose times are over, which the worker would not look at', async () => {
+    refuse['cron::schedules::preview'] = { code: 'NO_FUTURE_FIRE', message: 'nothing is left to run' }
+    const over = { expression: '0 0 9 * * Mon-Tue 2025', description: { kind: 'custom' } }
+    schedules = [row('a', over)]
+    await render({ first: { id: 'a' } })
+    await type('Name', 'Mine')
+    await press('Save')
+    expect(sent('cron::schedules::update')).toEqual([{ id: 'a', revision: 7, name: 'Mine' }])
   })
 
   it('takes no change while a save is on its way, which would be lost', async () => {

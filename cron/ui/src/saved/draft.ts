@@ -24,6 +24,8 @@ export interface Draft {
   /** `YYYY-MM-DDTHH:MM`, on the clock of `timezone`. */
   runAt: string
   expression: string
+  /** The worker says that `expression` names one time. */
+  once: boolean
   timezone: string
   /** The chat somebody chose; empty: one of its own. */
   chat: string
@@ -80,6 +82,7 @@ export function newDraft(timezone: string, now: number, over: Partial<Draft> = {
     minutes: 60,
     runAt: localTime(nextHour, timezone),
     expression: '',
+    once: false,
     timezone,
     chat: '',
     runsAs: '',
@@ -114,6 +117,7 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
     prompt: text(agent?.prompt),
     enabled: schedule.enabled,
     expression: schedule.expression,
+    once: schedule.cadence.kind === 'once',
     ...timesOf(schedule.cadence, schedule.timezone),
     chat: text(agent?.session_id),
     runsAs: profile ? `profile:${profile}` : model ? `model:${model}` : '',
@@ -227,22 +231,8 @@ function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
 const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
-/** Whether a field of an expression names one value, however often: `9`, `09`, `9,9`, `9-9`, `Dec`. */
-const isOne = (field: string): boolean => {
-  const values = field.split(/[,-]/).map((value) => {
-    const month = MONTHS.indexOf(value.slice(0, 3).toLowerCase())
-    return month >= 0 ? month + 1 : /^\d+$/.test(value) ? Number(value) : Number.NaN
-  })
-  return values.every((value) => value === values[0])
-}
-
-/** `0 0 9 30 12 * 2026`: one time, written as an expression. The weekday can only rule it out. */
-function isOnce(draft: Draft): boolean {
-  if (draft.mode !== 'expression') return draft.mode === 'once'
-  const fields = draft.expression.trim().split(/\s+/)
-  return fields.length === 7 && fields.every((field, index) => index === 5 || isOne(field))
-}
+/** Whether it runs one time only. An expression says so in many ways: the worker knows. */
+const isOnce = (draft: Draft): boolean => draft.mode === 'once' || (draft.mode === 'expression' && draft.once)
 
 /** The payload of `cron::schedules::create`. */
 export function createRequest(draft: Draft, id: string): Json {
@@ -295,7 +285,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
 
 /** What only a chat of the schedule's own has: whoever changes it means one. */
 const OF_ITS_OWN = ['runsAs', 'newChat', 'quiet'] as const
-const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'timezone'] as const
+const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'once', 'timezone'] as const
 
 /**
  * The draft on top of a schedule that was changed meanwhile: what was edited

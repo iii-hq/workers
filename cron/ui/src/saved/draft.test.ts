@@ -142,25 +142,10 @@ describe('what is asked of the worker', () => {
   it('does not lose a single time to a computer that was off or a run in progress', () => {
     expect(createRequest(filled({ mode: 'once' }), 'i')).toMatchObject({ missed: 'run_once', overlap: 'queue' })
     expect(createRequest(filled(), 'i')).not.toHaveProperty('missed')
-    const written = (expression: string) => createRequest(filled({ mode: 'expression', expression }), 'i')
-    for (const once of [
-      '0 0 9 30 12 * 2026',
-      '0  0 9 1 Jan ? 2027',
-      '0 0 9 30 December * 2026',
-      '0 0 9 30 12 Wed 2026',
-      '0,0 0 9 30 12 * 2027',
-      '0 00 9-9 30 12,Dec * 2027',
-    ])
-      expect(written(once)).toMatchObject({ missed: 'run_once', overlap: 'queue' })
-    for (const many of [
-      '0 0 9 30 12 *',
-      '0 0 9 30 12 * *',
-      '0 0 9,10 30 12 * 2026',
-      '0 */5 9 30 12 * 2026',
-      '0 0 9 30 12 * 2026-2027',
-      '0 0 9 30 * * 2026',
-    ])
-      expect(written(many)).not.toHaveProperty('missed')
+    const written = (once: boolean) =>
+      createRequest(filled({ mode: 'expression', expression: '0 0 9 1 1 * 2027', once }), 'i')
+    expect(written(true)).toMatchObject({ missed: 'run_once', overlap: 'queue' })
+    expect(written(false)).not.toHaveProperty('missed')
   })
 
   const open = (over: Record<string, unknown>, agent?: Record<string, unknown>) => {
@@ -290,12 +275,12 @@ describe('what is asked of the worker', () => {
       expression: '0 0 9 30 12 * 2026',
       timezone: ZONE,
     })
-    expect(change({ mode: 'expression', expression: '0,0 0 9 30 12 * 2027' })).not.toHaveProperty('missed')
-    expect(change({ mode: 'expression', expression: '0 0 9 30 12 *' })).toMatchObject({ missed: 'skip' })
+    expect(change({ mode: 'expression', expression: '0,0 0 9 30 12 * 2027', once: true })).not.toHaveProperty('missed')
+    expect(change({ mode: 'expression', expression: '0 0 9 30 12 *', once: false })).toMatchObject({ missed: 'skip' })
     expect(change({ mode: 'fixed' })).toMatchObject({ missed: 'skip', overlap: 'skip' })
     const weekly = open({ description: { kind: 'weekly', days: ['Mon'], times: ['09:00'], timezone: ZONE } })
     expect(weekly.change({ mode: 'once' })).toMatchObject({ missed: 'run_once', overlap: 'queue' })
-    expect(weekly.change({ mode: 'expression', expression: '0 0 9 30 12 * 2026' })).toMatchObject({
+    expect(weekly.change({ mode: 'expression', expression: '0 0 9 30 12 * 2026', once: true })).toMatchObject({
       missed: 'run_once',
     })
   })
