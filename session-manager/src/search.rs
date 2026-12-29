@@ -25,7 +25,9 @@
 //! `origin`, a person's message by the origin of the first assistant
 //! message that answers it.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -49,27 +51,84 @@ pub enum SnippetRole {
     Assistant,
 }
 
-/// One message's searchable text.
+/// One message of a [`SearchDoc`].
 #[derive(Debug, Clone)]
 struct DocMessage {
-    entry_id: String,
+    entry_id: Box<str>,
     role: SnippetRole,
     /// The entry's timestamp, milliseconds since epoch.
     created_at: i64,
-    text: String,
+    /// Where its text sits in the doc's [`Texts`].
+    text: Range<usize>,
     /// The stamp that puts this message in an `origin` filter's scope,
     /// shared with the assistant message it comes from. `None` for a
     /// message no stamp covers.
     stamp: Option<Arc<JsonMap>>,
 }
 
+/// Every distinct lowercase word of a text, sorted, a line each. It is only
+/// ever read from end to end, and a set of strings takes eight times the
+/// memory: most words are shorter than the bookkeeping of a `String`.
+#[derive(Debug, Clone, Default)]
+struct Vocabulary(Arc<str>);
+
+impl Vocabulary {
+    fn of<'a>(texts: impl Iterator<Item = &'a str>) -> Self {
+        let mut all = BTreeSet::new();
+        for text in texts {
+            for (start, end) in words(text) {
+                let word = lowercase(&text[start..end]);
+                if !all.contains(word.as_ref()) {
+                    all.insert(word.into_owned());
+                }
+            }
+        }
+        let mut lines = String::with_capacity(all.iter().map(|word| word.len() + 1).sum());
+        for word in all {
+            lines.push_str(&word);
+            lines.push('\n');
+        }
+        Self(lines.into())
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.split_terminator('\n')
+    }
+}
+
+/// The texts of a doc's messages, one after the other, deflated: a search
+/// reads them only where the vocabulary holds every word it looks for.
+#[derive(Debug, Clone, Default)]
+struct Texts(Arc<[u8]>);
+
+impl Texts {
+    /// Chat text is a third of its size at this level, and little less at the
+    /// slower ones.
+    const LEVEL: u8 = 4;
+
+    fn pack(texts: &str) -> Self {
+        Self(miniz_oxide::deflate::compress_to_vec(texts.as_bytes(), Self::LEVEL).into())
+    }
+
+    fn unpack(&self) -> String {
+        if self.0.is_empty() {
+            return String::new();
+        }
+        let texts = miniz_oxide::inflate::decompress_to_vec(&self.0).expect("packed by `pack`");
+        String::from_utf8(texts).expect("packed from a string")
+    }
+}
+
 /// A session's searchable text, built once per revision and reused until
-/// the session changes.
+/// the session changes. Held for every session searched, so it is kept small;
+/// a clone shares it all.
 #[derive(Debug, Clone, Default)]
 pub struct SearchDoc {
-    messages: Vec<DocMessage>,
+    messages: Arc<[DocMessage]>,
+    /// `None` once dropped to save memory (see [`SearchDoc::drop_texts`]).
+    texts: Option<Texts>,
     /// Every distinct lowercase word across `messages`.
-    vocabulary: HashSet<String>,
+    vocabulary: Vocabulary,
 }
 
 impl SearchDoc {
@@ -84,10 +143,9 @@ impl SearchDoc {
         builder.finish()
     }
 
-    /// Heap the doc holds, roughly: each message's text and id plus its
-    /// fixed part, each stamp once (an assistant's `origin` is shared by
-    /// the user messages it covers), and each vocabulary word plus its
-    /// table slot.
+    /// Heap the doc holds, roughly: the packed texts, the vocabulary, each
+    /// message's id plus its fixed part, and each stamp once (an assistant's
+    /// `origin` is shared by the user messages it covers).
     pub fn heap_bytes(&self) -> u64 {
         let mut stamps = HashSet::new();
         let messages: usize = self
@@ -100,11 +158,27 @@ impl SearchDoc {
                     }
                     _ => 0,
                 };
-                m.text.len() + m.entry_id.len() + std::mem::size_of::<DocMessage>() + 32 + stamp
+                m.entry_id.len() + std::mem::size_of::<DocMessage>() + 16 + stamp
             })
             .sum();
-        let words: usize = self.vocabulary.iter().map(|w| w.len() + 56).sum();
-        (messages + words) as u64
+        let texts = self.texts.as_ref().map_or(0, |texts| texts.0.len());
+        (messages + texts + self.vocabulary.0.len()) as u64
+    }
+
+    pub fn has_texts(&self) -> bool {
+        self.texts.is_some()
+    }
+
+    /// Keep what tells whether the session can match, a fifth of the doc. One
+    /// that can (see [`needs_texts`]) is then built again to be searched.
+    pub fn drop_texts(&mut self) {
+        self.texts = None;
+    }
+
+    /// The messages' texts, one after the other.
+    fn unpack(&self) -> String {
+        debug_assert!(self.has_texts(), "searched without its texts");
+        self.texts.as_ref().map(Texts::unpack).unwrap_or_default()
     }
 }
 
@@ -140,6 +214,8 @@ fn json_heap(value: &serde_json::Value) -> usize {
 pub struct SearchDocBuilder {
     nodes: HashMap<String, Node>,
     messages: Vec<DocMessage>,
+    /// The messages' texts, one after the other.
+    texts: String,
 }
 
 /// What the stamps need of one entry.
@@ -159,6 +235,17 @@ enum NodeKind {
 }
 
 impl SearchDocBuilder {
+    /// An entry that is neither a user nor an assistant message, known without
+    /// reading it: a stamp's walk only passes through.
+    pub fn pass(&mut self, id: &str, parent_id: Option<&str>) {
+        let node = Node {
+            parent: parent_id.map(str::to_string),
+            timestamp: 0,
+            kind: NodeKind::Other,
+        };
+        self.nodes.insert(id.to_string(), node);
+    }
+
     pub fn add(&mut self, entry: &SessionEntry) {
         let kind = match entry {
             SessionEntry::Message {
@@ -204,11 +291,13 @@ impl SearchDocBuilder {
         if text.trim().is_empty() {
             return;
         }
+        let start = self.texts.len();
+        self.texts.push_str(&text);
         self.messages.push(DocMessage {
-            entry_id: id.clone(),
+            entry_id: id.as_str().into(),
             role,
             created_at: *timestamp,
-            text,
+            text: start..self.texts.len(),
             stamp: None,
         });
     }
@@ -259,16 +348,15 @@ impl SearchDocBuilder {
                 .cmp(&b.created_at)
                 .then_with(|| a.entry_id.cmp(&b.entry_id))
         });
-        let mut doc = SearchDoc::default();
-        for mut message in messages {
-            message.stamp = stamps.get(message.entry_id.as_str()).cloned().flatten();
-            for (start, end) in words(&message.text) {
-                doc.vocabulary
-                    .insert(message.text[start..end].to_lowercase());
-            }
-            doc.messages.push(message);
+        for message in &mut messages {
+            message.stamp = stamps.get(&*message.entry_id).cloned().flatten();
         }
-        doc
+        let texts = &self.texts;
+        SearchDoc {
+            vocabulary: Vocabulary::of(messages.iter().map(|m| &texts[m.text.clone()])),
+            texts: Some(Texts::pack(texts)),
+            messages: messages.into(),
+        }
     }
 }
 
@@ -367,41 +455,63 @@ impl Query {
     }
 }
 
-/// Match one session. `None` when some query word lands nowhere.
-pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch> {
-    // Each query word's matches among the title words and the transcript
-    // vocabulary: word -> strength, so scanning a message is a lookup per
-    // word rather than an edit distance per word.
+/// How each query word matched the title, and which words of a vocabulary it
+/// matched how.
+type Found<'a> = (Vec<Option<Strength>>, Vec<HashMap<&'a str, Strength>>);
+
+/// Each query word's matches among the title words and the transcript
+/// vocabulary: word -> strength, so scanning a message is a lookup per word
+/// rather than an edit distance per word. `None` when a word lands nowhere.
+fn find_words<'a>(query: &Query, title: &str, vocabulary: &'a Vocabulary) -> Option<Found<'a>> {
     let title_words: Vec<String> = words(title)
         .into_iter()
         .map(|(s, e)| title[s..e].to_lowercase())
         .collect();
-    let mut title_best = Vec::with_capacity(query.terms.len());
-    let mut content_hits: Vec<HashMap<&str, Strength>> = Vec::with_capacity(query.terms.len());
+    let mut found = (Vec::new(), Vec::new());
     for term in &query.terms {
-        title_best.push(
-            title_words
-                .iter()
-                .filter_map(|word| strength(term, word))
-                .max(),
-        );
-        let mut hits = HashMap::new();
-        for word in &doc.vocabulary {
-            if let Some(s) = strength(term, word) {
-                hits.insert(word.as_str(), s);
-            }
+        let in_title = title_words
+            .iter()
+            .filter_map(|word| strength(term, word))
+            .max();
+        let in_content: HashMap<&str, Strength> = vocabulary
+            .iter()
+            .filter_map(|word| strength(term, word).map(|s| (word, s)))
+            .collect();
+        if in_title.is_none() && in_content.is_empty() {
+            return None;
         }
-        content_hits.push(hits);
+        found.0.push(in_title);
+        found.1.push(in_content);
     }
+    Some(found)
+}
 
+/// Whether [`match_doc`], or [`match_scoped`] with an empty title, reads the
+/// texts of `doc`: not when a word lands nowhere, nor when the title has all.
+pub fn needs_texts(query: &Query, title: &str, doc: &SearchDoc) -> bool {
+    find_words(query, title, &doc.vocabulary)
+        .is_some_and(|(in_title, _)| in_title.iter().any(Option::is_none))
+}
+
+/// Match one session. `None` when some query word lands nowhere.
+pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch> {
+    let messages: Vec<&DocMessage> = doc.messages.iter().collect();
+    match_messages(query, title, &doc.vocabulary, &messages, || {
+        doc.unpack().into()
+    })
+}
+
+/// Match a title and `messages`, whose words `vocabulary` holds. `texts` is
+/// asked for only when the messages may answer.
+fn match_messages<'a>(
+    query: &Query,
+    title: &str,
+    vocabulary: &Vocabulary,
+    messages: &[&DocMessage],
+    texts: impl FnOnce() -> Cow<'a, str>,
+) -> Option<DocMatch> {
+    let (title_best, content_hits) = find_words(query, title, vocabulary)?;
     let all_in_title = title_best.iter().all(Option::is_some);
-    let everywhere = title_best
-        .iter()
-        .zip(&content_hits)
-        .all(|(title, content)| title.is_some() || !content.is_empty());
-    if !everywhere {
-        return None;
-    }
 
     let title_ranges = mark(title, |word| {
         query
@@ -429,21 +539,21 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
     // The best message: a phrase beats every word beats most words; the
     // earliest such message wins a tie (it is usually the ask that names
     // the topic).
+    let texts = texts();
     let lookup = |word: &str| -> Vec<Option<Strength>> {
-        let lower = word.to_lowercase();
+        let lower = lowercase(word);
         content_hits
             .iter()
-            .map(|hits| hits.get(lower.as_str()).copied())
+            .map(|hits| hits.get(lower.as_ref()).copied())
             .collect()
     };
     let mut best: Option<(u8, usize, usize)> = None; // (rank, covered, index)
     let mut match_count = 0u32;
-    for (index, message) in doc.messages.iter().enumerate() {
-        let spans = words(&message.text);
-        let per_word: Vec<Vec<Option<Strength>>> = spans
-            .iter()
-            .map(|&(s, e)| lookup(&message.text[s..e]))
-            .collect();
+    for (index, message) in messages.iter().enumerate() {
+        let text = &texts[message.text.clone()];
+        let spans = words(text);
+        let per_word: Vec<Vec<Option<Strength>>> =
+            spans.iter().map(|&(s, e)| lookup(&text[s..e])).collect();
         let covered: Vec<Option<Strength>> = (0..query.terms.len())
             .map(|t| per_word.iter().filter_map(|w| w[t]).max())
             .collect();
@@ -475,20 +585,19 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
         _ => Tier::ContentLoose,
     };
     let snippet = best.map(|(_, _, index)| {
-        let message = &doc.messages[index];
-        let spans = words(&message.text);
-        let per_word: Vec<Vec<Option<Strength>>> = spans
-            .iter()
-            .map(|&(s, e)| lookup(&message.text[s..e]))
-            .collect();
+        let message = messages[index];
+        let text = &texts[message.text.clone()];
+        let spans = words(text);
+        let per_word: Vec<Vec<Option<Strength>>> =
+            spans.iter().map(|&(s, e)| lookup(&text[s..e])).collect();
         let anchor = spans
             .get(densest(&per_word, query.terms.len()))
             .map_or(0, |&(s, _)| s);
-        let (text, ranges) = snippet_of(&message.text, anchor, |word| {
+        let (text, ranges) = snippet_of(text, anchor, |word| {
             lookup(word).iter().any(Option::is_some)
         });
         Snippet {
-            entry_id: message.entry_id.clone(),
+            entry_id: message.entry_id.to_string(),
             role: message.role,
             text,
             ranges,
@@ -523,34 +632,18 @@ pub fn match_scoped(query: &Query, doc: &SearchDoc, want: &JsonMap) -> Option<Do
         return None;
     }
     // The scope's words are a subset of the session's: a query word the cached
-    // vocabulary cannot match ends it before any text is copied.
-    if !query.terms.iter().all(|term| {
-        doc.vocabulary
-            .iter()
-            .any(|word| strength(term, word).is_some())
-    }) {
+    // vocabulary cannot match ends it before any text is read.
+    if !needs_texts(query, "", doc) {
         return None;
     }
-    let messages: Vec<DocMessage> = in_scope.into_iter().cloned().collect();
+    let texts = doc.unpack();
     // shortcut: vocabulary rebuilt per filtered call, cache per (session, filter) if history gets hot
-    let vocabulary = messages
-        .iter()
-        .flat_map(|m| {
-            words(&m.text)
-                .into_iter()
-                .map(|(s, e)| m.text[s..e].to_lowercase())
-        })
-        .collect();
-    let scoped = SearchDoc {
-        messages,
-        vocabulary,
-    };
-    let mut found = match_doc(query, "", &scoped)?;
+    let vocabulary = Vocabulary::of(in_scope.iter().map(|m| &texts[m.text.clone()]));
+    let mut found = match_messages(query, "", &vocabulary, &in_scope, || texts.as_str().into())?;
     let snippet = found.snippet.as_mut()?;
-    let stamp = scoped
-        .messages
+    let stamp = in_scope
         .iter()
-        .find(|m| m.entry_id == snippet.entry_id)?
+        .find(|m| *m.entry_id == *snippet.entry_id)?
         .stamp
         .as_deref()?;
     snippet.origin = Some(
@@ -668,6 +761,17 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[m] <= budget
+}
+
+/// `word` in lower case, as it is when nothing changes: most words are.
+fn lowercase(word: &str) -> Cow<'_, str> {
+    match word
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        true => word.into(),
+        false => word.to_lowercase().into(),
+    }
 }
 
 /// Byte spans of the words in `text`: runs of alphanumeric characters.
@@ -875,7 +979,7 @@ mod tests {
         let bare = doc(&roles).heap_bytes();
         let stamped = |stamps: [Arc<JsonMap>; 3]| {
             let mut stamped = doc(&roles);
-            for (message, stamp) in stamped.messages.iter_mut().zip(stamps) {
+            for (message, stamp) in Arc::make_mut(&mut stamped.messages).iter_mut().zip(stamps) {
                 message.stamp = Some(stamp);
             }
             stamped.heap_bytes() - bare
@@ -898,20 +1002,24 @@ mod tests {
     }
 
     fn doc(messages: &[(&str, SnippetRole)]) -> SearchDoc {
-        let mut doc = SearchDoc::default();
+        let mut texts = String::new();
+        let mut found = Vec::new();
         for (index, (text, role)) in messages.iter().enumerate() {
-            for (s, e) in words(text) {
-                doc.vocabulary.insert(text[s..e].to_lowercase());
-            }
-            doc.messages.push(DocMessage {
-                entry_id: format!("e{index}"),
+            let start = texts.len();
+            texts.push_str(text);
+            found.push(DocMessage {
+                entry_id: format!("e{index}").into(),
                 role: *role,
                 created_at: 1_000 + index as i64,
-                text: (*text).to_string(),
+                text: start..texts.len(),
                 stamp: None,
             });
         }
-        doc
+        SearchDoc {
+            messages: found.into(),
+            vocabulary: Vocabulary::of(messages.iter().map(|(text, _)| *text)),
+            texts: Some(Texts::pack(&texts)),
+        }
     }
 
     fn slice16(text: &str, [from, to]: Range16) -> String {
@@ -1115,6 +1223,59 @@ mod tests {
             .clone()
     }
 
+    // Prevents: a search reading every tool result just to know who answers whom.
+    #[test]
+    fn an_entry_known_by_its_parent_alone_passes_a_stamp_on() {
+        let entries = transcript(&[
+            ("u1", None, "user", None, "the walrus plan"),
+            ("n1", Some("u1"), "notice", None, "memory recalled"),
+            ("r1", Some("n1"), "result", None, "walrus walrus"),
+            ("v1", Some("r1"), "assistant", Some("a"), "noted"),
+        ]);
+        let mut builder = SearchDocBuilder::default();
+        for entry in &entries {
+            match entry.id() {
+                "r1" => builder.pass("r1", Some("n1")),
+                _ => builder.add(entry),
+            }
+        }
+        let hit = match_scoped(&query("walrus"), &builder.finish(), &bank("a"));
+        let snippet = hit.expect("in scope").snippet.expect("a snippet");
+        assert_eq!(snippet.entry_id, "u1");
+        assert_eq!(scoped_hit(&entries, "walrus", "a").as_deref(), Some("u1"));
+    }
+
+    #[test]
+    fn a_doc_without_its_texts_tells_whether_they_are_needed() {
+        let mut doc = doc(&[("The walrus plan, twice: a WALRUS.", SnippetRole::User)]);
+        let whole = doc.heap_bytes();
+        doc.drop_texts();
+        assert!(!doc.has_texts());
+        assert!(doc.heap_bytes() < whole);
+
+        assert!(needs_texts(&query("walrus"), "notes", &doc));
+        assert!(needs_texts(&query("notes walrs"), "notes", &doc));
+        assert!(!needs_texts(&query("penguin"), "notes", &doc), "nowhere");
+        assert!(!needs_texts(&query("walrus penguin"), "notes", &doc));
+        assert!(!needs_texts(&query("walrus"), "The walrus", &doc), "titled");
+        assert!(match_doc(&query("walrus"), "The walrus", &doc).is_some());
+        assert!(match_doc(&query("penguin"), "notes", &doc).is_none());
+    }
+
+    #[test]
+    fn packed_texts_and_words_come_back_as_they_were() {
+        let texts = "Größe, ÇA VA 2616\nİstanbul 日本語 \u{1F980} walrus walrus";
+        assert_eq!(Texts::pack(texts).unpack(), texts);
+        assert_eq!(Texts::pack("").unpack(), "");
+        let vocabulary = Vocabulary::of([texts, "walrus 2616"].into_iter());
+        let expected: BTreeSet<String> = words(texts)
+            .into_iter()
+            .map(|(start, end)| texts[start..end].to_lowercase())
+            .collect();
+        assert!(vocabulary.iter().eq(expected.iter().map(String::as_str)));
+        assert_eq!(Vocabulary::default().iter().count(), 0);
+    }
+
     /// The entry id of the scoped snippet for `words` under bank `name`.
     fn scoped_hit(entries: &[SessionEntry], words: &str, name: &str) -> Option<String> {
         let doc = SearchDoc::from_entries(entries);
@@ -1159,7 +1320,7 @@ mod tests {
         let mut doc = SearchDoc::from_entries(&entries);
         assert!(match_scoped(&query("walrus"), &doc, &bank("a")).is_some());
         // The text still holds the word: only the cached vocabulary can say no.
-        doc.vocabulary.remove("walrus");
+        doc.vocabulary = Vocabulary::of(["a"].into_iter());
         assert!(match_scoped(&query("walrus"), &doc, &bank("a")).is_none());
     }
 
@@ -1262,7 +1423,7 @@ mod tests {
         .expect("entries deserialize");
         let doc = SearchDoc::from_entries(&entries);
         assert_eq!(doc.messages.len(), 2);
-        assert!(doc.vocabulary.contains("streamline"));
-        assert!(!doc.vocabulary.contains("secretword"));
+        assert!(doc.vocabulary.iter().any(|word| word == "streamline"));
+        assert!(!doc.vocabulary.iter().any(|word| word == "secretword"));
     }
 }

@@ -111,6 +111,31 @@ async fn a_session_held_to_its_folder_delegates_to_no_other_harness() {
     nothing_started(&stack);
 }
 
+/// A conversation that asks the person starts a sub-agent only where that
+/// one is held to the same, and hands it on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversations_limits_go_with_its_sub_agent_or_it_does_not_start() {
+    let mut parent = parent("/work");
+    let limits = json!({ "allow": ["home::look"], "ask": ["*"], "deny": ["approval::*"] });
+    parent.options.functions = serde_json::from_value(limits).unwrap();
+    let spawn = async |stack: &Stack| {
+        let args = task(json!({}));
+        crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &args, true).await
+    };
+    let older = stack().await;
+    let text = refusal(spawn(&older).await);
+    assert!(text.contains("limits_not_held"), "{text}");
+    nothing_started(&older);
+
+    let holds = json!({ "model": true, "effort": true, "stop": true, "permissions": true,
+        "delegation": true, "limits": true });
+    let stack = stack_with(describe_with(holds)).await;
+    let child = started(spawn(&stack).await);
+    assert_eq!(stack.calls("cc::harness::turn")[0]["limited"], true);
+    let record = stack.record(&child.session_id).await;
+    assert_eq!(record.limits, parent.options.functions);
+}
+
 fn task(extra: Value) -> Value {
     let mut args = json!({
         "task": "fix the failing test", "harness": "cc", "model": "haiku",
@@ -948,6 +973,7 @@ async fn an_agent_still_cannot_write_into_its_childs_conversation() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     }));
     let invoke = |function_id: &'static str, args: Value| {
         let (deps, engine, policy) = (&stack.deps, &engine, &policy);

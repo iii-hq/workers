@@ -1,0 +1,34 @@
+{
+  "function_id": "session::upload-abort",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "upload_id"
+    ],
+    "title": "UploadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "aborted": {
+        "description": "`false` when there was no such open upload.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "aborted"
+    ],
+    "title": "UploadAbortResponse",
+    "type": "object"
+  }
+}
