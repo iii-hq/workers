@@ -55,6 +55,7 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useProviderWait } from '@/hooks/use-provider-wait'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -1164,7 +1165,12 @@ export function ChatView({
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
   const limitRecord = useLimitWait(conversation.id, realBackend)
-  const limitWait = useLimitWaitEntry(limitRecord)
+  const atLimit = useLimitWaitEntry(limitRecord)
+  const forProvider = useProviderWait(
+    conversation.id,
+    realBackend && conversation.status === 'error' && !streamingIndicator,
+  )
+  const limitWait = atLimit ?? forProvider
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.

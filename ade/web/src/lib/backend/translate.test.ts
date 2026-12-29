@@ -309,6 +309,12 @@ describe('translateTurnSource — turn-completed', () => {
         completed({ status: 'failed', terminal: false, waiting_for_limit }),
       ),
     ).toBe(true)
+    const waiting_for_provider = { reason: 'provider_away', until_ms: 1 }
+    expect(
+      isTerminalSource(
+        completed({ status: 'failed', terminal: false, waiting_for_provider }),
+      ),
+    ).toBe(true)
     // A failed turn that a queued message follows goes on.
     expect(
       isTerminalSource(completed({ status: 'failed', terminal: false })),

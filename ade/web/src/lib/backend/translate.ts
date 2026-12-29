@@ -41,11 +41,14 @@ export function isTerminalSource(event: TurnSourceEvent): boolean {
   // one-way run: the session is still observing and a later turn in the
   // same session carries the real outcome — keep streaming until it lands.
   // Legacy events without the flag are terminal. So is a turn that failed at its
-  // usage limit, for this stream: nothing comes before the limit is back, and
-  // the chat shows that it waits (`useLimitWait`).
+  // usage limit, or because its provider is away, for this stream: nothing comes
+  // before the next try, and the chat shows that it waits (`useLimitWait`,
+  // `useProviderWait`).
   return (
     event.kind === 'turn-completed' &&
-    (event.event.terminal !== false || event.event.waiting_for_limit != null)
+    (event.event.terminal !== false ||
+      event.event.waiting_for_limit != null ||
+      event.event.waiting_for_provider != null)
   )
 }
 

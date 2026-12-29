@@ -59,6 +59,9 @@ export interface TurnCompletedEvent {
    * chat again by itself then: `terminal` is `false` for that.
    */
   waiting_for_limit?: { until_ms: number; provider_named: boolean }
+  /** The same for a provider that is away or wants a new sign-in, when the
+   *  message's send asked for it (`options.carry_on`). */
+  waiting_for_provider?: { reason: string; until_ms: number }
   timestamp: number
   parent?: TurnParentLink
 }

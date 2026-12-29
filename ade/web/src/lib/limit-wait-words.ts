@@ -39,7 +39,7 @@ export interface LimitWaitWords {
 }
 
 /** "at 23:00", "tomorrow 09:00", "Sat 09:00", "Nov 22". */
-function until(at: number, style: TimeStyle): string {
+export function until(at: number, style: TimeStyle): string {
   const when = resetCompact(at, style)
   return daysBetween(at, style) <= 0 ? `at ${when}` : when
 }
