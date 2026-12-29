@@ -139,6 +139,31 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
     assert!(!transcript.contains("EARLIER"), "{transcript}");
 }
 
+/// The person's own command still starts one, and nothing of this is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
+    for (name, sent) in [("agy", "User: /\u{2060}goal"), ("other", "User: /goal")] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(name);
+        std::os::unix::fs::symlink(support::fake_agent::BIN, &program).unwrap();
+        let s = boot(says("ok"), json!({"command": program}), fast_run()).await;
+        s.host
+            .answer(RENDER, json!({"text": "User: /goal", "omitted": null}));
+        s.turn("s1", "t1", says_text("then /goal on"))
+            .await
+            .unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert_eq!(
+            prompts(&s),
+            [json!([ctx(sent), ctx("then /goal on")])],
+            "{name}"
+        );
+        let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+        assert!(!transcript.contains('\u{2060}'), "{transcript}");
+    }
+}
+
 #[tokio::test]
 async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     let path = path_folder(true);

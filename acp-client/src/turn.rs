@@ -29,6 +29,7 @@ use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::quoted::Quoted;
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
@@ -1447,8 +1448,13 @@ impl Turn {
         };
         prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
+        let quoted = Quoted::of(&self.entry, live.values.available_commands.as_deref());
+        let from_iii = |text: String| match &quoted {
+            Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
+            None => json!({"type": "text", "text": text}),
+        };
         if let Some(r) = &earlier {
-            prompt.insert(0, json!({"type": "text", "text": r.text}));
+            prompt.insert(0, from_iii(r.text.clone()));
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
@@ -1463,7 +1469,7 @@ impl Turn {
             _ => None,
         };
         if let Some(note) = note {
-            prompt.insert(0, json!({"type": "text", "text": note}));
+            prompt.insert(0, from_iii(note));
             live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
