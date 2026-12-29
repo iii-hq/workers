@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "iii-directory"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -1322,6 +1322,7 @@ dependencies = [
  "diffy",
  "dirs",
  "fastembed",
+ "futures-util",
  "glob",
  "iii-config-client",
  "iii-console-ui",

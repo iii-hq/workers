@@ -60,6 +60,7 @@ pub mod bundled;
 pub mod config;
 pub mod configuration;
 pub mod events;
+pub mod frontmatter_list;
 pub mod fs_source;
 pub mod functions;
 pub mod hook;

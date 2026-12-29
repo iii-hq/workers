@@ -20,6 +20,7 @@ path = "src/main.rs"
 iii-secrets-manager = { path = "../crates/secrets-manager" }
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+iii-worker-paths = { path = "../crates/worker-paths" }
 arc-swap = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync"] }
 serde = { version = "1", features = ["derive"] }
