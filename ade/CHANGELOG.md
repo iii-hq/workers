@@ -109,6 +109,8 @@
   opened. A row whose arguments are not fetched either still shows the function id.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **Backspace deletes everything that is selected, also with a skill, a mention or a file in it.** It
+  took only that one and left the words, so select all and Backspace didn't empty the composer.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
