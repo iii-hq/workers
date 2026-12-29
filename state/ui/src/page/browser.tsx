@@ -205,6 +205,7 @@ export function StateBrowser({
   const loadKeys = useCallback(() => {
     if (scope === null) return
     const current = ++request.current
+    setKeysFresh(false)
     host.iii
       .call<{ keys: string[] }>('state::list_keys', { scope })
       .then((r) => {
@@ -224,7 +225,7 @@ export function StateBrowser({
       request.current++
     }
   }, [loadKeys])
-  const writable = fresh && keysFresh && !keysError
+  const writable = fresh && keysFresh && !keysError && !scopesError
 
   // A context from the palette source (or another worker's "inspect this
   // key" affordance) selects a scope, then its key, as each list loads —
@@ -496,6 +497,12 @@ export function StateBrowser({
               itemKey={key}
               subscribe={subscribe}
               writable={writable}
+              missing={keysFresh && !keysError && keys !== null && !keys.includes(key)}
+              listError={scopesError ?? keysError}
+              retryLists={() => {
+                if (scopesError) loadScopes()
+                if (keysError) loadKeys()
+              }}
               narrow={narrow}
               onBack={backToKeys}
               onDirtyChange={onDirtyChange}

@@ -10,7 +10,6 @@ export interface StateEvent {
   event_type: 'state:created' | 'state:updated' | 'state:deleted'
   scope: string
   key: string
-  order?: number
   old_value: unknown
   new_value: unknown
 }

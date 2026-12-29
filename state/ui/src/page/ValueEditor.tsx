@@ -37,6 +37,9 @@ export function ValueEditor({
   itemKey,
   subscribe,
   writable,
+  missing,
+  listError,
+  retryLists,
   narrow,
   onBack,
   onDirtyChange,
@@ -47,6 +50,9 @@ export function ValueEditor({
   scope: string
   itemKey: string
   writable: boolean
+  missing: boolean
+  listError: string | null
+  retryLists: () => void
   subscribe: Subscribe
   narrow: boolean
   onBack: () => void
@@ -66,7 +72,7 @@ export function ValueEditor({
   const [liveAt, setLiveAt] = useState<number | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [serverNotice, setServerNotice] = useState<
-    { kind: 'changed'; value: unknown } | { kind: 'deleted' } | null
+    { value: unknown } | null
   >(null)
   const storedRef = useRef(stored)
   storedRef.current = stored
@@ -74,7 +80,6 @@ export function ValueEditor({
   draftRef.current = draft
   const [fresh, setFresh] = useState(false)
   const request = useRef(0)
-  const lastOrder = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (!savedFlash) return
     const timer = window.setTimeout(() => setSavedFlash(false), 2400)
@@ -83,6 +88,7 @@ export function ValueEditor({
 
   const load = useCallback(() => {
     const current = ++request.current
+    setFresh(false)
     setLoadError(null)
     host.iii
       .call<unknown>('state::get', { scope, key: itemKey })
@@ -91,9 +97,13 @@ export function ValueEditor({
         setFresh(true)
         setLoadError(null)
         const previous = storedRef.current
-        if (draftRef.current !== null && previous.loaded && JSON.stringify(previous.value) !== JSON.stringify(value)) {
-          setServerNotice({ kind: 'changed', value })
+        const text = JSON.stringify(value ?? null, null, 2)
+        const changed = previous.loaded && JSON.stringify(previous.value ?? null, null, 2) !== text
+        if (changed && draftRef.current !== null && draftRef.current !== text) {
+          setServerNotice({ value })
         } else {
+          if (changed) setLiveAt(Date.now())
+          if (draftRef.current === text) setDraft(null)
           setStored({ loaded: true, value })
           setServerNotice(null)
         }
@@ -103,7 +113,6 @@ export function ValueEditor({
       })
   }, [host, scope, itemKey])
   useEffect(() => {
-    setFresh(false)
     load()
     return () => {
       request.current++
@@ -126,45 +135,8 @@ export function ValueEditor({
   useEffect(() => () => onDirtyChangeRef.current(false), [])
 
   useStateEvents(subscribe, (e) => {
-    if (e.scope !== scope || e.key !== itemKey) return
-    if (e.event_type === 'state:deleted' && e.order === undefined) {
-      setServerNotice({ kind: 'deleted' })
-      return
-    }
-    if (e.order === undefined) {
-      load()
-      return
-    }
-    if (lastOrder.current !== undefined && e.order <= lastOrder.current) return
-    lastOrder.current = e.order
-    // state::get has no order. A delayed event can predate a read made on return.
-    if (!fresh || JSON.stringify(e.old_value) !== JSON.stringify(storedRef.current.value)) {
-      load()
-      return
-    }
-    request.current++
-    if (e.event_type === 'state:deleted') {
-      setServerNotice({ kind: 'deleted' })
-      return
-    }
-    const nextText = JSON.stringify(e.new_value ?? null, null, 2)
-    if (draftRef.current !== null && draftRef.current !== nextText) {
-      // Never clobber an editor with unsaved changes — offer the new
-      // value instead.
-      setServerNotice({ kind: 'changed', value: e.new_value })
-      return
-    }
-    // Clean editor (or a draft that already equals the incoming value —
-    // typically the echo of our own save): apply in place.
-    setServerNotice(null)
-    setStored((prev) => {
-      const prevText = prev.loaded
-        ? JSON.stringify(prev.value ?? null, null, 2)
-        : null
-      if (prevText !== nextText) setLiveAt(Date.now())
-      return { loaded: true, value: e.new_value ?? null }
-    })
-    if (draftRef.current === nextText) setDraft(null)
+    // Only the store can order a change against a state::get result.
+    if (e.scope === scope && e.key === itemKey) load()
   })
 
   // The transient "updated live" note fades back to the default hint.
@@ -230,7 +202,7 @@ export function ValueEditor({
   )
 
   const loadLatest = useCallback(() => {
-    if (serverNotice?.kind !== 'changed') return
+    if (!serverNotice) return
     setStored({ loaded: true, value: serverNotice.value ?? null })
     setDraft(null)
     setServerNotice(null)
@@ -276,7 +248,7 @@ export function ValueEditor({
         </div>
         <div className="state-ui-save-area">
           <span className="state-ui-save-note" aria-live="polite">
-            {canWrite ? saveStatus : loadError ? 'Update failed' : 'Updating…'}
+            {canWrite ? saveStatus : loadError || listError ? 'Update failed' : 'Updating…'}
           </span>
           {dirty && !saving ? (
             <Button
@@ -306,7 +278,17 @@ export function ValueEditor({
         </div>
       </header>
 
-      {serverNotice?.kind === 'deleted' ? (
+      {listError ? (
+        <StatusPanel
+          variant="alert"
+          className="state-ui-banner"
+          headline="The scope or key list could not be loaded."
+          detail={listError}
+          action={<Button variant="ghost" size="sm" onClick={retryLists}>Retry lists</Button>}
+        />
+      ) : null}
+
+      {missing ? (
         <StatusPanel
           variant="warn"
           role="status"
@@ -315,7 +297,7 @@ export function ValueEditor({
         />
       ) : null}
 
-      {serverNotice?.kind === 'changed' ? (
+      {!missing && serverNotice ? (
         <StatusPanel
           variant="warn"
           role="status"
