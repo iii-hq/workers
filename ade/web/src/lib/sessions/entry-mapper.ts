@@ -48,6 +48,7 @@ import type {
   Attachment,
   FunctionCallMessage,
   Message,
+  MessagePatch,
   ObserverFiredData,
   SystemMessage,
   SystemNoticeFailure,
@@ -57,10 +58,12 @@ import type {
 } from '@/types/chat'
 import {
   directCallEnvelope,
+  heldCall,
   isAgentCall,
   isObserverFiredType,
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
+  wrappedArguments,
 } from './stored-records'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
@@ -538,6 +541,7 @@ function unwrapFunctionCall(
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  writtenInput?: unknown
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -576,7 +580,7 @@ function unwrapFunctionCall(
         }
         return {
           functionId: args.function,
-          input: args.payload ?? {},
+          input: wrappedArguments(args),
           description,
         }
       }
@@ -602,14 +606,19 @@ function unwrapFunctionCall(
   // A direct call with the wrapper's arguments, recorded before the harness
   // recorded it as the `agent_call` it ran as.
   const envelope = directCallEnvelope(block.function_id, block.arguments)
-  if (envelope) {
-    return {
-      functionId: block.function_id,
-      input: envelope.payload,
-      ...(envelope.description ? { description: envelope.description } : {}),
-    }
+  // In `agent_call` exposure the harness reads these as the wrapper's
+  // (`plan_call`), in native exposure as the function's own. The transcript
+  // doesn't say which, so the row keeps all of them.
+  const args = block.arguments as Record<string, unknown> | null
+  const twoWays =
+    args?._streaming === undefined &&
+    (typeof args?.function === 'string' || args?.payload !== undefined)
+  return {
+    functionId: block.function_id,
+    input: envelope ? envelope.payload : args,
+    ...(envelope?.description ? { description: envelope.description } : {}),
+    ...(twoWays ? { writtenInput: args } : {}),
   }
-  return { functionId: block.function_id, input: block.arguments }
 }
 
 function textOf(blocks: ContentBlock[]): string {
@@ -1215,8 +1224,13 @@ function assistantSegments(
         })
         break
       case 'function_call': {
-        const { functionId, input, description, unresolvedTarget } =
-          unwrapFunctionCall(block)
+        const {
+          functionId,
+          input,
+          description,
+          unresolvedTarget,
+          writtenInput,
+        } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
           role: 'function-call',
@@ -1224,6 +1238,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          writtenInput,
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1346,6 +1361,25 @@ export function applyFcallPatch(
 }
 
 /**
+ * Patch the message with this id. A patch that is a function gets the message
+ * as it stands: the one last drawn can be a revision behind.
+ */
+export function applyMessagePatch(
+  messages: Message[],
+  messageId: string,
+  patch: MessagePatch | ((message: Message) => MessagePatch),
+): Message[] {
+  return messages.map((m) =>
+    m.id === messageId
+      ? ({
+          ...m,
+          ...(typeof patch === 'function' ? patch(m) : patch),
+        } as Message)
+      : m,
+  )
+}
+
+/**
  * Upsert one transcript item into the ordered message list:
  * - replaces the entry's existing segment range in place (or appends at the
  *   end — appends only ever happen at the active leaf);
@@ -1401,7 +1435,7 @@ export function applyEntryUpsert(
                 ...(result.is_error ? { failed: true } : {}),
               }
       : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && row.input === undefined
+          row.unloaded && (row.input === undefined || row.inputExcerpt)
             ? { ...settled, output: functionResultOutput(result) }
             : {
                 ...settled,
@@ -1480,6 +1514,9 @@ export function applyEntryUpsert(
       ...(segment.unloaded && !isAgentCall(existing.functionId)
         ? { functionId: existing.functionId, unresolvedTarget: false }
         : {}),
+      // The gate holds the call that will run: its record stands while the
+      // call waits, whatever a revision of the entry says.
+      ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
       description: segment.description ?? existing.description,
     }
   })
