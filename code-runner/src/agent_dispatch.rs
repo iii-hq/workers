@@ -62,6 +62,20 @@ const HOME_PERSONS: &[&str] = &[
     "home::on-session-deleted",
 ];
 
+/// What only the person does on the board: end a milestone, and say how many
+/// agents of a project work at once. A guest's call carries no agent's mark, so
+/// kanban would take it for the person's.
+const KANBAN_PERSONS: &[&str] = &[
+    "kanban::question::answer",
+    "kanban::project::agents",
+    "kanban::milestone::complete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::delete",
+    // Who works is what the session-manager and the harness say.
+    "kanban::working::on-status-changed",
+    "kanban::working::on-turn-completed",
+];
+
 fn validate_function(function_id: &str) -> Result<(), String> {
     // Match the harness agent-call boundary. Scope guards on private state do
     // not authenticate the caller, and `internal` metadata is not authorization.
@@ -108,10 +122,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
-        || function_id == "kanban::question::answer"
+        || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"
         || HOME_PERSONS.contains(&function_id)
+        // What the person picked leads the next palette they open.
+        || function_id == "palette::picked"
         || [
             "harness::state::",
             "harness::handoff::",
