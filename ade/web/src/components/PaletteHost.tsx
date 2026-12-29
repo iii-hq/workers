@@ -16,6 +16,7 @@ import {
   Keyboard,
   LayoutGrid,
   type LucideIcon,
+  Maximize2,
   Moon,
   PanelLeft,
   PanelRight,
@@ -82,6 +83,7 @@ type WorkspaceActionId = Extract<
   | 'panel.splitLeft'
   | 'panel.next'
   | 'panel.previous'
+  | 'panel.full'
   | 'workspace.next'
   | 'workspace.previous'
   | 'workspace.close'
@@ -114,6 +116,11 @@ const WORKSPACE_ACTIONS: ReadonlyArray<{
     id: 'panel.previous',
     detail: 'Move focus to the panel on the left',
     icon: ArrowLeftToLine,
+  },
+  {
+    id: 'panel.full',
+    detail: 'Fill the workspace with this panel; again brings the others back',
+    icon: Maximize2,
   },
   {
     id: 'workspace.next',
@@ -149,6 +156,8 @@ export interface PaletteWorkspace {
   close: (id: string) => void
   step: (delta: 1 | -1) => void
   split: (side: 'left' | 'right') => void
+  /** Fill the tab with the pane in use, or bring the others back. */
+  toggleFullPane: () => void
   focusPane: (delta: 1 | -1) => void
 }
 
@@ -317,6 +326,7 @@ export function PaletteHost({
       'panel.splitLeft': () => workspace.split('left'),
       'panel.next': () => workspace.focusPane(1),
       'panel.previous': () => workspace.focusPane(-1),
+      'panel.full': workspace.toggleFullPane,
       'workspace.next': () => workspace.step(1),
       'workspace.previous': () => workspace.step(-1),
       'workspace.close': () => workspace.close(workspace.activeTabId),
@@ -329,7 +339,8 @@ export function PaletteHost({
     const offered = (id: WorkspaceActionId): boolean => {
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
-      if (id === 'panel.next' || id === 'panel.previous') return panes > 1
+      if (id === 'panel.next' || id === 'panel.previous' || id === 'panel.full')
+        return panes > 1
       return several
     }
     const workspaceActions: PaletteEntry[] = WORKSPACE_ACTIONS.filter(

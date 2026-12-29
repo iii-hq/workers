@@ -80,6 +80,7 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { getFullPane, setFullPane, useFullPane } from '@/lib/full-pane'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -467,6 +468,18 @@ export function App({
       current === -1 ? start : (current + delta + roots.length) % roots.length
     focusPane(roots[next])
   }, [])
+  // The pane in use fills the tab; the same key brings the others back.
+  const toggleFullPane = useCallback(() => {
+    const { activeTab } = workspaceRef.current
+    const ids = tabPaneIds(activeTab)
+    if (ids.includes(getFullPane() ?? '')) setFullPane(null)
+    else if (ids.length > 1)
+      setFullPane(
+        [focusedPaneId(activeTab), decisionCaller.current?.paneId].find(
+          (id) => id && ids.includes(id),
+        ) ?? ids[0],
+      )
+  }, [])
   // The keys split the pane you are in, the way an editor splits the group
   // it is in; with focus outside every pane, the tab grows at that edge.
   const splitWorkspacePanel = useCallback((side: 'left' | 'right') => {
@@ -579,6 +592,7 @@ export function App({
       close: requestCloseTab,
       step: (delta) => workspaceRef.current.activateAdjacent(delta),
       split: splitWorkspacePanel,
+      toggleFullPane,
       focusPane: stepPaneFocus,
     }),
     [
@@ -588,6 +602,7 @@ export function App({
       requestCloseTab,
       splitWorkspacePanel,
       stepPaneFocus,
+      toggleFullPane,
     ],
   )
 
@@ -622,6 +637,7 @@ export function App({
     'panel.splitLeft': () => splitWorkspacePanel('left'),
     'panel.next': () => stepPaneFocus(1),
     'panel.previous': () => stepPaneFocus(-1),
+    'panel.full': toggleFullPane,
     // Out of range is a no-op rather than a wrap: pressing 7 with four
     // workspaces open should do nothing, not land somewhere surprising.
     'workspace.selectByIndex': (index) => {
@@ -792,6 +808,20 @@ export function WorkspacePanes({
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const requestedFull = useFullPane()
+  // A phone shows one pane at a time anyway.
+  const fullPane =
+    !singleColumn && columns > 1 && paneIds.includes(requestedFull ?? '')
+      ? requestedFull
+      : null
+  // A pane that is opened wants to be seen.
+  const seenPanes = useRef({ tabId: activeTab.id, paneIds })
+  useLayoutEffect(() => {
+    const before = seenPanes.current
+    seenPanes.current = { tabId: activeTab.id, paneIds }
+    if (before.tabId !== activeTab.id) return
+    if (paneIds.some((id) => !before.paneIds.includes(id))) setFullPane(null)
+  }, [activeTab.id, paneIds])
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -1599,6 +1629,7 @@ export function WorkspacePanes({
           const screen = activeTab.screens[column] ?? null
           const paneId = paneIds[column]
           const selectedOnMobile = column === shownMobilePanel
+          const isAway = fullPane !== null && fullPane !== paneId
           const isDragged = panelDrag?.paneId === paneId
           const isDropTarget =
             panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
@@ -1642,6 +1673,7 @@ export function WorkspacePanes({
                 // A phone shows one panel at a time, picked with the header
                 // dots; no sideways swiping.
                 !selectedOnMobile && 'max-sm:hidden',
+                'data-[pane-away]:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
                 isDragged && 'opacity-60',
@@ -1658,6 +1690,7 @@ export function WorkspacePanes({
               )}
               data-workspace-panel={column}
               data-workspace-pane-id={paneId}
+              data-pane-away={isAway || undefined}
               onPointerDownCapture={() => onPaneInteraction(paneId)}
               onFocusCapture={() => onPaneInteraction(paneId)}
               data-panel-drag-state={
@@ -1758,6 +1791,14 @@ export function WorkspacePanes({
                               columns > 1
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
+                            toggleFull:
+                              columns > 1
+                                ? () =>
+                                    setFullPane(
+                                      fullPane === paneId ? null : paneId,
+                                    )
+                                : undefined,
+                            full: fullPane === paneId,
                             openScreens: openScreens,
                             busy: panelInteractionDisabled,
                           }
@@ -1767,7 +1808,9 @@ export function WorkspacePanes({
                     <PaneScreens
                       tab={activeTab}
                       paneVisible={
-                        !isExiting && (!singleColumn || selectedOnMobile)
+                        !isExiting &&
+                        !isAway &&
+                        (!singleColumn || selectedOnMobile)
                       }
                       paneId={paneId}
                       screen={screen}
@@ -1802,7 +1845,7 @@ export function WorkspacePanes({
           )
           return (
             <Fragment key={`${activeTab.id}:${paneId}`}>
-              {column > 0 ? (
+              {column > 0 && fullPane === null ? (
                 <ResizeHandle
                   key="divider"
                   value={sizes[column - 1] * 100}
@@ -1830,7 +1873,7 @@ export function WorkspacePanes({
         })}
       </section>
 
-      {columns < MAX_COLUMNS ? (
+      {columns < MAX_COLUMNS && fullPane === null ? (
         <>
           <EdgeAddZone
             side="left"

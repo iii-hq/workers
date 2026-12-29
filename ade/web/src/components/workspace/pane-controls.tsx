@@ -281,6 +281,8 @@ export function ResizeHandle({
       className={cn(
         'relative hidden w-1.5 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none sm:block',
         'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:transition-colors',
+        // Easier to grab than it is wide: 12 px, over the panes' edges.
+        'before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10',
         disabled && 'pointer-events-none cursor-default',
         motionState === 'entering' &&
           'workspace-panel-divider-enter pointer-events-none',

@@ -109,6 +109,24 @@ describe('the pane split control', () => {
     expect(closeOthers).toHaveBeenCalled()
   })
 
+  it('expands the panel, and shows the way back outside the menu', async () => {
+    const toggleFull = vi.fn()
+    await renderHeader(actions({ toggleFull }))
+    const back = () =>
+      container.querySelector<HTMLButtonElement>('[data-pane-show-all]')
+    expect(back()).toBeNull()
+    await openMenu()
+    await act(async () => item('Expand panel')?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(1)
+    await renderHeader(actions({ toggleFull, full: true }))
+    expect(back()?.getAttribute('aria-label')).toBe('Show all panels')
+    await act(async () => back()?.click())
+    expect(toggleFull).toHaveBeenCalledTimes(2)
+    await openMenu()
+    expect(item('Show all panels')).toBeDefined()
+    expect(item('Expand panel')).toBeUndefined()
+  })
+
   it('holds still while a pane is moving', async () => {
     await renderHeader(actions({ busy: true }))
     await openMenu()

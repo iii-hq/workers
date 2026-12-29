@@ -14,4 +14,5 @@ export const WORKSPACE_KEYS_WHILE_SEARCHING = [
   'panel.splitLeft',
   'panel.next',
   'panel.previous',
+  'panel.full',
 ].join(' ')
