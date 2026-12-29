@@ -129,7 +129,7 @@
         "minimum": 0.0
       },
       "recording_available": {
-        "description": "Whether ffmpeg is on PATH, which browser::recording requires.",
+        "description": "Whether browser::recording::start can record a tab of the configured engine: it draws the page, and ffmpeg is on PATH and makes mp4. When false, one of `issues` says why and what to do.",
         "type": "boolean"
       }
     },

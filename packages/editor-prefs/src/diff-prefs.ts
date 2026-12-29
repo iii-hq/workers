@@ -28,6 +28,8 @@ const store = createPrefStore<DiffPrefs>({
   event: 'iii:diff-prefs',
   defaults: DEFAULT_DIFF_PREFS,
   parse: (value) => ({
+    // Each worker page has a copy of this: an older one keeps what it doesn't know.
+    ...value,
     diffLayout: value.diffLayout === 'split' ? 'split' : 'stacked',
     diffColorScheme: value.diffColorScheme === 'blue-orange' ? 'blue-orange' : 'red-green',
     diffIgnoreWhitespace: value.diffIgnoreWhitespace === true,

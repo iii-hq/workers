@@ -166,7 +166,10 @@ where
         let count = poller
             .poll_once(20, Duration::from_secs(60), |ev| {
                 let d = dispatcher.clone();
-                async move { d.dispatch(ev).await }
+                async move {
+                    d.heard(&ev);
+                    d.dispatch(ev).await
+                }
             })
             .await;
         if count == 0 {

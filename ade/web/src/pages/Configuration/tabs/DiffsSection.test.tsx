@@ -60,3 +60,12 @@ it('follows a change made in a diff or in another tab, colours included', async 
   expect(control('Diff layout')?.textContent).toContain('Stacked')
   expect(document.documentElement.dataset.diffColorScheme).toBeUndefined()
 })
+
+it('keeps a setting it doesn’t know, of a newer page', () => {
+  localStorage.setItem('iii::diff-prefs', '{"newer":true}')
+  writeDiffPrefs({ diffLayout: 'split' })
+  expect(JSON.parse(localStorage.getItem('iii::diff-prefs') ?? '')).toEqual({
+    newer: true,
+    diffLayout: 'split',
+  })
+})
