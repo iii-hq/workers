@@ -58,6 +58,14 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'Catalogue 6: a drag comes to rest at a card, which onSelect says and at goes to.',
   },
   {
+    id: 'tiles',
+    title: 'Tiles',
+    component: 'Tiles',
+    description: 'Six tiles, two by two on a phone and in two rows when there is room; what is typed in one stays.',
+    height: 560,
+    wide: true,
+  },
+  {
     id: 'spacer',
     title: 'Spacer',
     component: 'Spacer',
@@ -216,10 +224,30 @@ export const EXAMPLES: ExampleMeta[] = [
     description: 'What is drawn and what is to come, as a line and as tiles, and more than fit.',
   },
   {
+    id: 'blocks-hue',
+    title: 'A block per ticket',
+    component: 'Blocks',
+    description: 'Catalogue 8: four states in one hue, squares to tap, one that waits for the person.',
+  },
+  {
     id: 'pin',
     title: 'Pin',
     component: 'Pin',
     description: 'The numbers of four notes, in their four states, beside their words.',
+  },
+  {
+    id: 'ring',
+    title: 'Ring',
+    component: 'Ring',
+    description: 'A project and its four milestones: tap an arc, and the middle says it.',
+    height: 520,
+  },
+  {
+    id: 'road',
+    title: 'Road',
+    component: 'Road',
+    description: 'Three milestones, late, early and on the day, and a day more or less.',
+    height: 560,
   },
 
   // ── Inputs ────────────────────────────────────────────────────────────────
@@ -325,6 +353,14 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
     wide: true,
   },
+  {
+    id: 'lanes-folded',
+    title: 'A lane folded to a strip',
+    component: 'Lanes',
+    description: 'Catalogue 8: a mark before each title, and Done as a strip that a tap opens.',
+    height: 460,
+    wide: true,
+  },
 
   // ── Rich content (catalogue 3) ────────────────────────────────────────────
   {
@@ -406,6 +442,14 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 560,
   },
   {
+    id: 'chart-way-ahead',
+    title: 'The way ahead',
+    component: 'Chart',
+    description:
+      'Catalogue 8: when it lands with more agents or fewer, how sure that is, and this week beside the last ones.',
+    height: 620,
+  },
+  {
     id: 'gauge',
     title: 'Gauge',
     component: 'Gauge',
@@ -422,6 +466,13 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'A Meter to tap',
     component: 'Meter',
     description: 'Catalogue 5: a tap on a segment filters, another takes the filter off.',
+  },
+  {
+    id: 'meter-states',
+    title: 'What is done of it',
+    component: 'Meter',
+    description: 'Catalogue 8: done, in review and in progress in the hue of each project.',
+    height: 330,
   },
   {
     id: 'steps',
@@ -491,6 +542,21 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 480,
   },
   {
+    id: 'timeline-spans',
+    title: 'Projects and their milestones',
+    component: 'Timeline',
+    description: 'Catalogue 8: spans with what is done of them, one that will be late, one made of its tickets.',
+    height: 460,
+    wide: true,
+  },
+  {
+    id: 'spine',
+    title: 'Spine',
+    component: 'Spine',
+    description: 'What lands next, on a phone: done, today, a question to answer in place, two days to come.',
+    height: 520,
+  },
+  {
     id: 'dial',
     title: 'Dial',
     component: 'Dial',
@@ -503,6 +569,13 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'HeatGrid',
     description: 'What starts when, by day and hour, and a load by level.',
     height: 520,
+  },
+  {
+    id: 'heat-grid-small',
+    title: 'Small, with no words',
+    component: 'HeatGrid',
+    description: 'Catalogue 8: what was done each day, sixteen weeks of it, in the ink and in a hue.',
+    height: 500,
   },
   {
     id: 'value-view',
