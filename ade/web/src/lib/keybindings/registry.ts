@@ -260,12 +260,20 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
   // character, the way ⌘K is.
   {
     id: 'project.add',
-    title: 'Add folder',
+    title: 'Add project',
     group: 'Chat',
     scope: 'global',
     bindings: ['Mod+O'],
     firesWhileTyping: true,
-    keywords: ['folder', 'directory', 'open', 'working directory'],
+    keywords: [
+      'folder',
+      'directory',
+      'open',
+      'working directory',
+      'clone',
+      'repository',
+      'git',
+    ],
   },
   {
     id: 'chat.new',

@@ -19,35 +19,50 @@ export function onChatShownRequest(listener: ChatShownListener): () => void {
   }
 }
 
+/** The latest request waits for a pane when none is mounted yet, so what was
+ *  asked for while the chat page is still opening is not lost. */
+function heldRequests<T>() {
+  const waiting = new Set<(request: T) => void>()
+  let pending: { request: T } | null = null
+  return {
+    request: (request: T): void => {
+      if (waiting.size === 0) {
+        pending = { request }
+        return
+      }
+      for (const listener of waiting) listener(request)
+    },
+    on: (listener: (request: T) => void): (() => void) => {
+      waiting.add(listener)
+      if (pending !== null) {
+        const { request } = pending
+        pending = null
+        listener(request)
+      }
+      return () => {
+        waiting.delete(listener)
+      }
+    },
+  }
+}
+
 /**
- * Outside requests to open one of the chat pane's dialogs — the New chat
- * and Add project shortcuts, dispatched from the app shell. The latest
- * request waits for a pane when none is mounted yet, so a key pressed while
- * the chat page is still opening is not lost.
+ * Outside requests to open one of the chat pane's dialogs: the New chat
+ * shortcut, dispatched from the app shell.
  */
-export type ChatDialog = 'new-chat' | 'add-project'
+export type ChatDialog = 'new-chat'
 
-type ChatDialogListener = (dialog: ChatDialog) => void
+const dialogs = heldRequests<ChatDialog>()
+export const requestChatDialog = dialogs.request
+export const onChatDialogRequest = dialogs.on
 
-const dialogListeners = new Set<ChatDialogListener>()
-let pendingDialog: ChatDialog | null = null
-
-export function requestChatDialog(dialog: ChatDialog): void {
-  if (dialogListeners.size === 0) {
-    pendingDialog = dialog
-    return
-  }
-  for (const listener of dialogListeners) listener(dialog)
+/** A chat in a project's folder, once the project was added. */
+export interface ProjectChatRequest {
+  folder: string
+  /** The unsent chat the project was picked for; without it, a new one. */
+  chatId?: string
 }
 
-export function onChatDialogRequest(listener: ChatDialogListener): () => void {
-  dialogListeners.add(listener)
-  if (pendingDialog !== null) {
-    const dialog = pendingDialog
-    pendingDialog = null
-    listener(dialog)
-  }
-  return () => {
-    dialogListeners.delete(listener)
-  }
-}
+const projectChats = heldRequests<ProjectChatRequest>()
+export const requestProjectChat = projectChats.request
+export const onProjectChatRequest = projectChats.on

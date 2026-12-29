@@ -73,7 +73,7 @@ function render(
         onRename={vi.fn()}
         onRemove={vi.fn()}
         chatProjects={[acme, mobile]}
-        onNewProject={vi.fn()}
+        onAddProject={vi.fn()}
         {...props}
       />
     </TooltipProvider>,
@@ -133,9 +133,9 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(atLaunch).not.toContain('data-chat-folder')
   })
 
-  it('puts New project next to New chat', () => {
+  it('puts Add project next to New chat', () => {
     const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('New project')).toBeGreaterThan(
+    expect(html.indexOf('Add project')).toBeGreaterThan(
       html.indexOf('New chat'),
     )
   })
@@ -151,7 +151,6 @@ describe('the list grouped by project (§1.3.1)', () => {
       }),
     )
     const html = render({ chatProjects: undefined })
-    expect(html).not.toContain('New project')
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')

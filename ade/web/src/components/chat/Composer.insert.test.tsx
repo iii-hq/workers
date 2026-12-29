@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { insertIntoComposer } from '@/lib/composer-insert'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 
@@ -128,3 +128,37 @@ it('a waiting answer goes out as it was given', async () => {
   await render()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
 })
+
+it.each([
+  ['text', 'a trace', () => insertIntoComposer('a trace', { focus: false })],
+  [
+    'a file',
+    'log.txt',
+    () =>
+      attachToComposer([new File(['x'], 'log.txt', { type: 'text/plain' })]),
+  ],
+])(
+  'takes %s and leaves the caret in a window over the chat',
+  async (_kind, shown, put) => {
+    await render()
+    // The caret has been in the editor before.
+    await insert('hello')
+    const over = document.body.appendChild(document.createElement('div'))
+    over.setAttribute('role', 'dialog')
+    const field = over.appendChild(document.createElement('input'))
+    field.focus()
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    await act(async () => {
+      put()
+      await later()
+    })
+    expect(editor()).toContain(shown)
+    expect(document.activeElement).toBe(field)
+    expect(
+      document
+        .querySelector('[contenteditable="true"]')
+        ?.contains(selection?.anchorNode ?? null),
+    ).toBe(false)
+  },
+)
