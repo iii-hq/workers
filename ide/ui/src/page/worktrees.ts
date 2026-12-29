@@ -21,8 +21,9 @@ import { basename } from './paths'
 // shell::exec_bg if worktrees carry build folders too big to delete in that.
 const TREE_TIMEOUT_MS = 120_000
 
-/** Outwaits the worker's own limits for a fetch and a checkout. */
-const CREATE_TIMEOUT_MS = 660_000
+/** Outwaits the worker's own limits: a fetch, a checkout, and taking back one
+    that was stopped. */
+const CREATE_TIMEOUT_MS = 1_260_000
 
 /** `git status` that lists untracked files even where the repository sets
     `status.showUntrackedFiles=no` (they go with the folder all the same), and

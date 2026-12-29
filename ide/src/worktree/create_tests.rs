@@ -224,11 +224,14 @@ async fn two_callers_at_once_end_with_one_whole_worktree() {
         create(ask(&r.repo, Some("same")), cfg.clone(), None),
         create(ask(&r.repo, Some("same")), cfg.clone(), None)
     );
-    assert_eq!(
-        [&a, &b].iter().filter(|r| r.is_ok()).count(),
-        1,
-        "{a:?} {b:?}"
-    );
+    // One of them makes it. The other is refused, or finds it in git's list
+    // already and gets the same one.
+    let both = [&a, &b];
+    let made = both.iter().filter_map(|r| r.as_ref().ok());
+    assert_eq!(made.filter(|r| r.created).count(), 1, "{a:?} {b:?}");
+    if let (Ok(a), Ok(b)) = (&a, &b) {
+        assert_eq!(a.path, b.path);
+    }
     let made = a.or(b).unwrap();
     assert_eq!(sh(Path::new(&made.path), &["status", "--porcelain"]), "");
     assert_eq!(
@@ -358,6 +361,15 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
         .await
         .unwrap();
     assert_eq!(lost.folder, lost.path);
+    // One that is denied is not handed out, the worktree is.
+    let mut config = ShellConfig::clone(&cfg());
+    config.fs.denylist_paths = vec![r.repo.with_file_name("repo.d").join("web/app")];
+    let config = Arc::new(config);
+    for created in [true, false] {
+        let from = ask(&r.repo.join("web/app"), Some("d"));
+        let denied = create(from, config.clone(), None).await.unwrap();
+        assert_eq!((denied.created, &denied.folder), (created, &denied.path));
+    }
     // From one worktree into another.
     let next = create(ask(Path::new(&web.folder), Some("c")), cfg(), None)
         .await
@@ -514,6 +526,12 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
         assert!(made.note.unwrap().contains("post-checkout hook failed"));
         assert!(Path::new(&made.path).join("base.txt").exists());
     }
+    // And git's own words about this very branch, from a git the hook runs.
+    let again = "#!/bin/sh\ngit branch \"$(git branch --show-current)\"\n";
+    std::fs::write(&hook, again).unwrap();
+    let made = create(ask(&r.repo, Some("c")), cfg(), None).await.unwrap();
+    assert!(made.note.unwrap().contains("post-checkout hook failed"));
+    assert!(Path::new(&made.path).join("base.txt").exists());
 }
 
 /// A hook of the repository's own, as `sh`.
@@ -843,6 +861,56 @@ async fn it_is_always_right_beside_the_main_checkout() {
     let second = ask(Path::new(&first.path), Some("two"));
     let second = create(second, cfg(), None).await.unwrap();
     assert_eq!(PathBuf::from(second.path), beside.join("repo.two"));
+}
+
+// Prevents: the same, when it moves on once more during the checkout.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_checkout_leaves_no_branch_when_its_base_moves_twice() {
+    let r = repos();
+    let first = sh(&r.repo, &["rev-parse", "main"]);
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    let second = commit(&r.repo, "file.no", "cannot be checked out");
+    let third = commit(&r.repo, "later.txt", "later");
+    sh(&r.repo, &["update-ref", "refs/heads/main", &second]);
+    let moves = format!("git update-ref refs/heads/main {third}; false");
+    sh(&r.repo, &["config", "filter.no.smudge", &moves]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let start = Start {
+        rev: "main".into(),
+        name: "main".into(),
+        commit: first,
+        note: None,
+    };
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let folder = folder_for(&r.repo, "a");
+    assert!(add(at, &folder, "a", Some(&start), None).await.is_err());
+    assert_eq!(sh(&r.repo, &["rev-parse", "main"]), third);
+    assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
+}
+
+/// Two branches can want the same folder.
+#[tokio::test]
+async fn a_worktree_with_another_branch_is_somebody_elses() {
+    let r = repos();
+    let made = create(ask(&r.repo, Some("a/b")), cfg(), None)
+        .await
+        .unwrap();
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let all = listed(at).await.unwrap();
+    let folder = Path::new(&made.path);
+    assert_eq!(folder, folder_for(&r.repo, "a-b"));
+    assert!(is_anothers(&all, folder, "a-b"));
+    assert!(!is_anothers(&all, folder, "a/b"));
+    assert!(!is_anothers(&all, &folder_for(&r.repo, "c"), "c"));
 }
 
 /// Git makes the branch first and finds the folder taken after that.
