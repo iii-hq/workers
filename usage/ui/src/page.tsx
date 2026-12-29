@@ -70,6 +70,8 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   const [loading, setLoading] = useState(true)
   const [round, setRound] = useState(0)
   const [exporting, setExporting] = useState(false)
+  /** The agents that are left out, in every period. */
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const { confirm, dialog } = useConfirm()
   const { view, days } = choice
   // Another period's numbers are never shown under this one.
@@ -179,7 +181,13 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                 {view === 'calls' ? (
                   <CallsView report={report} onThrowAway={() => void throwAway()} />
                 ) : (
-                  <ModelsView report={report} view={view} onExport={() => setExporting(true)} />
+                  <ModelsView
+                    report={report}
+                    view={view}
+                    hidden={hidden}
+                    onHide={setHidden}
+                    onExport={() => setExporting(true)}
+                  />
                 )}
                 <p className="usage-ui-note">
                   Days are UTC. ≥ and a striped bar mean at least: something of that time was not counted or not
@@ -198,9 +206,20 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   )
 }
 
-function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' | 'tokens'; onExport: () => void }) {
+function ModelsView({
+  report,
+  view,
+  hidden,
+  onHide,
+  onExport,
+}: {
+  report: Report
+  view: 'cost' | 'tokens'
+  hidden: ReadonlySet<string>
+  onHide: (names: ReadonlySet<string>) => void
+  onExport: () => void
+}) {
   const [chosen, setChosen] = useState<By>('model')
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const [open, setOpen] = useState<string | null>(null)
   if (!report.models) {
     return (
@@ -214,15 +233,15 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
   const all = report.models
   const bands = bandsOf(all)
   const agents = [...new Set(all.by_model.map((used) => agentOf(used.model)))]
-  // Another period may not have an agent that was left out.
+  // This period may not have an agent that was left out in another one.
   const out = new Set(bands.names.filter((name) => hidden.has(name)))
   const models = out.size > 0 ? only(all, (model) => !out.has(bands.of(agentOf(model)))) : all
   const drawn = chart({ ...report, models }, view, bands)
   const toggle = (name: string) => {
-    const next = new Set(out)
+    const next = new Set(hidden)
     if (!next.delete(name)) next.add(name)
     // With the last one gone there would be nothing to see.
-    setHidden(next.size === bands.names.length ? new Set() : next)
+    onHide(bands.names.every((other) => next.has(other)) ? new Set() : next)
   }
   const by = chosen === 'day' && !drawn ? 'model' : chosen
   const table = rows(models, by, view)

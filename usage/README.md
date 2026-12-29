@@ -57,7 +57,8 @@ line where even use would be, and when it is back. Those are the figures the har
 providers.
 
 A click on a model shows it alone: day by day, what a million of its tokens cost, and how much of its input came from the
-cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again.
+cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again or close
+the page.
 
 ## An export for an estimate
 
