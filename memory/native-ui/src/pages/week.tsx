@@ -59,6 +59,8 @@ import {
   useRising,
   Waiting,
 } from '../ui'
+import { under, whoAt, whoOf } from '../who'
+import { NOT_SAVED, unsaved } from '../writing'
 import { actions } from './book'
 
 /** What came in the place of another within this long is that one's new words, not something learnt (the worker's rule). */
@@ -66,17 +68,19 @@ const SAME = 60 * SECOND
 
 export interface Line extends Entry {
   key: string
-  /** `<kind> <key>`: a memory can be learnt and dropped on one day. */
+  /** `<kind> <who>`: a memory can be learnt and dropped on one day. What was learnt keeps its row with other words. */
   row: string
 }
 
 /** One line for a change, the same as long as it is: a row is written again only when what it says changed. */
 const made = new WeakMap<Entry, Line>()
 function lineOf(e: Entry): Line {
-  const had = made.get(e)
-  if (had) return had
   const key = keyOf(e.bank, e.id)
-  const line = { ...e, key, row: `${e.kind} ${key}` }
+  const m = e.kind === 'learnt' ? (memory(key) ?? under(key)) : undefined
+  const row = `${e.kind} ${m ? whoOf(m) : key}`
+  const had = made.get(e)
+  if (had?.row === row) return had
+  const line = { ...e, key, row }
   made.set(e, line)
   return line
 }
@@ -148,10 +152,12 @@ export const WeekPage = screen(() => {
 export function useOneByOne(lines: () => readonly Line[], of: () => unknown) {
   const [rights, setRights] = createSignal<ReadonlySet<string>>(new Set())
   const live = () => lines().filter((l) => l.kind === 'learnt' && memory(l.key))
-  const opened = useOpened('', (m, right) => {
+  const opened = useOpened((m, right) => {
     const all = live()
     const i = all.findIndex((l) => memory(l.key)?.key === m.key)
     if (right) setRights((r) => new Set(r).add(m.key))
+    // Answered late, with another one open by now: that one stays.
+    if (!opened.is(m)) return
     const next = [...all.slice(i + 1), ...all.slice(0, Math.max(0, i))].map((l) => memory(l.key))
     const todo = next.find((n) => n && n.key !== m.key && !rights().has(n.key))
     if (todo) opened.show(todo)
@@ -309,7 +315,11 @@ function At(props: { at: number; muted?: boolean; dated?: boolean }) {
 function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boolean; all?: (m: Memory) => void }) {
   const m = () => memory(props.line.key)
   /** While it is open, also once it is told no more: that is said where it was. */
-  const kept = useKept(() => props.line.key)
+  const who = createMemo(() => {
+    const { key } = props.line
+    return untrack(() => whoAt(key))
+  })
+  const kept = useKept(who)
   const tap = () => {
     const now = m()
     if (now) props.opened.toggle(now)
@@ -319,6 +329,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boo
     const now = m()
     const name = place(now?.bank ?? props.line.bank).name
     if (!now) return `${name} · not told any more`
+    if (unsaved().has(now.key)) return `${name} · ${NOT_SAVED}`
     return `${name} · ${now.note ? 'an agent’s note' : now.title ? `“${now.title}”` : 'from what you said'}`
   }
   return (
