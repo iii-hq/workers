@@ -156,6 +156,10 @@ SHARED_TEST_SUPPORT = {
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     "rbac-proxy/": ("identity",),
     "secrets/": ("identity",),
+    # reader's end-to-end test reads through the web, pdf and document workers.
+    "web/": ("reader",),
+    "pdf/": ("reader",),
+    "document/": ("reader",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
