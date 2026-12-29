@@ -3,7 +3,7 @@
 mod support;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
 use oauth::api::ids;
@@ -63,7 +63,8 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
     live.write("http.yaml", "host: 127.0.0.1\nport: 0\n");
     live.worker("secrets", &[]);
     live.worker("http", &["--config", "http.yaml"]);
-    live.run(env!("CARGO_BIN_EXE_oauth").as_ref(), &[]);
+    let own_log = live.project().join("oauth.log");
+    live.run_with(env!("CARGO_BIN_EXE_oauth").as_ref(), &[], &own_log);
     let person = live.client("iii-cli:call");
     let email = live.client("email");
     live.until(&person, "secrets::list", |_| true).await;
@@ -96,6 +97,7 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
         .no_proxy()
         .build()
         .unwrap();
+    let since = Instant::now();
     let to_provider = loop {
         // `http` may not have the route yet.
         let page = browser.get(begun["url"].as_str().unwrap()).send().await;
@@ -103,7 +105,7 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
         if page.status() != 404 {
             break page;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        live.wait_on(since, "the sign-in's page has a route").await;
     };
     assert_eq!(to_provider.status(), 303);
     let cookie = to_provider.headers()[SET_COOKIE].to_str().unwrap();
@@ -149,11 +151,12 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
         }),
     );
     let question = json!({ "note": "recorded-by-the-reader" });
+    let since = Instant::now();
     let checked = loop {
         // The engine may not have the function yet.
         match call(&person, "email::check", question.clone()).await {
             Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                live.wait_on(since, "email::check is there").await;
             }
             answer => break answer.unwrap(),
         }
@@ -179,4 +182,36 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
     assert_eq!(provider.revoked().len(), 1);
     let gone = call(&email, ids::GET_TOKEN, mail).await;
     assert_eq!(refused(gone), codes::NEEDS_SIGN_IN);
+
+    // Somebody edits the settings by hand and types a key into the wrong line. `oauth` keeps the old ones, and doesn't
+    // repeat it.
+    let file = settings_file(&live.project());
+    let text = std::fs::read_to_string(&file).unwrap();
+    let line = text.lines().find(|line| line.contains("client_id: app"));
+    let line = line.expect("a provider's client_id");
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let typed = format!("{indent}grant: {TYPED}\n{line}");
+    std::fs::write(&file, text.replacen(line, &typed, 1)).unwrap();
+    let since = Instant::now();
+    let said = loop {
+        let said = std::fs::read_to_string(&own_log).unwrap();
+        if said.contains("keeping the settings in use") {
+            break said;
+        }
+        live.wait_on(since, "oauth refuses the edited settings")
+            .await;
+    };
+    assert!(!said.contains(TYPED), "{said}");
+}
+
+const TYPED: &str = "typed-into-the-wrong-line";
+
+/// Where the engine keeps the settings of `oauth`.
+fn settings_file(directory: &Path) -> std::path::PathBuf {
+    let config = directory.join("config");
+    let mut files = std::fs::read_dir(&config)
+        .unwrap()
+        .map(|file| file.unwrap().path());
+    let own = files.find(|path| path.file_stem().is_some_and(|name| name == "oauth"));
+    own.expect("the engine keeps the settings in a file")
 }
