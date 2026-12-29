@@ -172,13 +172,26 @@ export function matchScore(row: ItemRow, text: string): number {
   const wanted = fold(text)
   const title = fold(row.title)
   const words = wanted.split(/\s+/)
-  if ([row.label, row.key].some((name) => fold(name) === wanted)) return 100
+  const names = [fold(row.label), fold(row.key)]
+  if (names.includes(wanted)) return 100
   if (title === wanted) return 90
   if (title.includes(wanted)) return 80
+  const branch = fold(row.branch?.head ?? '')
+  const author = fold(`${row.author?.name ?? ''} ${row.author?.id ?? ''}`)
+  const scope = fold(row.scope)
+  const isShown = words.every((word) =>
+    [title, branch, author, scope, names[0]].some((part) =>
+      part.includes(word),
+    ),
+  )
+  // Before those that only mention its number.
+  if (isShown && words.some((word) => names.includes(word))) return 75
   if (words.every((word) => title.includes(word))) return 70
-  if (fold(row.branch?.head ?? '').includes(wanted)) return 60
-  if (fold(`${row.author?.name} ${row.author?.id}`).includes(wanted)) return 50
-  if (fold(row.scope).includes(wanted)) return 40
+  if (branch.includes(wanted)) return 60
+  if (author.includes(wanted)) return 50
+  if (scope.includes(wanted)) return 40
+  // One word is in the title, another is who wrote it.
+  if (isShown) return 35
   if (words.some((word) => title.includes(word))) return 30
   return FOUND_ELSEWHERE
 }
