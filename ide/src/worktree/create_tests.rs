@@ -834,7 +834,7 @@ async fn a_failed_checkout_leaves_no_branch_when_its_base_moves_twice() {
 
 /// Two branches can want the same folder.
 #[tokio::test]
-async fn a_worktree_with_another_branch_is_somebody_elses() {
+async fn only_a_worktree_with_the_very_branch_is_ours() {
     let r = repos();
     let made = create(ask(&r.repo, Some("a/b")), cfg(), None)
         .await
@@ -847,9 +847,12 @@ async fn a_worktree_with_another_branch_is_somebody_elses() {
     let all = listed(at).await.unwrap();
     let folder = Path::new(&made.path);
     assert_eq!(folder, folder_for(&r.repo, "a-b"));
-    assert!(is_anothers(&all, folder, "a-b"));
-    assert!(!is_anothers(&all, folder, "a/b"));
-    assert!(!is_anothers(&all, &folder_for(&r.repo, "c"), "c"));
+    assert!(is_ours(&all, folder, "a/b"));
+    assert!(!is_ours(&all, folder, "a-b"));
+    assert!(!is_ours(&all, &folder_for(&r.repo, "c"), "c"));
+    sh(folder, &["switch", "-q", "--detach"]);
+    let all = listed(at).await.unwrap();
+    assert!(!is_ours(&all, folder, "a/b"));
 }
 
 /// Git makes the branch first and finds the folder taken after that.
