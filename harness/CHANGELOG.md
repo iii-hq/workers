@@ -201,6 +201,10 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
+- **After a restart in the middle of a reply, the answer to a waiting message stands below it.**
+  The interrupted step runs again and writes where its half-finished reply stood. It took the
+  messages that waited along, so its answer to them stood above them and the chat looked
+  unanswered. They are now read by the next step, or by a turn of their own.
 - **A read that fails while the harness starts no longer costs a session its
   observers.** The startup sweep gave up on it, and nothing observed those
   bindings again: a parent then heard of its sub-agent's end only at the

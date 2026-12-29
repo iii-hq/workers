@@ -739,15 +739,27 @@ async fn generate_step(
     // arrival order before the context load, so this generation sees them all
     // at once (harness.md § Concurrency & steering).
     let mut drained = Vec::new();
-    let drain = drain_rows(
-        deps,
-        &session,
-        &record.session_id,
-        &record.turn_id,
-        None,
-        &mut drained,
-    )
-    .await;
+    let rows = readable_queue(deps, &record.session_id).await?;
+    // A step that runs again writes its reply where the first try began it, above what
+    // is appended now: the answer would stand over its question. The next step or the
+    // end of the turn takes them.
+    let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
+    let runs_again =
+        !rows.is_empty() && session.revision(&record.session_id, &own_reply).await? > 0;
+    let drain = if runs_again {
+        Ok(())
+    } else {
+        drain_these(
+            deps,
+            &session,
+            &record.session_id,
+            &record.turn_id,
+            None,
+            rows,
+            &mut drained,
+        )
+        .await
+    };
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
     // rows again (its delete failed); the append and the notes are idempotent.
@@ -3687,10 +3699,8 @@ fn turn_step_matches(
 /// an assistant-tailed context is a guaranteed provider prefill rejection.
 /// The finalize drain still delivers them to the transcript.
 async fn has_queued(deps: &Deps, record: &TurnRecord) -> Result<bool, HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows =
-        crate::state::list_queued(&deps.iii, &record.session_id, cfg.session_timeout_ms).await?;
-    Ok(crate::stands_alone::readable(rows)
+    Ok(readable_queue(deps, &record.session_id)
+        .await?
         .iter()
         .any(|r| !matches!(r.message, AgentMessage::Custom(_))))
 }
@@ -3749,9 +3759,7 @@ async fn drain_rows(
     dropped_before: Option<i64>,
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
-    let cfg = deps.cfg().await;
-    let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    let rows = crate::stands_alone::readable(rows);
+    let rows = readable_queue(deps, session_id).await?;
     drain_these(
         deps,
         session,
@@ -3762,6 +3770,16 @@ async fn drain_rows(
         delivered,
     )
     .await
+}
+
+/// The session's queue up to a message that stands alone, in arrival order.
+async fn readable_queue(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Vec<crate::state::QueuedMessage>, HarnessError> {
+    let cfg = deps.cfg().await;
+    let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    Ok(crate::stands_alone::readable(rows))
 }
 
 /// How often a row that was edited since it was read is read again before the drain
