@@ -775,7 +775,7 @@ pub async fn stop(req: StopRequest) -> Result<StopAnswer, ExecError> {
     };
     // The command ended, and what still holds its output left its group: no
     // signal goes out, and the job ends now, by itself.
-    if !crate::exec::host::group_runs(pid) {
+    if !crate::exec::host::group_runs(pid).await {
         background.stop.notify_one();
         return answer(Via::Pending);
     }

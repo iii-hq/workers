@@ -318,7 +318,7 @@ pub(crate) async fn spawn_host_job(
                 };
                 // It had ended. What still holds its output left the group, out
                 // of reach, and nobody is to wait for that any more.
-                if exited_at.is_some() && !pid.is_some_and(crate::exec::host::group_runs) {
+                if exited_at.is_some() && !group_runs(pid).await {
                     break;
                 }
                 match cue {
@@ -345,11 +345,7 @@ pub(crate) async fn spawn_host_job(
                 exited_at = exited_at.map(|_| Instant::now());
             }
             let killed = kill_reason.is_some() || killed_by_request;
-            if cfg!(unix)
-                && !killed
-                && background.is_some()
-                && pid.is_some_and(crate::exec::host::group_runs)
-            {
+            if cfg!(unix) && !killed && background.is_some() && group_runs(pid).await {
                 (pid.and_then(crate::exec::host::exit_status), Some(ch))
             } else {
                 (ch.wait().await.ok(), None)
@@ -459,7 +455,7 @@ async fn watch_left(
 ) {
     let pid = child.id();
     let asked = tokio::select! {
-        _ = group_ended(pid, LEFT_POLL) => false,
+        _ = crate::exec::host::group_ended(pid, LEFT_POLL) => false,
         _ = stop_asked(Some(background)) => {
             ask_group_to_end(pid, kill_notify).await;
             true
@@ -722,13 +718,13 @@ async fn closed(
     }
 }
 
-/// Resolves when nothing runs in the job's process group. Neither the command
-/// nor its output says so: in `cd app && server > server.log` the shell dies of
-/// the signal at once, with the pipes, while the server is still closing.
-#[cfg(unix)]
-async fn group_ended(pid: Option<u32>, poll: Duration) {
-    while pid.is_some_and(crate::exec::host::group_runs) {
-        tokio::time::sleep(poll).await;
+/// Whether anything runs in the job's process group. Neither the command nor
+/// its output says so: in `cd app && server > server.log` the shell dies of the
+/// signal at once, with the pipes, while the server is still closing.
+async fn group_runs(pid: Option<u32>) -> bool {
+    match pid {
+        Some(pid) => crate::exec::host::group_runs(pid).await,
+        None => false,
     }
 }
 
@@ -738,7 +734,7 @@ async fn group_ended(pid: Option<u32>, poll: Duration) {
 async fn ask_group_to_end(pid: Option<u32>, kill_notify: &tokio::sync::Notify) {
     crate::exec::host::terminate_process_group(pid);
     tokio::select! {
-        _ = group_ended(pid, Duration::from_millis(50)) => {}
+        _ = crate::exec::host::group_ended(pid, Duration::from_millis(50)) => {}
         _ = tokio::time::sleep(STOP_GRACE) => {}
         _ = kill_notify.notified() => {}
     }

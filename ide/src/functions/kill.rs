@@ -63,7 +63,7 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
         let notify = jobs::kill_signal_for(&req.job_id);
         // The command ended, and what still holds its output left its group:
         // nothing here can be killed, and the job ends now.
-        if !crate::exec::host::group_runs(pid) {
+        if !crate::exec::host::group_runs(pid).await {
             let status = h.record.status.clone();
             drop(h);
             if let Some(n) = notify {

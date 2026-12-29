@@ -556,11 +556,33 @@ async fn a_process_whose_name_is_no_text_runs_too() {
     // Its name is its own from the moment it runs.
     let mut up = [0; 3];
     std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut up).unwrap();
-    let runs = crate::exec::host::group_runs(child.id());
+    let runs = crate::exec::host::group_runs(child.id()).await;
     drop(child.stdin.take());
     child.wait().unwrap();
     assert!(runs);
-    assert!(!crate::exec::host::group_runs(child.id()));
+    assert!(!crate::exec::host::group_runs(child.id()).await);
+}
+
+/// `(npm ci; npm run dev &) &`: what starts the server ends while the processes
+/// are looked at, which were listed before there was a server.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_started_during_the_look_runs() {
+    use std::os::unix::process::CommandExt;
+    for n in 0..40 {
+        let line = format!("(sleep 0.00{}; sleep 5 >/dev/null 2>&1 &) & exit 0", n % 10);
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &line])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(40) {
+            assert!(crate::exec::host::group_runs(child.id()).await, "{line}");
+        }
+        crate::exec::host::kill_process_group(Some(child.id()));
+        child.wait().unwrap();
+    }
 }
 
 /// Something that left the job's group holds the output open past its end, in
@@ -698,6 +720,32 @@ async fn what_a_job_left_running_when_it_ended_is_still_the_person_s() {
             let note = (by != "agent").then_some(jobs::LEFT_STOPPED_BY_USER_NOTE);
             assert_eq!(status["note"].as_str(), note);
         }
+    }
+}
+
+/// A look reads every process of the machine, and there may be many jobs with
+/// something to look for: none is made on the thread the worker answers on.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn no_look_is_made_on_the_thread_that_answers() {
+    let _alone = alone().await;
+    for by in ["itself", "user", "agent"] {
+        let server = if by == "itself" { "0.3" } else { "60" };
+        let line = format!("sleep {server} >/dev/null 2>&1 & exit 0");
+        let job = start(cfg(0), &line).await;
+        ended_for_the_agent(&job).await;
+        // It is looked for a few times.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(job.item().await["state"], "running", "{by}");
+        let job_id = job.job_id.clone();
+        match by {
+            "user" => drop(job.stop().await.unwrap()),
+            "agent" => drop(crate::functions::kill::handle(KillRequest { job_id }).await),
+            _ => {}
+        }
+        job.ended().await;
+        // The jobs' tasks run on this thread too.
+        assert_eq!(crate::exec::host::LOOKS.get(), 0, "{by}");
     }
 }
 
