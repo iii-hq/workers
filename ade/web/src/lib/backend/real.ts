@@ -51,6 +51,7 @@ import {
   type HarnessSendRequest,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
+  isObserving,
   isTurnActive,
   predictedUserEntryId,
   sendTurn,
@@ -546,7 +547,7 @@ async function* realStream(
         // Ours may still be waiting its turn.
         if (status.queued?.length) return
         // A turn that observes goes on when it is notified.
-        if (status.observing ?? status.expects_wake) return
+        if (isObserving(status)) return
         push({
           kind: 'turn-completed',
           event: {

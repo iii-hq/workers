@@ -349,6 +349,10 @@ export async function stopTurn(
   return Boolean(res?.stopping)
 }
 
+/** The session waits to be notified: its completed turn is not the end. */
+export const isObserving = (status: HarnessStatusReport): boolean =>
+  status.observing ?? status.expects_wake ?? false
+
 /**
  * Call `harness::status`: a point-in-time read of the session's turn
  * record. Returns `null` when no turn has ever run for the session.
