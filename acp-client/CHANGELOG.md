@@ -121,6 +121,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   be in such a mode in spite of the one it was started in.
 - **fx is found when it is installed,** as `fx acp`. Its chats show its models,
   and the service they come from as an option of its own.
+- **Nine more agents are found when they are installed:** Amp, Bob, Cortex
+  Code, fast-agent, GitLab Duo, Minion Code, Poolside, siGit Code and VT Code,
+  each with the command its entry in the ACP registry names (siGit with the
+  `--acp` its documentation asks for).
 - **Muse Code is found when it is installed.** The worker starts it as
   `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
   Other programs are called `muse` too, so it shows only once the program has
