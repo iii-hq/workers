@@ -220,3 +220,17 @@ it('takes a time in step with the size, whatever a style is made of', () => {
   // Growing with its square, one of them alone would take half an hour.
   expect(performance.now() - start).toBeLessThan(90_000)
 }, 120_000)
+
+describe('a drawing inside a picture of a page', () => {
+  const page = (parts: string) => atOnce({ 'text/html': `<p>x</p>${parts}` })
+
+  it('waits, however its address is written', () => {
+    const drawing = `data:image/svg+xml;base64,${btoa(svg(bomb))}`
+    for (const parts of [`<img src="${drawing}">`, `<img src="${drawing.replace(':', '&#58;').replace('svg', '&#115;vg')}">`, `<img srcset="${drawing} 1x">`, `<p style="background:url(${drawing})">x</p>`, `<style>p { background: url(${drawing}) }</style>`]) expect(page(parts)).toBe(false)
+  })
+
+  it('does not hold up an icon, other pictures, or a text about them', () => {
+    const icon = `data:image/svg+xml;base64,${btoa(svg('<path d="M0 0h1"/>'))}`
+    for (const parts of [`<img src="${icon}">`, `<style>p { background: url("${icon}") }</style>`, png, '<img alt="a &amp; b" src="data:image/png;base64,AAAA">', '<p>how to save an svg</p>', '<table><tr><td title="a &lt; b">1</td></tr></table>']) expect(page(parts)).toBe(true)
+  })
+})

@@ -15,6 +15,9 @@ const isControl = (byte: number) => byte < 32 && byte !== 27 && !(byte >= 9 && b
 
 const SAMPLE_BYTES = 64 * 1024
 
+/** A JPEG can begin with a long comment that has no such byte. */
+const isJpeg = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+
 class PlainText extends Error {}
 
 /** The bytes of a file, or null for one of plain text, which the editor shows
@@ -32,7 +35,7 @@ export async function readBinaryFile(
       inspectDocument(first)
       return
     }
-    if (!first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new PlainText()
+    if (!isJpeg(first) && !first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new PlainText()
     // Players go by a file's content, not its name: a playlist called
     // `film.mp4` would make them fetch whatever it lists.
     if ((file.kind === 'audio' || file.kind === 'video') && new TextDecoder().decode(first.subarray(0, 1024)).includes('#EXTM3U')) {
@@ -50,8 +53,9 @@ export async function readBinaryFile(
   }
 }
 
-/** ZIP, the container of Office before 2007, and rich text. */
-const DOCUMENT_STARTS = [[0x50, 0x4b], [0xd0, 0xcf, 0x11, 0xe0], [...'{\\rtf'].map((char) => char.charCodeAt(0))]
+/** ZIP, the container of Office before 2007, and rich text. A column of a table
+    can be called `PK`. */
+const DOCUMENT_STARTS = [[0x50, 0x4b, 3, 4], [0x50, 0x4b, 5, 6], [0xd0, 0xcf, 0x11, 0xe0], [...'{\\rtf'].map((char) => char.charCodeAt(0))]
 
 /** Tables are often saved as text under the name of a workbook. */
 function inspectDocument(first: Uint8Array) {
