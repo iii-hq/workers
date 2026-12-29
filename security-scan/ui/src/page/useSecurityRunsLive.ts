@@ -6,6 +6,7 @@ import { isLiveUpdates, RUN_LIVE_SOURCES, RUNS_HANDLER_ID } from './live-sources
 import {
   listRuns,
   type RetryResult,
+  RUN_LIST_LIMIT,
   RUN_STATUSES,
   type RunFilters,
   type RunStatus,
@@ -17,16 +18,35 @@ import {
 } from './security-scan-data'
 import { isRepositoryScopeCurrent } from './view-state.js'
 
-const NO_RUNS: RunSummary[] = []
+export type HistoryRow = Omit<RunSummary, 'mode' | 'error'>
+const NO_RUNS: HistoryRow[] = []
+
+export function historyRow(run: RunSummary): HistoryRow {
+  return {
+    run_id: run.run_id,
+    repository: run.repository,
+    target_sha: run.target_sha,
+    resolved_from_head: run.resolved_from_head,
+    model: run.model,
+    status: run.status,
+    attempt: run.attempt,
+    finding_count: run.finding_count,
+    created_at: run.created_at,
+    updated_at: run.updated_at,
+    completed_at: run.completed_at,
+  }
+}
 
 export interface SecurityRunsLive {
-  runs: RunSummary[]
+  runs: HistoryRow[]
+  selectedSummary: RunSummary | null
   totalRuns: number
   statusCounts: Record<RunStatus, number>
   detail: SecurityRun | null
   loading: boolean
   detailLoading: boolean
   refreshing: boolean
+  fresh: boolean
   live: boolean
   listError: string | null
   detailError: string | null
@@ -38,7 +58,7 @@ export interface SecurityRunsLive {
 
 interface RepositoryRunList {
   repositoryKey: string
-  runs: RunSummary[]
+  runs: HistoryRow[]
 }
 
 interface DetailState {
@@ -49,12 +69,19 @@ interface DetailState {
 
 export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId: string | null): SecurityRunsLive {
   const repositoryKey = filters.repository.trim()
+  const summaries = useRef(new WeakMap<RepositoryRunList, RunSummary[]>())
+  useEffect(() => {
+    return () => {
+      summaries.current = new WeakMap()
+    }
+  }, [repositoryKey])
   const {
     data,
     loading: fetching,
     error: listError,
     refresh,
     live: observing,
+    fresh,
   } = useWorkerLive<RepositoryRunList>({
     iii: host.iii,
     // Observe the worker's run/reconciliation change functions first, then
@@ -62,32 +89,27 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     // response older than the latest read is dropped by the hook. Without
     // observers the list is re-read on tab focus, never on a timer.
     sources: RUN_LIVE_SOURCES,
-    fetch: async () => ({
-      repositoryKey,
-      runs: await listRuns(host, { repository: repositoryKey, status: '' }),
-    }),
+    remember: ['security-scan::list', { repository: repositoryKey, limit: RUN_LIST_LIMIT }],
+    fetch: async () => {
+      const visit = summaries.current
+      const rows = await listRuns(host, { repository: repositoryKey, status: '' })
+      const history = { repositoryKey, runs: rows.map(historyRow) }
+      visit.set(history, rows)
+      return history
+    },
     handlerId: RUNS_HANDLER_ID,
   })
-
-  // The hook fetches on mount by itself; a repository scope change refetches.
-  const fetchedKeyRef = useRef(repositoryKey)
-  useEffect(() => {
-    if (fetchedKeyRef.current === repositoryKey) return
-    fetchedKeyRef.current = repositoryKey
-    refresh()
-  }, [refresh, repositoryKey])
 
   const [connectionState, setConnectionState] = useState<unknown>('disconnected')
   useEffect(() => {
     try {
       return host.iii.addConnectionStateListener((state) => {
         setConnectionState(state)
-        if (state === 'connected') refresh()
       })
     } catch {
       setConnectionState('disconnected')
     }
-  }, [host, refresh])
+  }, [host])
 
   // The selected run: re-read on selection and whenever the list arrives
   // (change notification, reconnect, tab focus, manual refresh).
@@ -156,12 +178,15 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
 
   return {
     runs,
+    selectedSummary:
+      fresh && scoped ? (summaries.current.get(scoped)?.find((row) => row.run_id === selectedId) ?? null) : null,
     totalRuns: allRuns.length,
     statusCounts,
     detail: currentDetail,
     loading: !scoped && !listError,
     detailLoading: selectedId !== null && (detailFetching || !detailIsCurrent),
     refreshing: fetching && scoped !== null,
+    fresh,
     live: isLiveUpdates(observing, connectionState),
     listError,
     detailError: detailIsCurrent ? detail.error : null,

@@ -94,7 +94,9 @@ export function GroupDetailView({
 }: Props) {
   const [detail, setDetail] = useState<GroupDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [current, setCurrent] = useState(false)
+  const busy = pending || !current
   const [notice, setNotice] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const [tab, setTab] = useState<Tab>('latest')
@@ -106,12 +108,15 @@ export function GroupDetailView({
   // Only the newest read may land: a slow answer for the group somebody
   // just left must not paint over the one they opened.
   const request = useRef(0)
+  const active = useRef(false)
   const load = useCallback(() => {
+    if (!active.current) return
     const seq = ++request.current
     api
       .group(groupId)
       .then((value) => {
         if (seq !== request.current) return
+        setCurrent(true)
         setDetail(value)
         setError(null)
         onLoaded(value.group)
@@ -119,15 +124,16 @@ export function GroupDetailView({
       .catch((cause) => {
         if (seq === request.current) setError(errorMessage(cause))
       })
-  }, [api, groupId])
+  }, [api, groupId, onLoaded])
 
   useEffect(() => {
-    setDetail(null)
-    setError(null)
-    setNotice(null)
-    setTab('latest')
-    setViewing(null)
-  }, [groupId])
+    active.current = true
+    setCurrent(false)
+    return () => {
+      active.current = false
+      request.current += 1
+    }
+  }, [])
   // Live: the list's refetch is the cue, so an investigation that records,
   // a regression, or a person resolving it elsewhere shows up here too.
   useEffect(load, [load, revision])
@@ -135,7 +141,8 @@ export function GroupDetailView({
   // Every outcome is announced; only the ones no state note will explain
   // (a stopped pass) stay on screen as well.
   const act = async (run: () => Promise<unknown>, message?: string, visible = false) => {
-    setBusy(true)
+    if (busy) return
+    setPending(true)
     setNotice(null)
     try {
       await run()
@@ -148,7 +155,7 @@ export function GroupDetailView({
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
-      setBusy(false)
+      setPending(false)
     }
   }
 
@@ -202,7 +209,7 @@ export function GroupDetailView({
         const outcome = await api.investigate(group.id, mode, model, provider)
         if (outcome.existing) setNotice('An investigation was already running; opening that one.')
         setTab('diagnosis')
-        host.chat?.selectConversation?.(outcome.session_id)
+        if (active.current) host.chat?.selectConversation?.(outcome.session_id)
       } catch (cause) {
         // No default model is the shipped configuration, not a failure: the
         // person picks one for this run instead of reading an error.
@@ -563,6 +570,7 @@ export function GroupDetailView({
         <TabsContent value="diagnosis" className="sentinel-ui-tab">
           <ErrorBoundary>
             <DiagnosisTab
+              key={detail.diagnosis?.id}
               group={group}
               host={host}
               now={now}
@@ -574,8 +582,8 @@ export function GroupDetailView({
               investigation={running ?? detail.latest_investigation}
               running={Boolean(running)}
               sessionInView={sessionInView}
-              onAsk={session ? askForDiagnosis : undefined}
-              onInvestigate={actions.includes('investigate') ? () => investigate('assisted') : undefined}
+              onAsk={!busy && session ? askForDiagnosis : undefined}
+              onInvestigate={!busy && actions.includes('investigate') ? () => investigate('assisted') : undefined}
               onOpenSession={session ? openSession : undefined}
               repositoryPath={repositoryPath}
             />

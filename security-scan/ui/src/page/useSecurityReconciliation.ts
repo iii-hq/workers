@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { shouldAutoCollectGithubSources } from './security-dashboard.js'
 import {
   readReconciliation,
@@ -44,6 +44,10 @@ export function useSecurityReconciliation(
   runIdRef.current = runId
   dataRef.current = data
 
+  useLayoutEffect(() => {
+    setData(null)
+  }, [runId])
+
   const loadFirstPage = useCallback(
     async (refresh: boolean) => {
       const requestRunId = runIdRef.current
@@ -73,7 +77,7 @@ export function useSecurityReconciliation(
         if (shouldCollect) {
           autoRefreshAttemptedRef.current.add(requestRunId)
           queueMicrotask(() => {
-            if (requestRunId === runIdRef.current)
+            if (requestRunId === runIdRef.current && requestEpoch === requestEpochRef.current)
               void loadFirstPageRef.current(true)
           })
         }
@@ -102,7 +106,6 @@ export function useSecurityReconciliation(
     refreshRevisionRef.current = refreshRevision
     requestEpochRef.current += 1
     loadMorePendingRef.current = false
-    setData(null)
     setError(null)
     setRefreshing(false)
     setLoadingMore(false)
@@ -111,6 +114,9 @@ export function useSecurityReconciliation(
       return
     }
     void loadFirstPage(false)
+    return () => {
+      requestEpochRef.current += 1
+    }
   }, [loadFirstPage, runId])
 
   useEffect(() => {

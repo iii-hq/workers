@@ -105,11 +105,11 @@ export function SecurityFindingActions({
     <div className="security-scan-ui-finding-actions">
       {dialog}
       <div className="security-scan-ui-finding-action-row">
-        <Button variant="ghost" size="sm" disabled={!canIssue || pending !== null} onClick={() => start('issue')}>
+        <Button variant="ghost" size="sm" disabled={!canIssue || !actions.fresh || pending !== null} onClick={() => start('issue')}>
           {pending === 'issue' ? 'starting issue' : 'Create issue'}
         </Button>
         {canFixPr ? (
-          <Button variant="ghost" size="sm" disabled={pending !== null} onClick={() => start('fix_pr')}>
+          <Button variant="ghost" size="sm" disabled={!actions.fresh || pending !== null} onClick={() => start('fix_pr')}>
             {pending === 'fix_pr' ? 'starting fix PR' : 'Create fix PR'}
           </Button>
         ) : null}

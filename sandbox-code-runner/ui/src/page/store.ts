@@ -88,6 +88,7 @@ export interface FleetState {
   images: CatalogImage[]
   runtimes: RuntimeInfo[]
   tombstones: FleetTombstone[]
+  fresh: boolean
   loading: boolean
   error: string | null
   daemonAbsent: boolean
@@ -288,6 +289,7 @@ export function createFleetStore(
     images: [],
     runtimes: [],
     tombstones: [],
+    fresh: false,
     loading: true,
     error: null,
     daemonAbsent: false,
@@ -304,6 +306,7 @@ export function createFleetStore(
   // Bumped on stop(): in-flight completions from a previous run are dropped
   // instead of writing into (or re-scheduling) a stopped store.
   let generation = 0
+  let fleetRevision = 0
 
   const set = (patch: Partial<FleetState>) => {
     state = { ...state, ...patch }
@@ -337,6 +340,7 @@ export function createFleetStore(
     fetching = true
     clearPending()
     const gen = generation
+    const revision = fleetRevision
     // Loading only before the first data lands — background polls after
     // that must not flicker the UI's loading affordances.
     set({ loading: state.lastUpdatedAt === null })
@@ -353,10 +357,12 @@ export function createFleetStore(
         runtimes = []
       }
 
+      if (gen !== generation) return
       let images = state.images
       if (withCatalog || !catalogLoaded) {
         try {
           images = parseCatalog(await call(CATALOG_FN, {}))
+          if (gen !== generation) return
           catalogLoaded = true
         } catch {
           /* keep the previous catalog */
@@ -364,8 +370,15 @@ export function createFleetStore(
       }
       if (gen !== generation) return
 
+      if (revision !== fleetRevision) {
+        // A fleet event arrived during the read. Check membership again.
+        set({ images, fresh: false })
+        queued ??= false
+        return
+      }
       errors = 0
       set({
+        fresh: true,
         sandboxes,
         runtimes,
         images,
@@ -397,7 +410,7 @@ export function createFleetStore(
           const catalog = queued
           queued = null
           void fetchOnce(catalog)
-        } else if (errors > 0 && state.lastUpdatedAt === null) {
+        } else if (errors > 0 && !state.fresh) {
           // Bootstrap only: events own the steady state, so retry timers
           // exist solely until the first snapshot lands.
           schedule(backoffDelayMs(errors))
@@ -431,6 +444,7 @@ export function createFleetStore(
   const applyFleetEvent = (payload: unknown): boolean => {
     const rec = asRecord(payload)
     if (!rec || rec.kind !== 'fleet') return false
+    fleetRevision++
     const sandboxes = parseSandboxList({ sandboxes: rec.sandboxes })
     // Only a membership change can invalidate the runtimes strip (a
     // runtime's VM appearing or leaving); slot/age churn must not cost
@@ -453,7 +467,7 @@ export function createFleetStore(
       lastUpdatedAt: now(),
       snapshotAt: now(),
     })
-    if (membershipChanged) refreshRuntimes()
+    if (membershipChanged && !fetching) refreshRuntimes()
     return true
   }
 
@@ -466,6 +480,8 @@ export function createFleetStore(
     start() {
       if (running) return
       running = true
+      errors = 0
+      set({ fresh: false })
       void fetchOnce(true)
     },
     stop() {

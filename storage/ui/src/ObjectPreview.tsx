@@ -69,11 +69,8 @@ export function ObjectPreview({
   const name = leafName(objectKey)
 
   useEffect(() => {
-    setAttempt(0)
-  }, [bucket.name, objectKey, metadata.etag])
-
-  useEffect(() => {
     if (!kind || (!direct && !relayed)) return
+    const controller = new AbortController()
     let alive = true
     let blobUrl: string | null = null
     setSrc(null)
@@ -87,7 +84,10 @@ export function ObjectPreview({
             expires_in_seconds: PREVIEW_TTL,
           })
           .then((signed) => signed.url)
-      : readThroughWorker(host, bucket.name, objectKey, metadata.size, { contentType: metadata.content_type }).then(
+      : readThroughWorker(host, bucket.name, objectKey, metadata.size, {
+          contentType: metadata.content_type,
+          signal: controller.signal,
+        }).then(
           (blob) => URL.createObjectURL(blob),
         )
     load
@@ -104,6 +104,7 @@ export function ObjectPreview({
       })
     return () => {
       alive = false
+      controller.abort()
       if (blobUrl) URL.revokeObjectURL(blobUrl)
     }
   }, [
@@ -194,6 +195,7 @@ export function ObjectPreview({
         // biome-ignore lint/a11y/useMediaCaption: objects in a bucket carry no caption track
         <video
           key={src}
+          data-unmount-when-left=""
           className="storage-ui-preview-media"
           src={src}
           controls

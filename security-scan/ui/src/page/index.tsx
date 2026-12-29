@@ -20,7 +20,7 @@ import {
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { MessageSquare, RefreshCw, ShieldCheck, TriangleAlert } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, useEffect, useMemo, useRef, useState } from 'react'
 import { ScanRequestForm } from './ScanRequestForm'
 import { buildStatusOptions } from './security-dashboard.js'
 import { SecurityRunDetail } from './SecurityRunDetail'
@@ -34,7 +34,6 @@ import {
   RUN_STATUSES,
   type RunFilters,
   type RunStatus,
-  type RunSummary,
   cancelRun,
   canCancelRun,
   commitScopeLabel,
@@ -42,7 +41,7 @@ import {
 import { useFollowAnalysisChat } from './useFollowAnalysisChat'
 import { useSecurityActions } from './useSecurityActions'
 import { useSecurityReconciliation } from './useSecurityReconciliation'
-import { useSecurityRunsLive } from './useSecurityRunsLive'
+import { type HistoryRow, useSecurityRunsLive } from './useSecurityRunsLive'
 import { automaticFocusTarget, beginRetry, scanHistoryDescription, settleRetry } from './view-state.js'
 
 const NARROW_BELOW = 760
@@ -76,6 +75,7 @@ function ago(timestamp: number): string {
 function RunListRow({
   run,
   selected,
+  fresh,
   cancelling,
   analysisSessionId,
   onSelect,
@@ -83,8 +83,9 @@ function RunListRow({
   onOpenChat,
   buttonRef,
 }: {
-  run: RunSummary
+  run: HistoryRow
   selected: boolean
+  fresh: boolean
   cancelling: boolean
   analysisSessionId?: string
   onSelect(): void
@@ -150,7 +151,7 @@ function RunListRow({
             <Button
               variant="ghost"
               size="sm"
-              disabled={cancelling || run.status === 'cancelling'}
+              disabled={!fresh || cancelling || run.status === 'cancelling'}
               aria-label={`Stop ${run.repository} scan`}
               onClick={(event) => {
                 event.preventDefault()
@@ -195,12 +196,14 @@ export function SecurityScanPage({
 
   const {
     runs,
+    selectedSummary,
     totalRuns,
     statusCounts,
     detail,
     loading,
     detailLoading,
     refreshing,
+    fresh,
     live,
     listError,
     detailError,
@@ -209,9 +212,18 @@ export function SecurityScanPage({
     retry,
     requestSuggestions,
   } = useSecurityRunsLive(host, filters, selectedId)
-  const reconciliation = useSecurityReconciliation(host, selectedId, reconciliationRefreshRevision)
-  const actions = useSecurityActions(host)
-  useFollowAnalysisChat(host, followRunId, followStartConversationId, conversationId, () => setFollowRunId(null))
+  const selected = useMemo(() => runs.find((run) => run.run_id === selectedId) ?? null, [runs, selectedId])
+  const selectedStatus = selected?.status
+  // Reconciliation can start a GitHub collection, even on an automatic read.
+  const reconciliation = useSecurityReconciliation(
+    host,
+    fresh && selected ? selectedId : null,
+    reconciliationRefreshRevision,
+  )
+  const actions = useSecurityActions(host, fresh && (!detail || !selected || detail.updated_at >= selected.updated_at))
+  useFollowAnalysisChat(host, fresh ? followRunId : null, followStartConversationId, conversationId, () =>
+    setFollowRunId(null),
+  )
 
   const statusOptions = useMemo(
     () =>
@@ -222,7 +234,6 @@ export function SecurityScanPage({
     [statusCounts, totalRuns],
   )
 
-  const selected = useMemo(() => runs.find((run) => run.run_id === selectedId) ?? null, [runs, selectedId])
   const runIdsSignature = useMemo(
     () =>
       runs
@@ -238,13 +249,13 @@ export function SecurityScanPage({
   }
 
   useEffect(() => {
-    if (!followRunId) return
+    if (!fresh || !followRunId) return
     const followed = runs.find((run) => run.run_id === followRunId)
     if (!followed) return
     if (followed.status === 'failed' || followed.status === 'cancelled') {
       setFollowRunId(null)
     }
-  }, [followRunId, runs])
+  }, [followRunId, fresh, runs])
 
   useEffect(() => {
     let cancelled = false
@@ -260,7 +271,7 @@ export function SecurityScanPage({
   }, [host, runIdsSignature])
 
   useEffect(() => {
-    if (!selectedId || analysisSessionIds[selectedId]) return
+    if (!fresh || !selectedStatus || !selectedId || analysisSessionIds[selectedId]) return
     let cancelled = false
     void ensureAnalysisConversation(host, selectedId)
       .then((sessionId) => {
@@ -271,20 +282,20 @@ export function SecurityScanPage({
     return () => {
       cancelled = true
     }
-  }, [analysisSessionIds, host, selected?.status, selectedId])
+  }, [analysisSessionIds, fresh, host, selectedId, selectedStatus])
 
   useEffect(() => {
     const pendingId = pendingNewRunId ?? pendingSuggestionRunId
-    if (!pendingId) return
+    if (!fresh || !pendingId) return
     if (!runs.some((run) => run.run_id === pendingId)) return
     setSelectedId(pendingId)
     setPendingNewRunId(null)
     setPendingSuggestionRunId(null)
     if (narrow) setNarrowDetailOpen(true)
-  }, [narrow, pendingNewRunId, pendingSuggestionRunId, runs])
+  }, [fresh, narrow, pendingNewRunId, pendingSuggestionRunId, runs])
 
   useEffect(() => {
-    if (loading) return
+    if (!fresh) return
     if (runs.length === 0) {
       if (pendingNewRunId || pendingSuggestionRunId) return
       const focusTarget = automaticFocusTarget(narrow, narrowDetailOpen, null)
@@ -300,7 +311,7 @@ export function SecurityScanPage({
       setSelectedId(nextRunId)
       setNarrowDetailOpen(false)
     }
-  }, [loading, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
+  }, [fresh, narrow, narrowDetailOpen, pendingNewRunId, pendingSuggestionRunId, runs, selectedId])
 
   useEffect(() => {
     if (!narrow) return
@@ -331,7 +342,8 @@ export function SecurityScanPage({
   const performRetry = async () => {
     if (!selected) return
     const runId = selected.run_id
-    const retryTarget = detail?.run_id === runId ? detail : selected
+    const retryTarget = selectedSummary ?? detail
+    if (!fresh || !retryTarget) return
     setRetryStates((current) => beginRetry(current, runId))
     let retryError: string | null = null
     try {
@@ -353,6 +365,7 @@ export function SecurityScanPage({
     let cancelError: string | null = null
     try {
       await cancelRun(host, runId)
+      refresh()
       if (followRunId === runId) setFollowRunId(null)
     } catch (error) {
       cancelError = errorMessage(error)
@@ -369,7 +382,8 @@ export function SecurityScanPage({
   const performSuggestionRequest = async () => {
     if (!selected) return
     const runId = selected.run_id
-    const requestTarget = detail?.run_id === runId ? detail : selected
+    const requestTarget = detail?.run_id === runId ? detail : selectedSummary
+    if (!fresh || !requestTarget) return
     setSuggestionState({ runId, pending: true, error: null, message: null })
     try {
       const result = await requestSuggestions(requestTarget)
@@ -399,8 +413,9 @@ export function SecurityScanPage({
     setNarrowDetailOpen(false)
   }
 
-  const showSidebar = !narrow || !narrowDetailOpen
-  const showMain = !narrow || narrowDetailOpen
+  const showDetail = narrowDetailOpen && selected !== null
+  const showSidebar = !narrow || !showDetail
+  const showMain = !narrow || showDetail
   const filtersActive = Boolean(filters.repository.trim() || filters.status)
 
   return (
@@ -413,6 +428,7 @@ export function SecurityScanPage({
         }
         actions={
           <>
+            {!fresh && !loading && !listError ? <span>Updating…</span> : null}
             <LiveBadge
               live={live}
               label={live ? undefined : 'Offline'}
@@ -440,7 +456,7 @@ export function SecurityScanPage({
       />
 
       <PageBody side={panelSide} className="security-scan-ui-body">
-        {showSidebar ? (
+        <Activity mode={showSidebar ? 'visible' : 'hidden'}>
           <PageSidebar width={320} className="security-scan-ui-sidebar">
             <div className="security-scan-ui-history-head">
               <div>
@@ -525,7 +541,8 @@ export function SecurityScanPage({
                     </Button>
                   }
                 />
-              ) : loading && runs.length === 0 ? (
+              ) : null}
+              {listError && runs.length === 0 ? null : loading && runs.length === 0 ? (
                 <div className="security-scan-ui-list-skeleton" role="status" aria-label="Loading security runs">
                   <Skeleton />
                   <Skeleton />
@@ -545,6 +562,7 @@ export function SecurityScanPage({
                     <RunListRow
                       key={run.run_id}
                       run={run}
+                      fresh={fresh}
                       selected={run.run_id === selectedId}
                       cancelling={cancelStates[run.run_id]?.pending ?? false}
                       analysisSessionId={analysisSessionIds[run.run_id]}
@@ -561,7 +579,7 @@ export function SecurityScanPage({
               )}
             </div>
           </PageSidebar>
-        ) : null}
+        </Activity>
 
         {showMain ? (
           <PageMain className="security-scan-ui-main">
@@ -569,7 +587,7 @@ export function SecurityScanPage({
               <SecurityRunDetail
                 key={selected.run_id}
                 run={detail}
-                summary={selected}
+                summary={selectedSummary ?? selected}
                 loading={detailLoading}
                 error={detailError}
                 narrow={narrow}

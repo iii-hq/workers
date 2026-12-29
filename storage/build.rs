@@ -7,5 +7,5 @@ fn main() {
         std::env::var("TARGET").expect("TARGET must be set by Cargo build scripts")
     );
 
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
 }

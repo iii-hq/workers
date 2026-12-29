@@ -5,7 +5,8 @@ import type { Client, GroupSummary, InvestigationManyResult, InvestigationProfil
 import { CONTEXT_MAX_BYTES, MEMBER_EVIDENCE_MAX_BYTES, groupInvestigationProblem, hypothesisBytes, intentSignature } from './group-investigation.js'
 import { ProfilePicker } from './ProfilePicker'
 
-export function InvestigateMany({ api, groups, onCancel, onStarted }: {
+export function InvestigateMany({ api, groups, disabled, onCancel, onStarted }: {
+  disabled: boolean
   api: Client
   groups: GroupSummary[]
   onCancel: () => void
@@ -33,7 +34,7 @@ export function InvestigateMany({ api, groups, onCancel, onStarted }: {
   const problem = groupInvestigationProblem(ids, hypothesis)
   const available = profiles.some(entry => entry.id === profile && !entry.inheritance_error)
   const submit = async () => {
-    if (gate.current || problem || !available || loading) return
+    if (disabled || gate.current || problem || !available || loading) return
     gate.current = true
     setPending(true)
     setError('')
@@ -72,7 +73,7 @@ export function InvestigateMany({ api, groups, onCancel, onStarted }: {
       <span id="sentinel-hypothesis-limit" className="sentinel-ui-quiet">{hypothesisBytes(hypothesis)} / 2000 UTF-8 bytes. This is a hypothesis, not a conclusion.</span>
       {problem ? <StatusPanel variant="warn" headline={problem} /> : null}
       {error ? <StatusPanel variant="alert" role="alert" headline="Could not start the group investigation" detail={error} /> : null}
-      <div className="sentinel-ui-dialog-actions" aria-busy={pending}><Button variant="ghost" disabled={pending} onClick={onCancel}>Cancel</Button><Button disabled={pending || loading || !!catalogError || !!problem || !available} onClick={submit}>{pending ? 'Starting investigation…' : 'Start investigation'}</Button></div>
+      <div className="sentinel-ui-dialog-actions" aria-busy={pending}><Button variant="ghost" disabled={pending} onClick={onCancel}>Cancel</Button><Button disabled={disabled || pending || loading || !!catalogError || !!problem || !available} onClick={submit}>{pending ? 'Starting investigation…' : 'Start investigation'}</Button></div>
     </DialogContent>
   </Dialog>
 }

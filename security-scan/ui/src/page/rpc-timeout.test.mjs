@@ -12,6 +12,6 @@ test('returns an RPC result before the deadline', async () => {
 test('rejects a stuck RPC after the deadline', async () => {
   await assert.rejects(
     withRpcTimeout(new Promise(() => {}), 'security-scan::read', 5),
-    /security-scan::read timed out after 0.005s/,
+    { message: 'security-scan::read timed out after 0.005s', code: 'TIMEOUT' },
   )
 })

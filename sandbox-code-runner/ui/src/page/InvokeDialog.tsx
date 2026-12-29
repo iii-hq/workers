@@ -18,7 +18,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 
 export function InvokeDialog({
   host,
@@ -35,21 +35,6 @@ export function InvokeDialog({
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<string | null>(null)
   const [callError, setCallError] = useState<string | null>(null)
-  // Bumped per function — a still-in-flight invoke from the previous
-  // function must not write its response under the new title.
-  const generation = useRef(0)
-
-  // Fresh slate per function — a result from the previous invoke must not
-  // sit under a different function's title.
-  useEffect(() => {
-    generation.current += 1
-    setPayload('{}')
-    setParseError(null)
-    setResult(null)
-    setCallError(null)
-    setBusy(false)
-  }, [functionId])
-
   const invoke = () => {
     let parsed: unknown
     try {
@@ -67,20 +52,18 @@ export function InvokeDialog({
     setCallError(null)
     setResult(null)
     setBusy(true)
-    const gen = generation.current
     host.iii
       // Guest handlers run real code — give them the same transport
       // headroom as the run dialog instead of the default deadline.
       .call(functionId, parsed as Record<string, unknown>, { timeoutMs: 120_000 })
       .then((value) => {
-        if (gen === generation.current)
-          setResult(JSON.stringify(value, null, 2) ?? 'null')
+        setResult(JSON.stringify(value, null, 2) ?? 'null')
       })
       .catch((err: unknown) => {
-        if (gen === generation.current) setCallError(errorMessage(err))
+        setCallError(errorMessage(err))
       })
       .finally(() => {
-        if (gen === generation.current) setBusy(false)
+        setBusy(false)
       })
   }
 

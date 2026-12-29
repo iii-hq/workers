@@ -501,8 +501,10 @@ function parseReconciliation(value: unknown): SecurityReconciliation {
   }
 }
 
+export const RUN_LIST_LIMIT = 200
+
 export async function listRuns(host: Host, filters: RunFilters): Promise<RunSummary[]> {
-  const request: Record<string, unknown> = { limit: 200 }
+  const request: Record<string, unknown> = { limit: RUN_LIST_LIMIT }
   const repository = filters.repository.trim()
   if (repository) request.repository = repository
   if (filters.status) request.status = filters.status
