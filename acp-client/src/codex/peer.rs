@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 /// whoever waits for it would wait for ever.
 pub const MAX_LINE_BYTES: usize = 128 * 1024 * 1024;
 /// So many lines in a row that are no message: it is not Codex talking.
-const MAX_BAD_LINES: usize = 100;
+pub(crate) const MAX_BAD_LINES: usize = 100;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -223,7 +223,7 @@ async fn read_lines<R: AsyncRead + Unpin>(
     }
 }
 
-/// Read LF-delimited JSON objects, also used by pi's RPC connection.
+/// Read LF-delimited JSON objects.
 pub(crate) async fn messages<R: AsyncRead + Unpin>(
     reader: R,
     limit: usize,

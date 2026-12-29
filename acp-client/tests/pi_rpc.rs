@@ -329,3 +329,27 @@ async fn the_adapters_commands_do_not_reach_the_model() {
     assert_eq!(sent(&s, "set_auto_compaction")[0]["enabled"], false);
     assert!(sent(&s, "prompt").is_empty());
 }
+
+/// A burst of small deltas may outrun the bridge for many queue lengths.
+/// Every piece must reach the transcript in order and the turn must end.
+#[tokio::test]
+async fn a_burst_of_five_thousand_lines_arrives_in_order() {
+    let mut script = script();
+    let pieces: Vec<_> = (0..5_000).map(|n| format!("{n:04}|")).collect();
+    let mut burst: Vec<_> = pieces.iter().map(|piece| text(piece)).collect();
+    burst.push(json!({"type":"agent_settled"}));
+    script["pi"]["prompt"] = json!({"after":burst});
+    let s = boot(script).await;
+    send(&s, "burst", json!({})).await;
+    let report = s.completed("s", "burst").await;
+    assert_eq!(report["status"], "completed", "{report}");
+    let entries = s.host.transcript("s");
+    let shown: String = entries
+        .iter()
+        .filter_map(|entry| entry["message"]["content"].as_array())
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    assert_eq!(shown, pieces.concat());
+    s.manager.shutdown().await;
+}

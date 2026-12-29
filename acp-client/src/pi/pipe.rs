@@ -2,7 +2,10 @@
 
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, WriteHalf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    WriteHalf,
+};
 use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver};
 
 use crate::codex::peer;
@@ -18,7 +21,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (out, mut queue) = mpsc::channel::<String>(MAX_LINES);
-    let (input, events) = mpsc::channel(MAX_LINES + 1);
+    let (input, events) = mpsc::channel(MAX_LINES);
     tokio::spawn(async move {
         while let Some(line) = queue.recv().await {
             if peer::write_line(&mut writer, &line).await.is_err() {
@@ -26,34 +29,52 @@ where
             }
         }
     });
-    tokio::spawn(async move {
-        // Reserve one slot for the reason the connection ended.
-        let mut active = true;
-        peer::messages(reader, peer::MAX_LINE_BYTES, |event| {
-            if active {
-                active = enqueue(&input, Value::Object(event));
-            }
-        })
-        .await;
-    });
+    tokio::spawn(read_lines(reader, input, peer::MAX_LINE_BYTES));
     (out, events)
 }
 
-fn enqueue(input: &Sender<Event>, event: Value) -> bool {
-    if input.capacity() <= 1 {
-        let _ = input.try_send(Err(FULL));
-        return false;
+/// Only the reader waits for queue space. The bridge sends requests to a
+/// separate writer and keeps draining events while pi prepares an answer.
+async fn read_lines(reader: impl AsyncRead + Unpin, input: Sender<Event>, limit: usize) {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    let mut bad = 0;
+    loop {
+        line.clear();
+        let mut chunk = (&mut reader).take(limit as u64 + 1);
+        match chunk.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line.len() > limit => {
+                let _ = input
+                    .send(Err(
+                        "pi wrote a line that was too long. The connection was closed.",
+                    ))
+                    .await;
+                return;
+            }
+            Ok(_) => {}
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if let Ok(message @ Value::Object(_)) = serde_json::from_slice(&line) {
+            bad = 0;
+            if input.send(Ok(message)).await.is_err() {
+                return;
+            }
+        } else {
+            tracing::warn!(bytes = line.len(), "skipped a pi line that is no message");
+            bad += 1;
+            if bad >= peer::MAX_BAD_LINES {
+                let _ = input
+                    .send(Err(
+                        "pi wrote too many invalid lines. The connection was closed.",
+                    ))
+                    .await;
+                return;
+            }
+        }
     }
-    input.try_send(Ok(event)).is_ok()
-}
-
-#[test]
-fn the_last_slot_says_why_pi_stopped() {
-    let (tx, mut rx) = mpsc::channel(2);
-    assert!(enqueue(&tx, json!({"type":"agent_start"})));
-    assert!(!enqueue(&tx, json!({"type":"agent_end"})));
-    assert!(rx.try_recv().unwrap().is_ok());
-    assert_eq!(rx.try_recv().unwrap(), Err(FULL));
 }
 
 pub fn connect<F: std::future::Future<Output = ()> + Send + 'static>(
@@ -78,4 +99,21 @@ impl Acp {
         self.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
             .await;
     }
+}
+
+/// Waiting for a slow reader must not relax the wire limits.
+#[tokio::test]
+async fn only_consecutive_bad_lines_or_an_oversized_line_end_the_stream() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let bad = "oops\n".repeat(peer::MAX_BAD_LINES - 1);
+    let lines = format!("{bad}\n{{}}\n{bad}[]\n{{}}\n");
+    read_lines(lines.as_bytes(), tx, 5).await;
+    assert_eq!(rx.recv().await, Some(Ok(json!({}))));
+    assert!(rx.recv().await.unwrap().unwrap_err().contains("invalid"));
+    assert_eq!(rx.recv().await, None);
+
+    let (tx, mut rx) = mpsc::channel(2);
+    read_lines(&b"{}\n{    }\n"[..], tx, 3).await;
+    assert_eq!(rx.recv().await, Some(Ok(json!({}))));
+    assert!(rx.recv().await.unwrap().unwrap_err().contains("too long"));
 }
