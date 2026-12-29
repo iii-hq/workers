@@ -62,13 +62,14 @@ async function readBefore(host: Host, id: string): Promise<Before> {
 
 /**
  * The draft with what the worker says of its expression: one time is saved so
- * that it isn't lost. Asked only for new times: the worker refuses to look at
- * ones that are over, which may still get another name.
+ * that it isn't lost. Asked only for times it was not asked about `before`: the
+ * worker refuses to look at ones that are over, which may still be saved.
  */
-async function asOneTime(host: Host, draft: Draft, before?: Draft): Promise<Draft> {
+async function asOneTime(host: Host, draft: Draft, before: readonly Draft[]): Promise<Draft> {
   if (draft.mode !== 'expression') return draft
   const { expression, timezone } = timesFor(draft)
-  if (before && expression === before.expression && timezone === before.timezone) return { ...draft, once: before.once }
+  const known = before.find((one) => one.expression.trim() === expression && one.timezone === timezone)
+  if (known) return { ...draft, once: known.once }
   const seen = asRecord(await host.iii.call('cron::schedules::preview', { expression, timezone, count: 1 }))
   return { ...draft, once: asRecord(seen?.description)?.kind === 'once' }
 }
@@ -99,6 +100,8 @@ export function ScheduleEditor({
   const [createId] = useState(newId)
   /** What was sent to make it, the first one first: any of them may have got through. */
   const tried = useRef<Draft[]>([])
+  /** What was edited since the first of them, also when it is as it was there again. */
+  const typed = useRef(new Set<keyof Draft>())
   const [saving, setSaving] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -143,6 +146,9 @@ export function ScheduleEditor({
   const change = (over: Partial<Draft>) => {
     // What is typed now would not be in the save, which closes the editor.
     if (saving) return
+    // Another type of times brings the whole draft: what differs is what was edited.
+    if (draft && tried.current.length > 0)
+      for (const key of Object.keys(over) as (keyof Draft)[]) if (over[key] !== draft[key]) typed.current.add(key)
     setProblem(undefined)
     setDraft((current) => current && { ...current, ...over })
   }
@@ -171,7 +177,7 @@ export function ScheduleEditor({
         // changed it.
         const now = await readBefore(host, createId)
         const saved = [...tried.current].reverse().find((sent) => !updateRequest(sent, now))
-        const mine = rebased(next, saved ?? tried.current[0] ?? next, now.draft)
+        const mine = rebased(next, saved ?? tried.current[0] ?? next, now.draft, saved ? [] : typed.current)
         if (!saved) return settle(now, mine)
         await update(mine, now)
       }
@@ -198,7 +204,13 @@ export function ScheduleEditor({
     }
     setSaving(true)
     setProblem(undefined)
-    const refused = await asOneTime(host, draft, before?.draft).then(send).catch(errorMessage)
+    const refused = await asOneTime(
+      host,
+      draft,
+      before ? [before.draft] : tried.current.filter(({ mode }) => mode === 'expression'),
+    )
+      .then(send)
+      .catch(errorMessage)
     setSaving(false)
     onSaved()
     if (refused) setProblem(refused)
