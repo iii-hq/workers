@@ -121,13 +121,13 @@ describe('the light', () => {
     const { hear } = rig()
     hear('five')
     hear('—')
-    expect(lit('word')).toEqual(['five'])
+    expect(lit('word')).toEqual(['five.'])
     const again = document.createElement('p')
     again.id = 'said'
     again.textContent = SAID
     document.querySelector('#said')!.replaceWith(again)
     hear('—')
-    expect(lit('word')).toEqual(['five'])
+    expect(lit('word')).toEqual(['five.'])
     expect([...(CSS.highlights as unknown as Map<string, Set<Range>>).get('voice-read-word')!][0].startContainer).toBe(again.firstChild)
   })
 })
