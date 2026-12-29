@@ -167,18 +167,21 @@ fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {
         part(&mut wait.shown.provider, &mut wait.shown.model);
     }
     part(&mut req.provider, &mut req.model);
-    req.harness = req.harness.filter(|id| !id.trim().is_empty() && id != III);
+    let named = req.harness.take().filter(|id| !id.trim().is_empty());
+    let foreign = named.clone().filter(|id| id != III);
     let id = req.session_id.clone();
     let of_chat = |wait: &&Wait| Some(&wait.shown.session_id) == id.as_ref();
     // The chat's own limit, unless the message would not meet that one.
     let mut own = waits.iter().find(of_chat);
+    let own_harness = own.map(|wait| wait.shown.harness.clone());
     if let Some(wait) = own {
         let shown = &wait.shown;
         if shown.state == WaitState::Waiting {
             return of_waiting(wait, now);
         }
-        req.harness = req.harness.or_else(|| shown.harness.clone());
-        if elsewhere(shown, &req) {
+        // Named, `iii` is iii's own loop, not the harness the chat ran in last.
+        let moves = named.is_some() && foreign != shown.harness;
+        if moves || elsewhere(shown, &req) {
             own = None;
         } else {
             req.provider = req.provider.or_else(|| shown.provider.clone());
@@ -186,6 +189,10 @@ fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {
             req.account = req.account.or_else(|| shown.account.clone());
         }
     }
+    req.harness = match (named, own_harness) {
+        (None, Some(harness)) => harness,
+        _ => foreign,
+    };
     let others = waits.iter().filter(|wait| !of_chat(wait));
     let met = others.filter(|wait| same(&wait.shown, &req)).chain(own);
     of_met(met, req.answered_at_ms, now)
