@@ -2981,8 +2981,11 @@ conversation the observer belongs to, whatever the event carries, and starts no
 turn; the approval gate is asked when the rule is made and each time it fires.
 A rule on `session::on-settled-changed`, `session::on-meta-updated` or
 `session::on-message-added` can't settle: it would undo the person's own
-"Reopen", or what their next message does. While something waits it answers
-`settled: false` with a `reason`; a rule that fires then does not settle later.
+"Reopen", or what their next message does. While something waits, while a message
+the person wrote is still queued or held, and while the conversation is pinned
+(`metadata.pinned`), it answers `settled: false` with a `reason`; a rule that
+fires then does not settle later. The person's own `session::settle` asks none of
+that.
 An agent settles only the conversation it works in: `session::settle` and
 `session::reopen` stay with the person, and a script can't call any of the three.
 

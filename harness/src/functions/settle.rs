@@ -5,8 +5,10 @@
 //! the id, and a rule of the conversation (`harness::observe` with this as its
 //! target) settles the one it belongs to, whatever its event says.
 //!
-//! While something in it waits for the person it says no. A rule that fires
-//! then has had its event: it does not settle later by itself.
+//! It says no while something in it waits for the person, while a message of
+//! theirs still waits its turn, and while it is pinned: a pin is theirs to take
+//! off. A rule that fires then has had its event: it does not settle later by
+//! itself.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,12 @@ pub const DESC: &str = "Say that this conversation is done: it moves under Settl
 
 /// What a call answers while something waits.
 pub const WAITS: &str = "Something in this conversation waits for the person, so it stays open";
+/// What it answers while a message the person wrote is still queued or held.
+pub const QUEUED: &str =
+    "A message the person wrote still waits in this conversation, so it stays open";
+/// What it answers for a pinned conversation.
+pub const PINNED: &str =
+    "The person pinned this conversation, so it stays open until they unpin it";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SettleRequest {
@@ -63,10 +71,10 @@ async fn run(
     let session = deps.session().await;
     if !settled {
         session.reopen(session_id).await?;
-    } else if deps.needs_you.holds_open(session_id) {
+    } else if let Some(reason) = held_open(deps, &session, session_id).await? {
         return Ok(SettleResponse {
             settled: false,
-            reason: Some(WAITS.into()),
+            reason: Some(reason.into()),
         });
     } else {
         session.settle(session_id, by).await?;
@@ -75,6 +83,27 @@ async fn run(
         settled,
         reason: None,
     })
+}
+
+/// Why nobody but the person settles it now. What can't be read is an error, so
+/// it stays open then too.
+async fn held_open(
+    deps: &Deps,
+    session: &crate::clients::session::SessionClient,
+    session_id: &str,
+) -> Result<Option<&'static str>, HarnessError> {
+    if deps.needs_you.holds_open(session_id) {
+        return Ok(Some(WAITS));
+    }
+    let stored = session.stored(session_id).await?;
+    if stored.is_some_and(|stored| stored.metadata.get("pinned").is_some_and(Value::is_object)) {
+        return Ok(Some(PINNED));
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+    // An observer's notice or a sub-agent's report is no wish of the person.
+    let theirs = queued.iter().any(|row| row.written_at.is_some());
+    Ok(theirs.then_some(QUEUED))
 }
 
 /// What a rule asks for, by its own stored payload: `Err` when `settled` is
@@ -158,6 +187,59 @@ mod tests {
             Err(WAITS.into())
         );
         assert!(fake.calls_to(SETTLE).is_empty());
+    }
+
+    // Prevents: a rule or an agent putting away what the person pinned, or a chat in
+    // which a message of theirs was never answered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pin_and_a_message_that_waits_keep_it_open() {
+        async fn refused(fake: &Fake, reason: &str) {
+            let answer = handle(&fake.deps, asked(json!({ "session_id": MAIN })))
+                .await
+                .unwrap();
+            assert_eq!(
+                (answer.settled, answer.reason.as_deref()),
+                (false, Some(reason))
+            );
+            assert_eq!(
+                of_a_rule(&fake.deps, MAIN, None, true).await.1,
+                Err(reason.into())
+            );
+            assert!(fake.calls_to(SETTLE).is_empty());
+        }
+        let fake = Fake::with_conversation().await;
+        let set = |value: Value| {
+            let mut data = fake.data.lock().unwrap();
+            data.sessions.get_mut(MAIN).unwrap()["metadata"]["pinned"] = value;
+        };
+        set(json!({ "at": 1, "position": 0.0 }));
+        refused(&fake, PINNED).await;
+        set(Value::Null);
+
+        let queue = |written_at: Option<i64>| {
+            let mut row = json!({ "id": "q_1", "session_id": MAIN, "entry_id": "e_1",
+                "message": crate::side_chat::tests::user("and one more thing"), "queued_at": 1 });
+            if let Some(at) = written_at {
+                row["written_at"] = json!(at);
+            }
+            let key = (crate::state::QUEUE_SCOPE.into(), format!("{MAIN}/q_1"));
+            fake.data.lock().unwrap().state.insert(key, row);
+        };
+        queue(Some(1));
+        refused(&fake, QUEUED).await;
+        // Opening it again is never held back.
+        let back = json!({ "session_id": MAIN, "settled": false });
+        assert!(
+            handle(&fake.deps, asked(back))
+                .await
+                .unwrap()
+                .reason
+                .is_none()
+        );
+        // A sub-agent's report that waits is not the person's.
+        queue(None);
+        let answer = handle(&fake.deps, asked(json!({ "session_id": MAIN }))).await;
+        assert!(answer.unwrap().settled);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
