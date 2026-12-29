@@ -698,6 +698,8 @@ fn forbidden_unprefixed_step(
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        // The console's page and the program on the person's computer call these.
+        || function_id.starts_with("browser::sign-ins::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -1896,6 +1898,7 @@ mod tests {
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("browser::profiles::set-agents", "policy denies"),
+            ("browser::sign-ins::receive", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
             ("security-scan::execute", "policy denies"),
