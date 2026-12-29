@@ -216,6 +216,9 @@ impl Worker {
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
+            let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
+            s.typed = saved.typed.or(command);
+            s.pasted = saved.pasted;
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
@@ -233,7 +236,7 @@ impl Worker {
             // are not on their way any more.
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
-                self.steers_taken_while_away(&id, end);
+                self.messages_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
                     changed.push((id.clone(), item));
@@ -428,6 +431,9 @@ impl Worker {
                 held: s.held.clone(),
                 let_through: s.let_through.clone(),
                 prompt: s.prompt.clone(),
+                typed: s.typed.clone(),
+                shell: None,
+                pasted: s.pasted,
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
@@ -1471,6 +1477,7 @@ mod tests {
                 entry_id: entry.into(),
                 turn_id: "t1".into(),
                 text: text.map(str::to_string),
+                typed: None,
                 held: false,
             });
         }

@@ -396,6 +396,32 @@ pub fn files_before(
     files
 }
 
+/// The marks in the origin of a user message that a turn wrote to itself: a
+/// skills update, a rejected result's nudge, a cut reply's.
+const OWN_MESSAGE_MARKS: [&str; 3] = ["skill_update", "validation", "resume"];
+
+/// Where `candidate` has user messages that nobody sent: notices, and what a
+/// turn wrote to itself. Each goes on with the exchange it is in, so no
+/// compaction takes one for the start of the last exchange. A sub-agent's
+/// report or an observer's notification does begin one: it was sent to the
+/// agent, and wakes it.
+pub fn notice_indices(entries: &[LoadedEntry], candidate: &[(String, AgentMessage)]) -> Vec<usize> {
+    let nobodys: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| {
+            let origin = entry.origin.as_ref();
+            entry.message.is_none()
+                || OWN_MESSAGE_MARKS
+                    .iter()
+                    .any(|mark| origin.is_some_and(|origin| origin[*mark] == true))
+        })
+        .map(|entry| entry.entry_id.as_str())
+        .collect();
+    (0..candidate.len())
+        .filter(|&index| nobodys.contains(candidate[index].0.as_str()))
+        .collect()
+}
+
 /// Whether a call in entry `id`'s assistant message has a result logged after
 /// it (call ids can repeat across replies, so an earlier one never counts).
 pub(crate) fn dispatched(entries: &[LoadedEntry], id: &str) -> bool {
@@ -752,6 +778,42 @@ mod tests {
         // All summarised: the next message still finds a file by its name.
         let all = files_before(None, &entries, &whole[whole.len() - 1..], &files);
         assert_eq!(all, files_before(None, &entries, &whole, &known));
+    }
+
+    /// Prevents: a compaction that takes what the harness tells the model for
+    /// the start of the last exchange, and summarises the question.
+    #[test]
+    fn only_what_someone_sent_opens_an_exchange() {
+        let from = |id: &str, origin: Value| {
+            let mut entry = msg(id, user("said"));
+            entry.origin = Some(origin);
+            entry
+        };
+        let notice = json!(user("[harness] registry changed"));
+        let entries = [
+            msg("person", user("go")),
+            custom(
+                "notice",
+                MODEL_NOTICE,
+                notice_data("registry-changed", &notice),
+            ),
+            msg("reply", reply("ok")),
+            from("skills", json!({ "skill_update": true })),
+            from("rejected", json!({ "turn_id": "t", "validation": true })),
+            from("cut", json!({ "turn_id": "t", "resume": true })),
+            from("report", json!({ "notification": true, "binding": "b" })),
+            from("task", json!({ "spawn": true })),
+            // Typed in the terminal of an agent that the conversation had.
+            from("typed", json!({ "turn_id": "t" })),
+        ];
+        let window = build("s", &entries, 0, None, None);
+        let nobodys: Vec<&str> = notice_indices(&entries, &window.candidate)
+            .into_iter()
+            .map(|index| window.candidate[index].0.as_str())
+            .collect();
+        assert_eq!(nobodys, ["notice", "skills", "rejected", "cut"]);
+        // The indices are the slice's.
+        assert_eq!(notice_indices(&entries, &window.candidate[3..5]), [0, 1]);
     }
 
     /// Prevents: a name that is known or not with how much of the log a step

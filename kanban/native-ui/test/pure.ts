@@ -22,6 +22,12 @@ export function card(id: string, status: string, order: number, fields: Partial<
     parent_id: null,
     project_id: null,
     release_id: null,
+    milestone_ids: [],
+    due_at: null,
+    met: { met: 0, total: 0 },
+    plan: null,
+    after: [],
+    after_ids: (fields.after ?? []).map((t) => t.id),
     ...fields,
   }
 }
@@ -72,6 +78,10 @@ export function ticket(fields: Partial<Ticket> = {}): Ticket {
     parent: null,
     children: [],
     progress: { done: 0, total: 0 },
+    criteria: [],
+    steps: [],
+    waited_by: [],
+    waited_more: 0,
     comments: [],
     activity,
     activity_total: activity.length ? activity[activity.length - 1].seq : 0,

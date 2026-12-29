@@ -6,7 +6,8 @@
 
 import type { Activity, Ask, Change, Column, Comment, Ticket } from './api'
 import { closedBy, endWords, lead, UNHEARD, wholeAnswer } from './asks'
-import { last, statusLabel } from './format'
+import { dateOf, dayOf } from './days'
+import { cut, last, listed, statusLabel } from './format'
 
 /** One row of the conversation. `kind` picks the template: 0 changes, 1 a comment (or a reply). */
 export interface TalkRow {
@@ -67,12 +68,37 @@ function planSentence(change: Change): string {
   return `changed the ${change.field}`
 }
 
+/** What it comes after: the whole list before, and after. */
+function afterSentence(change: Change): string {
+  const [from, to] = [list(change.from), list(change.to)]
+  const put = to.filter((k) => !from.includes(k))
+  const off = from.filter((k) => !to.includes(k))
+  return (
+    [put.length ? `put this after ${listed(put)}` : '', off.length ? `took away “After ${listed(off)}”` : '']
+      .filter(Boolean)
+      .join(', ') || 'changed what this comes after'
+  )
+}
+
 const FIELDS: Record<string, string> = {
   title: 'the title',
   description: 'the description',
   priority: 'the priority',
   labels: 'the labels',
   pills: 'the pills',
+  criteria: 'what done means',
+}
+
+/** One thing done means: met, not any more, or not asked any more. */
+const pointSentence = ({ from, to }: Change) => {
+  const point = text(to) ?? text(from)
+  return point ? `${text(to) ? 'met' : 'took back'} “${cut(point, 80)}”` : 'changed what done means'
+}
+
+/** The worker says after the words whether it was met. */
+const droppedSentence = (from: string) => {
+  const [, point, was] = /^(.*?)(?: \(it was (met|not met)\))?$/s.exec(from) ?? []
+  return `dropped “${cut(point ?? from, 80)}”${was ? `, which was ${was}` : ''}`
 }
 
 function changeSentence(change: Change, columns: readonly Column[], nameOf: (id: string) => string): string {
@@ -85,9 +111,20 @@ function changeSentence(change: Change, columns: readonly Column[], nameOf: (id:
       return labelSentence(change)
     case 'parent':
       return parentSentence(change)
+    case 'after':
+      return afterSentence(change)
     case 'project':
     case 'release':
+    case 'milestone':
       return planSentence(change)
+    case 'criterion':
+      return pointSentence(change)
+    case 'criterion_dropped':
+      return droppedSentence(text(change.from) ?? '')
+    case 'due_at': {
+      const day = dayOf(text(change.to))
+      return day === null ? 'took the due date off' : `made it due ${dateOf(day, day)}`
+    }
     default:
       return `changed ${FIELDS[change.field] ?? change.field}`
   }
@@ -140,7 +177,17 @@ export function eventIcon(entry: Activity): string {
     default: {
       const only = (...fields: string[]) =>
         entry.changes.length > 0 && entry.changes.every((c) => fields.includes(c.field))
-      return only('labels') ? 'tag' : only('parent') ? 'list-tree' : only('project', 'release') ? 'flag' : 'pencil'
+      return only('labels')
+        ? 'tag'
+        : only('parent')
+          ? 'list-tree'
+          : only('project', 'release', 'milestone')
+            ? 'flag'
+            : only('criterion')
+              ? 'circle-check'
+              : only('after')
+                ? 'corner-down-right'
+                : 'pencil'
     }
   }
 }

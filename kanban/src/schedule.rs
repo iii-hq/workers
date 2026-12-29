@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::changed_at;
 use crate::days::{Calendar, date};
+use crate::dispatch::DispatchRule;
+use crate::limits;
 use crate::milestones::{self, StageCounts};
-use crate::pace::{Forecast, Step, Work, forecast};
+use crate::pace::{self, Forecast, Step, Work, forecast};
 use crate::stages::{Stage, Stages};
 use crate::store::{Board, Milestone, Ticket, worked};
 
@@ -34,7 +36,7 @@ pub struct Dates {
     pub start: i64,
     /// The end of the day it is due, epoch ms; null without a date.
     pub due: Option<i64>,
-    /// The end of the day its last open ticket is done at the project's pace, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
+    /// The end of the day its last open ticket is done at the project's pace with the agents there are now, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
     pub lands: Option<i64>,
     /// Days between due and landing: above 0 it is late, below 0 early. Of a completed one, the day it was completed counts.
     pub off_days: Option<i64>,
@@ -61,6 +63,10 @@ pub struct Schedule<'a> {
     pub entries: Vec<Entry<'a>>,
     /// The day each done ticket was done.
     pub done: Vec<NaiveDate>,
+    /// The agents it may have at once now; `None` when no rule names it.
+    pub limit: Option<u32>,
+    /// What its pace is multiplied by for the landings.
+    pub speed: f64,
 }
 
 /// When a done ticket was done: when it last came into a column that is done
@@ -78,15 +84,16 @@ pub fn day_done(ticket: &Ticket, stages: &Stages, calendar: &Calendar) -> Option
     calendar.day_of(done_at(ticket, stages))
 }
 
-/// `tickets` are the live ones of the project, `speed` what its pace is
-/// multiplied by (1 as things are).
+/// `tickets` are the live ones of the project. It lands with the agents that
+/// `rules` give it, or with as many as are `tried`.
 pub fn schedule<'a>(
     board: &'a Board,
     project_id: &str,
     tickets: &[&'a Ticket],
     stages: &Stages,
     calendar: &Calendar,
-    speed: f64,
+    rules: &[DispatchRule],
+    tried: Option<u32>,
 ) -> Schedule<'a> {
     let stage = |ticket: &Ticket| stages.of(&ticket.status);
     let done: Vec<NaiveDate> = tickets
@@ -164,7 +171,16 @@ pub fn schedule<'a>(
             .and_then(|at| calendar.day_of(at)),
         done,
     };
-    let forecast = forecast(&work, calendar.today(), speed);
+    let today = calendar.today();
+    let limit = limits::limit_of(board, rules, project_id);
+    let project = board.projects.get(project_id);
+    let changes = project.map_or(&[][..], |project| &project.agents_changes);
+    // The days of the pace but today, which is not over: all day long the same
+    // agents made it, whatever is changed in the meantime.
+    let days = pace::measured(&work.done, today).unwrap_or(pace::WINDOW);
+    let first = calendar.start(today - Days::new(days as u64 - 1));
+    let speed = limits::speed(changes, limit, tried, first..calendar.start(today));
+    let forecast = forecast(&work, today, speed);
     for (entry, lands) in entries.iter_mut().zip(&forecast.steps) {
         entry.lands = *lands;
     }
@@ -172,5 +188,7 @@ pub fn schedule<'a>(
         forecast,
         entries,
         done: work.done,
+        limit,
+        speed,
     }
 }
