@@ -209,7 +209,7 @@ pub async fn watch(deps: &Deps, request: WatchRequest) -> Result<WatchResponse, 
     let mut answer = watch.response(observed(&deps.iii, &watch));
     (answer.untold, answer.untold_omitted) = untold;
     if does == Does::Starts {
-        // Only told, not kept: anybody may read `state`.
+        // Only told, not kept.
         answer.snapshot.channel_name = channel_name;
     }
     inner.watches.insert(watch.watch_id.clone(), watch);

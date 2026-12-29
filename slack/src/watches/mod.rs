@@ -3,8 +3,9 @@
 //!
 //! What is new comes from [`crate::messages`]; [`rules`] decide what is told
 //! and when a watch ends, [`standing`] asks Slack how a thing stands before it
-//! is followed, and `again` says what `watch` does with an id it knows. Watches are kept in `state`, a scope of their own,
-//! with what they have told and how far they have read.
+//! is followed, and `again` says what `watch` does with an id it knows. Watches
+//! are kept in this worker's own namespace of `state`, with what they have told
+//! and how far they have read.
 
 mod again;
 mod functions;
@@ -24,7 +25,7 @@ use iii_sdk::{Call, CallRequest, Dispatch, IIIClient, Observer};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::clients::state;
+use crate::clients::state::Own;
 use crate::deps::Deps;
 use crate::httpio::now_unix;
 use crate::messages::MessageArrived;
@@ -35,7 +36,6 @@ use rules::{Read, Watch};
 
 pub const ON_EVENT_FN: &str = "slack::message::on-event";
 
-const SCOPE: &str = "slack-watches";
 /// How long an ended watch can still be asked about.
 const KEEP_ENDED_MS: i64 = 7 * 24 * 3_600_000;
 /// How long found messages are kept for a watch that is being started: longer
@@ -50,6 +50,7 @@ pub struct Watches {
     inner: Mutex<Inner>,
     /// The stored watches are read back and none runs.
     idle: AtomicBool,
+    kept: Own,
 }
 
 impl Watches {
@@ -150,21 +151,16 @@ pub async fn load(deps: &Deps) -> Result<(), Error> {
     if deps.watches.inner.lock().await.loaded {
         return Ok(());
     }
-    let request = CallRequest {
-        function_id: "state::list".into(),
-        payload: json!({ "scope": SCOPE }),
-        action: None,
-        timeout_ms: Some(deps.cfg().await.timeout_ms),
-    };
+    let timeout = deps.cfg().await.timeout_ms;
     // Without the lock: a `state` that hangs holds up nobody else.
-    let stored = deps.iii.call(request).await?;
+    let stored = deps.watches.kept.list(&deps.iii, timeout).await?;
     let mut inner = deps.watches.inner.lock().await;
     if inner.loaded {
         return Ok(());
     }
     let mut watches = Vec::new();
-    for value in stored.as_array().into_iter().flatten() {
-        match serde_json::from_value::<Watch>(value.clone()) {
+    for value in stored {
+        match serde_json::from_value::<Watch>(value) {
             Ok(watch) => watches.push(watch),
             Err(e) => tracing::warn!(error = %e, "a stored Slack watch was not understood"),
         }
@@ -186,7 +182,9 @@ pub async fn load(deps: &Deps) -> Result<(), Error> {
 
 async fn save(deps: &Deps, watch: &mut Watch) -> Result<(), Error> {
     let timeout = deps.cfg().await.timeout_ms;
-    state::set(&deps.iii, SCOPE, &watch.watch_id, json!(watch), timeout).await?;
+    let kept = &deps.watches.kept;
+    kept.put(&deps.iii, &watch.watch_id, &json!(watch), timeout)
+        .await?;
     watch.dirty = false;
     Ok(())
 }
@@ -269,10 +267,9 @@ pub async fn settle(deps: &Deps, now: i64) {
         }
     }
     for id in forgotten {
-        if state::delete(&deps.iii, SCOPE, &id, cfg.timeout_ms)
-            .await
-            .is_ok()
-        {
+        let kept = &deps.watches.kept;
+        let removed = kept.put(&deps.iii, &id, &Value::Null, cfg.timeout_ms).await;
+        if removed.is_ok() {
             inner.watches.remove(&id);
         }
     }

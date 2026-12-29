@@ -373,7 +373,14 @@ fn forbidden_unprefixed_step(
              worker authority, which would bypass the agent-level deny on them",
         );
     }
-    // The rest answer with schedules, and cron tells an agent what its
+    // The watches of slack::message::* as `state` keeps them.
+    if function_id.starts_with("slack::state::") {
+        return Some(
+            "the slack worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // cron's others answer with schedules, and cron tells an agent what its
     // conversation may read: a turn's call says whose it is, a step's does not.
     // `delete` answers with the id alone.
     if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
@@ -1484,6 +1491,9 @@ mod tests {
             ("cron::state::get", "private functions"),
             ("cron::state::compare-and-set", "private functions"),
             ("laptop::cron::state::compare-and-set", "private functions"),
+            ("slack::state::list", "private functions"),
+            ("slack::state::compare-and-set", "private functions"),
+            ("laptop::slack::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");

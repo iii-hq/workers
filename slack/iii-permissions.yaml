@@ -20,6 +20,9 @@ rules:
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
   - '!slack::on-secret-change'
+  # The watches as the state worker keeps them: slack::message::* speaks of
+  # them.
+  - '!slack::state::*'
   # slack::on-message and slack::message::on-event have no rule: a deny would
   # keep agents from observing them too, and they carry ids, no text. Only the
   # worker can call them.

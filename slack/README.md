@@ -471,10 +471,16 @@ A watch ends by itself, with one last event (`final_event: true`):
 | Has ended | Starts it again with the values of this request. `untold` is what it had found and nobody was told (the 50 newest); no event follows for that. What was written between its end and this call is only in the history |
 | Is over: archived or deleted | Starts nothing: `completed`, `done`, and what is `untold`. If it was over and Slack doesn't say whether it still is, `watch` is refused: asking needs the scope `channels:read` (`groups:read` for a private channel) |
 
-At most 50 watches run at once. They are kept in `state` (scope `slack-watches`:
-ids, times, links, the last read error, no text, no channel names) and read on
-after a restart. Only a person followed through Slack's events alone is not: what
-they write while the worker is down is lost; until `state` answers, 5 minutes are kept.
+At most 50 watches run at once. They are kept in the `state` worker (ids, times,
+links, the last read error, no text, no channel names) and read on after a
+restart. Only a person followed through Slack's events alone is not: what they
+write while the worker is down is lost; until `state` answers, 5 minutes are kept.
+
+The worker claims its own namespace in `state` for them (`state::claim-namespace`,
+scope `slack_message_watches`) and reads and writes them through
+`slack::state::*`. That needs a `state` of version 0.21.5 or later. Without one, or
+when it refuses the claim, `slack::message::watch` fails and says why, nothing is
+stored anywhere else, and the rest of the worker goes on.
 
 ### How soon a message shows up
 

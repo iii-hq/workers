@@ -5,7 +5,6 @@
 
 mod support;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,40 +15,30 @@ use slack::WorkerConfig;
 use slack::deps::Deps;
 use slack::messages::poll::{slack_now, step};
 use support::engine::{self, Engine};
+use support::own_state::{CLAIM, LIST, State, WRITE};
 use support::standin::{self, Response, StandIn};
 
 type Shared<T> = Arc<Mutex<T>>;
 
-/// `state::list`, `set` and `delete`, for one scope.
-fn state(worker: &IIIClient) -> Shared<BTreeMap<String, Value>> {
-    let store: Shared<BTreeMap<String, Value>> = Arc::default();
-    let key = |request: &Value| request["key"].as_str().unwrap_or_default().to_string();
-    let s = store.clone();
-    worker.register_function(
-        "state::list",
-        RegisterFunction::new(move |_: Value| {
-            Ok::<_, Error>(json!(s.lock().unwrap().values().collect::<Vec<_>>()))
-        }),
-    );
-    let s = store.clone();
-    worker.register_function(
-        "state::set",
-        RegisterFunction::new(move |request: Value| {
-            s.lock()
-                .unwrap()
-                .insert(key(&request), request["value"].clone());
-            Ok::<_, Error>(json!({}))
-        }),
-    );
-    let s = store.clone();
-    worker.register_function(
-        "state::delete",
-        RegisterFunction::new(move |request: Value| {
-            s.lock().unwrap().remove(&key(&request));
-            Ok::<_, Error>(json!({}))
-        }),
-    );
-    store
+/// `state` with what this worker calls of it: the claim, and the two functions
+/// that serve the claimed scope.
+fn state(worker: &IIIClient) -> Shared<State> {
+    let state: Shared<State> = Arc::default();
+    for function in [LIST, WRITE, CLAIM] {
+        let state = state.clone();
+        worker.register_function(
+            function,
+            RegisterFunction::new(move |request: Value| {
+                let answer = state.lock().unwrap().answer(function, &request);
+                answer.map_err(|(code, message)| Error::Remote {
+                    code: code.into(),
+                    message,
+                    stacktrace: None,
+                })
+            }),
+        );
+    }
+    state
 }
 
 /// Slack with one public channel, `C1`, whose messages the test writes. The
@@ -93,7 +82,7 @@ struct Try {
     /// The stand-ins live as long as the test.
     _slack: StandIn,
     _state: Arc<IIIClient>,
-    stored: Shared<BTreeMap<String, Value>>,
+    kept: Shared<State>,
     start: Instant,
     start_ms: i64,
     seconds: u64,
@@ -113,7 +102,7 @@ impl Try {
         let archived: Shared<bool> = Arc::default();
         let slack = slack(messages.clone(), bot_is_in.clone(), archived.clone()).await;
         let state_worker = engine.client("state");
-        let stored = state(&state_worker);
+        let kept = state(&state_worker);
         let chat = engine.client("chat");
         let told: Shared<Vec<Value>> = Arc::default();
         let heard = told.clone();
@@ -127,7 +116,11 @@ impl Try {
         // Another connection than the slack worker's, so it may still be
         // registering when that one asks.
         let deadline = Instant::now() + Duration::from_secs(20);
-        while let Err(error) = engine.call(&chat, "state::list", json!({})).await {
+        // It refuses the chat's claim, which it was given last to answer.
+        while let Err(error) = engine.call(&chat, CLAIM, json!({})).await {
+            if error.to_string().contains("FORBIDDEN") {
+                break;
+            }
             assert!(Instant::now() < deadline, "no state worker: {error}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -145,7 +138,7 @@ impl Try {
             chat,
             _slack: slack,
             _state: state_worker,
-            stored,
+            kept,
             start: Instant::now(),
             start_ms: chrono::Utc::now().timestamp_millis(),
             seconds: 0,
@@ -342,12 +335,14 @@ async fn a_chat_hears_once_of_what_others_write_also_across_a_gap_and_a_restart(
             .to_string()
             .contains("made-up words")
     );
-    let stored = json!(*t.stored.lock().unwrap()).to_string();
+    let stored = json!(t.kept.lock().unwrap().stored).to_string();
     assert!(
         !stored.contains("made-up words") && !stored.contains("releases"),
         "no text and no name at rest: {stored}"
     );
 
+    // `state` started again without the claim, which goes by unnoticed.
+    t.kept.lock().unwrap().claimed = false;
     // The observer is gone while the agent works; two more people write.
     t.no_observer(&deps, observer).await;
     t.write(4, "U3");
