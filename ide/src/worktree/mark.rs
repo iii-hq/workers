@@ -17,6 +17,8 @@ use super::list::real;
 use crate::fs::error::FsError;
 
 pub const FILE: &str = "iii-worktree.json";
+/// See [`reserve`].
+pub const RESERVE: &str = "iii-reserve";
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Mark {
@@ -90,9 +92,30 @@ pub async fn write(worktree: At<'_>, mark: &Mark) {
 }
 
 async fn try_write(worktree: At<'_>, mark: &Mark) -> Result<(), FsError> {
-    let file = admin_dir(worktree).await?.join(FILE);
+    let admin = admin_dir(worktree).await?;
+    let file = admin.join(FILE);
     let text = serde_json::to_vec(mark).map_err(|e| FsError::new("S216", e.to_string()))?;
-    fs::write(&file, text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))
+    fs::write(&file, text).map_err(|e| FsError::from_io(&file.to_string_lossy(), e))?;
+    reserve(&admin);
+    Ok(())
+}
+
+/// Some space on the worktree's own disk, beside its mark. Its removal has to
+/// write two small files first, and gives this up for them when the disk is
+/// full: that is when a removal is wanted most.
+pub fn reserve(admin: &Path) {
+    let file = admin.join(RESERVE);
+    if file.exists() {
+        return;
+    }
+    // 16 KiB that no disk can press together.
+    let bytes = (0..1024).flat_map(|_| uuid::Uuid::new_v4().into_bytes());
+    let _ = fs::write(file, bytes.collect::<Vec<u8>>());
+}
+
+/// Whether there was a reserve to give up.
+pub fn give_up_reserve(admin: &Path) -> bool {
+    fs::remove_file(admin.join(RESERVE)).is_ok()
 }
 
 /// Somebody got this worktree again, which counts as a use of it.
@@ -101,6 +124,7 @@ pub async fn touch(worktree: At<'_>) {
         && let Ok(file) = fs::File::options().write(true).open(admin.join(FILE))
     {
         let _ = file.set_modified(SystemTime::now());
+        reserve(&admin);
     }
 }
 
