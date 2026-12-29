@@ -35,9 +35,8 @@ export function ListTop({
         aria-label="Search and commands"
         title={hoverTitle('Search and commands', 'palette.toggle')}
         className={cn(
-          navRowVariants(),
+          navRowVariants({ size: narrow ? 'lg' : 'default' }),
           'min-w-0 flex-1 gap-2.5 rounded-sm px-2.5 font-inter font-medium',
-          narrow ? 'h-12 text-base' : 'h-8 text-sm',
         )}
       >
         <Search className="size-4 shrink-0" aria-hidden />

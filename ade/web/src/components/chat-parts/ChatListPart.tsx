@@ -2,6 +2,7 @@ import {
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
+  useId,
   useLayoutEffect,
   useState,
 } from 'react'
@@ -12,7 +13,7 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import {
   BUILT_IN_PART,
   chooseChatList,
-  markPartsDrawn,
+  markPartDrawn,
   useChatLists,
   useChosenChatList,
 } from '@/lib/chat-parts'
@@ -43,8 +44,10 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
   const waiting = useWaitingForPerson(props.conversations)
   // Of which version of the code; new code draws again by itself.
   const [broken, setBroken] = useState<number>()
-  /** Of which version: it drew nothing but its wait. */
+  /** Of which version: it drew nothing but its wait, and goes on out of sight. */
   const [stuck, setStuck] = useState<number>()
+  const place = useId()
+  const drawn = () => markPartDrawn(chosen, place)
   const name = part?.title ?? 'The chat list you chose'
   const why =
     state.is === 'hung'
@@ -86,33 +89,40 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
         <>
           <ListTop {...props} />
           <NeedsYouLine waiting={waiting.mains} {...props} />
-          {part && state.is === 'ready' ? (
-            <ErrorBoundary
-              key={state.version}
-              fallback={() => (
-                <Broke
-                  onBroke={() => {
-                    // It came back from drawing: it didn't hang.
-                    markPartsDrawn(chosen)
-                    setBroken(state.version)
-                  }}
-                />
-              )}
-            >
-              <WorkerList
-                part={part}
-                Body={state.Body}
-                waiting={waiting.all}
-                onStuck={() => setStuck(state.version)}
-                {...props}
-              />
-            </ErrorBoundary>
-          ) : (
-            <div className="min-h-0 flex-1" aria-busy="true" />
-          )}
-          <UsageFooter />
         </>
       )}
+      {part && state.is === 'ready' && state.version !== broken ? (
+        <div className={why ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+          <ErrorBoundary
+            key={state.version}
+            fallback={() => (
+              <Broke
+                onBroke={() => {
+                  // It came back from drawing: it didn't hang.
+                  drawn()
+                  setBroken(state.version)
+                }}
+              />
+            )}
+          >
+            <WorkerList
+              part={part}
+              Body={state.Body}
+              place={place}
+              waiting={waiting.all}
+              onDrawn={() => {
+                drawn()
+                setStuck(undefined)
+              }}
+              onStuck={() => setStuck(state.version)}
+              {...props}
+            />
+          </ErrorBoundary>
+        </div>
+      ) : why ? null : (
+        <div className="min-h-0 flex-1" aria-busy="true" />
+      )}
+      {why ? null : <UsageFooter />}
     </>
   )
 }

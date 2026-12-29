@@ -768,6 +768,8 @@ export function startUiLoader(
       )
       const teardown = await mod.default(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      // Stopped while it started: nothing would take it away again.
+      if (!active) return disposeEntry(entry)
       loaded.set(path, entry)
       const staged = entry.staged ?? []
       entry.staged = undefined

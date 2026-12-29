@@ -483,6 +483,88 @@ describe('the place of the chat list', () => {
     expect(host.textContent).toContain('Mine is still loading')
   })
 
+  it('comes back by itself once a slow one is drawn', async () => {
+    let arrive = (_: string) => {}
+    const words = new Promise<string>((resolve) => {
+      arrive = resolve
+    })
+    offer(() => <p>{use(words)}</p>)
+    chooseChatList('worker/mine')
+    await draw()
+    await act(async () => vi.advanceTimersByTime(1_600))
+    expect(builtIn()).toBe(true)
+    await act(async () => arrive('Here at last'))
+    expect(builtIn()).toBe(false)
+    expect(host.textContent).toContain('Here at last')
+    expect(host.textContent).not.toContain('still loading')
+  })
+
+  it('keeps the mark of a draw until that very draw is done', async () => {
+    let arrive = (_: string) => {}
+    const words = new Promise<string>((resolve) => {
+      arrive = resolve
+    })
+    // Two panels: the narrow one waits, the other is drawn at once.
+    offer(({ narrow }) => <p>{narrow ? use(words) : 'Wide'}</p>)
+    chooseChatList('worker/mine')
+    const panel = (narrow: boolean) => (
+      <ChatListPart
+        conversations={chats}
+        activeId="a"
+        narrow={narrow}
+        onSelect={onSelect}
+        onRename={() => undefined}
+        onRemove={() => undefined}
+      />
+    )
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          {panel(true)}
+          {panel(false)}
+        </TooltipProvider>,
+      )
+    })
+    expect(host.textContent).toContain('Wide')
+    const later = Date.now() + 60_000
+    expect(partHung('worker/mine', '1', later)).toBe(true)
+    await act(async () => arrive('Narrow'))
+    expect(host.textContent).toContain('Narrow')
+    expect(partHung('worker/mine', '1', later)).toBe(false)
+  })
+
+  it('leaves no mark of a draw that was given up', async () => {
+    const never = new Promise<string>(() => undefined)
+    offer(() => <p>{use(never)}</p>)
+    chooseChatList('worker/mine')
+    await draw()
+    await act(async () => chooseChatList(BUILT_IN_PART))
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(false)
+  })
+
+  it('keeps the newer of two offers that share their code', async () => {
+    const load = async () => ({ default: () => <p>Shared</p> })
+    const first = registerChatList({ id: 'mine', title: 'Mine', load })
+    offers.push(registerChatList({ id: 'mine', title: 'Mine', load }))
+    refreshChatLists('worker')
+    first()
+    chooseChatList('worker/mine')
+    await draw()
+    expect(host.textContent).toContain('Shared')
+  })
+
+  it("draws a chat's row again for what changed, not for a new copy of it", async () => {
+    offer(({ chats: all, Row }) =>
+      all.map((item) => <Row key={item.id} chatId={item.id} />),
+    )
+    chooseChatList('worker/mine')
+    const waits = chat('a', { waitingOn: { observers: 1, labels: ['CI'] } })
+    await draw([waits, chats[1]])
+    rowDraws.mockClear()
+    await draw([{ ...waits }, { ...chats[1], title: 'Goes on' }])
+    expect(rowDraws.mock.calls.map(([id]) => id)).toEqual(['b'])
+  })
+
   it('loads again when a module of its worker has new code', async () => {
     let code = 'Old'
     offers.push(
@@ -572,6 +654,12 @@ describe('what stands outside the part', () => {
     const waits = waitingChats(family, ['child', 'gone'])
     expect([...waits.mains]).toEqual(['main'])
     expect([...waits.all].sort()).toEqual(['child', 'deep', 'main'])
+    // Only the deepest asks: every chat above it needs the person too.
+    expect([...waitingChats(family, []).all].sort()).toEqual([
+      'child',
+      'deep',
+      'main',
+    ])
     expect(waitingChats(family.slice(0, 2), []).all.size).toBe(0)
   })
 

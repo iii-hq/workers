@@ -41,7 +41,7 @@ function useHeldCalls(): ReadonlyMap<string, string> {
 }
 
 export interface WaitingChats {
-  /** The chats that stand still themselves, and their main chats. */
+  /** The chats that stand still themselves, and every chat above them. */
   all: ReadonlySet<string>
   /** The main chats alone: where the person answers. */
   mains: ReadonlySet<string>
@@ -56,19 +56,21 @@ export function waitingChats(
   const byId = new Map(conversations.map((c) => [c.id, c]))
   const waits = new Set([...held].filter((id) => byId.has(id)))
   for (const c of conversations) if (isAwaitingAnswer(c)) waits.add(c.id)
+  const all = new Set(waits)
   const mains = new Set<string>()
   for (const id of waits) {
     let chat = byId.get(id)
     const seen = new Set<string>()
     while (chat && !seen.has(chat.id)) {
       seen.add(chat.id)
+      all.add(chat.id)
       const above = byId.get(chat.parentId ?? sideChatOf(chat) ?? '')
       if (!above) break
       chat = above
     }
     if (chat) mains.add(chat.id)
   }
-  return { all: new Set([...waits, ...mains]), mains }
+  return { all, mains }
 }
 
 export function useWaitingForPerson(

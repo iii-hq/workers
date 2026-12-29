@@ -169,60 +169,59 @@ afterEach(() => {
 })
 
 describe('extension screen leases', () => {
-  it.each(['stop', 'delete', 'replace'] as const)(
-    'blocks new leases before %s cleanup and drains registrations made during teardown',
-    async (action) => {
-      const order: string[] = []
-      const release = vi.fn(() => {
-        order.push('lease')
-      })
-      wakeLockMocks.acquire.mockReturnValue(release)
-      const teardown = vi.fn()
-      const harness = createHarness({
-        importModule: vi
-          .fn()
-          .mockResolvedValueOnce({
-            default: ((host) => {
+  it.each([
+    'stop',
+    'delete',
+    'replace',
+  ] as const)('blocks new leases before %s cleanup and drains registrations made during teardown', async (action) => {
+    const order: string[] = []
+    const release = vi.fn(() => {
+      order.push('lease')
+    })
+    wakeLockMocks.acquire.mockReturnValue(release)
+    const teardown = vi.fn()
+    const harness = createHarness({
+      importModule: vi
+        .fn()
+        .mockResolvedValueOnce({
+          default: ((host) => {
+            host.screen?.keepAwake()
+            return () => {
+              order.push('teardown')
               host.screen?.keepAwake()
-              return () => {
-                order.push('teardown')
-                host.screen?.keepAwake()
-                // Registrations added after the cleanup snapshot still need
-                // their own cleanup pass; they must not outlive this script.
-                host.configForms.register('teardown-only', () => (
-                  <p>temporary</p>
-                ))
-                teardown()
-              }
-            }) satisfies SetupFn,
-          })
-          .mockResolvedValue({ default: () => undefined }),
-      })
+              // Registrations added after the cleanup snapshot still need
+              // their own cleanup pass; they must not outlive this script.
+              host.configForms.register('teardown-only', () => <p>temporary</p>)
+              teardown()
+            }
+          }) satisfies SetupFn,
+        })
+        .mockResolvedValue({ default: () => undefined }),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    if (action === 'stop') harness.stop()
+    else if (action === 'delete') {
       harness.emit({
-        op: 'sync',
-        assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
+        op: 'delete',
+        path: 'voice/page.js',
       })
-      await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
-      if (action === 'stop') harness.stop()
-      else if (action === 'delete') {
-        harness.emit({
-          op: 'delete',
-          path: 'voice/page.js',
-        })
-      } else {
-        harness.emit({
-          op: 'set',
-          asset: { path: 'voice/page.js', kind: 'script', hash: 'two' },
-        })
-      }
-      await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
-      expect(wakeLockMocks.acquire).toHaveBeenCalledTimes(1)
-      expect(release).toHaveBeenCalledTimes(1)
-      expect(order).toEqual(['teardown', 'lease'])
-      expect(getExtConfigForm('teardown-only')).toBeUndefined()
-      harness.stop()
-    },
-  )
+    } else {
+      harness.emit({
+        op: 'set',
+        asset: { path: 'voice/page.js', kind: 'script', hash: 'two' },
+      })
+    }
+    await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
+    expect(wakeLockMocks.acquire).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['teardown', 'lease'])
+    expect(getExtConfigForm('teardown-only')).toBeUndefined()
+    harness.stop()
+  })
 
   it('blocks reacquisition while cleaning up a failed setup', async () => {
     let keepAwake: (() => () => void) | undefined
@@ -868,6 +867,34 @@ describe('injectable UI script updates', () => {
     expect(seen()).toEqual(['Chat list: First'])
     harness.stop()
     expect(titles()).toEqual([])
+  })
+
+  it('offers nothing of a script that starts after the loader stopped', async () => {
+    const started = deferred<void>()
+    const teardown = vi.fn()
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce({
+        async default(host) {
+          host.chat.registerList({
+            id: 'mine',
+            title: 'Late',
+            load: async () => ({ default: () => null }),
+          })
+          await started.promise
+          return teardown
+        },
+      })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'set',
+      asset: { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+    })
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(1))
+    harness.stop()
+    started.resolve()
+    await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
+    expect(offeredChatLists()).toEqual([])
   })
 
   it('retains the last good form when a replacement fails', async () => {

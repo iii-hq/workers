@@ -41,6 +41,8 @@ export interface RegisteredChatList extends ChatListRegistration {
   /** Names its code: the hashes of the script and of the scope's modules. */
   revision: string
   readRevision: () => string
+  /** Which registration it is: new code of a module makes a new entry of it. */
+  offer?: object
 }
 
 /** Every registration, the newest last: it wins for its name, and the one
@@ -105,10 +107,9 @@ export function readChatList(
 }
 
 export function offerChatList(list: RegisteredChatList): () => void {
-  // Not by the entry itself: new code of a module makes a new one of it.
-  const mine = (entry: RegisteredChatList) =>
-    entry.key === list.key && entry.load === list.load
-  setRegistrations([...registrations, list])
+  const offer = {}
+  const mine = (entry: RegisteredChatList) => entry.offer === offer
+  setRegistrations([...registrations, { ...list, offer }])
   return () => {
     if (registrations.some(mine))
       setRegistrations(registrations.filter((entry) => !mine(entry)))
@@ -190,17 +191,21 @@ export function useChosenChatList(): string {
 /** This page load, so two tabs starting at once don't share a mark. */
 const TAB = Math.random().toString(36).slice(2)
 let marks = 0
+const markName = (key: string, place: string) =>
+  `${STARTING_KEY}:${key}:${TAB}:${place}`
 
 /**
  * A part that never comes back from drawing leaves no error to catch. So each
  * start leaves a mark that goes when it ends; an old mark of the same code
- * found by a later visit means the ADE's own list stands in.
+ * found by a later visit means the ADE's own list stands in. `place` names a
+ * draw, which may begin more than once before it ends.
  */
 export function markPartStarting(
   key: string,
   revision: string,
+  place = String(++marks),
 ): { renew: () => void; end: () => void } {
-  const name = `${STARTING_KEY}:${key}:${TAB}:${++marks}`
+  const name = markName(key, place)
   let ended = false
   const renew = () => {
     if (ended) return
@@ -220,9 +225,9 @@ export function markPartStarting(
   }
 }
 
-/** A draw of this tab came back, whole or with an error. */
-export function markPartsDrawn(key: string): void {
-  forget((mark) => mark.startsWith(`${STARTING_KEY}:${key}:${TAB}:`))
+/** The draw in this place came back, whole or with an error. */
+export function markPartDrawn(key: string, place: string): void {
+  forget((mark) => mark === markName(key, place))
 }
 
 /** Forget every mark of a part: the person tries it again. */
@@ -310,7 +315,7 @@ export function useChatListSwitch(): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || !matchesKeybinding('chat.ownList', event)) return
-      // With no other list the key stays the page's.
+      // With no other list the press goes on to the page.
       if (!swapChatList()) return
       event.preventDefault()
       event.stopImmediatePropagation()

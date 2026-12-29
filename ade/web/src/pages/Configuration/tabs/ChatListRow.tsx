@@ -55,7 +55,7 @@ export function ChatListRow() {
           >
             {options.map(({ value, label }) => (
               <SelectItem key={value} value={value}>
-                {label}
+                <span className="whitespace-normal wrap-anywhere">{label}</span>
               </SelectItem>
             ))}
           </SelectContent>

@@ -8,11 +8,7 @@ import {
   useState,
 } from 'react'
 import { useChatListArrangement } from '@/lib/chat-list-arrangement'
-import {
-  markPartStarting,
-  markPartsDrawn,
-  type RegisteredChatList,
-} from '@/lib/chat-parts'
+import { markPartStarting, type RegisteredChatList } from '@/lib/chat-parts'
 import { projectGroupKeyOf } from '@/lib/conversation-groups'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -27,14 +23,20 @@ import { PATIENCE_MS, useAfter } from './use-loaded-list'
 export function WorkerList({
   part,
   Body,
+  place,
   waiting,
+  onDrawn,
   onStuck,
   ...props
 }: ListProps & {
   part: RegisteredChatList
   /** Memoized: it draws again only when something it gets changed. */
   Body: ComponentType<ChatListProps>
+  /** Names this place in the mark of its draw. */
+  place: string
   waiting: ReadonlySet<string>
+  /** `Body` is on the page: not what stands there while it waits. */
+  onDrawn: () => void
   /** It waits for something of its own, longer than the place does. */
   onStuck: () => void
 }) {
@@ -113,8 +115,11 @@ export function WorkerList({
         ? latest.current.onCreateInProject?.(folder)
         : latest.current.onCreate?.(),
   }))
-  useState(() => markPartStarting(part.key, part.revision))
-  useEffect(() => markPartsDrawn(part.key), [part.key])
+  const [mark] = useState(() =>
+    markPartStarting(part.key, part.revision, place),
+  )
+  // Gone before it was drawn: nothing hangs.
+  useEffect(() => mark.end, [mark])
   return (
     <ExtensionScopeProvider scope={part.scope}>
       <div
@@ -123,7 +128,9 @@ export function WorkerList({
       >
         <RowsContext.Provider value={rows}>
           <SectionsContext.Provider value={sections}>
-            <Suspense fallback={<Waits onStuck={onStuck} />}>
+            <Suspense
+              fallback={<Waits onAlive={mark.renew} onStuck={onStuck} />}
+            >
               <Body
                 chats={chats}
                 activeId={activeId}
@@ -133,6 +140,7 @@ export function WorkerList({
                 Row={Row}
                 Section={Section}
               />
+              <Drawn onDrawn={onDrawn} />
             </Suspense>
           </SectionsContext.Provider>
         </RowsContext.Provider>
@@ -141,7 +149,25 @@ export function WorkerList({
   )
 }
 
-function Waits({ onStuck }: { onStuck: () => void }) {
+/** Beside `Body` in its boundary, so it is there no sooner than `Body` is. */
+function Drawn({ onDrawn }: { onDrawn: () => void }) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, for the first draw.
+  useLayoutEffect(() => onDrawn(), [])
+  return null
+}
+
+function Waits({
+  onAlive,
+  onStuck,
+}: {
+  onAlive: () => void
+  onStuck: () => void
+}) {
   useAfter(PATIENCE_MS, onStuck)
+  // The mark stays fresh while the page lives, which one that hangs can't do.
+  useEffect(() => {
+    const alive = setInterval(onAlive, 1_000)
+    return () => clearInterval(alive)
+  }, [onAlive])
   return <div className="min-h-0 flex-1" aria-busy="true" />
 }

@@ -132,8 +132,12 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       take(props: ListProps, filing: Filing) {
         const byId = new Map(props.conversations.map((c) => [c.id, c]))
         const next = new Map<string, RowState>()
-        for (const conversation of props.conversations) {
-          const { id, parentId } = conversation
+        for (const given of props.conversations) {
+          const { id, parentId } = given
+          const old = states.get(id)
+          // A chat that waits for an observer comes as a new object each time.
+          const conversation =
+            old && sameChat(old.conversation, given) ? old.conversation : given
           const state: RowState = {
             conversation,
             above: aboveOf(parentId, byId),
@@ -147,7 +151,6 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             agentSwitch: props.agentSwitch ?? false,
             projects: props.chatProjects,
           }
-          const old = states.get(id)
           next.set(id, old && same(old, state) ? old : state)
         }
         states = next
@@ -181,6 +184,15 @@ function aboveOf(
     chat = chat.parentId ? byId.get(chat.parentId) : undefined
   }
   return above
+}
+
+function sameChat(a: Conversation, b: Conversation): boolean {
+  const fields = Object.keys(b) as (keyof Conversation)[]
+  return (
+    a === b ||
+    (fields.length === Object.keys(a).length &&
+      fields.every((field) => a[field] === b[field]))
+  )
 }
 
 function same(a: RowState, b: RowState): boolean {
