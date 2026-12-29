@@ -4,23 +4,8 @@
 
 ### Changed
 
-- **One set of logos.** A harness, the service behind it and its models show the same logo in the
-  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
-  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
-  registry's for other agents; they ship with the console, which never loads one from the internet.
-  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
-  In a reply's header the model's logo now stands beside the model's name. The console serves
-  their notices at `/NOTICE.txt`.
-- **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
-  "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
-  the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
-  session-manager and harness that write it; "Failed" from older ones). Resting on the row says when
-  it resets, and the sub-agents above the composer and in the details say "limited" too. Approvals
-  and questions come from the harness's Needs-you index
-  (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
-  that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
-  other work. The minutes count from a start the page heard: after a reload a running chat says
-  "Working" until its next turn.
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
@@ -37,6 +22,23 @@
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"): the status is its sign there, and
   the word stands in what opens on hover, so that the title keeps the room. The words replace the dot glyph.
+- **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
+  "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
+  the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
+  session-manager and harness that write it; "Failed" from older ones). Resting on the row says when
+  it resets, and the sub-agents above the composer and in the details say "limited" too. Approvals
+  and questions come from the harness's Needs-you index
+  (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
+  that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
+  other work. The minutes count from a start the page heard: after a reload a running chat says
+  "Working" until its next turn.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -46,23 +48,17 @@
 
 ### Added
 
-- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
-  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
-  show the result. Kept per browser; "Compact" rows stay on one line.
-- **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
-  five seconds to undo.
-- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
-  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
-  The X on its row discards it, with five seconds to undo.
-- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
-  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -91,8 +87,14 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
+  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
+  show the result. Kept per browser; "Compact" rows stay on one line.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
+  five seconds to undo.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -107,23 +109,15 @@
 
 ### Fixed
 
-- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
-  pointer it went back to its old place.
-- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
-  had read, so a pinned chat left it once 200 newer ones were there.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
   counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
   and "Show older chats" does where the list is too short to scroll. A project whose chats are all
   older says "No recent conversations" until they are read.
-- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
-  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
-  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
-  opens like any other, among the best 100 matches (30 before). Conversations archived with
-  `session::archive` and side chats stay out, as before. A search also no longer starts over with
-  every token another chat streams.
-- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
-  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
-  chat picked before is still being read.
+- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
+  pointer it went back to its old place.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -139,8 +133,19 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
+  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
@@ -153,6 +158,8 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -168,8 +175,6 @@
   again in a moment.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
-- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
-  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
