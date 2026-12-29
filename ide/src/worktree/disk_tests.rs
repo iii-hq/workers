@@ -32,6 +32,17 @@ fn what_is_needed_and_what_has_to_stay_free_both_count() {
     assert_eq!(size(1), "1 MB");
 }
 
+// Prevents: a limit that is set and does nothing, without a word.
+#[test]
+fn a_disk_that_does_not_answer_is_named() {
+    let note = room(None, Some(GB), GB).unwrap().unwrap();
+    assert!(note.contains("worktrees.keep_free_mb"), "{note}");
+    // Nobody asked for a limit, or the disk answers.
+    assert_eq!(room(None, Some(GB), 0).unwrap(), None);
+    assert_eq!(room(Some(4 * GB), Some(GB), GB).unwrap(), None);
+    assert_eq!(room(Some(GB), Some(GB), GB).unwrap_err().code, "S227");
+}
+
 #[test]
 fn ten_gigabytes_stay_free_unless_somebody_says_otherwise() {
     assert_eq!(ShellConfig::default().worktrees.keep_free_mb, 10_240);

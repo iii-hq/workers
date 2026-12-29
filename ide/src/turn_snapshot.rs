@@ -965,9 +965,8 @@ mod tests {
 
     #[test]
     fn free_bytes_reads_the_disk() {
-        if cfg!(unix) {
-            assert!(free_bytes(Path::new("/")).is_some_and(|free| free > 0));
-        }
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(Path::new("/not/there")), None);
     }
 
     /// Below the free-space floor nothing is written: the snapshot is

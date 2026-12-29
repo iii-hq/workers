@@ -193,10 +193,12 @@ pub async fn create(
     }
     allowed(&folder, &cfg)?;
     let beside = folder.parent().unwrap_or(repo.dir);
-    if cfg.worktrees.keep_free_mb > 0 {
+    let room_note = if cfg.worktrees.keep_free_mb > 0 {
         let need = disk::need(at(&cwd), repo, beside, cache.as_deref()).await;
-        disk::check(beside, need, &cfg)?;
-    }
+        disk::check(beside, need, &cfg)?
+    } else {
+        None
+    };
 
     let start = if base::exists(repo, &format!("refs/heads/{branch}")).await? {
         // An existing branch keeps its own history.
@@ -245,6 +247,7 @@ pub async fn create(
         }
         None => (None, None),
     };
+    notes.extend(room_note);
     notes.extend(hook_note);
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
