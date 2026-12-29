@@ -701,8 +701,8 @@ async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
     for (stay_loud, before) in [(false, "quiet"), (true, "loud")] {
         let mut world = World::new();
         world.all = Notifications::new(world.made.clone(), console(), stay_loud);
-        let off = json!({ "mode": "off" });
-        let answer = json!(world.chat_set("main", off).await.unwrap());
+        let off = serde_json::from_value(json!({ "mode": "off" })).unwrap();
+        let answer = json!(world.all.chat_set(agent("main"), off).await.unwrap());
         assert_eq!(answer["questions"], before);
         let how = async |topic: &str| {
             let get = json!({ "session_id": "main", "topic": topic });
