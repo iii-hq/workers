@@ -53,6 +53,7 @@ for the one before. It opens the built console, so it needs an engine and an
 
 ```sh
 (cd .. && cargo build)   # from ade/web; builds web/dist and ui/dist too
+cargo build --locked --manifest-path ../../session-manager/Cargo.toml
 III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade \
   COLD_START_SESSION_MANAGER_BIN=../../session-manager/target/debug/session-manager \
   pnpm test:cold-start

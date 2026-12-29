@@ -215,6 +215,8 @@ function meter(page: Page) {
       calls = new Map()
       last = Date.now()
       await act()
+      // What it did elsewhere, as another client, may only be on its way here.
+      last = Date.now()
       const deadline = Date.now() + STEP_MS
       while (waiting.size > 0 || Date.now() - last < QUIET_MS) {
         if (Date.now() > deadline) {
