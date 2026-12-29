@@ -1382,13 +1382,13 @@ as written, with their reason and what to do, whatever the account's
 name quotes: an account named "Invalid API Key Lab" does not make them a
 sign-in error to be worded again.
 Once per turn: a second sign-in error, or an account with no sign-in there,
-fails the turn (`llm.generation_failed`, retryable) saying where to sign
+fails the turn (`llm.auth_expired`, retryable) saying where to sign
 the account in: "The Claude Code account Work is signed out. Sign it in
 from Claude Code accounts in the iii app or the ADE, then retry this
 conversation." (the global account's words say it is the global one, "The
 global Claude Code account (default) is signed out…", an account named
 "Claude Code" going by its id; with tmux not answering, or not running on
-the engine, that the accounts couldn't be checked and why). A pinned
+the engine, that the accounts couldn't be checked and why, as `llm.transient`). A pinned
 account tmux no longer lists fails as any account that is gone does
 (`harness.unknown_account`, not retryable as it is): "There is no Claude
 Code account "…". Choose another account, then try again." Claude Code's
@@ -1414,6 +1414,11 @@ line that only mentions "/login" (a page, a route, "Step 2 · Please run
 500)" from a background task) stays as it is. An iii agent's sub-agent
 gets the same; the agent retries it, once its account is signed in, with a
 `harness::spawn` into the same `session_id`.
+
+Any other API error fails the turn with the kind Claude Code's transcript names:
+`llm.transient` when Anthropic is down, overloaded or cut the answer off,
+`llm.rate_limited` for too many requests, `llm.auth_expired` for a refused
+sign-in, else `llm.generation_failed` (a prompt that is too long, say).
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the

@@ -692,6 +692,7 @@ mod tests {
         };
         let failure = crate::cli::accounts::Failure::Api {
             message: "overloaded".into(),
+            code: crate::cli::accounts::API_ERROR_CODE,
         };
         w.with("c1", |s| {
             s.started = true;
