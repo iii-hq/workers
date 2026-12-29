@@ -205,11 +205,6 @@
       "count": 8
     }
   },
-  "src/components/chat/ObserverDetailDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 15
-    }
-  },
   "src/components/chat/PinnedModelMenu.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
@@ -399,7 +394,7 @@
   },
   "src/components/observer-activity/ObserverActivityCard.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 6
     }
   },
   "src/components/onboarding/BrowserStep.tsx": {
