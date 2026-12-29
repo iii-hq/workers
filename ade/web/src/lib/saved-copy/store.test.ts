@@ -55,6 +55,15 @@ describe('the saved copy', () => {
     expect(ids(await here.readList())).toEqual(['b'])
   })
 
+  it('remembers a deleted chat before anything is saved', async () => {
+    const { factory } = memoryIndexedDb()
+    await openSavedCopy('garden', factory).deleteChats(['a'], NOW - 5)
+    // Another tab, with a list from before.
+    const tab = openSavedCopy('garden', factory)
+    await tab.writeList([row('a'), row('b')], NOW - 4)
+    expect(ids(await tab.readList())).toEqual(['b'])
+  })
+
   it('takes nothing out of another engine’s copy', async () => {
     const { factory } = memoryIndexedDb()
     const garden = openSavedCopy('garden', factory)

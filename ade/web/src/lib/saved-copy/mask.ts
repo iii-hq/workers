@@ -18,11 +18,12 @@ const SHAPES = [
   // A key file, also one that was cut before its end.
   /-----BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----(?:[\s\S](?!-----END [A-Z ]{0,20}PRIVATE KEY))*(?:[\s\S]-----END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-----)?/g,
   // `https://token@host`, `https://user:password@host`: whoever is named
-  // there may be a token. Elsewhere (`ssh://git@host`) only a long one.
-  /(\bhttps?:\/\/)[^\s"'/@?\\#<>]+@/gi,
-  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/@?\\#<>:]{20,}@/gi,
+  // there may be a token. Elsewhere (`ssh://git@host`) only a long one. Up to
+  // the last `@`, for one can be part of a password.
+  /(\bhttps?:\/\/)[^\s"'/?\\#<>]+@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/)[^\s"'/?\\#<>:]{20,}@/gi,
   // `scheme://user:password@host`, `user:password@tcp(host)`.
-  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']*:)[^\s"'/@]+@/gi,
+  /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^:/@\s"']*:)[^\s"'/]+@/gi,
   /(?<![^\s:/@"'])[^\s:/@"']{1,200}:[^\s@"']{1,200}@(?:tcp|unix)\(/g,
   // A signed address, and one that is a key itself.
   /((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s"'`<>()[\]]+/gi,
@@ -40,7 +41,13 @@ const SHAPES = [
   /(\bmysql[a-z]{0,10}\b[^\r\n]{0,300}?\s-p)["']?[^\s"']+/gi,
 ]
 
-const VALUE = String.raw`(\\?"[^"\r\n]{4,}(?:"|$|(?=[\r\n]))|\\?'[^'\r\n]{4,}(?:'|$|(?=[\r\n]))|[^\s"'\x60,;()<>{}]{6,})`
+/** A value in quotes. One right behind `:` or `=` opens the next value and
+ *  doesn't end this one: then nobody can tell where it ends, and the whole line
+ *  is taken, as when the last quote is missing. */
+const quoted = (quote: string) =>
+  String.raw`\\?${quote}[^${quote}\r\n]{4,}(?:(?<![:=>]\s{0,2}\\?)${quote}|[^\r\n]*)`
+const BARE = String.raw`[^\s"'\x60,;()<>{}]{6,}(?:(?<=[:=]\\?)["'][^\r\n]*)?`
+const VALUE = `(${quoted('"')}|${quoted("'")}|${BARE})`
 const GIVEN_A_VALUE = String.raw`\\?["'\x60]?\]?\s{0,20}(?:=>|:=|[:=])\s{0,20}`
 const named = (name: string, flags: string) =>
   new RegExp(`(${name})${VALUE}`, flags)
@@ -79,8 +86,11 @@ const NAMED = [
  * and `DB_PASSWORD=horses` do not.
  */
 function isSecret(value: string, name: string): boolean {
-  const inner = value.replace(/^[\\"']+|(?<![\\"'])[\\"']+$/g, '')
-  if (!inner || inner.includes(MASK)) return false
+  // What is masked in it already says nothing about the rest.
+  const inner = value
+    .replaceAll(MASK, '')
+    .replace(/^[\\"']+|(?<![\\"'])[\\"']+$/g, '')
+  if (!inner.trim()) return false
   if (/^[$%/.&*]/.test(inner) || inner.includes('::')) return false
   const quoted = /^\\*["']/.test(value)
   return (
@@ -102,14 +112,19 @@ export function masked(text: string): string {
   return out
 }
 
-function maskNamed(text: string, pattern: RegExp): string {
+/**
+ * `deep`: how often the text of a value that is no secret may be searched for
+ * one. What lies deeper goes with it, or `token=token=token=…` would take
+ * forever.
+ */
+function maskNamed(text: string, pattern: RegExp, deep = 3): string {
   return text.replace(pattern, (found, name: string, value: string) => {
     if (isSecret(value, name)) return `${name}${MASK}`
-    // What stands in quotes can be a whole line with a secret further on. It
-    // holds no quote of its own kind, so this goes two deep at most.
-    return /^\\?["']/.test(value)
-      ? `${name}${value[0]}${maskNamed(value.slice(1), pattern)}`
-      : found
+    const quote = /^\\?["']/.test(value) ? value[0] : ''
+    if (deep > 0)
+      return `${name}${quote}${maskNamed(value.slice(quote.length), pattern, deep - 1)}`
+    pattern.lastIndex = 0
+    return pattern.test(value) ? `${name}${MASK}` : found
   })
 }
 
