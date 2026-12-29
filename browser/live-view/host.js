@@ -447,9 +447,16 @@ async function fitTab(tabId) {
  * Whatever goes wrong between a page that changes its size and Chromium's
  * constraints, a stream does not keep a shape that is not its page's: viewers
  * refuse such frames. Looked at now and then; what is still wrong at the next
- * look is asked for again, and after that the capture is made anew.
+ * look is asked for again, and after that the capture is made anew. That stops
+ * the picture for a moment, and where it did not help it comes later each time
+ * (`REMADE_MS`), and no more after the last until the page has another size.
  */
 const LOOK_MS = 500
+const REMADE_MS = [10_000, 60_000, 60_000]
+/** The captures made anew for their shape, by tab: { size, times, until }. */
+const remade = new Map()
+chrome.tabs.onRemoved.addListener((tabId) => remade.delete(tabId))
+
 setInterval(() => {
   for (const [tabId, capture] of captures) {
     const mine = [...streams.values()].filter((s) => s.tabId === tabId)
@@ -459,15 +466,28 @@ setInterval(() => {
     const asked = capture.size.width === wanted.width && capture.size.height === wanted.height
     const named = capture.sent.size
     const sent = named ? [named()] : mine.map((s) => s.track.getSettings())
+    const now = performance.now()
+    let before = remade.get(tabId)
+    if (before && (before.size.width !== wanted.width || before.size.height !== wanted.height)) {
+      remade.delete(tabId)
+      before = undefined
+    }
     if (asked && sent.every((size) => size && sameShape(size, wanted))) {
       capture.wrong = 0
+      if (before && now >= before.until) remade.delete(tabId)
       continue
     }
     capture.wrong = (capture.wrong ?? 0) + 1
-    if (capture.wrong < 2) continue
-    const anew = capture.wrong > 4
+    if (capture.wrong < 2 || (before && now < before.until)) continue
+    const times = before?.times ?? 0
+    if (times >= REMADE_MS.length) {
+      if (!before.over) emit({ event: 'reshaped', target_id: mine[0].targetId, anew: false, over: true })
+      before.over = true
+      continue
+    }
+    const anew = times > 0 || capture.wrong > 4
     emit({ event: 'reshaped', target_id: mine[0].targetId, anew })
-    if (anew) capture.wrong = 0
+    if (anew) remade.set(tabId, { size: wanted, times: times + 1, until: now + REMADE_MS[times] })
     onTab(tabId, async () => {
       const size = wantedSize(tabId)
       if (!size || captures.get(tabId) !== capture) return
@@ -1303,10 +1323,11 @@ async function answerStream({ stream_id: id, sdp }) {
   return true
 }
 
-/** The size of a tab's frames, as the worker is told. */
+/** The size of a tab's frames, as the worker is told; null when its capture
+ * ended. */
 function frameNow(tabId, size) {
-  const { width, height } = captures.get(tabId)?.size ?? size
-  return { frame_width: width, frame_height: height }
+  const now = captures.get(tabId)?.size ?? size
+  return now ? { frame_width: now.width, frame_height: now.height } : null
 }
 
 /** The latest size asked of each tab, by target id (see `resizeTab`). */

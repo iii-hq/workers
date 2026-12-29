@@ -2665,6 +2665,47 @@ async fn a_video_has_the_size_of_its_page_whenever_that_changes() {
     client.shutdown_async().await;
 }
 
+/// A capture whose frames never have the shape of their page is made anew
+/// three times, later each time, and then left alone until the page has
+/// another size: each time stops the picture for a moment.
+#[tokio::test]
+async fn a_capture_that_never_fits_is_not_made_again_for_ever() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "v", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    let stage = "(() => {
+        const clock = performance.now.bind(performance)
+        const regrow = regrowCapture
+        window.ahead = window.made = 0
+        performance.now = () => clock() + ahead
+        regrowCapture = (...args) => (made++, regrow(...args))
+        sameShape = () => false
+    })()";
+    in_host(&h, stage).await;
+    let made = async |times: u32, after: Duration| {
+        sleep(after).await;
+        in_host(&h, &format!("if (made !== {times}) throw new Error(made)")).await;
+        let renewed = call(&client, "browser::stream::renew", viewer.clone()).await;
+        assert_eq!(renewed["alive"], true);
+    };
+    made(1, Duration::from_millis(4500)).await;
+    made(1, Duration::from_millis(3500)).await;
+    for (ahead, times) in [(10_000, 2), (60_000, 3), (600_000, 3), (600_000, 3)] {
+        in_host(&h, &format!("ahead += {ahead}")).await;
+        made(times, Duration::from_millis(2500)).await;
+    }
+    let size = json!({ "session_id": id, "width": 700, "height": 500 });
+    call(&client, "browser::resize", size).await;
+    made(4, Duration::from_millis(4500)).await;
+    client.shutdown_async().await;
+}
+
 /// Chromium captures a tab once at a time and lets go of a capture a moment
 /// after its end: a stream started in that moment waits for it.
 #[tokio::test]

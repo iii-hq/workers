@@ -1539,8 +1539,8 @@ keep the video path close to a local window:
   The offer does not wait for the addresses only TCP would use, and a tab
   that sleeps is shown (and sized) while its page loads. On one machine the
   first frame is there 0.3 to 0.4 s after `browser::stream::start`, 1.0 to
-  1.7 s after it wakes a tab. A page busy with its own script holds none of
-  it, a host that stopped answering is replaced (its viewers' next renewal
+  1.7 s after a tab is back from sleep. A page busy with its own script holds
+  none of it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
 - **One capture of a tab, never lost.** Chromium captures a tab once at a
   time, so all its viewers share one, also one still on its way, and each

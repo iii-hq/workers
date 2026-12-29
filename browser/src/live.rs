@@ -171,8 +171,14 @@ pub enum HostEvent {
     /// The peer connection's state moved.
     State { stream_id: String, state: String },
     /// A tab's frames did not have the shape of its page for a moment: its
-    /// size was asked for again, or (`anew`) its capture made again.
-    Reshaped { target_id: String, anew: bool },
+    /// size was asked for again, or (`anew`) its capture made again. `over`:
+    /// nothing helped, and it stays as it is until the page's size changes.
+    Reshaped {
+        target_id: String,
+        anew: bool,
+        #[serde(default)]
+        over: bool,
+    },
     /// The encoder warm-up finished.
     Warm {
         ms: i64,

@@ -423,6 +423,7 @@ impl Streams {
 #[derive(Default)]
 struct Held {
     since: Option<std::time::Instant>,
+    asked: Option<std::time::Instant>,
     loaded_again: Option<std::time::Instant>,
 }
 
@@ -430,12 +431,19 @@ struct Held {
 /// stream of the browser. While somebody watches another tab that waits this
 /// long: the viewer has pictures, and asks for video again within a minute.
 const HELD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+/// Viewers ask for video again every 60 s: after a longer silence a refusal is
+/// another occasion, and waits anew.
+const HELD_SILENCE: std::time::Duration = std::time::Duration::from_secs(90);
 /// A tab that is held again so soon after a load is not worth another.
 const LOAD_AGAIN: std::time::Duration = std::time::Duration::from_secs(45);
 
 impl Held {
     /// Whether to load the extension again for this refusal.
     fn load_again(&mut self, others_watch: bool, now: std::time::Instant) -> bool {
+        if self.asked.is_some_and(|at| now - at > HELD_SILENCE) {
+            self.since = None;
+        }
+        self.asked = Some(now);
         let since = *self.since.get_or_insert(now);
         if self.loaded_again.is_some_and(|at| now - at < LOAD_AGAIN) {
             return false;
@@ -4185,7 +4193,16 @@ impl Sessions {
                     session.touch();
                 }
             }
-            crate::live::HostEvent::Reshaped { target_id, anew } => {
+            crate::live::HostEvent::Reshaped {
+                target_id,
+                over: true,
+                ..
+            } => {
+                tracing::warn!(%target_id, "live-view frames keep another shape than their page; left alone until its size changes");
+            }
+            crate::live::HostEvent::Reshaped {
+                target_id, anew, ..
+            } => {
                 tracing::info!(%target_id, anew, "live-view frames had another shape than their page; asked again");
             }
             crate::live::HostEvent::State { stream_id, state } => {
@@ -4309,7 +4326,15 @@ impl Sessions {
         request: &crate::functions::stream::StreamRequest,
         previous: Option<StreamViewer>,
     ) -> Result<(StreamViewer, crate::functions::stream::StreamStartOutput), String> {
-        let mut host = self.live_host(shared, None).await?;
+        let mut host = match self.live_host(shared, None).await {
+            Ok(host) => host,
+            Err(error) => {
+                if let Some(previous) = &previous {
+                    close_stream(previous, "replaced").await;
+                }
+                return Err(error);
+            }
+        };
         let cfg = self.config.load_full();
         let density = request.scale.min(shared.frame_density).max(0.5);
         // A fresh id per open: a late `closed` from the stream this one
@@ -7078,5 +7103,12 @@ mod provider_launch_tests {
         let mut waited = Held::default();
         assert!(!waited.load_again(true, at(0)));
         assert!(waited.load_again(true, at(60)));
+        // Long after, the wait begins anew.
+        let mut later = Held::default();
+        assert!(!later.load_again(true, at(0)));
+        assert!(!later.load_again(true, at(600)));
+        assert!(later.load_again(true, at(660)));
+        // And after a load that freed it for a while.
+        assert!(!later.load_again(true, at(1800)));
     }
 }
