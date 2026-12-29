@@ -733,6 +733,9 @@ async fn call_target(
     if let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
     }
+    if let Some(reason) = crate::limits::persons_only(target, &payload) {
+        return (payload, Err(reason));
+    }
     let cfg = deps.cfg().await;
     let turn =
         match crate::state::get_turn(&deps.iii, &binding.owner.session_id, cfg.session_timeout_ms)
@@ -741,6 +744,12 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
+    // No turn here, so no folder to put on the call.
+    if turn.is_none()
+        && let Some(reason) = crate::limits::persons_only_without_folder(target, &payload)
+    {
+        return (payload, Err(reason));
+    }
     let now = match &turn {
         Some(record) => Ok(record.options.functions.clone()),
         // Never run, or run by another harness.
@@ -1856,6 +1865,55 @@ mod tests {
         assert_eq!(record_entry_id("sub_1", 2), "e_obsfired_sub_1_2");
         // Redelivery of the same ordinal still dedupes against itself.
         assert_eq!(record_entry_id("sub_1", 2), record_entry_id("sub_1", 2));
+    }
+
+    /// What the event brings into the payload counts as if the agent wrote it.
+    #[tokio::test]
+    async fn a_delivered_call_changes_nothing_that_only_a_person_changes() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut binding = notify_binding("state::on-changed");
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let scope = json!({ "scope": "approval_settings", "key": "s", "value": {} });
+        for (target, payload) in [
+            (
+                "configuration::set",
+                json!({ "id": "default-harness", "value": {} }),
+            ),
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            // An event that is a list, as the whole payload.
+            ("configuration::set", json!(["default-harness", {}])),
+            ("state::set", json!(["approval_settings", "s", {}])),
+            ("shell::fs::write", json!([{ "kind": "host" }, "a.md", "x"])),
+            ("fp::pipe", json!([[{ "function": "shell::fs::rm" }]])),
+        ] {
+            let call = call_target(&deps, &binding, target, payload.clone());
+            let delivered = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+            let (shown, outcome) = delivered
+                .await
+                .unwrap_or_else(|_| panic!("{target} went on"));
+            assert_eq!(shown, payload);
+            assert!(outcome.is_err(), "{target}");
+        }
+    }
+
+    /// The folder comes from the conversation's turn: without one, no write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delivered_file_write_needs_a_turn_of_this_harness() {
+        use crate::side_chat::tests::Fake;
+        let fake = Fake::with_conversation().await;
+        let mut binding = notify_binding("state::on-changed");
+        binding.owner.session_id = "s_never_run".into();
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let write = "coder::create-file";
+        let payload = json!({ "files": [{ "path": "notes/a.md", "content": "x" }] });
+        let (_, outcome) = call_target(&fake.deps, &binding, write, payload).await;
+        assert!(outcome.is_err_and(|e| e.contains("was not called")));
+        assert!(fake.calls_to(write).is_empty());
     }
 
     fn notify_binding(function_id: &str) -> Binding {
