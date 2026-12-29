@@ -287,7 +287,7 @@ const ENGINE: &str = "iii-engine";
 /// What is the person's to do, on a screen: no agent's call, and nothing that calls for one. Every function of this
 /// worker is here or in `AGENTS`: one that is in neither is refused to agents, and fails `tests/permissions.rs`. The
 /// lists of `fp`, `code-runner` and both `iii-permissions.yaml` files say the same.
-pub const PERSONS: [&str; 35] = [
+pub const PERSONS: [&str; 36] = [
     // An agent's work, its words and its power.
     "iii-cloud::handoff",
     "iii-cloud::handoff::reach",
@@ -328,6 +328,7 @@ pub const PERSONS: [&str; 35] = [
     "iii-cloud::on-stream",
     "iii-cloud::on-config-change",
     "iii-cloud::ui-content",
+    "iii-cloud::native-ui",
 ];
 
 /// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
@@ -373,7 +374,9 @@ const LESS: [&str; 2] = ["iii-cloud::handoff::stop", "iii-cloud::handoff::reach"
 
 /// The worker's own events and hooks: the engine calls them.
 fn is_hook(id: &str) -> bool {
-    id == "iii-cloud::ui-content" || id.starts_with("iii-cloud::on-")
+    id == "iii-cloud::ui-content"
+        || id == "iii-cloud::native-ui"
+        || id.starts_with("iii-cloud::on-")
 }
 
 /// Refuses what is not in `AGENTS` to an agent, and to a worker that hides who asked, whatever name it has now: the

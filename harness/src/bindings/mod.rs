@@ -160,6 +160,12 @@ pub async fn dispose_observer(deps: &Deps, binding_id: &str) -> bool {
             }
         };
     }
+    dispose_engine_observer(deps, binding_id).await
+}
+
+/// Dispose the observer the engine holds under `binding_id`, whichever
+/// connection created it; `true` when it is gone.
+async fn dispose_engine_observer(deps: &Deps, binding_id: &str) -> bool {
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
     match deps
         .iii
