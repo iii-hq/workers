@@ -1201,6 +1201,10 @@ pub struct Session {
     mobile: AtomicBool,
     /// Set while a `browser::recording` is capturing `frames`.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
+    /// Frame pixels per CSS pixel a recording films at (f64 bits; 0 without
+    /// one): the screencast gives it that until its end, whoever comes, goes,
+    /// or has a slow network.
+    filming: AtomicU64,
     pub page: Page,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
@@ -1842,9 +1846,19 @@ impl Session {
         }
     }
 
+    /// What a recording beginning now films at: what the page's viewers asked
+    /// for, by video too, and at least 1.
+    async fn film_density(&self) -> f64 {
+        let streams = self.streams.lock().await;
+        streams
+            .values()
+            .map(|viewer| viewer.density)
+            .fold(self.sharp_density().max(1.0), f64::max)
+    }
+
     /// The frame density a (re)started screencast should stream at, and
     /// the frame-size cap that gives it. The density is the largest named
-    /// viewer's `scale` held to the launch `frame_density` (and to at least
+    /// viewer's `scale` (or a recording's) held to the launch `frame_density` (and to at least
     /// 1 while a console viewer also watches), or 1 with no named viewer.
     /// No cap keeps Chromium's own frame, the viewport in CSS pixels, which
     /// is all a browser launched at `frame_density` 1 paints; a page in a
@@ -1854,7 +1868,8 @@ impl Session {
         let Backing::Shared(shared) = &self.backing else {
             return (1.0, None);
         };
-        let named = f64::from_bits(self.viewer_scale.load(Ordering::Relaxed));
+        let named = f64::from_bits(self.viewer_scale.load(Ordering::Relaxed))
+            .max(f64::from_bits(self.filming.load(Ordering::Relaxed)));
         let density = if named > 0.0 {
             let floor = if self.anon_viewers.load(Ordering::Relaxed) > 0 {
                 1.0
@@ -2607,6 +2622,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            filming: AtomicU64::new(0),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -3110,6 +3126,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            filming: AtomicU64::new(0),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -3398,16 +3415,29 @@ impl Sessions {
     ) -> Result<tokio::sync::watch::Receiver<Option<LatestFrame>>, String> {
         let mut frames = session.frames.subscribe();
         let before = session.tab.frame_seq.load(Ordering::Relaxed);
-        let began = self.acquire_screencast(session).await?;
+        // Before the acquire, as with a viewer's scale.
+        let density = session.film_density().await;
+        session.filming.store(density.to_bits(), Ordering::Relaxed);
+        let began = match self.acquire_screencast(session).await {
+            Ok(began) => began,
+            Err(error) => {
+                session.filming.store(0, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
         if !began {
+            self.refresh_cast_density(session).await;
             self.expect_fresh_frame(session, false);
         }
+        let density = session.frame_limits().0;
         // Not `has_fresh_frame`: it takes the lock `publish_frame` holds
         // while it writes to this channel.
         let sized = matches!(session.backing, Backing::Shared(_));
         let current = frames.wait_for(|latest| {
             latest.as_ref().is_some_and(|latest| {
                 (!began || latest.seq > before)
+                    // The first picture gives the film its size.
+                    && latest.density + 0.01 >= density
                     && (!sized || (latest.width(), latest.height()) == session.viewport())
             })
         });
@@ -3425,7 +3455,11 @@ impl Sessions {
     /// its own; the wait for it is short, since the page may be gone.
     pub(crate) async fn let_frames_go(self: &Arc<Self>, session: &Arc<Session>) {
         let (sessions, session) = (self.clone(), session.clone());
-        let release = tokio::spawn(async move { sessions.release_screencast(&session).await });
+        let release = tokio::spawn(async move {
+            session.filming.store(0, Ordering::Relaxed);
+            sessions.release_screencast(&session).await;
+            sessions.refresh_cast_density(&session).await;
+        });
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), release).await;
     }
 

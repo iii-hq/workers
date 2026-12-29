@@ -1988,6 +1988,95 @@ async fn a_stream_starts_over_a_page_or_a_host_that_hangs() {
     client.shutdown_async().await;
 }
 
+/// A recording has the density its page is watched at when it begins, by video
+/// as by pictures, and keeps it to the end: neither a viewer that leaves nor
+/// one whose network only takes light pictures makes it small or blurred.
+#[tokio::test]
+async fn a_recording_stays_sharp_whoever_leaves_and_however_slow_they_are() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    if required::required(which::which("ffmpeg").ok(), "ffmpeg").is_none() {
+        eprintln!("skipping: no ffmpeg");
+        return;
+    }
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(TEXT_PAGE)).await;
+    call(
+        &client,
+        "browser::resize",
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true }),
+    )
+    .await;
+    let session = json!({ "session_id": id });
+    let viewer = |name: &str| json!({ "session_id": id, "viewer_id": name, "scale": 2 });
+    let shown = async || {
+        // Nothing to read in the moment a screencast starts.
+        loop {
+            let frame = call(&client, "browser::frame", session.clone()).await;
+            if let Some(picture) = frame["frame"].as_str() {
+                return image_size(picture);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let record = async || {
+        let info = call(&client, "browser::recording::start", session.clone()).await;
+        (info["width"].clone(), info["height"].clone())
+    };
+    let sharp = (json!(824), json!(1520));
+
+    call(&client, "browser::stream::start", viewer("video")).await;
+    assert_eq!(record().await, sharp, "watched by video");
+    call(&client, "browser::stream::stop", viewer("video")).await;
+    sleep(Duration::from_millis(1000)).await;
+    assert_eq!(shown().await, (824, 1520), "its viewer left");
+    call(&client, "browser::recording::stop", session.clone()).await;
+
+    // A viewer whose pictures come through one at a time, slowly, gets light
+    // ones.
+    call(&client, "browser::screencast::start", viewer("slow")).await;
+    let link = tokio::sync::Mutex::new(());
+    let puller = async || {
+        let mut pull = viewer("slow");
+        pull["wait_ms"] = json!(2_000);
+        loop {
+            let picture = call(&client, "browser::frame", pull.clone()).await;
+            if picture["frame"].is_string() {
+                let _through = link.lock().await;
+                pull["since_frame"] = picture["frame_seq"].clone();
+                sleep(Duration::from_millis(150)).await;
+            }
+            call(&client, "browser::screencast::start", viewer("slow")).await;
+        }
+    };
+    let recorded = async {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while shown().await != (412, 760) {
+            assert!(Instant::now() < deadline, "its pictures never went light");
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(record().await, sharp, "watched over a slow network");
+        for _ in 0..20 {
+            assert_eq!(shown().await, (824, 1520), "the recording's own density");
+            sleep(Duration::from_millis(100)).await;
+        }
+        call(&client, "browser::recording::stop", session.clone()).await;
+    };
+    tokio::select! {
+        () = puller() => {}
+        () = puller() => {}
+        () = recorded => {}
+    }
+    call(&client, "browser::screencast::stop", viewer("slow")).await;
+
+    // Nobody: the page's own size, as ever.
+    assert_eq!(record().await, (json!(412), json!(760)));
+    call(&client, "browser::recording::stop", session.clone()).await;
+    client.shutdown_async().await;
+}
+
 /// A Chromium that closed with a window open (the live view's host is always
 /// one) does not open it again at its next launch, next to the worker's own.
 #[tokio::test]

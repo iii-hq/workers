@@ -565,8 +565,9 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   plays). `format` names it, or else the ending of `path`; a path that ends in
   another format is refused.
 - **Size.** The first picture's: the window in CSS pixels, or sharper (up to
-  1920 on the long side) when a viewer asked for more density. A tab resized
-  meanwhile is fitted into that size with margins.
+  1920 on the long side) when a viewer asked for more density, by pictures or
+  by video. It stays that to the end, whoever leaves or has a slow network. A
+  tab resized meanwhile is fitted into that size with margins.
 - **ffmpeg.** It has to be on the worker's PATH. `browser::doctor` says so
   beforehand: `recording_available`, and an entry of `issues` with what to
   install when it is false. No restart is needed after installing it.
