@@ -1489,7 +1489,7 @@ async fn an_older_switch_off_ends_nothing_once_dictation_is_off_again() {
         };
         speak().await;
         dictation_is(&world, false).await;
-        let older = tokio::spawn(ends(500));
+        let older = tokio::spawn(ends(1000));
         // It has looked, and waits.
         tokio::time::sleep(Duration::from_millis(50)).await;
         dictation_is(&world, true).await;

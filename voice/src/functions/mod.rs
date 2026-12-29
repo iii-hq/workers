@@ -79,7 +79,7 @@ impl AppState {
     /// The settings changed: ends what runs of a part that is off. Nothing said
     /// is lost: a call keeps its talk so far, a dictation closes as by its own
     /// stop. The call itself counts as the look, however late the rest gets its
-    /// turn: a switch-off from before ends nothing from here on.
+    /// turn: a switch-off from before begins to end nothing more.
     pub fn end_what_is_off(
         self,
         last_words: std::time::Duration,
@@ -97,8 +97,8 @@ impl AppState {
         }
         if !self.cfg.read().await.parts.dictation {
             // It may be on and off again meanwhile. Whoever looked last ends what
-            // runs, so the last words have their whole time from then on; and a
-            // dictation that began after this look is never ended by it.
+            // runs, so the last words have their whole time from then on; and it
+            // ends only what runs now.
             let running = self.sessions.ids().await;
             tokio::time::sleep(last_words).await;
             for id in running {
