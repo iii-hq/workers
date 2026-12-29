@@ -588,6 +588,8 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
+        // A token for the worker that asks, and pipes ask in this one's name.
+        || function_id.starts_with("auth::")
         // An account's token, whoever holds the account (chat-projects phase
         // 4, harness-hub).
         || function_id.ends_with("::accounts::credential")
@@ -1441,6 +1443,7 @@ mod tests {
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
             ("oauth::anthropic::login", "credential"),
+            ("auth::get_token", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("identity::member::invite", "for a person to say"),
@@ -1743,6 +1746,7 @@ mod tests {
             "approval::resolve",
             "configuration::get",
             "oauth::anthropic::login",
+            "auth::get_token",
             "secrets::resolve",
             "secrets::access",
             "secrets::set",
