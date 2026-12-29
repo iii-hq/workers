@@ -79,6 +79,7 @@ it('says which queued messages the running turn reads', async () => {
     return rows?.filter((each) => each.joins).map((each) => each.id)
   }
   expect(await joining('running')).toEqual(['joins'])
+  expect(await joining('awaiting_functions')).toEqual(['joins'])
   expect(await joining('completed')).toEqual([])
 })
 

@@ -126,6 +126,25 @@ pub(crate) fn read_by_turn<'a>(
     record: &'a TurnRecord,
     taken: &'a [QueuedMessage],
 ) -> BoxFuture<'a, ()> {
+    joined(deps, record, taken, Some(true))
+}
+
+/// The same for what is written into the chat of a turn that waits: it reads that with its
+/// next step.
+pub(crate) fn joined_waiting<'a>(
+    deps: &'a Deps,
+    record: &'a TurnRecord,
+    taken: &'a [QueuedMessage],
+) -> BoxFuture<'a, ()> {
+    joined(deps, record, taken, None)
+}
+
+fn joined<'a>(
+    deps: &'a Deps,
+    record: &'a TurnRecord,
+    taken: &'a [QueuedMessage],
+    read: Option<bool>,
+) -> BoxFuture<'a, ()> {
     Box::pin(async move {
         let rows: Vec<Row> = taken
             .iter()
@@ -143,7 +162,7 @@ pub(crate) fn read_by_turn<'a>(
             .map(|row| Row {
                 entry_id: row.entry_id.clone(),
                 turn_id: record.turn_id.clone(),
-                read: Some(true),
+                read,
                 lost: false,
                 given: None,
             })

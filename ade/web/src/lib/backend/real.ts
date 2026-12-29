@@ -600,7 +600,7 @@ async function realListQueued(
   // No turn reads past a message that stands alone.
   const alone = rows.findIndex((row) => row.alone && !row.held)
   const readable =
-    status?.status === 'running'
+    status && isTurnActive(status.status)
       ? rows.slice(0, alone < 0 ? undefined : alone)
       : []
   return rows.map((row) => ({
