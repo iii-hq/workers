@@ -528,7 +528,9 @@ describe('an installed agent', () => {
     const checked = (name: string) =>
       find(name, 'switch')?.getAttribute('aria-checked')
     expect(checked(label)).toBe('false')
-    expect(text()).toContain('takes over the publisher’s account')
+    expect(text()).toContain(
+      "Someone who takes over the publisher's account, or that of a package it uses, could send a version nobody looks at first.",
+    )
     await click(label, 'switch')
     expect(called('updates')).toEqual([
       { id: 'one', fingerprint: 'of-1.2.0', enabled: true },

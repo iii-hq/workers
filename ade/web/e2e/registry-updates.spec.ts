@@ -79,7 +79,7 @@ test('automatic updates belong to one agent and going back turns them off', asyn
         page.getByRole('switch', { name: `Update by itself – ${name}` })
       await expect(toggle('One')).not.toBeChecked()
       await expect(toggle('One')).toHaveAccessibleDescription(
-        /takes over the publisher’s account/,
+        /takes over the publisher's account, or that of a package it uses/,
       )
       await toggle('One').click()
       await expect(toggle('One')).toBeChecked()

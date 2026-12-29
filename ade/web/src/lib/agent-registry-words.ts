@@ -7,7 +7,7 @@ export const SECTION_ABOUT =
   'The ACP registry is a public list of coding agents. iii shows what would come and from where before it installs one.'
 export const UPDATE_BY_ITSELF = 'Update by itself'
 export const UPDATE_RISK =
-  'Someone who takes over the publisher’s account could send a version nobody looks at first.'
+  "Someone who takes over the publisher's account, or that of a package it uses, could send a version nobody looks at first."
 export function updatedFrom(version: string, when: string): string {
   return `Updated from ${version} on ${when}.`
 }
