@@ -312,7 +312,7 @@ async fn check_media(
 /// What the build the engine serves as `function_id` right now declares
 /// (`provider_scaffold::inputs::declared`). `Err` when the engine gives no
 /// readable answer for it, a function that is not registered included.
-async fn serving_inputs(
+pub(crate) async fn serving_inputs(
     iii: &IIIClient,
     function_id: &str,
 ) -> Result<Option<Vec<InputMapping>>, String> {

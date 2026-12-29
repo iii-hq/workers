@@ -1861,6 +1861,7 @@ async fn try_enqueue(
         origin: d.origin.cloned(),
         channel: Some(d.channel),
         written_at: None,
+        recordings: Vec::new(),
         turn_opts: None,
         voice: d.voice.cloned(),
         queued_at: AgentMessage::now_ms(),
@@ -1874,6 +1875,7 @@ async fn try_enqueue(
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
+    row.recordings = d.recordings(row.written_at);
     crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
@@ -2111,6 +2113,14 @@ pub(crate) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    /// The recordings in a person's message that came at `written_at`.
+    fn recordings(&self, written_at: Option<i64>) -> Vec<crate::recordings::Attached> {
+        match (self.entry_id, written_at) {
+            (Some(entry_id), Some(at)) => crate::recordings::attached(self.message, entry_id, at),
+            _ => Vec::new(),
+        }
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -3184,6 +3194,7 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    r.recordings.extend(d.recordings(written_at));
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3307,6 +3318,8 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// See [`TurnRecord::recordings`].
+    pub recordings: Vec<crate::recordings::Attached>,
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
@@ -3317,6 +3330,7 @@ impl Opening {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            recordings: d.recordings(d.written_at.filter(|_| !queued)),
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
         }
@@ -3451,6 +3465,7 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at,
         opened_at: written_at,
+        recordings: opening.recordings,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -4363,6 +4378,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                recordings: Vec::new(),
                 turn_opts: None,
                 voice: None,
                 queued_at: 0,
@@ -4385,6 +4401,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 written_at: None,
+                recordings: Vec::new(),
                 turn_opts: None,
                 voice: None,
                 queued_at: at,
@@ -4428,6 +4445,7 @@ mod tests {
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
+            recordings: Vec::new(),
             turn_opts: None,
             voice: None,
             queued_at: 4242,
@@ -4575,6 +4593,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            recordings: Vec::new(),
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

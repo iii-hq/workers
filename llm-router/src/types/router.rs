@@ -649,7 +649,9 @@ pub struct ModelsSupportsRequest {
     /// Model id to check.
     #[serde(default)]
     pub id: String,
-    /// Capability flag to check (e.g. `structured_output`, `vision`).
+    /// Capability to check: a flag of the catalog entry (e.g.
+    /// `structured_output`, `vision`), or `audio_input`, whether a chat may
+    /// hold audio with the build that serves the provider now.
     #[serde(default)]
     pub capability: String,
 }

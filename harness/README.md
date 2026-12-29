@@ -1784,6 +1784,28 @@ SDK or a variable piped into a shell does is not in it, nor what an earlier comm
 keeps an agent to its word, and what keeps a hostile command from running is the agent's own
 permission question.
 
+## Recordings
+
+An audio file somebody attaches to their own message reaches the model in one
+of three ways, and the chat says which on the file:
+
+- **As a recording,** when `router::models::supports` answers `audio_input` for
+  the model. It goes with every request of the turn the message belongs to, and
+  with no later turn. All recordings of a turn share 50 MiB of base64.
+- **As a transcript,** when the model takes no audio and the file is a WAV that
+  `voice::transcribe` can write down with a model on this machine. The harness
+  calls it with `agreed: []`, so voice refuses any service. The transcript stays
+  in the conversation as quoted material, after the file's note.
+- **Not at all:** the model gets the note that names the file.
+
+Only the turn's own record says what a person attached. A file in an agent's
+message or a function result, or an entry in the session, sends nothing out. A
+chat that another harness runs gets the note.
+
+The SDK copies function payloads into traces, a recording like a picture, unless
+`III_DISABLE_TRACE_PAYLOADS=1` is set for the harness, session-manager, voice,
+the router and the provider.
+
 ## Side chats
 
 A side chat is a side conversation forked from a point of a conversation. It

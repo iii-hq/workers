@@ -280,6 +280,9 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
             return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::SEND_FILE_ACTION {
+            return send_file_probe_action(services, &self.session_id, &payload, deadline).await;
+        }
         if action.function_id == crate::fixtures::GATE_ACTION {
             return gate_probe_action(services, &payload, deadline).await;
         }
@@ -427,6 +430,55 @@ async fn side_chat_probe_action(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Store the payload's file in `session_id` and send its `text` with the block
+/// that names it ([`crate::fixtures::SEND_FILE_ACTION`]).
+async fn send_file_probe_action(
+    services: &RunServices,
+    session_id: &str,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let failed = |error: String| {
+        RunError::runner(
+            RunPhase::Await,
+            "send-file probe action",
+            anyhow::anyhow!(error),
+        )
+    };
+    let stored = services
+        .client()
+        .call_until_deadline(
+            "session::put-attachment",
+            json!({
+                "session_id": session_id,
+                "name": payload["name"],
+                "mime": payload["mime"],
+                "data": payload["data"],
+            }),
+            deadline,
+        )
+        .await
+        .map_err(failed)?;
+    let message = json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": payload["text"] },
+        stored["block"],
+    ] });
+    services
+        .client()
+        .call_until_deadline(
+            "harness::send",
+            json!({
+                "session_id": session_id,
+                "message": message,
+                "idempotency_key": payload["idempotency_key"],
+            }),
+            deadline,
+        )
+        .await
+        .map(drop)
+        .map_err(failed)
 }
 
 /// Wait for a generation at the payload's `gate`, make its optional `call`,

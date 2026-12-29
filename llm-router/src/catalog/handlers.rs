@@ -4,7 +4,12 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+
+use crate::provider_scaffold::inputs::usable;
+use crate::types::inputs::{InputKind, InputTransport};
+use crate::types::model::Model;
 
 use crate::types::router::{
     ModelBudgetRequest, ModelBudgetResponse, ModelGetRequest, ModelGetResponse, ModelsListRequest,
@@ -105,20 +110,44 @@ pub fn make_models_budget(
     }
 }
 
+/// The capability that asks whether a chat with this model may hold audio.
+/// Unlike the flags of a catalog entry it depends on the build that serves the
+/// provider now as well, so `router::models::supports` alone answers it.
+pub const AUDIO_INPUT: &str = "audio_input";
+
+/// What `router::chat` checks before it sends audio, asked ahead of time.
+async fn takes_audio(iii: &IIIClient, model: &Model) -> bool {
+    let stream = format!("provider::{}::stream", model.provider);
+    let Ok(declared) = crate::chat::chat::serving_inputs(iii, &stream).await else {
+        return false;
+    };
+    usable(Some(model), declared.as_deref())
+        .iter()
+        .any(|m| m.kind == InputKind::Audio && m.transport == InputTransport::Inline)
+}
+
 pub fn make_models_supports(
+    iii: IIIClient,
     catalog: Arc<CatalogStore>,
 ) -> impl Fn(ModelsSupportsRequest) -> BoxFuture<'static, Result<ModelsSupportsResponse, Error>>
 + Send
 + Sync
 + 'static {
     move |req: ModelsSupportsRequest| {
-        let catalog = catalog.clone();
+        let (iii, catalog) = (iii.clone(), catalog.clone());
         Box::pin(async move {
             // Same empty-as-unset rule as `get`/`budget`: supports must answer
             // for every id `get` resolves, or capability gates silently
             // downgrade (harness output contracts fell to `submit_result`).
             let provider = (!req.provider.is_empty()).then_some(req.provider.as_str());
-            let supported = models_supports(&catalog, provider, &req.id, &req.capability).await;
+            let supported = if req.capability == AUDIO_INPUT {
+                match models_get(&catalog, provider, &req.id).await {
+                    Some(model) => takes_audio(&iii, &model).await,
+                    None => false,
+                }
+            } else {
+                models_supports(&catalog, provider, &req.id, &req.capability).await
+            };
             Ok(ModelsSupportsResponse { supported })
         })
     }

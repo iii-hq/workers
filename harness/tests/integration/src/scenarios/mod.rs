@@ -45,6 +45,7 @@ mod provider_family_errors;
 mod provider_recovery_exhausted;
 mod provider_startup_timeout;
 mod queued_message_edit_unqueue;
+mod recordings;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
@@ -141,6 +142,9 @@ pub fn all() -> Vec<ScenarioFixture> {
         todo_deny_removes_tool::scenario(),
         attachment_names::scenario(),
         compaction_keeps_question::scenario(),
+        recordings::sent_to_the_model(),
+        recordings::written_down(),
+        recordings::written_down_elsewhere(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
@@ -155,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

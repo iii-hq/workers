@@ -494,6 +494,16 @@ async fn audio_goes_only_to_a_model_and_a_build_that_both_take_it() {
         }
     };
 
+    // What a chat asks before it offers a recording.
+    let supports = |model: &'static str| {
+        let consumer = consumer.clone();
+        async move {
+            let asked = json!({ "id": model, "capability": "audio_input" });
+            let answer = call(&consumer, "router::models::supports", asked).await;
+            answer.expect("supports answers")["supported"] == true
+        }
+    };
+
     declare_ears(&provider).await;
     let mut calls = 0;
     // The build changes while the model's entry and the provider's
@@ -511,6 +521,8 @@ async fn audio_goes_only_to_a_model_and_a_build_that_both_take_it() {
         };
         let serving = provider.register_function("provider::ears::stream", stream);
         ears_serve(&provider, declared).await;
+        assert_eq!(supports("hears").await, takes_it, "{declared:?}");
+        assert!(!supports("reads").await, "{declared:?}");
 
         let answer = complete("hears", recording()).await;
         if takes_it {
@@ -556,6 +568,7 @@ async fn audio_goes_only_to_a_model_and_a_build_that_both_take_it() {
         |value| value["functions"][0].get("error").is_some(),
     )
     .await;
+    assert!(!supports("hears").await, "nobody serves it");
     let error = complete("hears", recording())
         .await
         .expect_err("not served");

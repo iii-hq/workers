@@ -216,17 +216,20 @@ impl ScenarioProbe {
     pub fn register_stand_ins(&self, functions: &[crate::fixtures::StandInFunction]) {
         for function in functions {
             let response = function.response.clone();
-            self.client.inner().register_function(
-                &function.function_id,
-                RegisterFunction::new_async(move |_payload: Value| {
-                    let response = response.clone();
-                    async move { Ok::<Value, Error>(response) }
-                })
-                .description(format!(
-                    "Integration stand-in for {}: a fixed answer.",
-                    function.function_id
-                )),
-            );
+            let mut registration = RegisterFunction::new_async(move |_payload: Value| {
+                let response = response.clone();
+                async move { Ok::<Value, Error>(response) }
+            })
+            .description(format!(
+                "Integration stand-in for {}: a fixed answer.",
+                function.function_id
+            ));
+            if let Some(schema) = &function.request_schema {
+                registration = registration.request_format(schema.clone());
+            }
+            self.client
+                .inner()
+                .register_function(&function.function_id, registration);
         }
     }
 

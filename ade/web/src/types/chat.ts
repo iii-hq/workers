@@ -134,6 +134,8 @@ export interface Attachment {
    * `file` above never could after a reload.
    */
   attachmentId?: string
+  /** How a sent recording reached the model (`lib/attachments/audio.ts`). */
+  reachedAs?: 'recording' | 'transcript' | 'none'
   /**
    * Where the chip sits in its message's text, as a UTF-16 index: the
    * composer records it on send, and a transcript read takes it back from

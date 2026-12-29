@@ -7,7 +7,7 @@
     "properties": {
       "capability": {
         "default": "",
-        "description": "Capability flag to check (e.g. `structured_output`, `vision`).",
+        "description": "Capability to check: a flag of the catalog entry (e.g. `structured_output`, `vision`), or `audio_input`, whether a chat may hold audio with the build that serves the provider now.",
         "type": "string"
       },
       "id": {
