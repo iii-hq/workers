@@ -37,8 +37,8 @@ export interface SessionObserverInfo {
   /** How far it is while it waits for several things: 7 of 10 arrived. Absent
    *  before the first, and on a harness that doesn't say. */
   progress?: { have: number; of: number }
-  /** Who set it up: iii's agent in a turn, or anything else (an app, a script,
-   *  another agent). Absent on a harness that doesn't say. */
+  /** Who set it up: iii's agent in a turn, or whoever called the harness from
+   *  outside one (another harness's agent, an app). Absent on an older harness. */
   madeBy?: 'agent' | 'client'
   /** It set itself off again and again, and the harness stopped it. */
   stopped?: boolean

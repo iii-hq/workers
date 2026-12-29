@@ -41,10 +41,11 @@ export function settlesWhenText(observer: SessionObserverInfo): string {
   return `Settles by itself ${when[0].toLowerCase()}${when.slice(1)}`
 }
 
-/** `client` is all but iii's own agent: the harness doesn't know which. */
+/** `client` is whoever called the harness from outside a turn of iii's agent:
+ *  another harness's agent, this chat's own too, or an app. */
 const SET_BY = {
   agent: 'set by the agent',
-  client: 'set by an app or another agent',
+  client: 'set by an agent or an app',
 } as const
 
 function Line({
@@ -71,7 +72,8 @@ function Line({
         {text}
       </span>
       {madeBy ? (
-        <span className={madeBy === 'agent' ? 'shrink-0' : 'min-w-24'}>
+        /* viewport: a phone's line is the rule's; the question names the setter */
+        <span className="hidden shrink-0 sm:inline">
           <span aria-hidden>· </span>
           {SET_BY[madeBy]}
         </span>
@@ -102,6 +104,7 @@ function Line({
         description={
           <>
             {text}
+            {madeBy ? `, ${SET_BY[madeBy]}.` : null}
             <br />
             This won’t settle the chat any more.
           </>

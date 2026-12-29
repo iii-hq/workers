@@ -125,7 +125,7 @@ it('says what settles the chat and how far it is, and takes it off', async () =>
   await press('Don’t')
   expect(disposeObserver).not.toHaveBeenCalled()
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
-    'Settle this once all ten are merged',
+    'Settle this once all ten are merged”, set by the agent.',
   )
   rows = []
   await press('Don’t settle')
@@ -146,6 +146,13 @@ it('stays when the harness can’t take it off, and says why', async () => {
     'the harness is away',
   )
   expect(requestComposerFocus).not.toHaveBeenCalled()
+})
+
+// Prevents: "another agent" about the chat's own, in Claude Code or Codex.
+it('names whoever called from outside a turn of iii’s agent as what it knows', async () => {
+  rows = [rule({ madeBy: 'client' })]
+  await open()
+  expect(line()?.textContent).toContain('· set by an agent or an app')
 })
 
 // Prevents: "0 of 10" from a harness that never says how far it is.
