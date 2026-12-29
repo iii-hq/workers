@@ -803,25 +803,20 @@ async fn a_target_that_is_away_fails_its_run() {
     .await;
 }
 
-/// The harness knows a schedule's prompt by the name the engine gives its
-/// caller (`CRON_WORKER` in harness/src/functions/send.rs): a long chat that
-/// went cold compacts before it. Under another name it silently wouldn't.
+/// The harness compacts a long chat that went cold before a prompt that says
+/// nobody is there to be asked.
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
-async fn the_engine_names_cron_as_the_sender_of_a_chats_prompt() {
+async fn a_chats_prompt_says_that_nobody_is_there() {
     let Some(mut live) = Live::new() else { return };
     live.start().await;
     let harness = live.connect("harness").await;
-    let senders = Arc::new(Mutex::new(Vec::new()));
-    let seen = senders.clone();
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let seen = prompts.clone();
     harness.register_function(
         "harness::send",
         RegisterFunction::new_async(move |input: Value| {
-            let caller = iii_sdk::current_invocation()
-                .and_then(|ctx| ctx.caller)
-                .and_then(|caller| caller.worker_name);
-            let message = input["message"].clone();
-            seen.lock().unwrap().push((message, caller));
+            seen.lock().unwrap().push(input);
             async { Ok::<_, Error>(json!({ "accepted": true })) }
         }),
     );
@@ -837,14 +832,12 @@ async fn the_engine_names_cron_as_the_sender_of_a_chats_prompt() {
         .await
         .expect("run");
     live.until("the chat got its prompt", || async {
-        !senders.lock().unwrap().is_empty()
+        !prompts.lock().unwrap().is_empty()
     })
     .await;
-    let sent = senders.lock().unwrap()[0].clone();
-    assert_eq!(
-        sent,
-        (json!("Look at the failed runs"), Some("cron".to_string()))
-    );
+    let sent = prompts.lock().unwrap()[0].clone();
+    assert_eq!(sent["message"], "Look at the failed runs");
+    assert_eq!(sent["options"]["unattended"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]

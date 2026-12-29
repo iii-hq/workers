@@ -63,8 +63,9 @@
   the account's usage whether or not it is used.
 - **A schedule compacts a long conversation that went cold.** When it sends to one
   over 200,000 tokens an hour or more after its last request, and the provider
-  no longer has it cached, the turn compacts first. `compaction.idle: "never"`
-  turns it off.
+  no longer has it cached, the turn compacts first. A saved schedule says so with
+  the new `options.unattended` of `harness::send`, which any scheduler can set, so
+  it needs this cron worker too. `compaction.idle: "never"` turns it off.
 - **A rare schedule no longer pays for the whole conversation each time.** After a
   schedule's turn in one over 200,000 tokens, when the next run comes too late for the
   provider's cache, the summary is written while it is still cached and the next run

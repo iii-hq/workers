@@ -168,6 +168,14 @@ pub struct SendOptions {
     /// (another device went on with it), or its size is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_first: Option<bool>,
+    /// Nobody is there to be asked: a schedule sends it, not a person. A
+    /// conversation of iii's own that is over 200,000 tokens, whose provider
+    /// no longer has it cached and whose last request is an hour or more ago,
+    /// then compacts before the message runs, unless `compaction.idle` is
+    /// `never` or `compact_first` says otherwise. What the turn may do stays
+    /// the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -458,15 +466,6 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     // Workflow nodes and their corrections.
     "workflow",
 ];
-
-/// The worker that runs the saved schedules.
-const CRON_WORKER: &str = "cron";
-
-/// Whether the cron worker sends it: a saved schedule's prompt.
-pub(super) fn by_a_schedule(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
-    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
-    caller.and_then(|caller| caller.worker_name.as_deref()) == Some(CRON_WORKER)
-}
 
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
@@ -1116,12 +1115,13 @@ async fn start_with_delivery_lock(
         turn_loop::mark_parallel_request(&mut options);
     }
     let compact_first = req.options.as_ref().and_then(|o| o.compact_first);
+    let unattended = req.options.as_ref().is_some_and(|o| o.unattended);
     if let Some(prev) = &prev
         && match compact_first {
             Some(asked) => asked,
             None => {
-                prev.status.is_terminal()
-                    && by_a_schedule(iii_sdk::current_invocation().as_ref())
+                unattended
+                    && prev.status.is_terminal()
                     && crate::autocompact::went_cold(deps, &prev.session_id).await
             }
         }
@@ -1423,7 +1423,7 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
-    if by_a_schedule(iii_sdk::current_invocation().as_ref()) {
+    if unattended {
         if prev.is_some() {
             note_scheduled(deps, &outcome);
         }
@@ -3612,27 +3612,6 @@ mod tests {
             "timestamp": 1, "content": [{"type": "text", "text": "hi"}]}),
         );
         assert!(!is_person(None, &note));
-    }
-
-    #[test]
-    fn a_saved_schedule_is_told_by_its_worker() {
-        let by = |worker: Option<&str>| iii_sdk::InvocationCtx {
-            function_id: crate::functions::SEND_ID.into(),
-            invocation_id: "inv".into(),
-            caller: worker.map(|name| iii_sdk::protocol::Caller {
-                worker_name: Some(name.into()),
-                ..Default::default()
-            }),
-            activation: None,
-            observe_depth: 0,
-            metadata: None,
-            traceparent: None,
-            baggage: None,
-        };
-        assert!(by_a_schedule(Some(&by(Some("cron")))));
-        assert!(!by_a_schedule(Some(&by(Some("ade")))));
-        assert!(!by_a_schedule(Some(&by(None))));
-        assert!(!by_a_schedule(None));
     }
 
     // Prevents: a send that is no person's message settling the cards of the

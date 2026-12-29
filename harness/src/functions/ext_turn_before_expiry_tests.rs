@@ -188,16 +188,22 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
             "owner": { "kind": "chat", "session_id": "s1" },
         }]);
         answers(&stack, "hello", 216_000, HOUR).await;
-        crate::functions::send::inject_from(
-            &stack.deps,
-            "s1",
-            AgentMessage::user_text("The daily report is due."),
-            Some("fire-1"),
-            Some(&json!({ "notification": true, "binding": "b-1" })),
-            scheduled,
-        )
-        .await
-        .unwrap();
+        if case == "a saved one" {
+            let sent = json!({ "session_id": "s1", "message": "Look at the failed runs",
+                "options": { "unattended": true } });
+            handle(&stack.deps, request(sent)).await.unwrap();
+        } else {
+            crate::functions::send::inject_from(
+                &stack.deps,
+                "s1",
+                AgentMessage::user_text("The daily report is due."),
+                Some("fire-1"),
+                Some(&json!({ "notification": true, "binding": "b-1" })),
+                scheduled,
+            )
+            .await
+            .unwrap();
+        }
         let turn = stack.record("s1").await.turn_id;
         if case == "a person joined" {
             let key = (SCOPE.to_string(), "s1".to_string());

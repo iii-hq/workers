@@ -352,6 +352,10 @@
             ],
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
           },
+          "unattended": {
+            "description": "Nobody is there to be asked: a schedule sends it, not a person. A conversation of iii's own that is over 200,000 tokens, whose provider no longer has it cached and whose last request is an hour or more ago, then compacts before the message runs, unless `compaction.idle` is `never` or `compact_first` says otherwise. What the turn may do stays the same.",
+            "type": "boolean"
+          },
           "voice": {
             "anyOf": [
               {

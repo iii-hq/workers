@@ -987,10 +987,7 @@ pub async fn send(
     };
     if response.merged == Some(true) {
         deps.before_expiry.joined(&session_id);
-    } else if response.queued.is_none()
-        && last.is_some()
-        && super::send::by_a_schedule(iii_sdk::current_invocation().as_ref())
-    {
+    } else if response.queued.is_none() && last.is_some() && options.unattended {
         deps.before_expiry
             .note_scheduled(&session_id, &response.turn_id);
     }
