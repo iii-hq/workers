@@ -24,6 +24,7 @@ function DetailRow({ label, children, mono = false }: { label: string; children:
 }
 
 export function TaskDetail({
+  writable,
   task,
   now,
   onReplace,
@@ -31,6 +32,7 @@ export function TaskDetail({
   onCopyId,
   onOpenConversation,
 }: {
+  writable: boolean
   task: SessionCronTask
   now: Date
   onReplace: () => void
@@ -100,16 +102,16 @@ export function TaskDetail({
         <Button variant="ghost" onClick={onCopyId}>
           Copy id
         </Button>
-        <Button variant="ghost" onClick={onReplace}>
+        <Button variant="ghost" disabled={!writable} onClick={onReplace}>
           Replace
         </Button>
-        <Button variant="primary" onClick={() => setConfirming(true)}>
+        <Button variant="primary" disabled={!writable} onClick={() => setConfirming(true)}>
           Remove
         </Button>
       </footer>
 
       <ConfirmDialog
-        open={confirming}
+        open={confirming && writable}
         onOpenChange={setConfirming}
         title="Remove this schedule?"
         description={`${task.label ?? task.observerId} stops firing immediately. This can't be undone; the schedule has to be created again.`}

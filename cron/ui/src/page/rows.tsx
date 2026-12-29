@@ -66,6 +66,7 @@ function runsLabel(task: SessionCronTask): string {
 }
 
 export function TaskRow({
+  writable,
   task,
   now,
   selected,
@@ -75,6 +76,7 @@ export function TaskRow({
   onCopyId,
   onOpenConversation,
 }: {
+  writable: boolean
   task: SessionCronTask
   now: Date
   selected: boolean
@@ -128,7 +130,7 @@ export function TaskRow({
                 <MessageCircle aria-hidden />
                 Open conversation
               </ShadcnDropdownMenuItem>
-              <ShadcnDropdownMenuItem onClick={onReplace}>
+              <ShadcnDropdownMenuItem disabled={!writable} onClick={onReplace}>
                 <Replace aria-hidden />
                 Replace
               </ShadcnDropdownMenuItem>
@@ -138,7 +140,7 @@ export function TaskRow({
               </ShadcnDropdownMenuItem>
             </ShadcnDropdownMenuGroup>
             <ShadcnDropdownMenuSeparator />
-            <ShadcnDropdownMenuItem variant="destructive" onClick={onRemove}>
+            <ShadcnDropdownMenuItem variant="destructive" disabled={!writable} onClick={onRemove}>
               <Trash2 aria-hidden />
               Remove
             </ShadcnDropdownMenuItem>

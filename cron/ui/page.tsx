@@ -6,6 +6,7 @@ import { registerCronPalette } from './src/palette'
 export default function setup(host: Host) {
   registerCronPalette(host)
   host.pages.register({
+    resumable: true,
     id: 'cron',
     title: 'cron',
     render: (props) => <CronSchedulesPage host={host} {...props} />,
