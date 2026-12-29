@@ -63,6 +63,12 @@ agents, pair with the `skills` worker.
   `shell::fs::*` and an exec `cwd` refuse paths outside that root and the
   session's grants (`C220`/`S220`, `C215`/`S215`); under `configured_roots`
   the root is only the default directory for relative paths.
+- Under both, iii's own files in the folder it runs in are the person's to
+  change, in the console: the permission and Chat settings in `config/`
+  (`approval-gate`, `harness`, `harness-chat`), and in `data/` the chat
+  projects, the stored chats and `state/`. A write there is refused with
+  `C220`/`S220`, and no approval or folder grant changes that: tell the person
+  what to change. Other settings files in `config/` are yours to edit.
 - A host `shell::exec` running `git worktree add` that creates a worktree and
   names its directory on the command line moves the session there, for the
   rest of the turn and later turns. Run it as the only call of its step; use
