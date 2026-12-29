@@ -42,10 +42,6 @@
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
   this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
   deleted file.
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -56,14 +52,10 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
   the keyboard; they wait until you send them. After a push they stay, say that they were written on
   an earlier commit, and go to the same lines again while those say the same. Answer and resolve
   conversations where they stand, and tick files as viewed, on the service as well.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **`#123`, `@name` and a commit are links** in what people write on a pull request or an issue, as
   on GitHub's and GitLab's own pages.
 - **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
@@ -85,11 +77,6 @@
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
   began is kept on this device until it is sent.
-- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
-  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
-  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
-  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
-  deleted file.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -110,11 +97,6 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
-  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
-  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
-  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
-  deleted file.
 - **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
@@ -125,8 +107,6 @@
 - **Pull requests and issues open beside the chat**, from a link in a reply and from the side panel,
   where a connected service has them. Cmd or Ctrl and a click opens the website; "Open pull requests
   and issues here" in Settings turns it off.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
   Settings, with the other diff settings.
 - **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
@@ -137,8 +117,6 @@
 - Newest or oldest comment first: what you choose on one pull request or issue holds for all.
 - **The artifacts of a pull request** have a tab beside its code: who attached what, how many commits
   came since, and the text of a report. It is there where the service has some.
-- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
-  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **The code of a pull request comes back where you left it**: all commits together and each one
   alone have a line of their own, also after another pull request was open.
 - **Why a check failed, beside the pull request.** "Log" opens the end of what it printed, with its

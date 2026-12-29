@@ -84,16 +84,16 @@ export function SaidText({
 }) {
   const { answer } = useItemActions()
   const { markup, value, base_url, uploads_url, cut } = text
-  const { provider, scope, url } = answer.item
+  const { provider, scope, url: itemUrl } = answer.item
   const drawn = useMemo(() => {
     if (markup === 'markdown')
       return markdownTree(
         readableMarkdown(value),
         true,
-        referencesIn({ provider, scope, url }),
+        referencesIn({ provider, scope, url: itemUrl }),
       )
     return markup === 'adf' ? drawnAdf(value) : null
-  }, [markup, value, provider, scope, url])
+  }, [markup, value, provider, scope, itemUrl])
   return (
     <div
       dir="auto"

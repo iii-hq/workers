@@ -432,7 +432,12 @@ function LinkTarget({
     )
   }
   return (
-    <WebLink href={href} className={className} title={title}>
+    <WebLink
+      href={href}
+      className={className}
+      title={title}
+      isReference={reference !== undefined}
+    >
       {children}
     </WebLink>
   )
@@ -443,7 +448,11 @@ function WebLink({
   className,
   children,
   title,
-}: ComponentPropsWithoutRef<'a'>) {
+  isReference,
+}: ComponentPropsWithoutRef<'a'> & {
+  /** A service's own short form, such as `#12`: it reads as a word. */
+  isReference: boolean
+}) {
   const onClick = useItemClick(href)
   return (
     <a
@@ -455,7 +464,9 @@ function WebLink({
       onClick={onClick}
     >
       {children}
-      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      {isReference ? null : (
+        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      )}
     </a>
   )
 }
@@ -494,9 +505,7 @@ function CodeLink({ href, children }: { href: string; children: ReactNode }) {
       onClick={onClick}
     >
       {children}
-      {reference === undefined ? (
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
-      ) : null}
+      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
 }
