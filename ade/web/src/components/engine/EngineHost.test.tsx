@@ -11,6 +11,7 @@ import {
   setEngineTrust,
   upsertSavedEngine,
 } from '@/lib/engines'
+import { setWorkerPagesOff } from '@/lib/ui-slots'
 import { EngineHost } from './EngineHost'
 import { engineUi } from './engine-ui'
 
@@ -92,6 +93,7 @@ afterEach(() => {
     value: location,
   })
   reload.mockReset()
+  setWorkerPagesOff(false)
   vi.unstubAllGlobals()
 })
 
@@ -161,6 +163,34 @@ describe('Trust this engine', () => {
     await press('Retry stop trusting')
     expect(trusted()).toEqual([])
     expect(reload).toHaveBeenCalledTimes(2)
+  })
+
+  // The saved choice already changed since this tab loaded.
+  it.each([
+    {
+      off: false,
+      confirm: 'Trust engine',
+      says: 'its pages keep running here',
+    },
+    { off: true, confirm: 'Stop trusting', says: 'its pages stay off here' },
+  ])('says what this tab loaded when it stays open: $says', async (row) => {
+    bootId = engine.id
+    setWorkerPagesOff(row.off)
+    setEngineTrust(engine.id, row.off)
+    await open()
+    vi.useFakeTimers()
+    try {
+      await press('Trust this engine: Engine B')
+      await press(row.confirm)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ENGINE_RELOAD_STUCK_MS)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+      row.says,
+    )
   })
 
   it('says the choice was not saved, and leaves everything as it was', async () => {

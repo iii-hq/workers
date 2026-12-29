@@ -25,6 +25,7 @@ import {
   takeArriving,
 } from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
+import { getWorkerPagesOff } from '@/lib/ui-slots'
 import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, useEngineChoices } from './EngineList'
 import { EngineOverlayCard } from './EngineOverlayCard'
@@ -206,7 +207,7 @@ function TrustEngineDialog({
         // Still here a while later: the reload was refused or is stuck.
         await new Promise((done) => setTimeout(done, ENGINE_RELOAD_STUCK_MS))
         throw new Error(
-          `Saved, but this tab didn’t reload. Until it does, ${trusted ? 'its pages keep running here' : 'its pages stay off here'}.`,
+          `Saved, but this tab didn’t reload. Until it does, ${getWorkerPagesOff() ? 'its pages stay off here' : 'its pages keep running here'}.`,
         )
       }}
     />
