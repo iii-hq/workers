@@ -123,6 +123,10 @@ pub struct AgentCache {
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
     pub lent: BTreeSet<String>,
+    /// Codex's own app server told all this, not its adapter; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -351,6 +355,7 @@ impl AgentCache {
             model_lists: BTreeMap::new(),
             lists_of: None,
             lent: BTreeSet::new(),
+            direct: false,
         }
     }
 
@@ -381,7 +386,12 @@ impl AgentCache {
             .cloned()
             .unwrap_or_default();
         if v2 {
-            return self.absorb_v2_caps(&result["capabilities"]);
+            self.absorb_v2_caps(&result["capabilities"]);
+            if crate::pi::rpc(self) {
+                self.caps.load_session = false;
+                self.caps.list = false;
+            }
+            return;
         }
         let none = Value::Null;
         let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
@@ -764,6 +774,11 @@ impl AgentCache {
     /// What to tell a person who must sign in. `command` and `args` are the
     /// entry's: a terminal sign-in method runs its `args` after them.
     pub fn sign_in_detail(&self, command: &str, args: &[String]) -> String {
+        let (command, args) = if crate::pi::rpc(self) {
+            ("pi", &[][..])
+        } else {
+            (command, args)
+        };
         if let Some(text) = self
             .auth_methods
             .iter()

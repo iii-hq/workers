@@ -16,7 +16,6 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::codex;
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -406,8 +405,7 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
-        let builtins = self.manager.options.builtins;
-        if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
+        if let Some(missing) = self.manager.route(&self.entry).blocked() {
             return Err(Failure::Other(missing.to_string()));
         }
         if let Some(why) = self.unheld() {
@@ -689,7 +687,6 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
-        let pi_rpc = pi::direct(&self.entry);
         let mut pi_asks = None;
         let mut once_only = false;
         match Habits::asks_by(&self.entry).filter(|_| asks) {
@@ -721,7 +718,7 @@ impl Turn {
                 once_only = given.once_only;
             }
             Some(AsksBy::Extension) => {
-                let asks = pi::Asks::for_entry(&self.entry, &mut env);
+                let asks = pi::Asks::prepare(&mut env);
                 pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
             }
             None => {}
@@ -730,11 +727,10 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
-        let app_server = self.manager.app_server_of(&self.entry);
-        let app_server_args = codex::server::ARGS.map(str::to_string);
         // Cleared when this computer's Codex is missing or too old for it:
         // the adapter brings its own.
-        let mut direct = app_server;
+        let mut route = self.manager.route(&self.entry);
+        let app_server = route.direct;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -747,38 +743,23 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
-                command: direct.unwrap_or(&entry.command),
-                args: match direct {
-                    Some(_) => &app_server_args[..],
-                    None => &entry.args[..],
-                },
+                command: &entry.command,
+                args: &entry.args,
                 env: &env,
                 engine_url: engine_url.as_deref(),
-                // It is the adapter's; the app server gets it per thread.
-                iii_env: match direct {
-                    Some(_) => &[],
-                    None => crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
-                },
+                iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
                 cwd: start,
                 also: &[],
             };
-            let spawned = match direct {
-                Some(_) => process::spawn_app_server(
-                    &spec,
-                    codex::bridge::Options {
-                        iii_url: engine_url.clone(),
-                    },
-                ),
-                None => process::spawn_entry(entry, &spec),
-            };
-            let (process, mut inbound) = match spawned {
+            let (process, mut inbound) = match route.spawn(&spec) {
                 Ok(spawned) => spawned,
                 // Not there, or not one this computer can run.
-                Err(_) if direct.is_some() => {
-                    direct = None;
+                Err(_) if route.direct.is_some() => {
+                    let missing = |missing: &str| Failure::Other(missing.to_string());
+                    route.fall_back().map_err(missing)?;
                     continue;
                 }
                 Err(SpawnError::NotFound(_)) => {
@@ -789,12 +770,11 @@ impl Turn {
                 }
                 Err(SpawnError::Failed(error)) => return Err(Failure::Other(error)),
             };
-            let bridged = direct.is_some() || pi_rpc;
-            let offered = if bridged { Wire::V2 } else { offer };
+            let (offered, direct) = (route.offer(offer), route.direct.is_some());
             let opened = tokio::select! {
                 opened = async {
                     let limit = self.timings().rpc;
-                    let opened = self.open(&process, &mut inbound, cwd, offered, bridged).await?;
+                    let opened = self.open(&process, &mut inbound, cwd, offered, direct).await?;
                     match &pi_asks {
                         Some(asks) if !asks.loaded(limit).await => {
                             Err(self.asks_nobody("it did not load the extension that asks"))
@@ -812,11 +792,12 @@ impl Turn {
                 }
             };
             // It never got through the handshake: too old, or no app server at all.
-            let strange = opened.is_err() && process.rpc.wire() != Wire::V2;
-            if strange && direct.take().is_some() {
+            if opened.is_err() && route.is_no_app_server(&process) {
                 // shortcut: it is asked again at the next start, which takes a
                 // moment; keep its version when that shows.
                 process.stop(self.timings().stop_grace).await;
+                let missing = |missing: &str| Failure::Other(missing.to_string());
+                route.fall_back().map_err(missing)?;
                 continue;
             }
             if opened.is_err() && process.rpc.refused_v2() {
@@ -929,8 +910,9 @@ impl Turn {
 
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
     /// the row names when the agent can resume or load it, else a new one,
-    /// which the last value tells. A bridge speaks v2 for turns alone.
-    /// Its probe knows what sign-in and lists the agent really offers.
+    /// which the last value tells. `direct`: through Codex's app server.
+    /// What that says isn't kept once the setting is off, for an agent whose
+    /// turns the adapter runs from then on.
     async fn open(
         &mut self,
         process: &AgentProcess,
@@ -940,18 +922,22 @@ impl Turn {
         direct: bool,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
-        let fingerprint = self.entry.fingerprint();
+        let mut fingerprint = self.entry.fingerprint();
+        if process.pi_rpc {
+            fingerprint = format!("pi-rpc-{fingerprint}");
+        }
         let mut values = AgentCache::new(&fingerprint);
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
-        if !direct {
+        if !direct || self.manager.app_server_of(&self.entry).is_some() {
             self.manager
                 .record_outcome(&key, self.sign_ins, |c| {
                     c.absorb_initialize(&init);
+                    c.direct = direct;
                     // Only an offer of 2 that was taken clears a refusal.
-                    if v2 {
+                    if v2 && !direct {
                         c.v2_refused = false;
                     }
                 })

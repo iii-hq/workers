@@ -18,6 +18,7 @@ use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::route::Route;
 use crate::rpc::Inbound;
 use crate::wire::{self, Wire};
 
@@ -78,6 +79,7 @@ pub(crate) enum Failure {
 /// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
 pub async fn probe(
     entry: &AgentEntry,
+    route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -88,6 +90,7 @@ pub async fn probe(
         Ok(tmp) => {
             run(
                 entry,
+                route,
                 engine_url,
                 iii_env,
                 agent_path,
@@ -113,8 +116,10 @@ pub async fn probe(
     cache
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     entry: &AgentEntry,
+    mut route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -133,25 +138,56 @@ async fn run(
         cwd,
         also: &[],
     };
+    // Nothing to start: failed, so a recheck waits for its file to change.
+    let install = |missing: &str| (ProbeStatus::Failed, Some(missing.to_string()));
+    if let Some(missing) = route.blocked() {
+        return install(missing);
+    }
     // The probe always offers what the entry wants: it is how a refusal clears.
-    let mut offer = wire::short_offer(entry, false);
+    let mut offer = wire::offer(entry.protocol, false);
     loop {
-        let (mut agent, mut inbound) = match process::spawn_entry(entry, &spec) {
+        let (mut agent, mut inbound) = match route.spawn(&spec) {
             Ok(started) => started,
+            Err(_) if route.direct.is_some() => match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            },
             Err(SpawnError::NotFound(_)) => {
                 let detail = format!("`{}` was not found on the worker's PATH", entry.command);
                 return (ProbeStatus::Install, Some(detail));
             }
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
-        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        let offered = route.offer(offer);
+        let outcome = talk(
+            &entry.key,
+            &agent,
+            &mut inbound,
+            timings,
+            cwd,
+            cache,
+            offered,
+        )
+        .await;
+        if outcome.is_err() && route.is_no_app_server(&agent) {
+            agent.stop(timings.stop_grace).await;
+            match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            }
+        }
         if outcome.is_err() && agent.rpc.refused_v2() {
             cache.v2_refused = true;
             agent.stop(timings.stop_grace).await;
             offer = Wire::V1;
             continue;
         }
-        if crate::pi::direct(entry) && outcome.is_ok() {
+        cache.direct = route.direct.is_some();
+        if cache.direct {
+            // It lists no commands, so the adapter's don't stay either.
+            cache.available_commands.get_or_insert_default();
+        }
+        if route.is_pi() && outcome.is_ok() {
             crate::pi::learn(cache);
         }
         let result = match outcome {

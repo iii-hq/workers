@@ -15,7 +15,7 @@ pub const WORKER: &str = "acp-client";
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());
     let description = match info {
-        _ if crate::pi::direct(entry) => "pi, over RPC".to_string(),
+        _ if cache.is_some_and(crate::pi::rpc) => "pi, over RPC".to_string(),
         Some(info) => {
             let name = info.title.as_deref().unwrap_or(&info.name);
             match &info.version {
@@ -38,7 +38,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                         .unwrap_or_else(|| c.sign_in_detail(&entry.command, &entry.args)),
                 ),
             ),
-            ProbeStatus::Failed => ("soon", failed_detail(entry, c.detail.as_deref())),
+            ProbeStatus::Failed => ("soon", failed_detail(entry, c)),
         },
     };
     let mut answer = json!({
@@ -79,18 +79,21 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
 /// name, so its detail says how to turn it off. One run through `npx` most
 /// likely failed its download, so its detail says how to do without it. One
 /// with nothing to run says what to install.
-fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
+fn failed_detail(entry: &AgentEntry, cache: &AgentCache) -> Option<String> {
+    let detail = cache.detail.as_deref();
     if !entry.builtin {
         return detail.map(str::to_string);
     }
-    if let Some(missing) = builtin::missing_adapter(BUILTINS, entry) {
+    // Codex's app server failed: its adapter has nothing to do with it.
+    let adapter = !cache.direct;
+    if let Some(missing) = builtin::missing_adapter(BUILTINS, entry).filter(|_| adapter) {
         return Some(missing.to_string());
     }
     let mut off = format!(
         "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
         entry.key
     );
-    if let Some(fallback) = builtin::fallback_of(BUILTINS, entry) {
+    if let Some(fallback) = builtin::fallback_of(BUILTINS, entry).filter(|_| adapter) {
         let package = fallback.package;
         let name = builtin::package_name(package);
         off = format!(
@@ -130,7 +133,7 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         .flat_map(|m| &m.values)
         .map(|(value, name)| {
             let own = cache
-                .filter(|_| crate::pi::direct(entry))
+                .filter(|c| crate::pi::rpc(c))
                 .map(|c| c.in_model(value));
             let efforts = own.as_ref().map(|c| efforts(Some(c)));
             let efforts = efforts.as_ref().unwrap_or(&defaults);

@@ -19,7 +19,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::codex::bridge;
+use crate::codex::{bridge, server};
+use crate::route::Direct;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -312,8 +313,7 @@ pub struct ExitInfo {
 
 pub struct AgentProcess {
     pub rpc: RpcClient,
-    /// pi exits immediately at EOF, even in the middle of cleanup.
-    signal_first: bool,
+    pub(crate) pi_rpc: bool,
     child: ChildGuard,
     stderr: Arc<Mutex<StderrRing>>,
     /// `None` once `wait` has drained it.
@@ -331,31 +331,47 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     })
 }
 
-/// The agent's ordinary transport for both short requests and a chat.
-pub(crate) fn spawn_entry(
-    entry: &crate::config::AgentEntry,
-    spec: &SpawnSpec<'_>,
+/// Each bridge owns its arguments. Without one, use the entry as written.
+pub(crate) fn spawn_direct(
+    spec: &SpawnSpec,
+    direct: Option<Direct>,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-    if crate::pi::direct(entry) {
-        let args = crate::pi::args(spec);
-        let spec = SpawnSpec {
-            args: &args,
-            ..*spec
-        };
-        let (mut agent, inbound) = start(&spec, crate::pi::bridge::connect)?;
-        agent.signal_first = cfg!(unix);
-        return Ok((agent, inbound));
+    match direct {
+        Some(Direct::Codex(command)) => spawn_codex(spec, command),
+        Some(Direct::Pi(program)) => {
+            let args = crate::pi::args(spec);
+            let command = crate::pi::program(program, spec.env);
+            let spec = SpawnSpec {
+                command,
+                args: &args,
+                ..*spec
+            };
+            let (mut agent, inbound) = start(&spec, |stdout, stdin| {
+                crate::pi::bridge::connect(stdout, stdin, spec.session.is_some())
+            })?;
+            agent.pi_rpc = true;
+            Ok((agent, inbound))
+        }
+        None => spawn(spec),
     }
-    spawn(spec)
 }
 
-/// `spawn` for Codex's own app server: it doesn't speak ACP, so a bridge in
-/// this worker does.
-pub(crate) fn spawn_app_server(
+fn spawn_codex(
     spec: &SpawnSpec,
-    options: bridge::Options,
+    command: &str,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-    start(spec, |stdout, stdin| {
+    let args = server::ARGS.map(str::to_string);
+    let spec = SpawnSpec {
+        command,
+        args: &args,
+        // It is the adapter's; the app server gets it per thread.
+        iii_env: &[],
+        ..*spec
+    };
+    let options = bridge::Options {
+        iii_url: spec.engine_url.map(str::to_string),
+    };
+    start(&spec, |stdout, stdin| {
         bridge::connect(stdout, stdin, options)
     })
 }
@@ -414,7 +430,7 @@ fn start(
     let (rpc, inbound) = connect(stdout, stdin);
     let process = AgentProcess {
         rpc,
-        signal_first: false,
+        pi_rpc: false,
         child: ChildGuard {
             child,
             exited: false,
@@ -450,7 +466,8 @@ impl AgentProcess {
     /// Closes stdin, then SIGTERM to the group, `grace` to exit, then SIGKILL
     /// to the group: the order of `provider-antigravity/src/acp.rs`.
     pub async fn stop(self, grace: Duration) -> ExitInfo {
-        if !self.signal_first {
+        // pi exits immediately at EOF, even in the middle of cleanup.
+        if !self.pi_rpc || !cfg!(unix) {
             self.rpc.close_input();
         }
         self.child.stop(grace).await

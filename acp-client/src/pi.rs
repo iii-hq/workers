@@ -9,22 +9,32 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::config::AgentEntry;
 use crate::probe;
 
 pub(crate) mod bridge;
 mod dialog;
 mod events;
 mod models;
+mod pipe;
 pub(crate) use models::learn;
 mod turn;
 
-/// Only a detected entry. A person's own command always speaks ACP.
-pub(crate) fn direct(entry: &AgentEntry) -> bool {
-    entry.builtin && entry.key == "pi" && std::path::Path::new(&entry.command).ends_with("pi")
+/// The file detection found when the adapter runs through npx.
+/// When the adapter has a starter, use the original command behind it.
+pub(crate) fn program<'a>(default: &'a str, env: &'a BTreeMap<String, String>) -> &'a str {
+    env.get(COMMAND)
+        .or_else(|| env.get(PI_ACP_COMMAND))
+        .map(String::as_str)
+        .unwrap_or(default)
 }
 
-/// The entry itself takes no arguments, so sign-in opens pi's terminal.
+pub(crate) fn rpc(cache: &crate::cache::AgentCache) -> bool {
+    cache
+        .agent_info
+        .as_ref()
+        .is_some_and(|info| info.name == "pi-rpc")
+}
+
 pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>) -> Vec<String> {
     let mut args = vec!["--mode".into(), "rpc".into()];
     if spec.session.is_none() {
@@ -65,19 +75,8 @@ pub(crate) struct Asks {
 }
 
 impl Asks {
-    pub(crate) fn for_entry(
-        entry: &AgentEntry,
-        env: &mut BTreeMap<String, String>,
-    ) -> std::io::Result<Asks> {
-        if direct(entry) {
-            Self::write(env)
-        } else {
-            Self::prepare(env)
-        }
-    }
-
     /// Writes the files and points `env` at them.
-    fn prepare(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
+    pub(crate) fn prepare(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
         let asks = Self::write(env)?;
         let starter = asks.folder.path().join(starter::NAME);
         std::fs::write(&starter, starter::TEXT)?;

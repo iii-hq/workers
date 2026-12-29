@@ -150,7 +150,7 @@ impl Habits {
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
-        if crate::pi::direct(entry) {
+        if entry.builtin && entry.key == "pi" && entry.protocol == 2 {
             return &PI_RPC;
         }
         // `npx`, or Node itself, runs the adapter named in its arguments.

@@ -291,12 +291,15 @@ async fn the_adapter_stays_in_place_until_pi_rpc_is_on() {
         let raw = RawConfig::from_value(&json!({"pi_rpc": on}));
         manager.apply_config(raw).await;
         eventually("the probe finished", || async {
-            manager.cache("pi").await.is_some()
+            manager
+                .cache("pi")
+                .await
+                .is_some_and(|cache| cache.direct == on)
         })
         .await;
         let entry = manager.entry("pi").await.unwrap();
-        let command = if on { "pi" } else { "pi-acp" };
-        assert!(std::path::Path::new(&entry.command).ends_with(command));
+        let cache = manager.cache("pi").await.unwrap();
+        assert_eq!(cache.direct, on);
         assert_eq!(entry.protocol, if on { 2 } else { 1 });
     }
     manager.shutdown().await;

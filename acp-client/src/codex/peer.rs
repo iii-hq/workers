@@ -9,12 +9,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-pub use crate::bridge::MAX_LINE_BYTES;
-use crate::bridge::write_lines;
+/// A longer line ends the connection: its answer or item would be lost, and
+/// whoever waits for it would wait for ever.
+pub const MAX_LINE_BYTES: usize = 128 * 1024 * 1024;
+/// So many lines in a row that are no message: it is not Codex talking.
+const MAX_BAD_LINES: usize = 100;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -187,18 +190,75 @@ impl Peer {
     }
 }
 
+pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut queue: UnboundedReceiver<String>,
+) {
+    while let Some(line) = queue.recv().await {
+        // A broken pipe: Codex is gone, which its output says too.
+        if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            return;
+        }
+    }
+    let _ = writer.shutdown().await;
+}
+
 async fn read_lines<R: AsyncRead + Unpin>(
     reader: R,
     shared: Arc<Shared>,
     events: UnboundedSender<Event>,
     limit: usize,
 ) {
-    crate::bridge::read_lines(reader, limit, |message| route(message, &shared, &events)).await;
+    messages(reader, limit, |message| route(message, &shared, &events)).await;
     // Nothing more is read, so nothing more is sent: Codex sees the end.
     lock(&shared.outbox).take();
     let waiting = lock(&shared.waiting).take().unwrap_or_default();
     for answer in waiting.into_values() {
         let _ = answer.send(Err(PeerError::Closed));
+    }
+}
+
+/// Read LF-delimited JSON objects, also used by pi's RPC connection.
+pub(crate) async fn messages<R: AsyncRead + Unpin>(
+    reader: R,
+    limit: usize,
+    mut receive: impl FnMut(Map<String, Value>),
+) {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    let mut bad = 0;
+    while bad < MAX_BAD_LINES {
+        line.clear();
+        // One byte more than allowed tells a full line from one too long.
+        let mut chunk = (&mut reader).take(limit as u64 + 1);
+        let read = chunk.read_until(b'\n', &mut line).await;
+        match read {
+            Ok(0) | Err(_) => break,
+            Ok(_) if line.len() > limit => {
+                tracing::error!(
+                    limit,
+                    "agent wrote a line over the limit, so its connection ends"
+                );
+                break;
+            }
+            Ok(_) => {}
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        match serde_json::from_slice(&line) {
+            Ok(Value::Object(message)) => {
+                bad = 0;
+                receive(message);
+            }
+            _ => {
+                bad += 1;
+                tracing::warn!(
+                    bytes = line.len(),
+                    "skipped an agent line that is no message"
+                );
+            }
+        }
     }
 }
 
@@ -231,8 +291,7 @@ fn route(mut message: Map<String, Value>, shared: &Shared, events: &UnboundedSen
 
 #[cfg(test)]
 pub(super) mod tests {
-    use crate::bridge::MAX_BAD_LINES;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+    use tokio::io::{DuplexStream, Lines};
 
     use super::*;
 

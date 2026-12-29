@@ -5,6 +5,7 @@
 
 use crate::config::{AgentEntry, RawConfig, Settings};
 use crate::process::is_executable;
+use crate::route::Direct;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,10 +34,8 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
-    /// The program that speaks Codex's own app server, which can run the
-    /// agent's turns in place of its ACP adapter (the setting
-    /// `codex_app_server`).
-    pub app_server: Option<&'static str>,
+    /// A bridge to the agent's own program, when its setting is on.
+    pub app_server: Option<Direct>,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
@@ -195,9 +194,8 @@ pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.moves_sessions)
 }
 
-/// The program of the app server that can run `entry`'s turns, when `entry` is
-/// the built-in of a row that has one.
-pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+/// The bridge for `entry`, only when it is a built-in with one.
+pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<Direct> {
     let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
     row.and_then(|r| r.app_server)
 }
@@ -238,7 +236,7 @@ pub const BUILTINS: &[Builtin] = &[
         protocol: 2,
         moves_sessions: true,
         account_family: Some(CODEX_FAMILY),
-        app_server: Some("codex"),
+        app_server: Some(Direct::Codex("codex")),
         // Its sandbox has no network there, so a command outside it is a
         // request; in `agent`, Codex reviews that itself.
         asks_in: &["workspace-write", "read-only"],
@@ -279,6 +277,7 @@ pub const BUILTINS: &[Builtin] = &[
             missing: PI_ACP_MISSING,
             runs_needs: true,
         }),
+        app_server: Some(Direct::Pi("pi")),
         ..row("pi", "pi", "pi-acp", &[])
     },
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
@@ -329,6 +328,8 @@ pub struct Found {
     pub fallback: bool,
     /// The fallback's `needs` as found, for a row found through it.
     pub needs: Option<PathBuf>,
+    /// The row's `app_server` as found, with its stamp: a recheck watches it too.
+    pub app_server: Option<(Option<PathBuf>, Option<(u64, SystemTime)>)>,
 }
 
 impl Found {
@@ -343,18 +344,21 @@ impl Found {
 /// `needs` is found, `npx`, or the row's bare command without it. Relative and empty entries would resolve in a
 /// conversation's folder, so they are not searched.
 pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
-    detect_with(table, agent_path, false)
-}
-
-pub(crate) fn detect_with(table: &[Builtin], agent_path: Option<&str>, pi_rpc: bool) -> Vec<Found> {
     let dirs = absolute_dirs(agent_path);
-    let found = |key, path: PathBuf, watched: &Path, fallback| {
-        let canonical = std::fs::canonicalize(watched).ok();
+    let stamped = |watched: &Path| {
         let stamp = std::fs::metadata(watched)
             .ok()
             .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        (std::fs::canonicalize(watched).ok(), stamp)
+    };
+    let found = |row: &Builtin, path: PathBuf, watched: &Path, fallback| {
+        let (canonical, stamp) = stamped(watched);
+        let app_server = row
+            .app_server
+            .and_then(|direct| find(&dirs, direct.program()));
         Found {
-            key,
+            key: row.key,
+            app_server: app_server.as_deref().map(stamped),
             path,
             canonical,
             stamp,
@@ -365,16 +369,12 @@ pub(crate) fn detect_with(table: &[Builtin], agent_path: Option<&str>, pi_rpc: b
     table
         .iter()
         .filter_map(|row| {
-            if pi_rpc && row.key == "pi" && row.command == "pi-acp" {
-                let path = find(&dirs, "pi")?;
-                return Some(found(row.key, path.clone(), &path, false));
-            }
             if let Some(path) = find(&dirs, row.command) {
-                return Some(found(row.key, path.clone(), &path, false));
+                return Some(found(row, path.clone(), &path, false));
             }
             let needs = find(&dirs, row.fallback?.needs)?;
             let npx = find(&dirs, NPX).unwrap_or_else(|| PathBuf::from(row.command));
-            Some(found(row.key, npx, &needs, true))
+            Some(found(row, npx, &needs, true))
         })
         .collect()
 }
@@ -651,6 +651,7 @@ mod tests {
             stamp: None,
             fallback: false,
             needs: None,
+            app_server: None,
         }
     }
 

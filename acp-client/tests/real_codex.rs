@@ -20,6 +20,7 @@ use std::time::Duration;
 use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
 use acp_client::config::RawConfig;
+use acp_client::history::Loaded;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ const TABLE: &[Builtin] = &[Builtin {
     moves_sessions: true,
     account_family: None,
     asks_in: &["workspace-write", "read-only"],
-    app_server: Some("real-codex"),
+    app_server: Some(acp_client::route::Direct::Codex("real-codex")),
 }];
 
 const YES: &str = "Yes, just this once";
@@ -532,5 +533,50 @@ async fn the_persons_settings_dont_widen_the_sandbox() {
         assert_ne!(sandbox["network_access"], true, "{turn}");
         assert!(!sandbox.to_string().contains("/opt"), "{turn}");
     }
+    lab.end().await;
+}
+
+/// The chat's own Codex still has the thread open meanwhile.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_is_open_is_listed_and_its_messages_are_read() {
+    let lab = Lab::new("").await;
+    lab.model.will([
+        Step::Run("printf 'it-%s' ran > yes.txt; cat yes.txt".into()),
+        Step::Say("all done"),
+    ]);
+    lab.start("t1", "do it for me").await;
+    lab.answer("t1", YES).await;
+    lab.ended("t1").await;
+    let adapter = lab.adapter.log().len();
+
+    let id = "acp-found::harness::sessions";
+    let list = lab.host.invoke(id, json!({})).await.unwrap();
+    assert_eq!(list["status"], "ok", "{list}");
+    let rows = list["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["agent_session_id"], lab.session());
+
+    let entry = lab.manager.entry("found").await.unwrap();
+    let (session, cwd) = (lab.session(), lab.folder.to_str().unwrap());
+    let read = lab
+        .manager
+        .load_history(&entry, session.as_str().unwrap(), cwd);
+    let Loaded::Replayed(history) = read.await else {
+        panic!("the thread's messages were not read");
+    };
+    // Without the note iii sent with the first message.
+    assert_eq!(history.first_message.as_deref(), Some("do it for me"));
+    let rows = serde_json::to_string(&history.rows).unwrap();
+    assert!(
+        rows.contains("it-ran") && rows.contains("all done"),
+        "{rows}"
+    );
+    assert_eq!(lab.adapter.log().len(), adapter, "the adapter was started");
+
+    // It goes on as before.
+    lab.model.will([Step::Say("still here")]);
+    lab.start("t2", "and now").await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
     lab.end().await;
 }

@@ -239,6 +239,14 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// Seconds since 1970 as `2026-12-29T12:24:34Z`.
+pub fn utc(seconds: i64) -> String {
+    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
+    let time = seconds.rem_euclid(86_400);
+    let (hour, minute, second) = (time / 3600, time % 3600 / 60, time % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 /// An upload's own folder: `<UTC yyyymmdd-hhmmss>-<random>`.
 pub fn folder_name(at: SystemTime, random: &str) -> String {
     let seconds = at

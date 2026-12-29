@@ -9,25 +9,30 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep_until};
 
 use super::models::Models;
+use super::pipe::{self, Acp};
 use super::turn::{Turn, error};
-use crate::bridge::{self, Acp};
+use crate::codex::peer;
 use crate::rpc::{Inbound, RpcClient};
 
-pub(crate) fn connect<R, W>(reader: R, writer: W) -> (RpcClient, UnboundedReceiver<Inbound>)
+pub(crate) fn connect<R, W>(
+    reader: R,
+    writer: W,
+    chat: bool,
+) -> (RpcClient, UnboundedReceiver<Inbound>)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (out, queue) = mpsc::unbounded_channel();
     let (input, events) = mpsc::unbounded_channel();
-    tokio::spawn(bridge::write_lines(writer, queue));
+    tokio::spawn(peer::write_lines(writer, queue));
     tokio::spawn(async move {
-        bridge::read_lines(reader, bridge::MAX_LINE_BYTES, |event| {
+        peer::messages(reader, peer::MAX_LINE_BYTES, |event| {
             let _ = input.send(Value::Object(event));
         })
         .await;
     });
-    bridge::connect(|worker| run(worker, out, events))
+    pipe::connect(|worker| run(worker, out, events, chat))
 }
 
 /// What waits for a Pi response. The value is the worker's request id.
@@ -57,7 +62,7 @@ pub(super) struct Bridge {
     pub questions: HashMap<u64, Value>,
     pub session: String,
     pub models: Models,
-    v2: bool,
+    chat: bool,
     switched: bool,
     pub turn: Option<Turn>,
     pub check_at: Option<Instant>,
@@ -68,6 +73,7 @@ async fn run(
     worker: DuplexStream,
     pi: UnboundedSender<String>,
     mut events: UnboundedReceiver<Value>,
+    chat: bool,
 ) {
     let (input, output) = tokio::io::split(worker);
     let mut lines = BufReader::new(input).lines();
@@ -79,7 +85,7 @@ async fn run(
         questions: HashMap::new(),
         session: String::new(),
         models: Models::default(),
-        v2: false,
+        chat,
         switched: false,
         turn: None,
         check_at: None,
@@ -149,7 +155,6 @@ impl Bridge {
         match frame["method"].as_str() {
             None => self.choice(&id, &frame["result"]["outcome"]),
             Some("initialize") => {
-                self.v2 = params["protocolVersion"] == 2;
                 self.request(json!({"type": "get_state"}), Pending::Initialize(id));
             }
             Some("session/new") => {
@@ -216,15 +221,13 @@ impl Bridge {
                 self.fail(id, why).await;
             }
             Pending::Initialize(id) => {
-                let hello = if self.v2 {
-                    json!({"protocolVersion": 2, "info": {"name": "pi"},
-                        "capabilities": {"session": {"prompt": {"image": {}}}}})
-                } else {
-                    json!({"protocolVersion": 1, "agentInfo": {"name": "pi"},
-                        "agentCapabilities": {"promptCapabilities": {"image": true}},
-                        "authMethods": [{"id": "login", "type": "terminal", "name": "Sign in to pi",
-                            "description": "Type /login in pi."}]})
-                };
+                let hello = json!({
+                    "protocolVersion": 2,
+                    "info": {"name": "pi-rpc", "title":"pi"},
+                    "capabilities":{"session":{"prompt":{"image":{}}}},
+                    "authMethods":[{"methodId":"login", "type":"terminal", "name":"Sign in to pi",
+                        "description":"Type /login in pi."}]
+                });
                 self.answer(id, hello).await;
             }
             Pending::Switch(id, path) => {
@@ -241,7 +244,11 @@ impl Bridge {
                 if expected.is_some_and(|path| path != file) {
                     return self.fail(id, "pi opened another session.").await;
                 }
-                self.session = if self.v2 { file.into() } else { "probe".into() };
+                self.session = if self.chat {
+                    file.into()
+                } else {
+                    "probe".into()
+                };
                 self.models.state(data);
                 self.request(json!({"type": "get_available_models"}), Pending::Models(id));
             }
@@ -272,7 +279,7 @@ impl Bridge {
                 commands.push(json!({"name": name, "description": command["description"]}));
             }
         }
-        if !self.v2
+        if !self.chat
             && let Some(size) = self.models.window
         {
             self.update(json!({"sessionUpdate": "usage_update", "size": size}))
