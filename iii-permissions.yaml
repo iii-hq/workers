@@ -168,6 +168,13 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  # The person's background commands (chat-harnesses H26): their output and
+  # stop, for the apps through the harness. `shell::list` leaves command lines
+  # out because one can hold a secret; these carry them. The harness, fp and
+  # code-runner refuse them whatever a policy says.
+  - '!shell::background::*'
+  - '!iii::background::*'
+  - '!harness::background::*'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -1105,6 +1112,7 @@ rules:
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the
