@@ -288,6 +288,35 @@ export function linePath(X: readonly number[], Y: readonly number[], smooth: boo
   return path
 }
 
+/**
+ * The same line in two: the first `been` of its points, and from the last of those on. The curve is one, worked out over
+ * all of them, so that it goes on as it came. `rest` is null when there is nothing after them.
+ */
+export function splitPath(
+  X: readonly number[],
+  Y: readonly number[],
+  smooth: boolean,
+  been: number,
+): { line: string; rest: string | null } {
+  if (been >= X.length) return { line: linePath(X, Y, smooth), rest: null }
+  const whole = linePath(X, Y, smooth)
+  if (been <= 1) return { line: '', rest: X.length > 1 ? whole : null }
+  // Each point after the first is one command, C or L.
+  const steps = whole.split(/(?=[CL])/)
+  const r = (v: number) => Number(v.toFixed(2))
+  return {
+    line: steps.slice(0, been).join(''),
+    rest: `M${r(X[been - 1])} ${r(Y[been - 1])}${steps.slice(been).join('')}`,
+  }
+}
+
+/** The height of a series at `x`, an index that may lie between two points: straight between them. Null out of them. */
+export function valueAt(values: readonly (number | null)[], x: number): number | null {
+  if (!(x >= 0) || x > values.length - 1) return null
+  const [a, b] = [values[Math.floor(x)], values[Math.ceil(x)]]
+  return a === null || a === undefined || b === null || b === undefined ? null : a + (b - a) * (x - Math.floor(x))
+}
+
 /** An area's fill at its line: about 52 % of the hue alone, 24 % with other series (catalog.json › Chart.kind). */
 export function areaOpacity(series: number): number {
   return series > 1 ? 0.24 : 0.52

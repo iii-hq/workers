@@ -530,7 +530,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
+        json!([{"type": "text", "text": "Sign in from this harness's settings (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");
@@ -559,7 +559,7 @@ async fn a_sign_in_failure_names_the_agents_terminal_command() {
     let detail = described.await.unwrap()["detail"].clone();
     let entry = s.host.transcript("s1")[0]["message"].clone();
     let run = if cfg!(unix) {
-        "Sign in from Settings › Harnesses in the ADE, or run `"
+        "Sign in from this harness's settings, or run `"
     } else {
         "Run `"
     };
@@ -779,6 +779,26 @@ async fn a_clients_instructions_end_the_note() {
         s.completed("s1", "t1").await;
         assert_eq!(prompts(&s), [json!([hi()])]);
     }
+}
+
+// Prevents: the person's words under a record of what was said, which the
+// agent would name its session after and take for theirs.
+#[tokio::test]
+async fn what_was_said_aloud_is_a_block_after_the_persons_message() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    let record = "[Said aloud here since the last message you got.]\nSaid aloud: Hi there";
+    let told = json!({ "said": record });
+    s.turn("s1", "t1", told).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    let said = json!({"type": "text", "text": record});
+    let prompts = prompts(&s);
+    assert_eq!(prompts[0].as_array().unwrap()[1..], [hi(), said]);
+    assert_eq!(prompts[1], json!([hi()]));
+    let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+    assert!(!transcript.contains("Said aloud"), "{transcript}");
 }
 
 /// The file rule is for every reply, so it follows the sentence that limits

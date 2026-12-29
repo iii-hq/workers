@@ -35,6 +35,8 @@ const MAX_BLURB: usize = 300;
 const MAX_SAY: usize = 1_000;
 /// The function that carries a worker's native app, and its widgets.
 const NATIVE_UI: &str = "::native-ui";
+/// For the person who fills the field in; why goes to the log.
+const NO_OPTIONS: &str = "Type it in: Home can't list the choices of this one.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Widget {
@@ -73,6 +75,8 @@ pub struct Widget {
 struct Shown {
     widgets: Vec<Widget>,
     kinds: Kinds,
+    /// The names that people see of the workers that declare some.
+    workers: Vec<(String, String)>,
 }
 
 pub struct Catalog {
@@ -139,7 +143,8 @@ impl Catalog {
     pub fn titles(&self) -> Titles {
         let shown = self.shown();
         let each = shown.widgets.iter();
-        Titles::with(each.map(|widget| (widget.kind.clone(), widget.title.clone())))
+        let each = each.map(|widget| (widget.kind.clone(), widget.title.clone()));
+        Titles::with(each, shown.workers.clone())
     }
 
     /// The worker that feeds a kind.
@@ -217,6 +222,11 @@ impl Catalog {
             let Some(function_id) = param["fn"].as_str() else {
                 continue;
             };
+            if !gives_options(kind, function_id) {
+                tracing::warn!(%kind, %function_id, "the choices are not asked for: it is no function of the widget's worker");
+                param["no_options"] = json!(NO_OPTIONS);
+                continue;
+            }
             let ask = Outgoing::new(function_id, json!({}), OPTIONS_TIMEOUT);
             match self.bus.call(ask.with_metadata(mark.cloned())).await {
                 Ok(answer) => {
@@ -266,6 +276,17 @@ impl Catalog {
         }
         fits.into_iter().map(|widget| widget.kind.clone()).collect()
     }
+}
+
+/// Whether `function_id`, which a widget declares, may be asked for what a
+/// setting of it offers: whoever asks for the widget has it called. A worker
+/// answers for its own, and the engine for its lists.
+fn gives_options(kind: &str, function_id: &str) -> bool {
+    let Some((ns, name)) = function_id.split_once("::") else {
+        return false;
+    };
+    let own = kind.split_once('/').is_some_and(|(worker, _)| worker == ns);
+    own || (ns == "engine" && name.ends_with("::list"))
 }
 
 /// Words of a search that say nothing of what is looked for.
@@ -439,17 +460,23 @@ fn shown(functions: &Value) -> Shown {
         .collect();
 
     let mut shapes = Vec::new();
+    let mut workers = Vec::new();
     let mut apps: Vec<_> = rows()
         .filter_map(|row| {
             let ns = id(row).strip_suffix(NATIVE_UI)?.to_string();
-            let declared = row["metadata"]["native_ui"]["widgets"].as_array()?;
-            Some((ns, declared))
+            let app = &row["metadata"]["native_ui"];
+            let declared = app["widgets"].as_array()?;
+            Some((ns, &app["app"]["title"], declared))
         })
         .collect();
     apps.sort_by(|a, b| a.0.cmp(&b.0));
     // One app a worker, whatever namespaces it runs in.
     apps.dedup_by(|a, b| a.0 == b.0);
-    for (ns, declared) in apps {
+    for (ns, name, declared) in apps {
+        let name = line(name.as_str().unwrap_or_default(), MAX_TITLE);
+        if !name.is_empty() {
+            workers.push((ns.clone(), name));
+        }
         for (widget, shape) in declared.iter().filter_map(|widget| declares(&ns, widget)) {
             shapes.push((widget.kind.clone(), shape));
             widgets.push(widget);
@@ -458,6 +485,7 @@ fn shown(functions: &Value) -> Shown {
     Shown {
         widgets,
         kinds: Kinds::with(shapes),
+        workers,
     }
 }
 

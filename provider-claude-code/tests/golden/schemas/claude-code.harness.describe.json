@@ -54,6 +54,10 @@
             "description": "`harness::retry` re-runs a failed turn.",
             "type": "boolean"
           },
+          "said": {
+            "description": "What was said aloud in the conversation reaches Claude Code beside the next message, as a turn's `said`.",
+            "type": "boolean"
+          },
           "side_chats": {
             "description": "Its conversations have side chats, iii sessions that may do what the conversation may (`claude-code::permissions::check`, chat-harnesses H34, H38).",
             "type": "boolean"
@@ -78,6 +82,7 @@
           "model",
           "permissions",
           "retry",
+          "said",
           "side_chats",
           "steer",
           "stop"

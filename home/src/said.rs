@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::change::Record;
 use crate::keeper::Whose;
-use crate::model::{Board, By, View, Who};
+use crate::model::{Board, By, Item, View, Who};
 use crate::refusal::joined;
 use crate::table::TABLE;
 
@@ -23,33 +23,77 @@ const PLAIN: [(&str, &str); 4] = [
     ("Device", "a device"),
 ];
 
-/// The titles that widgets have on their cards, by kind.
+/// The titles that widgets have on their cards, by kind, and the names that
+/// people see of the workers that declare some.
 #[derive(Debug, Clone)]
-pub struct Titles(BTreeMap<String, String>);
+pub struct Titles {
+    titles: BTreeMap<String, String>,
+    workers: BTreeMap<String, String>,
+}
+
+/// What a widget is called.
+struct Title {
+    /// As its card has it.
+    card: String,
+    /// The same with its worker's name: "Live (Queue)".
+    whole: String,
+    /// It says by itself what it is.
+    alone: bool,
+}
 
 impl Default for Titles {
     fn default() -> Self {
-        Self::with([])
+        Self::with([], [])
     }
 }
 
 impl Titles {
-    /// Those of the iii app's own widgets, and of those that workers declare.
-    pub fn with(declared: impl IntoIterator<Item = (String, String)>) -> Self {
+    /// Those of the iii app's own widgets, and the `declared` of `workers`.
+    pub fn with(
+        declared: impl IntoIterator<Item = (String, String)>,
+        workers: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
         let own = TABLE.built_in.iter();
         let own = own.map(|widget| (widget.kind.clone(), widget.title.clone()));
-        Self(own.chain(declared).collect())
-    }
-
-    /// Without its worker here nobody knows a widget's title: it is the
-    /// worker's, by the name it has there.
-    fn of(&self, kind: &str) -> String {
-        match (self.0.get(kind), kind.split_once('/')) {
-            (Some(title), _) => title.clone(),
-            (None, Some((worker, name))) => format!("{worker}'s {name}"),
-            (None, None) => kind.to_string(),
+        Self {
+            titles: own.chain(declared).collect(),
+            workers: workers.into_iter().collect(),
         }
     }
+
+    fn of(&self, kind: &str) -> Title {
+        let own = TABLE.built_in.iter().find(|widget| widget.kind == kind);
+        let alone = match own {
+            Some(own) => own.alone,
+            None => TABLE.declared.get(kind).is_some_and(|known| known.alone),
+        };
+        let (worker, id) = match kind.split_once('/') {
+            Some((worker, id)) => (Some(worker), id),
+            // Nobody sees the name of the worker of Chat.
+            None => (
+                own.filter(|_| !alone).and_then(|own| own.worker.as_deref()),
+                kind,
+            ),
+        };
+        let name = |worker: &str| {
+            let name = self.workers.get(worker).cloned();
+            name.unwrap_or_else(|| capital(worker))
+        };
+        // Without its worker here nobody knows its title: its id is the nearest.
+        let card = self.titles.get(kind).cloned();
+        let card = card.unwrap_or_else(|| capital(&id.replace(['-', '_'], " ")));
+        let whole = match worker.map(name) {
+            Some(name) if name != card => format!("{card} ({name})"),
+            _ => card.clone(),
+        };
+        Title { card, whole, alone }
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 /// What sentences are made of.
@@ -339,7 +383,7 @@ impl Telling<'_> {
     /// The title of the widget `id` of `view`, that `op` may know the kind of.
     /// Another view can have another widget with that id, so it is looked for in
     /// its own first; it may be in none by now, or in another one.
-    fn called(&self, id: &str, view: &str, op: &Value) -> String {
+    pub(crate) fn called(&self, id: &str, view: &str, op: &Value) -> String {
         let own = [view, text(op, "to_view")];
         let kind = op["kind"].as_str();
         let kind = kind.or_else(|| self.kind(id, |view| own.contains(&view)));
@@ -369,22 +413,25 @@ impl Telling<'_> {
         })
     }
 
-    /// A kind's title, with its worker's name when another widget on Home has
-    /// the same.
+    /// A kind's title, with its worker's name when it does not say by itself what
+    /// it is, or when another widget on Home has the same.
     fn titled(&self, kind: &str) -> String {
         let title = self.titles.of(kind);
         let items = self.board.views.iter().flat_map(|view| &view.items);
         let mut others = items.filter(|item| item.kind != kind);
-        match kind.split_once('/') {
-            Some((worker, _)) if others.any(|item| self.titles.of(&item.kind) == title) => {
-                format!("{worker}'s {title}")
-            }
-            _ => title,
+        let same = |item: &Item| self.titles.of(&item.kind).card == title.card;
+        match title.alone && !others.any(same) {
+            true => title.card,
+            false => title.whole,
         }
     }
 
-    /// A view by its name, the last it had when it is gone.
     fn view(&self, id: &str) -> String {
+        self.name(id).map_or("a view".to_string(), named)
+    }
+
+    /// The name of a view, the last it had when it is gone.
+    pub(crate) fn name(&self, id: &str) -> Option<&str> {
         let changes = self.changes.iter().rev();
         let changed = changes.flat_map(|change| &change.changed.views);
         let known = self.board.views.iter().chain(changed);
@@ -394,8 +441,7 @@ impl Telling<'_> {
             let back = back.find(|op| text(op, "op") == "add_view" && text(op, "id") == id);
             back.map(|op| text(op, "name"))
         };
-        let name = names.next().or_else(taken_off);
-        name.map_or("a view".to_string(), named)
+        names.next().or_else(taken_off)
     }
 }
 
@@ -495,7 +541,7 @@ pub fn stays(reasons: &[Reason]) -> String {
     each.join(". ")
 }
 
-fn text<'a>(op: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(op: &'a Value, key: &str) -> &'a str {
     op[key].as_str().unwrap_or_default()
 }
 
