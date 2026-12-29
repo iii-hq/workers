@@ -687,6 +687,17 @@ mod tests {
         assert!(parse_trace_payload(&json!({ "trace_ids": [1] })).is_err());
     }
 
+    // Prevents: a run that never hears of a turn's end because the turn waits.
+    #[test]
+    fn the_end_of_a_turn_that_waits_is_heard() {
+        for waits in ["waiting_for_limit", "waiting_for_provider"] {
+            let mut end = json!({ "session_id": "s", "turn_id": "t", "status": "failed",
+                "terminal": false, "timestamp": 1 });
+            end[waits] = json!({ "until_ms": 2 });
+            assert!(!parse_lifecycle_payload(end).unwrap().terminal, "{waits}");
+        }
+    }
+
     #[test]
     fn latest_terminal_completion_uses_event_time_not_delivery_order() {
         let observation = |turn_id: &str, timestamp: i64, terminal: bool| CompletionObservation {
@@ -705,6 +716,8 @@ mod tests {
                 context: None,
                 open_asks: 0,
                 account: None,
+                waiting_for_limit: None,
+                waiting_for_provider: None,
             },
         };
         let observations = vec![
