@@ -24,6 +24,8 @@ export interface Draft {
   /** `YYYY-MM-DDTHH:MM`, on the clock of `timezone`. */
   runAt: string
   expression: string
+  /** The worker says that `expression` names one time. */
+  once: boolean
   timezone: string
   /** The chat somebody chose; empty: one of its own. */
   chat: string
@@ -74,6 +76,7 @@ export function newDraft(timezone: string, now: number, over: Partial<Draft> = {
     minutes: 60,
     runAt: localTime(nextHour, timezone),
     expression: '',
+    once: false,
     timezone,
     chat: '',
     runsAs: '',
@@ -105,6 +108,7 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
     prompt: text(agent?.prompt),
     enabled: schedule.enabled,
     expression: schedule.expression,
+    once: schedule.cadence.kind === 'once',
     ...timesOf(schedule.cadence, schedule.timezone),
     chat: text(agent?.session_id),
     runsAs: profile ? `profile:${profile}` : model ? `model:${model}` : '',
@@ -197,11 +201,8 @@ function agentFor(draft: Draft, before: Json = {}): Json {
 const FOR_ONCE = { missed: 'run_once', overlap: 'queue' }
 const FOR_MANY = { missed: 'skip', overlap: 'skip' }
 
-/** `0 0 9 30 12 * 2026`: one time, written as an expression. */
-const ONE_TIME = /^\d+ \d+ \d+ \d+ (\d+|[a-z]+) \S+ \d{4}$/i
-const isOnce = (draft: Draft): boolean =>
-  draft.mode === 'once' ||
-  (draft.mode === 'expression' && ONE_TIME.test(draft.expression.trim().split(/\s+/).join(' ')))
+/** Whether it runs one time only. An expression says so in many ways: the worker knows. */
+const isOnce = (draft: Draft): boolean => draft.mode === 'once' || (draft.mode === 'expression' && draft.once)
 
 /** The payload of `cron::schedules::create`. */
 export function createRequest(draft: Draft, id: string): Json {
@@ -250,7 +251,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   return { id: schedule.id, ...(revision === undefined ? {} : { revision }), ...changed }
 }
 
-const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'timezone'] as const
+const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'once', 'timezone'] as const
 
 /**
  * The draft on top of a schedule that was changed meanwhile: what was edited
