@@ -9,7 +9,10 @@ import {
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
 } from './chat-capabilities'
-import { resetEngineFunctionsForTests } from './engine-functions'
+import {
+  forgetEngineFunctions,
+  resetEngineFunctionsForTests,
+} from './engine-functions'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
@@ -100,6 +103,40 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+    })
+  })
+
+  it('takes the first answer though a second read has begun, and no older one after it', async () => {
+    const answers: ((ids: string[]) => void)[] = []
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          answers.push((ids) =>
+            resolve({ functions: ids.map((id) => ({ function_id: id })) }),
+          ),
+        ),
+    )
+    const reads = [1, 2, 3].map(() => {
+      // Else all three take the one answer.
+      forgetEngineFunctions()
+      return refreshChatCapabilities()
+    })
+    const asked = CAPABILITY_QUESTIONS.length
+    await vi.waitFor(() => expect(answers).toHaveLength(3 * asked))
+    /** Answers every question of the nth read. */
+    const answerRead = (nth: number, ids: string[]) => {
+      for (const answer of answers.slice(nth * asked, (nth + 1) * asked))
+        answer(ids)
+    }
+    answerRead(0, ['harness::retry'])
+    expect(await reads[0]).toMatchObject({ loaded: true, harnessRetry: true })
+    answerRead(2, ['harness::retry', 'session::patch-meta'])
+    expect(await reads[2]).toMatchObject({ patchMeta: true })
+    answerRead(1, [])
+    expect(await reads[1]).toMatchObject({
+      harnessRetry: true,
+      patchMeta: true,
     })
   })
 

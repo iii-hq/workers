@@ -294,7 +294,9 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
     const answers = await Promise.all(
       CAPABILITY_QUESTIONS.map((question) => askEngineFunctions(question)),
     )
-    if (seq === readSeq && !frozen) {
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen) {
       set(
         capabilitiesFromCatalog({
           functions: answers.flatMap((answer) => answer?.functions ?? []),
