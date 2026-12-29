@@ -443,7 +443,7 @@ pub async fn run_busy(deps: &Deps, req: Request, compaction_id: String) -> Outco
         context_before: context_before(deps, &req, cfg.session_timeout_ms).await,
         ..outcome(&req, &compaction_id, Status::Busy, ALREADY_RUNNING.into())
     };
-    finish(deps, &session, outcome, Vec::new(), entry).await
+    finish(deps, &session, outcome, Vec::new(), entry, None).await
 }
 
 /// [`run`] for a caller that claimed the session already
@@ -501,10 +501,11 @@ pub async fn run_claimed(
                 .filter(|record| !record.status.is_terminal())
                 .map(|record| record.turn_id),
             Err(error) => {
-                drop(running);
                 let message = failed(&format!("could not read the session's turn: {error}"));
                 let outcome = outcome(Status::Failed, message);
-                return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
+                let written = vec![started_entry];
+                let running = Some((running, false));
+                return finish(deps, &session, outcome, written, outcome_entry, running).await;
             }
         };
     // A live turn owns the status line (its own phases); the notice and the
@@ -541,13 +542,12 @@ pub async fn run_claimed(
         context_before,
     )
     .await;
-    drop(running);
-    if owns_status && let Err(error) = crate::session_status::repair(deps, &req.session_id).await {
-        tracing::warn!(session_id = %req.session_id, %error, "session status restore after compaction failed");
-    }
     if outcome.status != Status::Ok {
-        return finish(deps, &session, outcome, vec![started_entry], outcome_entry).await;
+        let written = vec![started_entry];
+        let running = Some((running, owns_status));
+        return finish(deps, &session, outcome, written, outcome_entry, running).await;
     }
+    let_go(deps, &req.session_id, running, owns_status).await;
     let outcome = Outcome {
         entry_ids: vec![started_entry, outcome_entry],
         ..outcome
@@ -584,14 +584,23 @@ async fn stopped(deps: &Deps, session_id: &str, turn_id: &str) {
     }
 }
 
-/// Write the notice for an outcome that has no `compaction` record, then
-/// tell the live subscribers.
+/// The compaction is over, and what it had to say is in the chat: what waited for it goes on.
+async fn let_go(deps: &Deps, session_id: &str, running: Running, owns_status: bool) {
+    drop(running);
+    if owns_status && let Err(error) = crate::session_status::repair(deps, session_id).await {
+        tracing::warn!(session_id, %error, "session status restore after compaction failed");
+    }
+}
+
+/// Write the notice for an outcome that has no `compaction` record, let go of the session
+/// when it was `running` (and whether it owns the status), then tell the live subscribers.
 async fn finish(
     deps: &Deps,
     session: &SessionClient,
     mut outcome: Outcome,
     mut written: Vec<String>,
     entry: String,
+    running: Option<(Running, bool)>,
 ) -> Outcome {
     let tone = if matches!(outcome.status, Status::Empty | Status::Cancelled) {
         "info"
@@ -638,6 +647,9 @@ async fn finish(
         Err(error) => {
             tracing::warn!(session_id = %outcome.session_id, %error, "compaction outcome notice not written")
         }
+    }
+    if let Some((running, owns_status)) = running {
+        let_go(deps, &outcome.session_id, running, owns_status).await;
     }
     outcome.entry_ids = written;
     deps.events
