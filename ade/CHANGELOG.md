@@ -6,6 +6,10 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
@@ -15,6 +19,9 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **A model's name in the picker has the row to itself.** Where two providers serve the same model,
+  the provider stands under the name instead of beside it, where it cut the name off. A long name
+  takes a second line.
 - **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
@@ -25,13 +32,6 @@
   the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
   switch of harness does to the chat before you click, and why something can't be changed. The
   separate harness button is gone.
-- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
-  the model doesn't say which level is its default, the button says nothing; the picker still says
-  "Default". Who serves the model and how it is paid for has no button of its own beside it any
-  more: it is the picker's last line.
-- **A model's name in the picker has the row to itself.** Where two providers serve the same model,
-  the provider stands under the name instead of beside it, where it cut the name off. A long name
-  takes a second line.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -46,15 +46,18 @@
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
-- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
-  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
-  already have stay, and are shared by every harness that offers the model.
-- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
-  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -65,11 +68,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A default model for new chats.** Settings › New chats has the model they start on, with its
-  effort and options, in any harness. A project can have its own. The harness keeps them, so they
-  count on every device and for chats a schedule starts; one on iii also for those of agents and the
-  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
-  harness with `harness::new-chat-model`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (Providers › Claude Code) has the same switch after
@@ -88,6 +86,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
+  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -124,8 +124,12 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
@@ -136,8 +140,12 @@
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -146,6 +154,9 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
