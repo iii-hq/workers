@@ -115,9 +115,12 @@ export function planLine(c: Check): string {
 
 /** Codes of the checks here that are about the local run only: none locks Deploy (the worker's `check::RUN_ONLY`). */
 export const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
-/** A problem that locks Deploy, by the check alone: a warning, a skipped one and what only the local run lacks don't. */
+/**
+ * A problem that locks Deploy, by the check alone: a warning and what only the local run lacks don't. One the person
+ * skipped does while it is still a block (a secret iii cloud needs a value for): the worker turns the others to info.
+ */
 export const locksDeploy = (p: Problem) =>
-  p.severity === 'block' && !p.skipped && !(p.source === 'check_here' && RUN_ONLY.has(p.code))
+  p.severity === 'block' && !(p.source === 'check_here' && RUN_ONLY.has(p.code))
 
 /**
  * The names this machine has no value for, which hold the local run (the worker's own gate: the ones the page hides,
@@ -1426,6 +1429,9 @@ export function importMessage(s: Status, choice?: ImportChoice): string {
   if (choice) return `Import ${name} with ${choice.path}${choice.environment ? ` as ${choice.environment}` : ''}.`
   return `Import ${name} into iii cloud${p?.team ? ` (team ${p.team.name})` : ''}.`
 }
+
+/** A branch in a GitHub URL's path: its slashes stay, what a URL reads as its own (`#`, `?`, `%`) is escaped. */
+export const refPath = (ref: string) => ref.split('/').map(encodeURIComponent).join('/')
 
 /** The compose file an environment checks and deploys: its manifest, else the root file. */
 export const composeFile = (manifest: string | null | undefined) => manifest || 'worker-compose.yaml'

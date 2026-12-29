@@ -68,6 +68,7 @@ import {
   CHECK_AGAIN,
   cloudPending,
   cloudPendingNote,
+  composeFile,
   configDir,
   conflictFiles,
   deployableCheck,
@@ -2042,21 +2043,25 @@ export function CheckStage(props: CheckStageProps) {
   const locksN = blockingCount(s, envId)
   const sha = c ? sha7(c.commit) : ''
   // Not production, so no pull request says "merged and live": the checked commit is live when it is the one iii cloud
-  // serves, by its own list (this machine's record can be old), with the same compose file. It can still be deployed
-  // again (a value may have changed).
-  const file = p?.environment?.manifest
+  // serves, by its own list (this machine's record can be old, and so can a list whose last read failed), with the
+  // same compose file. It can still be deployed again (a value may have changed). A failed local run changes nothing of
+  // what is served: its line stays in the list.
+  const file = composeFile(p?.environment?.manifest)
+  const cloudLines = lines.filter((l) => l.id !== 'local_run').length
   const liveNow =
     assisted &&
     deployable &&
-    !problemsN &&
+    !youN &&
+    !cloudLines &&
     !missing.length &&
     !needsAsk &&
     !!c &&
     !!feed.data &&
+    !feed.error &&
     !!serving &&
     serving.id === servingId(s, envId, feed.data.deployments) &&
     sameCommit(serving.sha, c.commit) &&
-    (!c.manifest || !file || c.manifest === file)
+    (!c.manifest || c.manifest === file)
       ? serving
       : null
   // The local run never ran on a commit iii cloud's plan accepts (a failed run has its own line).
@@ -2227,6 +2232,7 @@ export function CheckStage(props: CheckStageProps) {
                 <button
                   type="button"
                   className="iii-cloud-linkbtn"
+                  disabled={busy === 'skip'}
                   onClick={waits?.names.length ? () => void runWithout(waits.names) : waits ? toValues : checkAgain}
                 >
                   {waits?.names.length

@@ -75,6 +75,17 @@ describe("Deployments: iii cloud's list", () => {
     expect(byText('a', "See what main doesn't have")?.getAttribute('href')).toBe(
       'https://github.com/iii-hq/registry/compare/main...iii-cloud/dev',
     )
+    // A branch name may hold what a URL reads as its own.
+    const odd = on('iii-cloud/dev')
+    await mount(
+      { ...odd, project: { ...odd.project!, default_branch: 'release#1' } },
+      ctx({ at: 'deployments', env: DEV.id }),
+      cloud,
+    )
+    await settle()
+    expect(byText('a', "See what release#1 doesn't have")?.getAttribute('href')).toBe(
+      'https://github.com/iii-hq/registry/compare/release%231...iii-cloud/dev',
+    )
     // One that follows the default branch, or a branch the person chose, needs no such line.
     await mount(on('main'), ctx({ at: 'deployments', env: DEV.id }), cloud)
     await settle()

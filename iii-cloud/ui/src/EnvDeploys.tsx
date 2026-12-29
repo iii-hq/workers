@@ -34,6 +34,7 @@ import {
   ownBranch,
   percent,
   plainMessage,
+  refPath,
   rollbackTarget,
   servingId,
   servingNumberOf,
@@ -370,7 +371,7 @@ export function Deployments({
                   {' '}
                   <a
                     className="iii-cloud-link"
-                    href={`${github}/compare/${apart}...${branch}`}
+                    href={`${github}/compare/${refPath(apart)}...${refPath(branch ?? '')}`}
                     target="_blank"
                     rel="noreferrer"
                   >

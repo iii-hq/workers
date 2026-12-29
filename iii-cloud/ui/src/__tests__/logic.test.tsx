@@ -453,6 +453,11 @@ describe('board 11: chat cards', () => {
     // Nothing there locks Deploy, and a value for the local run is no decision about it.
     expect(text()).not.toContain('Checks on this machine')
     expect(text()).not.toContain('need your decision')
+    // A secret iii cloud needs a value for still locks Deploy once skipped (the worker keeps it a block).
+    const skipped = { ...token, source: 'cloud_plan' as const, code: 'SECRET_MISSING', skipped: true }
+    const secret = { ...waiting, id: 'chk-skipped', deployable: false, problems: [skipped] }
+    await show(renderer.tryRender(env(wrap(secret), 'iii-cloud::check')))
+    expect(text()).toContain('1 needs your decision')
     const notRun = { ...waiting, id: 'chk-not-run', problems: [note] }
     await show(renderer.tryRender(env(wrap(notRun), 'iii-cloud::check')))
     expect(text()).toContain('Local run: not run yet')

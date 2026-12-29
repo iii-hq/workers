@@ -2971,6 +2971,20 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       )
     })
 
+    it('a second press while the skip is on its way sends nothing', async () => {
+      let done = (_: unknown) => {}
+      const h = await stage(waiting(unset('GH_TOKEN')), {
+        'iii-cloud::values::skip': () => new Promise((r) => (done = r)),
+      })
+      await click(btn('Run without GH_TOKEN'))
+      expect(btn('Run without GH_TOKEN')?.hasAttribute('disabled')).toBe(true)
+      await click(btn('Run without GH_TOKEN'))
+      expect(h.calls.filter((c) => c.id === 'iii-cloud::values::skip')).toHaveLength(1)
+      await act(async () => done({ names: ['GH_TOKEN'] }))
+      await flush()
+      expect(h.calls.filter((c) => c.id === 'iii-cloud::check')).toHaveLength(1)
+    })
+
     it('one press beside the words runs without it: the name is skipped, then it checks', async () => {
       const h = await stage(waiting(unset('GH_TOKEN')), { 'iii-cloud::values::skip': { names: ['GH_TOKEN'] } })
       await click(btn('Run without GH_TOKEN'))
@@ -3047,17 +3061,47 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       expect(text()).not.toContain('You can still deploy')
     })
 
+    it('live with a failed local run: still live, and the failure keeps its line', async () => {
+      const failed = B('deploy-problems').check!.run!
+      expect(failed.status).toBe('failed')
+      await stage(at({ ready: false, deployable: true, run: { ...failed, commit: passed.commit } }), list())
+      expect(title()).toContain('is live in dev')
+      expect(
+        foundRows()
+          .map((r) => r.textContent)
+          .join(),
+      ).toContain('The local run stopped at')
+    })
+
+    it('a list whose last read failed is old: it says nothing is live', async () => {
+      let down = false
+      const read = list()['iii-cloud::api'] as (p: unknown) => unknown
+      const h = await stageLive(at(), {
+        'iii-cloud::api': (p: unknown) =>
+          down ? { status: 503, body: { code: 'CLOUD_ERROR', message: 'down' } } : read(p),
+      })
+      expect(title()).toContain('is live in dev')
+      down = true
+      await h.show({ ...at(), refreshed_at: new Date().toISOString() } as Status)
+      expect(title()).not.toContain('is live')
+    })
+
     it("a deployment this machine has no record of opens the environment's list", async () => {
       const h = await stage(at({}, []), list())
       await click(btn(`See deployment #${live6.number}`))
       expect(h.go).toHaveBeenCalledWith({ at: 'deployments', env: dev })
     })
 
+    const noFile = (s: Status) =>
+      ({ ...s, project: { ...s.project!, environment: { ...s.project!.environment!, manifest: null } } }) as Status
+
     it('not live: another commit serves, the list was not read, or it was checked with another compose file', async () => {
       for (const [s, answers] of [
         [at(), list({ commit: { sha: 'f'.repeat(40) } })],
         [at(), cloudAnswers({})],
         [at({ manifest: 'other/worker-compose.yaml' }), list()],
+        // An environment that names no file follows the root one, not any.
+        [noFile(at({ manifest: 'other/worker-compose.yaml' })), list()],
       ] as const) {
         await stage(s, answers)
         expect(title()).not.toContain('is live')
