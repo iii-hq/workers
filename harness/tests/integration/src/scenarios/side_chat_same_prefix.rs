@@ -25,7 +25,7 @@ pub(super) const MESSAGE: &str = "The webhook retries five times before it gives
 pub(super) const REPLY: &str = "Five attempts cover the provider's usual outage window.";
 pub(super) const SIDE_MESSAGE: &str = "Why five attempts and not eight?";
 /// How the harness's `side-chat` notice begins.
-const PLACE: &str = "You are in a side chat beside the conversation above";
+const PLACE: &str = "You are in a side chat that the person opened";
 pub(super) const SIDE_REPLY: &str = "Eight would outlast the delivery receipt's expiry.";
 
 /// The conversation's generation: its only turn answers [`REPLY`].

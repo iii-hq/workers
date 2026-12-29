@@ -12,9 +12,11 @@ use crate::window::{Window, latest_notice_text};
 
 pub const PLACE_NOTICE_KIND: &str = "side-chat";
 
-pub const PLACE_NOTICE: &str = "You are in a side chat beside the conversation above, which may \
-     still be running in the same folder. Answer what the person asks here, and don't go on with \
-     that conversation's task unless they ask you to.";
+pub const PLACE_NOTICE: &str = "You are in a side chat that the person opened from another \
+     conversation, which may still be running in the same folder. What was said before the side \
+     chat was opened is there for you to know, not to go on with: leave that conversation's task \
+     alone unless the person asks you to work on it. What they ask for in this side chat, do as \
+     usual.";
 /// Told once when the person kept the side chat as a conversation of its own.
 pub const KEPT_NOTICE: &str = "This is no longer a side chat: the person kept it as a \
      conversation of its own, so go on with whatever they ask here.";
@@ -28,7 +30,7 @@ pub fn notice(
     window: &Window,
 ) -> Option<&'static str> {
     let told = latest_notice_text(entries, window, PLACE_NOTICE_KIND);
-    // `None`: the session could not be read, which says nothing either way.
+    // `None` says nothing either way ([`TurnRecord::side_chat`]).
     let text = match record.side_chat? {
         true if consults => return None,
         true => PLACE_NOTICE,
@@ -37,6 +39,20 @@ pub fn notice(
         false => return None,
     };
     (told != Some(text)).then_some(text)
+}
+
+/// [`TurnRecord::told_side_chat`] once `now` is stored: what the last notice says, and
+/// without one in the window what was true before.
+pub fn is_told(
+    record: &TurnRecord,
+    now: Option<&'static str>,
+    entries: &[LoadedEntry],
+    window: &Window,
+) -> bool {
+    match now.or_else(|| latest_notice_text(entries, window, PLACE_NOTICE_KIND)) {
+        Some(text) => text == PLACE_NOTICE,
+        None => record.told_side_chat,
+    }
 }
 
 #[cfg(test)]
@@ -63,14 +79,8 @@ mod tests {
         notices.iter().enumerate().map(entry).collect()
     }
 
-    /// What it is told when the whole log is in the window.
-    fn told(record: &TurnRecord, notices: &[&str]) -> Option<&'static str> {
-        told_in(record, notices, notices.len())
-    }
-
-    /// The same with only the last `kept` notices in the window.
-    fn told_in(record: &TurnRecord, notices: &[&str], kept: usize) -> Option<&'static str> {
-        let entries = log(notices);
+    /// The last `kept` entries.
+    fn window(entries: &[LoadedEntry], kept: usize) -> Window {
         let message = json!({ "role": "user", "content": [], "timestamp": 1 });
         let candidate = entries[entries.len() - kept..]
             .iter()
@@ -79,11 +89,21 @@ mod tests {
                 (entry.entry_id.clone(), message)
             })
             .collect();
-        let window = Window {
+        Window {
             candidate,
             new_order: None,
-        };
-        notice(record, false, &entries, &window)
+        }
+    }
+
+    /// What it is told when the whole log is in the window.
+    fn told(record: &TurnRecord, notices: &[&str]) -> Option<&'static str> {
+        told_in(record, notices, notices.len())
+    }
+
+    /// The same with only the last `kept` notices in the window.
+    fn told_in(record: &TurnRecord, notices: &[&str], kept: usize) -> Option<&'static str> {
+        let entries = log(notices);
+        notice(record, false, &entries, &window(&entries, kept))
     }
 
     #[test]
@@ -119,10 +139,28 @@ mod tests {
         assert_eq!(told(&turn(Some(false), false), &[]), None);
         assert_eq!(told(&turn(None, false), &[]), None);
         assert_eq!(told(&turn(None, true), &[PLACE_NOTICE]), None);
-        let window = Window {
-            candidate: Vec::new(),
-            new_order: None,
+        let empty = window(&[], 0);
+        assert_eq!(notice(&turn(Some(true), false), true, &[], &empty), None);
+    }
+
+    #[test]
+    fn what_was_told_is_kept_until_the_other_is_told() {
+        let is = |before: bool, now, notices: &[&str], kept| {
+            let entries = log(notices);
+            is_told(
+                &turn(Some(true), before),
+                now,
+                &entries,
+                &window(&entries, kept),
+            )
         };
-        assert_eq!(notice(&turn(Some(true), false), true, &[], &window), None);
+        assert!(!is(false, None, &[], 0));
+        assert!(is(false, Some(PLACE_NOTICE), &[], 0));
+        // Summarized away, and nothing told since.
+        assert!(is(true, None, &[PLACE_NOTICE], 0));
+        // Stored by an attempt of the step that got no further.
+        assert!(is(false, None, &[PLACE_NOTICE], 1));
+        assert!(!is(true, Some(KEPT_NOTICE), &[PLACE_NOTICE], 1));
+        assert!(!is(true, None, &[PLACE_NOTICE, KEPT_NOTICE], 2));
     }
 }

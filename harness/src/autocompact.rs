@@ -372,7 +372,7 @@ pub fn resolve_with(
 /// The metadata whose setting a turn of `record`'s session follows: its
 /// own, or a side chat's conversation's (its own copy goes stale). An
 /// unreadable one reads as none (every level inherits). And whether the
-/// session is a side chat, `None` when it could not be read.
+/// session is a side chat ([`TurnRecord::side_chat`]).
 async fn conversation_metadata(
     session: &SessionClient,
     record: &TurnRecord,
@@ -394,7 +394,9 @@ async fn conversation_metadata(
         return (own, Some(false));
     }
     let parent = crate::side_chat::side_chat_parent(&own);
-    let is_side_chat = Some(parent.is_some());
+    // A decision's side chat is told what it is for by the console.
+    let is_side_chat =
+        (!own.contains_key(crate::side_chat::DECISION_KEY)).then_some(parent.is_some());
     let followed = match parent {
         // The conversation's metadata as it is, empty included: one with no
         // `autocompact` inherits, through its project. Only a conversation

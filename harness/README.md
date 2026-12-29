@@ -1850,7 +1850,8 @@ notice says that it is in a side chat and should answer what is asked there. It
 is told once while it stays in the window, and again after a compaction. When
 the side chat is kept (below), one more notice says so. It is a hint to the
 model and changes no permission. The side chat of a conversation another harness
-runs has it in its system prompt instead.
+runs has it in its system prompt instead, and a decision side chat
+(`side_chat_question`) is told what it is for by its first message.
 
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
