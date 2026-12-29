@@ -6,11 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 type Props = Record<string, unknown> & { children?: ReactNode }
 
 let editing: unknown
+let edit: (next: unknown) => void
 const here = [{ observerId: 'o1', sessionId: 's', expression: '0 0 9 * * *', fires: 0 }]
 let reminders: Promise<unknown[]>
 vi.mock('../saved', () => ({
   SavedSchedules: (props: Props) => {
     editing = props.editing
+    edit = props.onEdit as typeof edit
     return null
   },
   useNow: () => 0,
@@ -116,6 +118,21 @@ it('opens the editor it was asked for once, not again when it comes back', async
   expect(editing).toEqual({ id: 'a' })
   await close()
   await open({ panelContext })
+  expect(editing).toBeNull()
+})
+
+it('keeps what it is asked for while an editor is open until that one is closed', async () => {
+  const asks = (id: number, saved: string) => ({ id, context: { action: 'saved', id: saved } }) as never
+  const ask = (panelContext: never) =>
+    act(async () => root.render(<CronSchedulesPage host={host} paneId="one" panelContext={panelContext} />))
+  await open({ panelContext: asks(12, 'a') })
+  await ask(asks(13, 'b'))
+  expect(editing).toEqual({ id: 'a' })
+  await act(async () => edit(null))
+  expect(editing).toEqual({ id: 'b' })
+  // The one that is open already is not opened again after it.
+  await ask(asks(14, 'b'))
+  await act(async () => edit(null))
   expect(editing).toBeNull()
 })
 

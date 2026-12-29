@@ -605,9 +605,15 @@ export function CronSchedulesPage({
       settle()
       return
     }
-    // An open editor may hold something unsaved: it is not taken away.
+    // An open editor may hold something unsaved: it is not taken away, and what
+    // was asked for comes after it. Unless it is what was asked for.
     if (editing !== null) {
-      settle()
+      const open = 'id' in editing ? editing.id : undefined
+      const isIt =
+        context.action === 'new'
+          ? open === undefined
+          : context.action === 'saved' && (!context.id || context.id === open)
+      if (isIt) settle()
       return
     }
     if (context.action !== 'schedule') {

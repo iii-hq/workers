@@ -255,12 +255,13 @@ const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'once',
 
 /**
  * The draft on top of a schedule that was changed meanwhile: what was edited
- * stays, and the rest is as it is saved now. The times are one thing.
+ * stays, and the rest is as it is saved now. The times are one thing. `typed` is
+ * what was edited too, though it may stand as it did `before`.
  */
-export function rebased(draft: Draft, before: Draft, now: Draft): Draft {
+export function rebased(draft: Draft, before: Draft, now: Draft, typed: Iterable<keyof Draft> = []): Draft {
   const edited = (key: keyof Draft) => JSON.stringify(draft[key]) !== JSON.stringify(before[key])
   const mine = (Object.keys(draft) as (keyof Draft)[]).filter(edited)
-  const kept = new Set(mine)
+  const kept = new Set([...mine, ...typed])
   if (TIMES.some((key) => kept.has(key))) for (const key of TIMES) kept.add(key)
   // Taken out of a chat somebody chose, it runs as what is shown here: that chat has nothing of it.
   if (kept.has('chat') && !draft.chat && now.chat) kept.add('runsAs')
