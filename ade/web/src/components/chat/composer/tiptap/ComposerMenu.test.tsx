@@ -312,6 +312,46 @@ it('takes the first row with Tab, also one that is only close', async () => {
   expect(words()).toBe('/template-picker ')
 })
 
+const paste = async (text: string) => {
+  await act(async () => {
+    editor().view.focus()
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    const getData = (type: string) => (type === 'text/plain' ? text : '')
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData, types: ['text/plain'], files: [], items: [] },
+    })
+    editor().view.dom.dispatchEvent(event)
+  })
+  await settle()
+}
+
+// Prevents: a copy out of a terminal that ends in `/rc`, and Enter puts a skill in.
+it('opens nothing for a sign that was pasted, until another one is typed', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await render()
+  await paste('Brewed for 1m 17s\n/rev')
+  expect(words()).toBe('Brewed for 1m 17s\n/rev')
+  expect(rows()).toEqual([])
+  // More letters on the pasted word keep it closed, as after Escape.
+  await type('i')
+  expect(rows()).toEqual([])
+  await type(' /rev')
+  expect(rows()).toEqual(['review'])
+  await press('Escape')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('Brewed for 1m 17s\n/revi /rev')
+})
+
+it('goes on searching for what is pasted into an open menu', async () => {
+  answers = { [SKILLS]: () => skills('review', 'tidy') }
+  await open('look at /')
+  expect(rows()).toEqual(['review', 'tidy'])
+  await paste('rev')
+  expect(rows()).toEqual(['review'])
+  await press('Enter')
+  expect(words()).toBe('look at /skill:review ')
+})
+
 // Prevents: a command that acts at once and takes the draft with it.
 it('runs a command of the page, and only its letters go', async () => {
   const run = vi.fn()
