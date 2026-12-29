@@ -422,7 +422,7 @@ const showRequestPaneAbove =
 
 | Case | Request pane above | Running slot | Done body |
 |------|-------------------|--------------|-----------|
-| Pending + preview | Hidden | — | — |
+| Pending + preview | Hidden, behind "Show raw"; shown when the preview draws nothing | — | — |
 | Pending, no preview | Shown | — | — |
 | Running + custom | Hidden | Custom | — |
 | Running, no custom | Shown | Response JSON | — |

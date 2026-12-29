@@ -35,8 +35,9 @@ export function browserEventSource(functionId: string, sessionId: string | null)
   }
 }
 
-/** Frames are a stream of pictures: a viewer still painting one skips the
- * ones that arrive meanwhile instead of queueing them. */
+/** Frames are a stream of pictures: one is painted at a time, in order. The
+ * ones that arrive meanwhile wait in the engine (it queues them, it does not
+ * skip), which a viewer on the worker's own machine never notices. */
 export function browserEventObserverOptions(functionId: string): ObserverOptions | undefined {
   return functionId === BROWSER_ON_FRAME_EVENT_FUNCTION_ID ? { max_in_flight: 1 } : undefined
 }
