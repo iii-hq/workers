@@ -40,6 +40,18 @@ describe('secrets in what is kept of a chat', () => {
     expect(masked(kept)).toBe(kept)
   })
 
+  it.each([
+    'the password "field is empty, so I ran DB_PASSWORD=correcthorse npm start',
+    'password: "see https://t0ken@host/x and token=correcthorse1',
+    `the password "field" is empty, but 'so is this: token=correcthorse1`,
+    `password "${'so it is '.repeat(80)}token=correcthorse1"`,
+    `postgres://${'ann'.repeat(80)}:correcthorse@db.example.com/app`,
+  ])('masks what stands further on in %j', (text) => {
+    const kept = masked(text)
+    expect(kept).not.toContain('correcthorse')
+    expect(masked(kept)).toBe(kept)
+  })
+
   it('stops at the end of the line when a quote is missing', () => {
     expect(masked('password = "correct horse\nwater the beans')).toBe(
       'password = [masked]\nwater the beans',
@@ -55,6 +67,8 @@ describe('secrets in what is kept of a chat', () => {
         'connect [masked]db:3306)/app',
       )
       expect(maskedOrNothing(address(longWord))).toBeUndefined()
+      expect(maskedOrNothing(address('hunt@er2'))).toBeUndefined()
+      expect(maskedOrNothing(address("hunt'er2"))).toBeUndefined()
       expect(maskedOrNothing(`dial: a ${kind}(db:3306)`)).toBe(
         `dial: a ${kind}(db:3306)`,
       )
@@ -79,6 +93,16 @@ describe('secrets in what is kept of a chat', () => {
     const kept = masked(text)
     expect(performance.now() - from).toBeLessThan(1_000)
     expect(kept).not.toContain('MIIE')
+  })
+
+  it.each([
+    ['backslashes', '\\'],
+    ['apostrophes', "'"],
+  ])('is quick on a value full of %s', (_name, part) => {
+    const text = `password: "a${part.repeat(200_000)}b"`
+    const from = performance.now()
+    maskedOrNothing(text)
+    expect(performance.now() - from).toBeLessThan(1_000)
   })
 
   it.each([
