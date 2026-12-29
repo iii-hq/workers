@@ -705,6 +705,11 @@ pub async fn send(
                 .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)),
         )
     };
+    // Before a session is made, or anything is written in one.
+    let mut last = match req.session_id.as_deref() {
+        Some(id) => get_record(deps, id).await?,
+        None => None,
+    };
     let mut init = req.session.unwrap_or_default();
     let init_root = root(
         init.metadata
@@ -714,11 +719,17 @@ pub async fn send(
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
+    // A conversation that is there goes to another folder only with the person's
+    // own message: its agent would go on there with all that folder sets up.
+    let named = sent_root
+        .or(init_root)
+        .filter(|_| person || stored.is_none());
+    let last_root = || last.as_ref().and_then(|last| last.cwd.clone());
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
-    let cwd = sent_root
-        .or(init_root)
+    let cwd = named
         .or_else(stored_root)
+        .or_else(last_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
     let mut opts = TurnOpts {
         model: req.model,
@@ -730,11 +741,6 @@ pub async fn send(
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
         already_runs: from_own_worker(&target),
-    };
-    // Before a session is made, or anything is written in one.
-    let mut last = match req.session_id.as_deref() {
-        Some(id) => get_record(deps, id).await?,
-        None => None,
     };
     if !opts.already_runs {
         let kept = last.as_ref().and_then(|last| last.limits.as_ref());

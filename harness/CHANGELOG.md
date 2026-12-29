@@ -103,6 +103,10 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **Only your own message picks another folder for a chat in Claude Code, Codex or
+  another agent.** A message an agent, an observer or a program sends into a chat that
+  is there runs in the folder the chat has, whatever folder it names. A chat that
+  never stored one stays in the folder of its last turn.
 - **`compose::validate` no longer answers about another file than the one
   named.** Every `compose::*` call of a turn is pinned to the project's compose
   file, so a `compose::validate` that named a file the agent had written got the
