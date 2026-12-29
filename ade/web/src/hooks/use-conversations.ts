@@ -2627,6 +2627,9 @@ export function useConversations(
       the fetched snapshot so the older read can't clobber a newer entry. */
   const hydrationBuffersRef = useRef(new Map<string, HydrationUpsert[]>())
   const hydrationRunsRef = useRef(new Map<string, HydrationRun>())
+  /** Chats that show though one above them couldn't be read: that they are in
+      the list says nothing about what is above them. */
+  const unsureAncestryRef = useRef(new Set<string>())
   const hydrationRetryTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
@@ -2903,12 +2906,17 @@ export function useConversations(
                     conversationsRef.current,
                     archiveRef.current,
                   )
-                    .filter((conversation) => !conversation.draft)
+                    .filter(
+                      ({ id, draft }) =>
+                        !draft && !unsureAncestryRef.current.has(id),
+                    )
                     .map((conversation) => conversation.id),
                 ),
                 options.readParent ?? getSession,
                 began,
               )
+              if (isAncestryKnown) unsureAncestryRef.current.delete(sessionId)
+              else unsureAncestryRef.current.add(sessionId)
               if (
                 sessionMetaLookupGenerationRef.current.get(sessionId) !==
                 generation

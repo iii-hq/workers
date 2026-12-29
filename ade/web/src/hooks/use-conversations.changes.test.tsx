@@ -446,6 +446,33 @@ describe('back after a lost connection', () => {
     expect(call.mock.calls[0][1].since).not.toBe(since)
   })
 
+  it('looks up again past a chat that shows only because one above it could not be read', async () => {
+    // Neither is in the list, and only the two below them have changed.
+    change('top', { created_at: 1, metadata: { archived_at: 5 } })
+    log.pop()
+    unreadable.add('top')
+    const under = (parent_session_id: string) => ({
+      updated_at: 200,
+      metadata: { spawned_by: 'agent', parent_session_id },
+    })
+    await away(() => {
+      change('middle', under('top'))
+      change('new', under('middle'))
+    })
+    const since = call.mock.calls[0][1].since
+    expect(shown()).toEqual(expect.arrayContaining(['middle', 'new']))
+    // The next return can't read it either.
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    unreadable.clear()
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+    expect(shown()).not.toContain('middle')
+    expect(shown()).not.toContain('new')
+    await away()
+    expect(call.mock.calls[0][1].since).not.toBe(since)
+  })
+
   it('keeps the messages of a chat that is read while another is read again', async () => {
     await act(async () => void api.watchConversation('c1'))
     const answerAs = call.getMockImplementation()
