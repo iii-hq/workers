@@ -96,7 +96,8 @@ impl Worker {
     /// it goes in. None for a command, which is one only because it comes first:
     /// the next message brings the earlier ones. None too, and said in the
     /// Chat, when the harness can't render them: the conversation goes on, and
-    /// they stay owed.
+    /// they stay owed. And none for a stopped message typed again as it was typed
+    /// (`put_aside`): it has them already.
     pub(crate) async fn earlier_for(
         self: &Arc<Self>,
         id: &str,
@@ -105,7 +106,11 @@ impl Worker {
     ) -> Option<String> {
         let before = self.with(id, |s| {
             let owed = s.earlier.as_mut()?;
-            owed.sent = false;
+            // One of the person's has an entry, whatever it quotes.
+            owed.sent = entry.is_none() && brings(text);
+            if owed.sent {
+                return None;
+            }
             if owed.before.is_none() {
                 owed.before = entry.map(str::to_string);
             }

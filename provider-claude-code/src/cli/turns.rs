@@ -1536,6 +1536,13 @@ impl Worker {
             } else {
                 Plan::Run
             };
+            if payload["retry"] == true {
+                // Kept until it is typed.
+                let put_aside = s.put_aside.as_deref().map(user_message);
+                s.unsent = s.unsent.take().or(put_aside);
+            } else {
+                s.put_aside = None;
+            }
             let (message, delivers) =
                 turn_message(&payload, &plan, &mut s.unsent, s.typed_entry.as_deref());
             // What a Run types is the person's message unless it is a retry's
@@ -1694,14 +1701,14 @@ impl Worker {
         want: Want,
         restart: Option<SignInRestart>,
     ) {
-        let turn_id = match self
+        let (turn_id, started) = match self
             .ensure_claude_for(id, &want, Owner::Turn(turn_id), restart.as_ref())
             .await
         {
-            Ok(_) => turn_id.to_string(),
+            Ok(started) => (turn_id.to_string(), started),
             // The prompt goes in the turn the trust card's answer opened.
             Err(EnsureError::NotTrusted) => match self.trust_then_start(id, turn_id, &want).await {
-                Some(turn) => turn,
+                Some(turn) => (turn, true),
                 None => return,
             },
             // Stopped while the launch failed (a daemon that did not answer,
@@ -1752,6 +1759,11 @@ impl Worker {
         // Stopped while Claude Code started or the files came: nothing is
         // typed, and the Stop's grace ends the turn as cancelled.
         let stopped = || !self.turn_runs(id, &turn_id);
+        let aside = match &restart {
+            None => self.still_there(id, &turn_id, started).await,
+            Some(_) => None,
+        };
+        let message = aside.as_ref().unwrap_or(message);
         let Some(said) = unless(stopped, self.prompt_for(id, message)).await else {
             return;
         };
@@ -1848,7 +1860,8 @@ impl Worker {
                     Ok(false)
                 } else {
                     // Known before the Enter: a short command is over at once.
-                    let message = Typed::new(&prompt);
+                    let mut message = Typed::new(&prompt);
+                    message.entry = entry.clone();
                     let paste = message.id.clone();
                     self.with(id, |s| s.typed = Some(message));
                     self.save_state();
@@ -1876,6 +1889,7 @@ impl Worker {
                     if s.unsent.as_ref() == Some(message) {
                         s.unsent = None;
                     }
+                    s.put_aside = None;
                     if let Some(entry) = &entry {
                         s.typed_entry = Some(entry.clone());
                     }
@@ -1910,6 +1924,43 @@ impl Worker {
                 .await;
             }
         }
+    }
+
+    /// For a turn with no message of its own (a retry): the stopped one that
+    /// still stood in the prompt until now (the worker started again meanwhile,
+    /// say). The turn types it, where it would tell Claude to go on with what
+    /// Claude doesn't have. `started`: Claude Code just did, with a new prompt.
+    async fn still_there(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        started: bool,
+    ) -> Option<Value> {
+        let has_none = |s: &mut Sess| {
+            let turn = s.turn.as_ref().filter(|turn| turn.id == turn_id);
+            turn.is_some_and(|turn| !turn.untyped && !turn.stopping)
+        };
+        if self.with(id, has_none) != Some(true) {
+            return None;
+        }
+        let pane = self.pane(id)?;
+        self.clear_prompt(id, &pane, || !self.turn_runs(id, turn_id))
+            .await;
+        if started {
+            // What it kept before is in its transcript.
+            self.catch_up(id).await;
+        }
+        self.with(id, |s| {
+            if started && has_none(s) {
+                crate::cli::put_back::gone(s, &pane);
+            }
+            let turn = s.turn.as_mut().filter(|turn| turn.id == turn_id)?;
+            let message = user_message(s.put_aside.as_ref()?);
+            turn.untyped = true;
+            s.unsent = Some(message.clone());
+            Some(message)
+        })
+        .flatten()
     }
 
     /// The folder is not trusted yet: asks the person on a card, trusts it
@@ -2923,11 +2974,17 @@ impl Worker {
         tokio::spawn(async move {
             // Put back in the prompt: Claude Code stopped, and says no more.
             let until = now_ms() + CANCEL_GRACE_MS;
+            let untyped = |s: &mut Sess| s.turn.as_ref().is_some_and(|turn| turn.untyped);
+            let was_typed = me.with(&id, untyped) == Some(false);
             while me.turn_is(&id, &turn_id) && now_ms() < until {
                 sleep_ms(100).await;
                 if let Some(pane) = me.pane(&id)
                     && me.take_back(&id, &pane, true).await
                 {
+                    break;
+                }
+                // The look at the terminal, once a second, was faster.
+                if was_typed && me.with(&id, untyped) == Some(true) {
                     break;
                 }
             }
@@ -3980,7 +4037,11 @@ fn turn_message(
 }
 
 pub(crate) fn retry_message() -> Value {
-    json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
+    user_message(RETRY_PROMPT)
+}
+
+pub(crate) fn user_message(text: &str) -> Value {
+    json!({ "role": "user", "content": [{ "type": "text", "text": text }] })
 }
 
 /// One look at the session sitting idle, for the turn `expected`.

@@ -191,9 +191,12 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
-- **A turn stopped before its message reached Claude Code says so.** Its end has
+- **A turn stopped before its message reached Claude says so.** Its end has
   `undelivered: true`, as a failed one's, so Resume hands the message over again
-  instead of telling Claude Code to go on.
+  instead of telling Claude Code to go on. That counts for a message Claude Code
+  took out of the conversation again too, as it does when it is stopped before
+  Claude answered. One the harness has no turn for (sent into a turn, or behind a
+  card) is typed again by the worker.
 - **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
   with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
   `person` when somebody pressed Escape in the terminal or Stop on a card, so it is

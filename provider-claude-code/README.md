@@ -316,17 +316,19 @@ What the Chat gets:
   the next message tries again. A harness that doesn't offer them, too old or
   just starting again, is asked again at the next message, without a word in the
   chat.
-- **Stop** presses Escape. A message stopped before Claude answered anything
-  is put back in the prompt by Claude Code, and so is a `!` command that was not
+- **Stop** presses Escape. A message stopped before Claude answered anything is
+  put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
-  message goes alone; the turn ends as it does. It goes only when it is all that
-  stands in the prompt: with the person's words beside it, or once they moved the
-  cursor in it, it stays, and the next message is typed behind it, as behind any
-  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
-  from a paste of theirs by its number. An Escape pressed in the terminal leaves
-  the message for whoever pressed it, until the Chat sends another; one taller
-  than the prompt, which shows only its end, stays then too. A message typed in
-  the terminal is never erased.
+  message goes alone; the turn ends as it does, and Resume hands the message
+  over again instead of telling Claude to go on with what it doesn't have (not
+  a `!` command, which ran). It goes only when it is all that stands in the
+  prompt: with the person's words beside it, or once they moved the cursor in
+  it, it stays, and the next message is typed behind it, as behind any draft of
+  theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told from
+  a paste of theirs by its number. An Escape pressed in the terminal leaves the
+  message for whoever pressed it, until the Chat sends another; one taller than
+  the prompt, which shows only its end, stays then too. A message typed in the
+  terminal is never erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
   that only opens a screen (such as `/status`) comes back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,
