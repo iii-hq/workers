@@ -635,8 +635,12 @@ The harness shows the person what a conversation's agents left running
 worker, which knows the jobs and their output, by the sessions it stamped on
 each `shell::exec_bg`. A `session_id` in the payload counts only when the call's
 metadata names the same session (`__harness_session`, which the harness has
-stamped since 1.13.0 and no agent can write). Without it the job has no owner. All
-four are internal and refused to agents whatever a policy says: `shell::list`
+stamped since 1.13.0). Without it the job has no owner. The mark is no credential.
+An agent can't write it in a call or an observer of its own, nor through `fp` or a
+`code-runner` guest, but whatever has its own connection to the engine can: any
+worker, a `sandbox-code-runner` guest, a script a command starts.
+
+All four are internal and refused to agents whatever a policy says: `shell::list`
 leaves argv out because a command line can hold a secret, and these carry it.
 
 | Function | Answers |

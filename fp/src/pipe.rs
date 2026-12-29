@@ -1160,7 +1160,7 @@ fn step_error(i: usize, function: &str, msg: &str, receipts: &[StepReceipt]) -> 
 }
 
 /// Where a call the harness makes for a session names it
-/// (`harness/src/clients/engine.rs`). No agent writes a call's metadata.
+/// (`harness/src/clients/engine.rs`). An agent's call has no metadata of its own.
 const SESSION_STAMP: &str = "__harness_session";
 
 /// The session this call was made for, as the harness says. Read it in the

@@ -148,7 +148,8 @@ const SESSION_STAMP: &str = "__harness_session";
 
 /// `req` with the owner only when the harness says it: the job shows in that
 /// session's Chat, and is stopped with it. The payload alone may be an agent's,
-/// through a pipe, a script or a schedule, and the call's `metadata` never is.
+/// through a pipe, a script or a schedule. The call's `metadata` is a worker's
+/// to write: this stops an agent's tools, not a connection of its own.
 pub fn vouched(mut req: ExecBgRequest, metadata: Option<&serde_json::Value>) -> ExecBgRequest {
     let said = metadata.and_then(|metadata| metadata.get(SESSION_STAMP)?.as_str());
     if said.is_none() || said != req.session_id.as_deref() {
