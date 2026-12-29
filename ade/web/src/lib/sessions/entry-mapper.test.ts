@@ -2150,6 +2150,38 @@ describe('applyEntryUpsert', () => {
       ])
     })
 
+    it.each([
+      ['whole', false],
+      ['left out of the page', true],
+    ])(
+      'pairs it also when nobody wrote in between, its result %s',
+      (_what, elided) => {
+        const late = resultItem('fr-b', 'call_1', 'second')
+        const second = elided ? { ...late, elided: true } : late
+        const messages = [second, runs('e-b', 'two')].reduce(
+          (held, item) => applyEntryUpsert(held, item),
+          transcriptToMessages(twoTurns.slice(0, 2)),
+        )
+        const rows = messages.filter((m) => m.role === 'function-call')
+        expect(rows.map((m) => [m.id, m.resultEntryId])).toEqual([
+          ['e-a:0', 'fr-a'],
+          ['e-b:0', 'fr-b'],
+        ])
+        expect(rows[0].output).toEqual(text('first'))
+        if (!elided) expect(rows[1].output).toEqual(text('second'))
+      },
+    )
+
+    it('fills its own row again when a result comes twice', () => {
+      const once = transcriptToMessages(twoTurns.slice(0, 2))
+      const twice = applyEntryUpsert(
+        once,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(twice)).toEqual(calls(once))
+      expect(twice).toHaveLength(1)
+    })
+
     it('does not take a result whose own call is on an older page', () => {
       const messages = transcriptToMessages(twoTurns.slice(1), 's', {
         working: true,

@@ -1365,7 +1365,8 @@ const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>
 /**
  * The rows a result belongs to: the one that has it already, or the last call
  * with its id and what the page made for that call. A call of an earlier turn
- * is not it; then the result came ahead of its own call.
+ * is not it, nor one that has another result: a call never gets a second one.
+ * Then the result came ahead of its own call.
  */
 function rowsOfResult(
   messages: Message[],
@@ -1378,7 +1379,8 @@ function rowsOfResult(
   if (known.length > 0) return new Set(known)
   const last = rows.filter(isEntryRow).at(-1)
   const own = rows.filter((row) => !isEntryRow(row) && !isCallSettled(row))
-  if (!last || isFromBefore(messages, last)) return new Set(own)
+  if (!last || last.resultEntryId !== undefined || isFromBefore(messages, last))
+    return new Set(own)
   return new Set([last, ...own])
 }
 
