@@ -49,26 +49,43 @@ export function isQuickOpenKey(event: KeyLike, platform: QuickOpenPlatform): boo
 
 /** The query the worker scores: whitespace dropped (a space separates
     words for a person, but the scorer would look for a literal space in
-    the path) and lowercased the way the scorer lowercases the path. */
+    the path), lowercased and in one spelling, the way the scorer reads the
+    path. */
 export function normalizeQuickOpenQuery(query: string): string {
-  return query.replace(/\s+/g, '').toLowerCase()
+  return oneSpelling(query.replace(/\s+/g, '').toLowerCase())
 }
 
+/** `Ü` is one character or a `U` and its dots: Finder saves a name the second
+    way, a keyboard types the first. */
+function oneSpelling(text: string): string {
+  return text.normalize('NFC')
+}
+
+/** Without accents: `ubersicht` finds `Übersicht`, a typed `ü` still means one. */
+function plain(text: string): string {
+  return oneSpelling(text.normalize('NFD').replace(/\p{M}/gu, ''))
+}
+
+/** A letter of a path, and the same without its accent: a query finds it by
+    either, as the scorer does. */
+type Letter = readonly [string, string]
+
 /** Lowercase per code point so indices stay aligned with the original
-    string; a character whose lowercase form is longer keeps itself. */
-function foldChars(text: string): string[] {
+    string; a character whose folded form is longer keeps itself. */
+function letters(text: string): Letter[] {
+  const single = (folded: string, char: string) => (Array.from(folded).length === 1 ? folded : char)
   return Array.from(text).map((char) => {
-    const lower = char.toLowerCase()
-    return Array.from(lower).length === 1 ? lower : char
+    const lower = single(char.toLowerCase(), char)
+    return [lower, single(plain(lower), lower)]
   })
 }
 
-function indexOfSequence(hay: readonly string[], needle: readonly string[], from: number): number {
+function indexOfSequence(hay: readonly Letter[], needle: readonly string[], from: number): number {
   if (needle.length === 0) return -1
   for (let start = from; start + needle.length <= hay.length; start += 1) {
     let matched = true
     for (let offset = 0; offset < needle.length; offset += 1) {
-      if (hay[start + offset] !== needle[offset]) {
+      if (!hay[start + offset].includes(needle[offset])) {
         matched = false
         break
       }
@@ -89,7 +106,7 @@ function range(start: number, length: number): number[] {
 export function fuzzyMatchIndices(query: string, rel: string): number[] | null {
   const needle = Array.from(normalizeQuickOpenQuery(query))
   if (needle.length === 0) return []
-  const hay = foldChars(rel)
+  const hay = letters(rel)
   const slash = rel.lastIndexOf('/')
   const basenameStart = slash === -1 ? 0 : Array.from(rel.slice(0, slash + 1)).length
 
@@ -101,7 +118,7 @@ export function fuzzyMatchIndices(query: string, rel: string): number[] | null {
   const indices: number[] = []
   let qi = 0
   for (let i = 0; i < hay.length && qi < needle.length; i += 1) {
-    if (hay[i] !== needle[qi]) continue
+    if (!hay[i].includes(needle[qi])) continue
     indices.push(i)
     qi += 1
   }
@@ -135,24 +152,28 @@ export function highlightSegments(
 }
 
 export interface QuickOpenRow {
-  /** Root-relative path, the key and what opens. */
+  /** Root-relative path as it is on the disk, the key and what opens. */
   rel: string
+  /** `rel` in one spelling, for the eye; `name` and `dir` are parts of it. */
+  shown: string
   name: string
   dir: string
-  /** Matched code points of `rel`; `[]` for a listing, `null` when unknown. */
+  /** Matched code points of `shown`; `[]` for a listing, `null` when unknown. */
   indices: number[] | null
-  /** Code-point offset of `name` within `rel`. */
+  /** Code-point offset of `name` within `shown`. */
   nameOffset: number
 }
 
 export function quickOpenRow(rel: string, query: string): QuickOpenRow {
-  const name = basename(rel)
-  const dir = dirname(rel)
+  const shown = oneSpelling(rel)
+  const name = basename(shown)
+  const dir = dirname(shown)
   return {
     rel,
+    shown,
     name,
     dir,
-    indices: fuzzyMatchIndices(query, rel),
+    indices: fuzzyMatchIndices(query, shown),
     nameOffset: dir === '' ? 0 : Array.from(dir).length + 1,
   }
 }
@@ -217,7 +238,8 @@ export function rankQuickOpenRows(
   const q = query.toLowerCase()
   return rows
     .map((row, index) => {
-      const name = row.name.toLowerCase()
+      const lower = oneSpelling(row.name.toLowerCase())
+      const name = lower.includes(q) ? lower : plain(lower)
       const nameBoost = q === '' ? 0 : name === q ? 12 : name.startsWith(q) ? 8 : name.includes(q) ? 4 : 0
       const useBoost = Math.min(14, Math.log2(1 + useScore(uses[row.rel], now)) * 5)
       return { row, rank: index - nameBoost - useBoost }

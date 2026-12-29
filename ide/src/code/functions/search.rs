@@ -19,10 +19,13 @@
 //! exceed the budget, accumulation stops and `truncated` is set — the
 //! search degrades, it never fails.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::code::config::CoderConfig;
 use crate::code::error::{CoderError, err_to_string};
@@ -440,13 +443,14 @@ fn inner(
         if use_default_excludes && resolver.is_default_excluded(abs) {
             continue;
         }
+        let is_match = |set: &globset::GlobSet| in_either(&rel, |name| set.is_match(name));
         if let Some(set) = &include
-            && !set.is_match(&rel)
+            && !is_match(set)
         {
             continue;
         }
         if let Some(set) = &exclude
-            && set.is_match(&rel)
+            && is_match(set)
         {
             continue;
         }
@@ -824,7 +828,37 @@ impl PartialOrd for FuzzyCandidate {
 /// A lowercase query prepared once per search.
 pub(crate) struct FuzzyQuery {
     chars: Vec<char>,
-    text: String,
+}
+
+/// `Ü` is one character or a `U` and its dots: Finder saves a name the second
+/// way, a keyboard types the first, and a disk keeps what it was given. Names
+/// are compared in the first one; results carry the path as it is on the disk.
+fn one_spelling(text: &str) -> Cow<'_, str> {
+    if is_nfc(text) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
+/// Whether a name fits in that spelling or in the one on the disk.
+fn in_either(path: &str, fits: impl Fn(&str) -> bool) -> bool {
+    match one_spelling(path) {
+        Cow::Borrowed(name) => fits(name),
+        Cow::Owned(name) => fits(&name) || fits(path),
+    }
+}
+
+/// `u` for `ü`: a plain letter in a query finds it too, a typed `ü` means an `ü`.
+fn without_accent(c: char) -> char {
+    if c.is_ascii() {
+        return c;
+    }
+    let mut letters = std::iter::once(c).nfd().filter(|c| !is_combining_mark(*c));
+    match (letters.next(), letters.next()) {
+        (Some(letter), None) => letter,
+        _ => c,
+    }
 }
 
 fn is_path_separator(c: char) -> bool {
@@ -844,17 +878,22 @@ pub(crate) fn fuzzy_path_score(query: &FuzzyQuery, rel: &str) -> Option<i32> {
         return Some(-(depth * 1000) - len);
     }
     let lower = rel.to_lowercase();
-    let hay: Vec<char> = lower.chars().collect();
-    let basename_start = lower.rfind('/').map(|i| i + 1).unwrap_or(0);
-    let basename_start_chars = lower[..basename_start].chars().count();
+    let hay: Vec<[char; 2]> = one_spelling(&lower)
+        .chars()
+        .map(|c| [c, without_accent(c)])
+        .collect();
+    let basename_start = hay
+        .iter()
+        .rposition(|letter| letter[0] == '/')
+        .map_or(0, |i| i + 1);
     let mut score: i32 = 0;
     let mut qi = 0usize;
     let mut last: Option<usize> = None;
-    for (i, &c) in hay.iter().enumerate() {
+    for (i, letter) in hay.iter().enumerate() {
         if qi >= query.chars.len() {
             break;
         }
-        if c != query.chars[qi] {
+        if !letter.contains(&query.chars[qi]) {
             continue;
         }
         score += 10;
@@ -863,10 +902,10 @@ pub(crate) fn fuzzy_path_score(query: &FuzzyQuery, rel: &str) -> Option<i32> {
             Some(prev) => score -= ((i - prev - 1) as i32).min(10),
             None => {}
         }
-        if i == 0 || is_path_separator(hay[i - 1]) {
+        if i == 0 || is_path_separator(hay[i - 1][0]) {
             score += 8;
         }
-        if i >= basename_start_chars {
+        if i >= basename_start {
             // A character matched inside the file name outweighs one that
             // merely hit a folder above it.
             score += 6;
@@ -877,15 +916,21 @@ pub(crate) fn fuzzy_path_score(query: &FuzzyQuery, rel: &str) -> Option<i32> {
     if qi < query.chars.len() {
         return None;
     }
-    let basename = &lower[basename_start..];
-    if basename.contains(query.text.as_str()) {
+    let whole = |hay: &[[char; 2]]| {
+        hay.windows(query.chars.len()).position(|part| {
+            part.iter()
+                .zip(&query.chars)
+                .all(|(letter, c)| letter.contains(c))
+        })
+    };
+    if let Some(at) = whole(&hay[basename_start..]) {
         score += 60;
-        if basename.starts_with(query.text.as_str()) {
+        if at == 0 {
             score += 20;
         }
-    } else if lower.contains(query.text.as_str()) {
+    } else if whole(&hay).is_some() {
         score += 25;
-    } else if last.is_some_and(|end| end >= basename_start_chars) {
+    } else if last.is_some_and(|end| end >= basename_start) {
         // Matches that end inside the basename read as "this file", not a
         // folder somewhere above it.
         score += 10;
@@ -956,7 +1001,7 @@ fn build_globset(patterns: &[String]) -> Result<Option<globset::GlobSet>, CoderE
     }
     let mut b = globset::GlobSetBuilder::new();
     for p in patterns {
-        let g = globset::Glob::new(p)
+        let g = globset::Glob::new(&one_spelling(p))
             .map_err(|e| CoderError::BadInput(format!("bad glob {p:?}: {e}")))?;
         b.add(g);
     }
@@ -980,11 +1025,8 @@ fn build_path_matcher(
     fuzzy: bool,
 ) -> Result<PathMatcher, CoderError> {
     if fuzzy {
-        let text = query.to_lowercase();
-        return Ok(PathMatcher::Fuzzy(FuzzyQuery {
-            chars: text.chars().collect(),
-            text,
-        }));
+        let chars = one_spelling(&query.to_lowercase()).chars().collect();
+        return Ok(PathMatcher::Fuzzy(FuzzyQuery { chars }));
     }
     build_matcher(query, regex, ignore_case).map(PathMatcher::Exact)
 }
@@ -1022,18 +1064,18 @@ enum Matcher {
 }
 
 impl Matcher {
-    fn is_match(&self, hay: &str) -> bool {
+    fn is_match(&self, path: &str) -> bool {
         match self {
-            Matcher::Regex(re) => re.is_match(hay),
+            Matcher::Regex(re) => in_either(path, |name| re.is_match(name)),
             Matcher::Literal {
                 needle,
                 ignore_case,
             } => {
-                if *ignore_case {
-                    hay.to_lowercase().contains(&needle.to_lowercase())
-                } else {
-                    hay.contains(needle.as_str())
-                }
+                let path = match ignore_case {
+                    true => Cow::Owned(path.to_lowercase()),
+                    false => Cow::Borrowed(path),
+                };
+                in_either(&path, |name| name.contains(needle.as_str()))
             }
         }
     }
@@ -1048,8 +1090,12 @@ fn build_matcher(query: &str, regex: bool, ignore_case: bool) -> Result<Matcher,
             .map_err(|e| CoderError::BadInput(format!("bad regex {query:?}: {e}")))?;
         Ok(Matcher::Regex(re))
     } else {
+        let query = match ignore_case {
+            true => Cow::Owned(query.to_lowercase()),
+            false => Cow::Borrowed(query),
+        };
         Ok(Matcher::Literal {
-            needle: query.to_string(),
+            needle: one_spelling(&query).into_owned(),
             ignore_case,
         })
     }
@@ -2351,7 +2397,6 @@ mod tests {
     fn fuzzy_score_prefers_basename_hits_and_segment_starts() {
         let q = FuzzyQuery {
             chars: "fltab".chars().collect(),
-            text: "fltab".into(),
         };
         let exact = fuzzy_path_score(&q, "ui/src/page/FilesTab.tsx").unwrap();
         let scattered = fuzzy_path_score(&q, "fixtures/lib/tables/abc.rs").unwrap();
@@ -2360,6 +2405,99 @@ mod tests {
         let short = fuzzy_path_score(&q, "filetab.ts").unwrap();
         let long = fuzzy_path_score(&q, "a/very/long/nested/folder/filetab.ts").unwrap();
         assert!(short > long);
+    }
+
+    /// Finder saves `Ü` as a `U` and its dots, a keyboard types one character.
+    #[tokio::test]
+    async fn a_name_is_found_in_either_spelling() {
+        let (composed, decomposed) = ("\u{dc}bersicht", "U\u{308}bersicht");
+        let (tmp, r, c) = setup();
+        write(&tmp, &format!("finder/{decomposed}.pdf"), "x");
+        write(&tmp, &format!("typed/{composed}.pdf"), "x");
+        write(&tmp, "Ubersicht.pdf", "x");
+        // The path as it is on the disk, or nobody could open it.
+        let both = [
+            abs(&tmp, &format!("finder/{decomposed}.pdf")),
+            abs(&tmp, &format!("typed/{composed}.pdf")),
+        ];
+        let paths = |query: &str| SearchInput {
+            search_content: false,
+            search_paths: true,
+            ..base_input(query)
+        };
+        let found = async |search: SearchInput| {
+            let out = handle(r.clone(), c.clone(), search).await.unwrap();
+            let mut found: Vec<_> = out.path_matches.into_iter().map(|m| m.path).collect();
+            found.sort();
+            found
+        };
+        for name in [composed, decomposed] {
+            let globs = vec![format!("**/{name}.pdf")];
+            let fuzzy = SearchInput {
+                fuzzy_paths: true,
+                ..paths(name)
+            };
+            assert_eq!(found(fuzzy).await, both);
+            assert_eq!(found(paths(name)).await, both);
+            let any_case = SearchInput {
+                ignore_case: true,
+                ..paths(&name.to_lowercase())
+            };
+            assert_eq!(found(any_case).await, both);
+            let included = SearchInput {
+                include_globs: globs.clone(),
+                ..paths("")
+            };
+            assert_eq!(found(included).await, both);
+            let excluded = SearchInput {
+                exclude_globs: globs,
+                ..paths(".pdf")
+            };
+            assert_eq!(found(excluded).await, [abs(&tmp, "Ubersicht.pdf")]);
+        }
+        let regex = |query: &str| SearchInput {
+            regex: true,
+            ..paths(query)
+        };
+        assert_eq!(found(regex("^.*/\u{dc}b")).await, both);
+        // A pattern may ask for one spelling.
+        assert_eq!(found(regex(r"U\x{308}b")).await, both[..1]);
+        // Plain letters find a name with accents, and both kinds mix.
+        for (query, count) in [
+            ("ubersicht", 3),
+            ("typedubersicht", 1),
+            ("finderübersicht", 1),
+        ] {
+            let fuzzy = SearchInput {
+                fuzzy_paths: true,
+                ..paths(query)
+            };
+            assert_eq!(found(fuzzy).await.len(), count, "{query}");
+        }
+        // What only fits the spelling on the disk was found before, too.
+        for ignore_case in [false, true] {
+            let start = SearchInput {
+                ignore_case,
+                ..paths(if ignore_case { "finder/u" } else { "finder/U" })
+            };
+            assert_eq!(found(start).await, both[..1]);
+        }
+        let glob = SearchInput {
+            include_globs: vec!["finder/U*".into()],
+            ..paths("")
+        };
+        assert_eq!(found(glob).await, both[..1]);
+    }
+
+    #[test]
+    fn a_name_is_compared_after_its_capitals_are_gone() {
+        // `H` with a line below has no character of its own, `h` has.
+        let Ok(PathMatcher::Fuzzy(query)) = build_path_matcher("\u{1e96}alil", false, true, true)
+        else {
+            panic!("a fuzzy query")
+        };
+        assert!(fuzzy_path_score(&query, "H\u{331}alil.pdf").is_some());
+        assert!(fuzzy_path_score(&query, "Halil.pdf").is_none());
     }
 
     /// A bare `@` in the console composer lists the workspace: an empty

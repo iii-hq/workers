@@ -318,7 +318,7 @@ function QuickOpenView({ host, root, open, onOpenChange, recent, onOpenFile }: Q
                 </span>
                 <span className="dir">
                   <span className="dir-text">
-                    <Highlighted text={row.rel} indices={row.indices} offset={0} />
+                    <Highlighted text={row.shown} indices={row.indices} offset={0} />
                   </span>
                 </span>
                 {selected ? <CornerDownLeft aria-hidden className="enter" /> : null}

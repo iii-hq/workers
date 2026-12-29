@@ -87,6 +87,9 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The `@` and `#` menus find a file whichever way its umlaut was saved.** Finder saves `Ü` as a `U`
+  and its dots, a keyboard types one character. `ubersicht` finds it as well. Needs the `ide` worker of
+  the same release.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
