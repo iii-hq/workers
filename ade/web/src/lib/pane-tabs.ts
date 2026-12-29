@@ -114,7 +114,7 @@ export function findPaneTab(
   return null
 }
 
-/** Write `lists` back, dropping panes that are gone or hold a single tab. */
+/** Write `lists` back, omitting the default single-tab list. */
 function withPaneTabLists(
   tab: WorkspaceTab,
   lists: PaneTabsByPane,
@@ -122,19 +122,20 @@ function withPaneTabLists(
   const live = new Set(tabPaneIds(tab))
   const kept: PaneTabsByPane = {}
   for (const [paneId, list] of Object.entries(lists)) {
-    // One tab is what a pane shows anyway: nothing to remember.
-    if (live.has(paneId) && list.length > 1) kept[paneId] = list
+    // A remaining tab can have a different id from its frame after a move.
+    if (live.has(paneId) && (list.length > 1 || list[0]?.id !== paneId))
+      kept[paneId] = list
   }
   const { paneTabs: _previous, ...rest } = tab
   return Object.keys(kept).length > 0 ? { ...rest, paneTabs: kept } : rest
 }
 
-/** The normalized lists of every pane that has more than one tab. */
+/** Collect the live lists. Only the writer decides which ids need storing. */
 function normalizedLists(tab: WorkspaceTab): PaneTabsByPane {
   const lists: PaneTabsByPane = {}
   for (const paneId of tabPaneIds(tab)) {
     const list = paneTabsOf(tab, paneId)
-    if (list.length > 1) lists[paneId] = list
+    if (list.length) lists[paneId] = list
   }
   return lists
 }

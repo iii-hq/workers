@@ -200,10 +200,10 @@ describe('closing a pane tab', () => {
     ])
   })
 
-  it('forgets the list once one tab is left, and leaves the last to the pane', () => {
+  it('forgets a lone default tab and leaves the last close to the pane', () => {
     const two = openAll(home(), 'ext:ide')
-    const one = withPaneTabClosed(two, 'pane-side', 'pane-side')
-    expect(one?.screens).toEqual(['chat', 'ext:ide'])
+    const one = withPaneTabClosed(two, 'pane-side', idOf(two, 'ext:ide'))
+    expect(one?.screens).toEqual(['chat', 'traces'])
     expect(one?.paneTabs).toBeUndefined()
     expect(
       one && withPaneTabClosed(one, 'pane-side', paneTabIds(one)[1]),
