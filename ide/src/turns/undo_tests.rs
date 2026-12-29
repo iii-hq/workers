@@ -1168,6 +1168,29 @@ async fn a_file_is_seen_among_very_many() {
     turn.leaves("notes.md", "precious\nmore\n", "").await;
 }
 
+// Prevents: a file removed without the tool's word on what it wrote: one that says
+// nothing of it, and a record from before that was noted.
+#[tokio::test]
+async fn without_the_tools_word_a_file_stays() {
+    let turn = beside(3_600_000).await;
+    let create = "coder::create-file";
+    turn.log.on_pre_call(turn.call(create, "made.txt")).await;
+    turn.replace("made.txt", "a tool's\n");
+    let silent = json!({ "success": true });
+    turn.answers_with(create, "made.txt", silent).await;
+    turn.leaves("made.txt", "a tool's\n", "says nothing").await;
+
+    let turn = beside(3_600_000).await;
+    turn.tool("made.txt", "a tool's\n").await;
+    let file = turn.log.store.session_path("s");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let noted = record["turns"][0]["files"][0].as_object_mut().unwrap();
+    assert!(noted.remove("made").is_some());
+    std::fs::write(&file, record.to_string()).unwrap();
+    turn.leaves("made.txt", "a tool's\n", "an older record")
+        .await;
+}
+
 /// What a tool's answer proves, and what it leaves open.
 #[test]
 fn a_tools_own_word_counts() {
