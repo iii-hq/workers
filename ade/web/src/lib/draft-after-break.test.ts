@@ -140,4 +140,5 @@ it('ends no sentence of another device with words from here', () => {
   expect(joinTexts('Call Anna', 'Call Anna at 5', 'Call Anna. Go home')).toBe(
     'Call Anna. Go home\n\nCall Anna at 5',
   )
+  expect(joinTexts('s', 'send it', 'buy seeds')).toBe('buy seeds\n\nsend it')
 })

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import {
   draftAttachmentIds,
   draftAttachmentsFromMeta,
@@ -14,7 +15,7 @@ import {
   isSameDraft,
   joinTexts,
 } from '@/lib/draft-after-break'
-import { setDraftUnclear } from '@/lib/draft-replaced'
+import { draftReplaced, setDraftUnclear } from '@/lib/draft-replaced'
 import { isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { holdReload, RELOAD_HELD_AT_MOST_MS } from '@/lib/reload-hold'
@@ -32,6 +33,9 @@ const OLD_SAVE_MS = 3_000
 const TAIL_LIMITS = [15, 200]
 /** After so many failures it counts as unknown whether a draft was sent. */
 const READ_TRIES = 3
+/** A message that was just sent is in neither place for a moment: the harness
+ *  reads the agent and the folder's rules before it writes it down. */
+const LOOK_AGAIN_MS = 2_000
 /** How often a session is read again whose draft changes meanwhile. */
 const ROUNDS_MOST = 3
 const SAVE_TRIES = 3
@@ -133,6 +137,9 @@ export function useDraftAfterBreak(drafts: {
   const latest = useRef(drafts)
   latest.current = drafts
   const breaks = useRef(new Map<string, Break>())
+  /** What each composer on screen was filled with. Until somebody writes in it
+   *  that is what it shows, whatever the list of chats says by now. */
+  const filled = useRef(new Map<string, HeldDraft>())
   const wasConnected = useRef(false)
   const offline = useRef(false)
   /** The list of chats is from before the break. */
@@ -149,23 +156,27 @@ export function useDraftAfterBreak(drafts: {
     [forget],
   )
 
-  const note = useCallback((id: string, isOpen: boolean) => {
+  const note = useCallback((id: string, how: 'open' | 'opening' | 'closed') => {
     if (breaks.current.has(id)) {
       setDraftUnclear(id, true)
       return
     }
-    const { held, confirmed, attempts, entries } = latest.current
-    const shown = held(id)
+    const { held, written, attempts, entries } = latest.current
+    const isUntouched = Object.keys(written(id)).length === 0
+    const box =
+      how === 'open' && isUntouched ? filled.current.get(id) : undefined
+    const shown = box ?? held(id)
     if (!shown) return
-    const isBlank = [contentOf(shown), confirmed(id), ...attempts(id)].every(
+    const confirmed = box ? contentOf(box) : latest.current.confirmed(id)
+    const isBlank = [contentOf(shown), confirmed, ...attempts(id)].every(
       isEmptyDraft,
     )
     // Nothing of a closed chat could be wrong or lost: the list brings it.
-    if (!isOpen && isBlank && shown.attachments.length === 0) return
+    if (how === 'closed' && isBlank && shown.attachments.length === 0) return
     breaks.current.set(id, {
-      known: isOpen ? new Set(entries(id)) : undefined,
+      known: how === 'open' ? new Set(entries(id)) : undefined,
       shown,
-      confirmed: confirmed(id),
+      confirmed,
     })
     setDraftUnclear(id, !isBlank)
   }, [])
@@ -201,6 +212,7 @@ export function useDraftAfterBreak(drafts: {
       await Promise.race([latest.current.idle(id), wait(OLD_SAVE_MS)])
       let meta = await getSession(id)
       let news: (NewMessages & { asked: DraftContent }) | undefined
+      let hasLookedAgain = false
       for (let round = 1; ; round++) {
         if (!isCurrent()) return
         const { written, attempts } = latest.current
@@ -235,6 +247,14 @@ export function useDraftAfterBreak(drafts: {
           continue
         }
         const wasSent = news && isDraftSent(facts.here, news.messages)
+        const isGone = asksIfSent(facts) && isEmptyDraft(there)
+        if (isGone && !wasSent && !hasLookedAgain) {
+          hasLookedAgain = true
+          await wait(LOOK_AGAIN_MS)
+          news = undefined
+          meta = await getSession(id)
+          continue
+        }
         const step = draftAfterBreak(
           facts,
           wasSent || (news?.isAll ? false : undefined),
@@ -265,6 +285,7 @@ export function useDraftAfterBreak(drafts: {
         const showsAnother =
           draft.text !== mine.text ||
           !isSameDraft(contentOf(draft), contentOf(mine))
+        filled.current.set(id, draft)
         latest.current.settle(id, draft, there, {
           isOwn: step !== 'done' && step !== 'take',
           showsAnother,
@@ -286,11 +307,6 @@ export function useDraftAfterBreak(drafts: {
 
   const settleSoon = useCallback(
     async (ids: string[]) => {
-      // What never gets clear must not keep anybody from sending.
-      const timer = setTimeout(() => {
-        if (offline.current) return
-        for (const id of ids) setDraftUnclear(id, false)
-      }, RELOAD_HELD_AT_MOST_MS)
       await Promise.all(
         ids.map(async (id) => {
           const since = breaks.current.get(id)
@@ -301,6 +317,15 @@ export function useDraftAfterBreak(drafts: {
             !offline.current &&
             breaks.current.get(id) === since &&
             since.run === run
+          // What never gets clear must not keep anybody from sending. But only
+          // they decide it: a composer that starts over holds no old Enter.
+          const timer = setTimeout(() => {
+            if (!isCurrent()) return
+            flushSync(() => {
+              draftReplaced(id)
+              setDraftUnclear(id, false)
+            })
+          }, RELOAD_HELD_AT_MOST_MS)
           for (let failures = 0; isCurrent(); failures++) {
             try {
               await settle(id, since, isCurrent, failures)
@@ -309,9 +334,9 @@ export function useDraftAfterBreak(drafts: {
               await wait(Math.min(1_000 * 2 ** failures, RETRY_MOST_MS))
             }
           }
+          clearTimeout(timer)
         }),
       )
-      clearTimeout(timer)
     },
     [settle],
   )
@@ -327,7 +352,7 @@ export function useDraftAfterBreak(drafts: {
       const { open, touched } = latest.current
       const onScreen = new Set(open())
       for (const id of new Set([...onScreen, ...touched()]))
-        note(id, onScreen.has(id))
+        note(id, onScreen.has(id) ? 'open' : 'closed')
       return
     }
     wasConnected.current = true
@@ -341,13 +366,16 @@ export function useDraftAfterBreak(drafts: {
   return useMemo(
     () => ({
       holds: (id) => {
-        if (offline.current) note(id, false)
+        if (offline.current) note(id, 'closed')
         return breaks.current.has(id)
       },
       opened: (id) => {
+        const box = latest.current.held(id)
+        if (box) filled.current.set(id, box)
+        else filled.current.delete(id)
         // It shows what the old list says.
         if (!isListOld.current || breaks.current.has(id)) return
-        note(id, false)
+        note(id, 'opening')
         if (!offline.current) void settleSoon([id])
       },
       listed: () => {

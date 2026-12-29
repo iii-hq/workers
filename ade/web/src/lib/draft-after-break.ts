@@ -17,12 +17,15 @@ export const isSameDraft = (a: DraftContent, b: DraftContent) =>
 const isLetter = (char: string | undefined) =>
   char !== undefined && /[\p{L}\p{N}]/u.test(char)
 
+const endsWithWords = (text: string, words: string) =>
+  text.endsWith(words) && !isLetter(text.at(-words.length - 1))
+
 /** `text` is `words`, or they begin or end it: written on, or under a quote. */
 function hasWords(text: string, words: string): boolean {
   return (
     words === '' ||
     (text.startsWith(words) && !isLetter(text[words.length])) ||
-    (text.endsWith(words) && !isLetter(text.at(-words.length - 1)))
+    endsWithWords(text, words)
   )
 }
 
@@ -112,7 +115,7 @@ export function joinTexts(before: string, here: string, there: string): string {
   if (!here.trim() || hasWords(there, here.trim())) return there
   // Only the end written here is new. It goes where it was written, or it
   // would end another sentence.
-  if (before.trim() && here.startsWith(before) && there.endsWith(before))
+  if (before.trim() && here.startsWith(before) && endsWithWords(there, before))
     return there + here.slice(before.length)
   return `${there}\n\n${here}`
 }

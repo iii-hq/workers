@@ -290,8 +290,14 @@ it('lets a person send again when it never gets clear', async () => {
   await goes()
   vi.mocked(getSession).mockRejectedValue(new Error('not there'))
   await act(async () => connect('connected'))
-  await wait(16_000)
+  await wait(14_000)
+  expect(isUnclear).toBe(true)
+  expect(refilled).not.toHaveBeenCalled()
+  await wait(2_000)
   expect(isUnclear).toBe(false)
+  // The composer starts over, so an Enter it held does not send by itself.
+  expect(refilled).toHaveBeenCalledOnce()
+  expect(text()).toBe('water the beds')
   // It goes on asking.
   vi.mocked(getSession).mockImplementation(async () => session())
   sendElsewhere('water the beds')
@@ -308,6 +314,47 @@ it('drops a sent draft from a chat that is opened in the break', async () => {
   sendElsewhere('water the beds')
   await comes()
   expect(text()).toBe('')
+  expect(refilled).toHaveBeenCalled()
+})
+
+it('does not save over a draft that an empty chat from the old list hides', async () => {
+  await start()
+  await act(async () => close())
+  await goes()
+  draft = 'buy seeds'
+  vi.mocked(listSessions).mockReturnValue(new Promise(() => {}))
+  answersSlowly()
+  await act(async () => connect('connected'))
+  await open()
+  await type('water the beds')
+  await wait(4_000)
+  expect(text()).toBe('buy seeds\n\nwater the beds')
+  expect(draft).toBe('buy seeds\n\nwater the beds')
+})
+
+it('finds a message that is only written down a moment later', async () => {
+  await start()
+  await type('water the beds')
+  await goes()
+  draft = ''
+  await act(async () => connect('connected'))
+  await wait(1_000)
+  sendElsewhere('water the beds')
+  await wait(4_000)
+  expect(text()).toBe('')
+})
+
+it('knows what a composer shows that nobody wrote in', async () => {
+  await start()
+  await goes()
+  await comes()
+  // The next list brings it, but the composer stays as it is.
+  draft = 'buy seeds'
+  await act(async () => connect('connected'))
+  await wait(100)
+  await goes()
+  await comes()
+  expect(text()).toBe('buy seeds')
   expect(refilled).toHaveBeenCalled()
 })
 

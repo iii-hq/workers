@@ -2648,10 +2648,12 @@ export function ChatView({
         )
       })
       .finally(() => {
-        hydratingRef.current.delete(conversationId)
+        if (!cancelled) hydratingRef.current.delete(conversationId)
       })
     return () => {
+      // Whoever comes next starts again: this one's bytes go nowhere.
       cancelled = true
+      hydratingRef.current.delete(conversationId)
     }
   }, [
     backend.id,
