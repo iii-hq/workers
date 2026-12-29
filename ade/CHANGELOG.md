@@ -36,9 +36,11 @@
   words stay as its title only until then (`title_by: "client"`).
 - **Agents of the public ACP registry, in Settings.** With an acp-client that installs them,
   Settings has "Agents from the registry": search the list, see what an agent would bring and from
-  where, install exactly that, then say when chats may use it. An update goes through the same page
-  and never comes by itself; one click goes back to the version before, another installs the same
+  where, install exactly that, then say when chats may use it. A manual update goes through the same page.
+  One click goes back to the version before, another installs the same
   version again when its files are damaged, and Remove takes iii's copy away. The search is T3 Code's.
+- **Update by itself** is off until you turn it on for an installed agent. Its row shows when it
+  updated, which version it replaced and why a failed first start turned the switch off.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

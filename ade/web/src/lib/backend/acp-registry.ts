@@ -100,6 +100,8 @@ export interface InstalledVersion {
   address: string
   /** Who signed it, on a Mac. */
   signed: string | null
+  updatedFrom: string | null
+  installedAt: number | null
 }
 
 export interface InstalledAgent {
@@ -117,6 +119,9 @@ export interface InstalledAgent {
   npm: boolean
   /** Its files were changed, so it doesn't start. False from an older worker. */
   changed: boolean
+  /** Null when the worker predates the switch. */
+  updateByItself: boolean | null
+  updateNote: string | null
 }
 
 /**
@@ -248,6 +253,8 @@ function parseVersion(raw: unknown): InstalledVersion | null {
     fingerprint,
     address: str(r.address) ?? '',
     signed: str(r.signed),
+    updatedFrom: str(r.updated_from),
+    installedAt: num(r.installed_at_ms),
   }
 }
 
@@ -341,6 +348,11 @@ export async function installedAgents(): Promise<{
           next: parseVersion(agent.new),
           listed: str(agent.listed),
           changed: agent.changed === true,
+          updateByItself:
+            typeof agent.update_by_itself === 'boolean'
+              ? agent.update_by_itself
+              : null,
+          updateNote: str(agent.update_note),
           npm: agent.npm === true,
         },
       ]
@@ -355,6 +367,14 @@ export async function takeVersion(
   fingerprint: string,
 ): Promise<void> {
   await call('seen', { id, fingerprint })
+}
+
+export async function setAgentUpdates(
+  id: string,
+  fingerprint: string,
+  enabled: boolean,
+): Promise<void> {
+  await call('updates', { id, fingerprint, enabled }, SHORT_TIMEOUT_MS)
 }
 
 export async function goBackTo(id: string, fingerprint: string): Promise<void> {

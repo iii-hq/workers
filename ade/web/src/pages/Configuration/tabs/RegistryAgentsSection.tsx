@@ -2,6 +2,7 @@ import { Ellipsis } from '@iii-workers/icons'
 import { useState } from 'react'
 import { AddDialog } from '@/components/agent-registry/AddDialog'
 import type { Opened } from '@/components/agent-registry/AgentPage'
+import { AgentUpdates } from '@/components/agent-registry/AgentUpdates'
 import {
   isRunning,
   useInstalledAgents,
@@ -21,6 +22,7 @@ import {
   type Install,
   type InstalledAgent,
   removeAgent,
+  setAgentUpdates,
 } from '@/lib/backend/acp-registry'
 import type { AcpAgentRow } from '@/lib/backend/acp-sign-in'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -106,6 +108,11 @@ export function RegistryAgentsSection({
             busy={busy[agent.id] === true}
             error={errors[agent.id]}
             onOpen={show}
+            onUpdates={(fingerprint, enabled) =>
+              void change(agent.id, () =>
+                setAgentUpdates(agent.id, fingerprint, enabled),
+              )
+            }
             onBack={(fingerprint) =>
               void change(agent.id, () => goBackTo(agent.id, fingerprint))
             }
@@ -218,6 +225,7 @@ function AgentRow({
   busy,
   error,
   onOpen,
+  onUpdates,
   onBack,
   onRemove,
   onDismiss,
@@ -227,6 +235,7 @@ function AgentRow({
   busy: boolean
   error: string | undefined
   onOpen: (opened: Opened) => void
+  onUpdates: (fingerprint: string, enabled: boolean) => void
   onBack: (fingerprint: string) => void
   onRemove: (name: string) => void
   onDismiss: (install: Install) => void
@@ -274,6 +283,16 @@ function AgentRow({
           ) : (
             now?.address
           )}
+          {now && agent.updateByItself !== null ? (
+            <AgentUpdates
+              name={name}
+              version={now}
+              enabled={agent.updateByItself}
+              note={agent.updateNote}
+              busy={busy}
+              onChange={(enabled) => onUpdates(now.fingerprint, enabled)}
+            />
+          ) : null}
           {error ? (
             <span role="alert" className="block text-alert">
               {error}

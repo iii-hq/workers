@@ -250,7 +250,16 @@ const REGISTRY_AGENT_FIELDS: SettingsSearchField[] = [
     label: 'Agents from the registry',
     trail: [],
     description: 'Add, update and remove coding agents of the ACP registry.',
-    keywords: ['agent', 'install', 'acp', 'registry', 'harness', 'update'],
+    keywords: [
+      'agent',
+      'install',
+      'acp',
+      'registry',
+      'harness',
+      'update',
+      'update by itself',
+      'automatic updates',
+    ],
     anchor: A.registryAgents,
   },
 ]

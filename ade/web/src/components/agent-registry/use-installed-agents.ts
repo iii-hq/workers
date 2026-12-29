@@ -81,6 +81,14 @@ export function useInstalledAgents(active: boolean) {
     if (some) readRegistry().then(again, () => {})
   }, [some, again])
 
+  // The worker may have taken a new version while Settings was in the background.
+  const watching = agents.some((agent) => agent.updateByItself)
+  useEffect(() => {
+    if (!active || !watching) return
+    window.addEventListener('focus', again)
+    return () => window.removeEventListener('focus', again)
+  }, [active, watching, again])
+
   const running = Object.values(installs)
     .filter(isRunning)
     .map((install) => install.id)

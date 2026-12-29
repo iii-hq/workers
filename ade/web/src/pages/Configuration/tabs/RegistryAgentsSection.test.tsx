@@ -499,6 +499,105 @@ describe('an installed agent', () => {
     }
   })
 
+  it('keeps manual updates with an older worker and hides the switch', async () => {
+    await render()
+    expect(find('Update ONE')).toBeDefined()
+    expect(find('Update by itself – ONE', 'switch')).toBeUndefined()
+  })
+
+  it('sends only the chosen agent and current fingerprint and reads the choice back', async () => {
+    let enabled = false
+    engine.answers.installed = () => ({
+      agents: [
+        agent({ now: version('1.2.0'), update_by_itself: enabled }),
+        agent({
+          id: 'two',
+          agent: 'reg-two',
+          now: { ...version('2.0.0'), name: 'TWO' },
+          update_by_itself: false,
+        }),
+      ],
+      installs: [],
+    })
+    engine.answers.updates = (request: { enabled: boolean }) => {
+      enabled = request.enabled
+      return {}
+    }
+    await render()
+    const label = 'Update by itself – ONE'
+    const checked = (name: string) =>
+      find(name, 'switch')?.getAttribute('aria-checked')
+    expect(checked(label)).toBe('false')
+    expect(text()).toContain('takes over the publisher’s account')
+    await click(label, 'switch')
+    expect(called('updates')).toEqual([
+      { id: 'one', fingerprint: 'of-1.2.0', enabled: true },
+    ])
+    expect(checked(label)).toBe('true')
+    expect(checked('Update by itself – TWO')).toBe('false')
+    await click(label, 'switch')
+    expect(checked(label)).toBe('false')
+    expect(called('install')).toEqual([])
+  })
+
+  it('reads a changed checksum notice when returning to Settings', async () => {
+    let note: string | null = null
+    engine.answers.installed = () => ({
+      agents: [
+        agent({
+          now: version('1.2.0'),
+          update_by_itself: true,
+          update_note: note,
+        }),
+      ],
+      installs: [],
+    })
+    await render()
+    note = 'The checksum changed, so the three days start again.'
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle(50)
+    expect(text()).toContain(note)
+    expect(called('updates')).toEqual([])
+  })
+
+  it('keeps the saved choice when a switch fails', async () => {
+    engine.answers.installed = {
+      agents: [agent({ now: version('1.2.0'), update_by_itself: false })],
+      installs: [],
+    }
+    engine.answers.updates = new Error('Another version came meanwhile.')
+    await render()
+    await click('Update by itself – ONE', 'switch')
+    expect(text()).toContain('Another version came meanwhile.')
+    expect(
+      find('Update by itself – ONE', 'switch')?.getAttribute('aria-checked'),
+    ).toBe('false')
+  })
+
+  it('shows when it updated, the previous version and the worker’s note', async () => {
+    engine.answers.installed = {
+      agents: [
+        agent({
+          now: { ...version('1.2.0'), updated_from: '1.1.0' },
+          before: version('1.1.0'),
+          update_by_itself: false,
+          update_note: 'The first start failed, so iii turned updates off.',
+        }),
+      ],
+      installs: [],
+    }
+    await render()
+    expect(text()).toContain('Updated from 1.1.0')
+    expect(host?.querySelector('time')?.dateTime).toBe(
+      new Date(1).toISOString(),
+    )
+    expect(text()).toContain('The first start failed')
+    await click('More for ONE')
+    expect(find('Go back to 1.1.0', 'menuitem')).toBeDefined()
+  })
+
   it('is updated through the same page', async () => {
     await render()
     expect(text()).toContain('1.2.0 → 1.3.0')
