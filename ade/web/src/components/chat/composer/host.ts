@@ -50,6 +50,7 @@ import type {
   ThinkingLevel,
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
+import type { HeldDropReason } from '../Composer'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
@@ -194,6 +195,15 @@ export interface ComposerSendHost {
    * the draft was changed since: then it is theirs to send again.
    */
   holdSubmit: boolean
+  /**
+   * A message before this one is still on its way: a text a page asks to send
+   * waits beside the draft then, where typing does not call it off.
+   */
+  insertsWait: boolean
+  /** Counts up when what a held send waited for did not happen: it is off. */
+  dropHeld: number
+  /** A held send is off, and its text still in the editor: say so. */
+  onHeldDropped: (why: HeldDropReason) => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.

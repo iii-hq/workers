@@ -76,6 +76,12 @@ mod tests {
         }
     }
 
+    // The page saves the picker's style here, and has no way to say that it is missing.
+    #[test]
+    fn keeps_the_model_pickers_style() {
+        assert!(PARTS.iter().any(|(id, _)| *id == "console-model-picker"));
+    }
+
     #[test]
     fn starts_without_a_choice() {
         for entry in entries() {
