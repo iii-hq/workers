@@ -28,6 +28,14 @@ describe('parseDelimited', () => {
     expect(parseDelimited('\ufeffa,b\r1,\n3,4', ',')).toMatchObject({ header: ['a', 'b'], rows: [['1', ''], ['3', '4']] })
   })
 
+  it('keeps an empty value that stands in quotes', () => {
+    expect(parseDelimited('""\n1\n', ',')).toMatchObject({ header: [''], rows: [['1']] })
+  })
+
+  it('counts the lines of any line ending up to an open quote', () => {
+    for (const end of ['\n', '\r', '\r\n']) expect(parseDelimited(`a,b${end}1,"x${end}`, ',').openQuoteLine).toBe(2)
+  })
+
   it('skips blank lines between records, but keeps the empty values of a single column', () => {
     expect(parseDelimited('\n\na,b\n\n1,2\n\n', ',')).toMatchObject({ header: ['a', 'b'], rows: [['1', '2']] })
     expect(parseDelimited('a\n1\n\n3\n', ',').rows).toEqual([['1'], [''], ['3']])

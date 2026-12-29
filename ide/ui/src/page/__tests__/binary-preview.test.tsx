@@ -35,6 +35,12 @@ describe('binaryFileOf', () => {
 })
 
 describe('readBinaryFile', () => {
+  it('knows a JPEG whose long comment looks like text', async () => {
+    const jpeg = `\xff\xd8\xff\xfe\xff\xff${'comment '.repeat(9000)}`
+    const read = await readBinaryFile(host(jpeg), '/a.jpg', { kind: 'image', mime: 'image/jpeg' }, {})
+    expect(read?.blob.type).toBe('image/jpeg')
+  })
+
   const host = (text: string, size = text.length) =>
     ({ iii: { call: async () => ({ size, offset: 0, length: text.length, content: btoa(text), mtime: 1, eof: true }) } }) as unknown as Host
   const video = { kind: 'video', mime: 'video/mp4' } as const
