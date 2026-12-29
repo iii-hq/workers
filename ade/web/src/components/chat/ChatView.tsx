@@ -1972,27 +1972,6 @@ export function ChatView({
    * with id `context` supersedes the estimate-based ContextUsage meter —
    * workers with real per-turn numbers own the surface. */
   const extSessionChips = useExtSessionChips()
-  const sessionChips = useMemo(() => {
-    if (extSessionChips.length === 0) return null
-    return [...extSessionChips].sort(compareChips).map((chip) => {
-      const Chip = chip.render
-      return (
-        <Chip
-          key={chip.id}
-          sessionId={conversation.id}
-          modelId={effectiveModel ?? undefined}
-          contextWindow={contextWindow}
-          isStreaming={streamingIndicator}
-        />
-      )
-    })
-  }, [
-    extSessionChips,
-    conversation.id,
-    effectiveModel,
-    contextWindow,
-    streamingIndicator,
-  ])
   const hasInjectedContextChip = extSessionChips.some(
     (chip) => chip.id === 'context',
   )
@@ -2054,6 +2033,35 @@ export function ChatView({
     contextReport.harness === conversation.harness
       ? contextReport.report
       : undefined
+  // An empty chat has nothing to count, whoever draws the meter. One without
+  // rows but with a report keeps it.
+  const hasContext =
+    conversation.messages.length > 0 || reportedContext !== undefined
+  const sessionChips = useMemo(() => {
+    const shown = extSessionChips.filter(
+      (chip) => chip.id !== 'context' || hasContext,
+    )
+    if (shown.length === 0) return null
+    return shown.sort(compareChips).map((chip) => {
+      const Chip = chip.render
+      return (
+        <Chip
+          key={chip.id}
+          sessionId={conversation.id}
+          modelId={effectiveModel ?? undefined}
+          contextWindow={contextWindow}
+          isStreaming={streamingIndicator}
+        />
+      )
+    })
+  }, [
+    extSessionChips,
+    hasContext,
+    conversation.id,
+    effectiveModel,
+    contextWindow,
+    streamingIndicator,
+  ])
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -4738,6 +4746,13 @@ export function ChatView({
       </>
     ) : undefined
 
+  const showsMeter = hasContext && !hasInjectedContextChip
+  const statusWord = streamingIndicator
+    ? 'working'
+    : conversation.status === 'error'
+      ? 'error'
+      : 'ready'
+
   const view = (
     <section
       ref={viewRef}
@@ -4755,6 +4770,40 @@ export function ChatView({
           actions={
             readOnly ? undefined : (
               <div className="flex items-center gap-1.5 font-sans text-sm">
+                {/* Status sits OUTSIDE the group: it is state, not a control.
+                    A dot shows only when it says something (pulsing accent
+                    working, red error); a chat that is simply ready has no
+                    light. The sr-only word stays mounted while the dot comes
+                    and goes, so every change is still announced. It stands
+                    first: the buttons after it keep their place.
+                    `self-stretch px-1` turns a 6px dot into a full-height
+                    hover target. */}
+                <span role="status" className="sr-only">
+                  {statusWord}
+                </span>
+                {statusWord === 'ready' ? null : (
+                  <Tooltip>
+                    {/* viewport: phone chrome — hidden from the phone header, touch size */}
+                    <TooltipTrigger
+                      render={
+                        <div
+                          data-chat-status-dot=""
+                          className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4"
+                        >
+                          <StatusDot
+                            tone={statusWord === 'error' ? 'alert' : 'accent'}
+                            pulse={streamingIndicator}
+                          />
+                        </div>
+                      }
+                    />
+                    <TooltipContent side="bottom">
+                      {statusWord === 'error' && conversation.statusReason
+                        ? `error — ${conversation.statusReason}`
+                        : statusWord}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
                 {/* Header read-outs share ONE surface. This system draws no
  lines (index.css:44-52 — rule/rule-2 are transparent in both
  themes), so a group is a fill, not a run of dividers. It also
@@ -4767,17 +4816,19 @@ export function ChatView({
  back arrow and the title come first: the meter keeps its ring
  alone, the group and the status dot tighten, and nothing in
  here ever slides over the title side. */}
-                <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
-                  {sessionChips}
-                  {hasInjectedContextChip ? null : (
-                    <ContextUsage
-                      messages={conversation.messages}
-                      contextWindow={contextWindow}
-                      reported={reportedContext}
-                      autocompact={autocompact ?? undefined}
-                    />
-                  )}
-                </div>
+                {sessionChips || showsMeter ? (
+                  <div className="flex h-7 items-center gap-3 px-1 @max-[24rem]:gap-2 @max-[24rem]:px-0.5">
+                    {sessionChips}
+                    {showsMeter ? (
+                      <ContextUsage
+                        messages={conversation.messages}
+                        contextWindow={contextWindow}
+                        reported={reportedContext}
+                        autocompact={autocompact ?? undefined}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it
@@ -4808,45 +4859,6 @@ export function ChatView({
                     )}
                   </IconButton>
                 ) : null}
-                {/* Status sits OUTSIDE the group — it is state, not a control.
- The dot alone carries it (green ready, pulsing accent
- working, red error); the word lives in the tooltip and in an
- sr-only role="status" span so transitions still announce.
-                `self-stretch px-1` turns a 6px dot into a full-height hover
- target without letting an error widen the header. */}
-                <Tooltip>
-                  {/* viewport: phone chrome — hidden from the phone header, touch size */}
-                  <TooltipTrigger
-                    render={
-                      <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
-                        <StatusDot
-                          tone={
-                            conversation.status === 'error'
-                              ? 'alert'
-                              : streamingIndicator
-                                ? 'accent'
-                                : 'ok'
-                          }
-                          pulse={streamingIndicator}
-                        />
-                        <span role="status" className="sr-only">
-                          {streamingIndicator
-                            ? 'working'
-                            : conversation.status === 'error'
-                              ? 'error'
-                              : 'ready'}
-                        </span>
-                      </div>
-                    }
-                  />
-                  <TooltipContent side="bottom">
-                    {conversation.status === 'error'
-                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                      : streamingIndicator
-                        ? 'working'
-                        : 'ready'}
-                  </TooltipContent>
-                </Tooltip>
               </div>
             )
           }

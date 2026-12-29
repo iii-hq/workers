@@ -272,6 +272,21 @@ it("reads the running turn's snapshot, and the resolution once it ends", async (
   expect(chip()?.textContent).toBe('Auto-compact 200k')
 })
 
+it('shows the meter for a report on a chat without rows, and only then', async () => {
+  const meter = () => host.querySelector('[aria-label^="context:"]')
+  const empty: Conversation = { ...chat, messages: [] }
+  backend = {
+    ...backendFor(ONE_MILLION),
+    contextUsage: async () => null,
+  } as unknown as ChatBackend
+  await open(empty, ONE_MILLION)
+  expect(meter()).toBeNull()
+
+  backend = backendFor(ONE_MILLION)
+  await open({ ...empty, id: 'c-reported' }, ONE_MILLION)
+  expect(meter()?.getAttribute('aria-label')).toContain('142,000 tokens')
+})
+
 it('reads the context again when the chat moves to another harness', async () => {
   // The switch forgets the old agent's turn: the new one has no report yet.
   const contextUsage = vi

@@ -17,6 +17,9 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A chat's header shows a sign only when it says something.** An empty chat has no context meter;
+  it appears with the first message. The status dot shows while the chat works and after a turn
+  failed; an idle chat has none. Screen readers still hear every change.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
