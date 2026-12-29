@@ -3,7 +3,7 @@
 
 use super::notifications::*;
 use super::review_bots::{self, Notice};
-use super::standing::{ALL_PASSED, is_standing};
+use super::standing::{ALL_PASSED, NOT_REPORTED, is_standing};
 use super::types::*;
 
 /// Only these CI outcomes need an agent action. Success, progress, skipped and
@@ -47,8 +47,13 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
         // A watch that was started again can end the same way again.
         hash(("final", &event.event_id))
     } else if is_standing(&event.kind) {
-        if event.kind == ALL_PASSED && !policy.notify_all_passed {
+        let of_checks = matches!(event.kind.as_str(), ALL_PASSED | NOT_REPORTED);
+        if of_checks && !policy.notify_all_passed {
             return None;
+        }
+        // Which ones are missing stands nowhere else.
+        if event.kind == NOT_REPORTED {
+            item.detail = Some(event.detail.clone());
         }
         // Raised once per commit already; again only when it came back.
         hash(("standing", &event.event_id))

@@ -264,6 +264,10 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "watched, more checks",
             crate::webhooks::poll::read::more_checks_query(),
         ),
+        (
+            "watched, required checks",
+            crate::webhooks::poll::required::QUERY.into(),
+        ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (
             "branch start",

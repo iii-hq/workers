@@ -1,9 +1,11 @@
 //! What a pull request as a whole came to: a conflict, a needed rebase, all
 //! checks passed. No delivery says so. It is read from the stored state after
-//! each change, by webhooks and by looking alike, and told once per commit.
+//! each change, by webhooks and by looking alike, and told once per commit. That
+//! checks never reported is told by looking alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::normalize::make_event;
@@ -13,6 +15,13 @@ use super::types::{Category, CiEntity, PrEvent, Snapshot, Watch};
 pub const CONFLICTING: &str = "pull_request:conflicting";
 pub const NEEDS_REBASE: &str = "pull_request:needs_rebase";
 pub const ALL_PASSED: &str = "ci:all_passed";
+pub const NOT_REPORTED: &str = "ci:not_reported";
+
+/// How long the checks of a commit have to report: some start late.
+const TIME_TO_REPORT: Duration = Duration::minutes(15);
+/// Missing checks named in one event, and how much of each name.
+const NAMED: usize = 20;
+const NAME_CHARS: usize = 200;
 
 /// The commit each was last told of, and how often this watch had such news.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +30,9 @@ pub struct Standing {
     conflicting: Option<String>,
     needs_rebase: Option<String>,
     all_passed: Option<String>,
+    not_reported: Option<String>,
+    /// The newest commit, and when a look first saw it.
+    pub(super) since: Option<(String, DateTime<Utc>)>,
     times: u64,
 }
 
@@ -34,12 +46,13 @@ impl Standing {
 }
 
 pub fn is_standing(kind: &str) -> bool {
-    matches!(kind, CONFLICTING | NEEDS_REBASE | ALL_PASSED)
+    matches!(kind, CONFLICTING | NEEDS_REBASE | ALL_PASSED | NOT_REPORTED)
 }
 
 /// What came to be since the last call. On a watch's first state the caller
-/// drops it: that is where the watch starts from. `all_read`: no check was kept
-/// back from the login, or nobody could say that all have passed.
+/// drops it: that is where the watch starts from. `all_read`: no check is known
+/// to be missing or kept back from the login, or nobody could say that all have
+/// passed.
 pub(crate) fn news(w: &mut Watch, all_read: bool) -> Vec<PrEvent> {
     if !w.live() || w.snapshot.head_sha.is_none() {
         return Vec::new();
@@ -86,6 +99,80 @@ pub(crate) fn news(w: &mut Watch, all_read: bool) -> Vec<PrEvent> {
         .collect()
 }
 
+/// Whether every check that has reported passed, and nobody was told so yet.
+pub(super) fn passed_untold(w: &Watch) -> bool {
+    w.live()
+        && w.standing.all_passed != w.snapshot.head_sha
+        && checks(&w.snapshot) == Checks::Passed
+}
+
+/// Which of the `required` checks the newest commit has neither as a check nor
+/// as a status.
+pub(super) fn missing(snapshot: &Snapshot, required: &[String]) -> Vec<String> {
+    let reported: BTreeSet<&str> = of_newest(snapshot)
+        .filter_map(|(key, ci)| match key.split_once(':')? {
+            ("check_run", _) => ci.name.as_deref(),
+            ("status", context) => Some(context),
+            _ => None,
+        })
+        .collect();
+    let missing = required.iter().filter(|n| !reported.contains(n.as_str()));
+    missing.cloned().collect()
+}
+
+/// That the newest commit still lacks checks a while after a look first saw it:
+/// the required ones in `missing`, or any at all. `None` there: nobody asks, or
+/// the look could not tell. GitHub starts none while there are conflicts.
+pub(super) fn not_reported(
+    w: &mut Watch,
+    missing: Option<&[String]>,
+    now: DateTime<Utc>,
+) -> Option<PrEvent> {
+    let head = w.snapshot.head_sha.clone()?;
+    let since = match &w.standing.since {
+        Some((sha, at)) if *sha == head => *at,
+        _ => now,
+    };
+    w.standing.since = Some((head.clone(), since));
+    let missing = missing?;
+    let waits = w.live()
+        && w.snapshot.state.as_deref() == Some("open")
+        && w.snapshot.conflicting != Some(true);
+    if !waits || now - since < TIME_TO_REPORT || w.standing.not_reported.as_ref() == Some(&head) {
+        return None;
+    }
+    let text = if of_newest(&w.snapshot).next().is_none() {
+        "No check at all has reported for this commit after 15 minutes.".to_owned()
+    } else if missing.is_empty() {
+        return None;
+    } else {
+        let names = missing.iter().take(NAMED);
+        let names: Vec<String> = names
+            .map(|n| n.chars().take(NAME_CHARS).collect())
+            .collect();
+        let more = match missing.len() - names.len() {
+            0 => String::new(),
+            more => format!("\nand {more} more"),
+        };
+        format!(
+            "The branch requires these checks, and they have not reported for this commit after 15 minutes:\n{}{more}",
+            names.join("\n")
+        )
+    };
+    w.standing.not_reported = Some(head);
+    w.standing.times += 1;
+    let mut event = make_event(w, Category::Ci, NOT_REPORTED, "standing", 0, false);
+    event.detail.body = Some(text);
+    Some(event)
+}
+
+/// The checks of the newest commit by their key, in every run.
+fn of_newest(snapshot: &Snapshot) -> impl Iterator<Item = (&String, &CiEntity)> {
+    let head = snapshot.head_sha.as_deref();
+    let all = snapshot.ci.iter();
+    all.filter(move |(_, ci)| head == Some(ci.sha.as_str()))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Checks {
     /// Some run, wait or are not there yet.
@@ -117,14 +204,10 @@ fn run_of(kind: &str, entity: &str, ci: &CiEntity) -> u64 {
 /// a new label can start a run whose jobs all pass it by.
 fn checks(snapshot: &Snapshot) -> Checks {
     let of_head = || {
-        snapshot
-            .ci
-            .iter()
-            .filter(|(_, ci)| snapshot.head_sha.as_deref() == Some(ci.sha.as_str()))
-            .map(|(key, ci)| {
-                let (kind, entity) = key.split_once(':').unwrap_or((key, key));
-                (kind, entity, run_of(kind, entity, ci), ci)
-            })
+        of_newest(snapshot).map(|(key, ci)| {
+            let (kind, entity) = key.split_once(':').unwrap_or((key, key));
+            (kind, entity, run_of(kind, entity, ci), ci)
+        })
     };
     let mut workflows = BTreeMap::new();
     let mut last = BTreeMap::new();
@@ -308,6 +391,46 @@ mod tests {
         // It ran again in the same run, under a new id.
         assert_eq!(set(&mut w, "44", "test", 2, Some("success")), [ALL_PASSED]);
     }
+
+    // Prevents: a wall of names, or two entries for one commit after a restart.
+    #[test]
+    fn missing_checks_are_told_once_per_commit_and_not_all_by_name() {
+        let mut w = watch();
+        let passed = json!({ "name": "test", "sha": "a", "status": "completed",
+            "conclusion": "success", "attempt": 1, "updated_at": "" });
+        let passed = serde_json::from_value(passed).unwrap();
+        w.snapshot.ci.insert("check_run:1".into(), passed);
+        let mut required: Vec<String> = (0..22)
+            .map(|n| format!("{n:02}{}", "ü".repeat(300)))
+            .collect();
+        required.push("test".into());
+        let missing = missing(&w.snapshot, &required);
+        assert_eq!(missing.len(), 22);
+        let start = Utc::now();
+        let at = |w: &mut Watch, minutes: i64| {
+            let told = not_reported(w, Some(&missing), start + Duration::minutes(minutes));
+            told.map(|event| event.detail.body.unwrap())
+        };
+        assert_eq!(at(&mut w, 0), None);
+        assert_eq!(at(&mut w, 14), None);
+        let mut w: Watch = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        let text = at(&mut w, 15).unwrap();
+        let names: Vec<_> = text.lines().skip(1).collect();
+        assert_eq!((names.len(), names[20]), (21, "and 2 more"));
+        assert!(names[..20].iter().all(|name| name.chars().count() == 200));
+        let mut w: Watch = serde_json::from_value(serde_json::to_value(&w).unwrap()).unwrap();
+        assert_eq!(at(&mut w, 40), None);
+    }
+
+    // Prevents: a watch stored by an older version that cannot be read.
+    #[test]
+    fn what_was_stored_before_is_still_read() {
+        let old =
+            json!({ "conflicting": null, "needs_rebase": null, "all_passed": "a", "times": 2 });
+        let standing: Standing = serde_json::from_value(old).unwrap();
+        assert_eq!((standing.times, standing.since), (2, None));
+    }
+
     /// A commit's workflow runs, `(id, name, trigger, conclusion)`, and their jobs,
     /// `(run, name, conclusion)`; no conclusion is one that still goes on.
     fn commit(

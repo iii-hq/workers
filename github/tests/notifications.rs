@@ -658,8 +658,11 @@ fn standing_news_goes_to_the_digest_and_success_only_to_who_asked() {
         assert_eq!(told(kind, &policy()), 0);
         assert_eq!(told(kind, &NotificationPolicy::default()), 0);
     }
-    assert_eq!(told("ci:all_passed", &actionable()), 0);
-    assert_eq!(told("ci:all_passed", &asked), 1);
+    for kind in ["ci:all_passed", "ci:not_reported"] {
+        assert_eq!(told(kind, &actionable()), 0, "{kind}");
+        assert_eq!(told(kind, &NotificationPolicy::default()), 0);
+        assert_eq!(told(kind, &asked), 1, "{kind}");
+    }
 }
 
 #[test]

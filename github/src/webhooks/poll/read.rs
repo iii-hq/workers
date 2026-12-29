@@ -130,6 +130,8 @@ pub(crate) struct Look {
     pub unread_checks: bool,
     /// What the login may not read of it, as `health` says it.
     pub kept_back: Option<String>,
+    /// The checks its base branch requires. `None`: not asked for.
+    pub required: Option<Vec<String>>,
     /// `None`: not asked for.
     remarks: Option<Vec<Remark>>,
 }
@@ -325,8 +327,19 @@ impl Look {
             too_many_checks,
             unread_checks,
             kept_back: said(kept),
+            required: None,
             remarks: node.get("comments").map(|_| remarks(node)),
         }
+    }
+
+    /// GitHub does not let it be merged, for a reason it does not name here.
+    pub(super) fn blocked(&self) -> bool {
+        self.pr["mergeable_state"] == "blocked"
+    }
+
+    /// Whether it has every check of the newest commit that has reported.
+    pub(super) fn has_all_checks(&self) -> bool {
+        self.checks.is_some() && !self.unread_checks
     }
 
     /// The deliveries of the checks as they are. A check the snapshot already

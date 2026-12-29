@@ -21,6 +21,9 @@ mod issue;
 mod issue_tests;
 pub(crate) mod read;
 mod remarks;
+pub(crate) mod required;
+#[cfg(test)]
+mod required_tests;
 #[cfg(test)]
 mod tests;
 pub(super) use clock::Clock;
@@ -34,8 +37,9 @@ type Thing = (Topic, String, u64);
 type News = (Vec<(PrEvent, String)>, Vec<PrEvent>);
 
 /// What `look` brings to `w`, through the same normalization as a webhook
-/// delivery: each event with the source its id is made from.
-fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
+/// delivery: each event with the source its id is made from. `wanted`: somebody
+/// asked to hear when all checks have passed.
+fn take_in(w: &mut Watch, look: &Look, wanted: bool) -> Result<News> {
     let first = w.progress.remarks_through.is_none();
     let mut events = Vec::new();
     let mut news = look.deliveries(w);
@@ -70,7 +74,13 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
     w.error = too_many.or_else(|| look.kept_back.clone());
     w.limits.read();
     look.remember(w);
-    let standing = standing::news(w, !look.unread_checks);
+    let missing = standing::missing(&w.snapshot, look.required.as_deref().unwrap_or_default());
+    // While the merge is blocked and nobody asked for the required checks, one
+    // can be missing: whoever asks later is told then.
+    let sure = missing.is_empty() && (look.required.is_some() || !look.blocked());
+    let mut standing = standing::news(w, !look.unread_checks && sure);
+    let missing = (wanted && look.has_all_checks()).then_some(missing.as_slice());
+    standing.extend(standing::not_reported(w, missing, Utc::now()));
     if first {
         // What was there before the watch is its state, not its news.
         w.status = WatchState::Active;
@@ -223,7 +233,8 @@ impl Service {
             };
             answered = true;
             clock.answered(looks.rate);
-            let looks: Vec<_> = things.into_iter().zip(looks.found).collect();
+            let mut looks: Vec<_> = things.into_iter().zip(looks.found).collect();
+            self.ask_required(&cfg, &mut looks, None).await?;
             let _guard = self.operations.lock().await;
             for id in self.absorb(&looks, whole, None).await? {
                 clock.saw(&id, now, whole);
@@ -288,7 +299,9 @@ impl Service {
                 Ok(untold)
             })?;
         }
-        self.absorb(&[(thing, Ok(look))], true, Some(id)).await?;
+        let mut looks = [(thing, Ok(look))];
+        self.ask_required(&cfg, &mut looks, Some(id)).await?;
+        self.absorb(&looks, true, Some(id)).await?;
         self.store()?.change(|d| {
             // It ends like one whose observer left, unless somebody comes.
             let unheard = |w: &Watch| w.live() && !listeners::observed(d, id, w);
@@ -323,11 +336,13 @@ impl Service {
             let mut seen = Vec::new();
             for (thing, look) in looks {
                 for id in watches_of(d, thing, asked) {
+                    let watch = d.watches.get(&id);
+                    let wanted = watch.is_some_and(|w| required::asked_for(d, &id, w, &policy));
                     let Some(w) = d.watches.get_mut(&id) else {
                         continue;
                     };
                     let (events, standing) = match look {
-                        Ok(Found::PullRequest(look)) => take_in(w, look)?,
+                        Ok(Found::PullRequest(look)) => take_in(w, look, wanted)?,
                         Ok(Found::Issue(look)) => look.take_in(w),
                         Err(problem) => {
                             unread(d, &id, &problem.clone().into(), whole, &policy);
