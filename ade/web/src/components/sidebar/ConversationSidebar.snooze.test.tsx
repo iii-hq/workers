@@ -552,6 +552,18 @@ describe('waking', () => {
     expect(ids()).toEqual(['a', 'b'])
   })
 
+  it('says "Woke" in a word on one line too', () => {
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], sort: 'activity', rows: 'compact' }),
+    )
+    render([chat('a')], { woken: new Set(['a']) })
+    const woke = row('a')?.querySelector('[data-status="woke"]')
+    expect(row('a')?.getAttribute('data-row-variant')).toBe('folder')
+    expect(woke?.textContent).toBe('Woke')
+    expect(woke?.querySelector('.sr-only')).toBeNull()
+  })
+
   it('says "Woke" weaker than any other status', () => {
     render([chat('a', { status: 'working' }), chat('b')], {
       woken: new Set(['a', 'b']),
