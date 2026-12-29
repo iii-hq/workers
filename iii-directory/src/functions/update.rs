@@ -880,8 +880,9 @@ fn validate_new_prompt_content(name: &str, content: &str) -> Result<String, Stri
 
 /// Shared content rules for both kinds: raw size cap and a non-empty
 /// body after frontmatter strip, mirroring `read_skill_with_frontmatter`
-/// so an accepted write is always a servable read.
-fn validate_skill_content(content: &str) -> Result<(), String> {
+/// so an accepted write is always a servable read. A merged text of a kit's
+/// plan passes it too (`kits::apply`).
+pub(crate) fn validate_skill_content(content: &str) -> Result<(), String> {
     if content.len() > SKILL_BODY_MAX_BYTES {
         return Err(invalid_input_message(
             "D113",

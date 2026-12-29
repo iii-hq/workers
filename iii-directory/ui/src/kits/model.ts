@@ -71,8 +71,10 @@ function plural(n: number, one: string, many = `${one}s`): string {
 
 /** What the primary button says: the consequence, not just the verb. */
 export function primaryLabel(plan: Plan, choices: Choices, removeWorkers: readonly string[] = []): string {
-  const pending = unresolvedFiles(plan, choices).length
+  const unresolved = unresolvedFiles(plan, choices)
+  const pending = unresolved.length
   if (plan.kind === 'install') {
+    if (pending > 0) return `Install · ${plural(pending, 'choice')} left`
     const replaced = replacedFiles(plan, choices)
     const profiles = replaced.filter((f) => f.kind === 'agent').length
     const files = replaced.length - profiles
@@ -82,7 +84,10 @@ export function primaryLabel(plan: Plan, choices: Choices, removeWorkers: readon
     return parts.length > 0 ? `Install and replace ${parts.join(' and ')}` : 'Install'
   }
   if (plan.kind === 'update') {
-    if (pending > 0) return `Update · ${plural(pending, 'conflict')} pending`
+    if (pending > 0) {
+      const conflicts = unresolved.every((f) => f.merge === 'conflicts')
+      return `Update · ${conflicts ? `${plural(pending, 'conflict')} pending` : `${plural(pending, 'choice')} left`}`
+    }
     return `Update to ${plan.to ?? 'the new version'}`
   }
   const removing = plan.files.filter((f) => effectiveDecision(f, choices) === 'remove').length
@@ -100,7 +105,9 @@ export function ownerLabel(collision: Collision): string {
         collision.modified ? ' (edited here)' : ''
       }`
     case 'kit':
-      return `belongs to kit ${collision.kit ?? '?'}${collision.version ? ` ${collision.version}` : ''}`
+      return `belongs to kit ${collision.kit ?? '?'}${collision.version ? ` ${collision.version}` : ''}${
+        collision.modified ? ' (edited here)' : ''
+      }`
     case 'local':
       return 'created in this project — not from any package'
     case 'global':
@@ -110,12 +117,13 @@ export function ownerLabel(collision: Collision): string {
   }
 }
 
-/** How strongly a collision should read: a local file is the one at risk. */
+/** How strongly a collision should read: what someone wrote here is at risk. */
 export function collisionTone(collision: Collision): 'alert' | 'warn' {
-  return collision.owner === 'local' ? 'alert' : 'warn'
+  return collision.owner === 'local' || collision.modified ? 'alert' : 'warn'
 }
 
-/** The heading of the install warnings block. */
+/** The heading of the install warnings block: what happens to them, or that
+ * the plan leaves it to the person (a file they wrote has no default). */
 export function collisionHeadline(plan: Plan): string {
   const collided = plan.files.filter((f) => f.collision)
   const profiles = collided.filter((f) => f.kind === 'agent').length
@@ -123,7 +131,11 @@ export function collisionHeadline(plan: Plan): string {
   const parts: string[] = []
   if (profiles > 0) parts.push(`${plural(profiles, 'existing profile')}`)
   if (files > 0) parts.push(`${plural(files, 'existing file')}`)
-  return `${parts.join(' and ')} will be replaced`
+  const what = parts.join(' and ')
+  if (!collided.some((f) => f.default === null)) return `${what} will be replaced`
+  return collided.length === 1
+    ? `${what} in the way: replace it or keep it?`
+    : `${what} in the way: replace or keep each?`
 }
 
 /** Permission phrasing for one worker change. */

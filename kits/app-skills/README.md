@@ -8,7 +8,7 @@ it.
 
 | Skill | What the agent does with it |
 |---|---|
-| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code in one worker (a worker of its own only for what other projects can reuse), live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. |
+| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code as one worker per domain, each in the language of that domain's ready library, live updates through observable functions and `iii-browser-sdk`, and Rust where no library decides. |
 | [`iii-cloud-deploy`](skills/claude-code/iii-cloud-deploy/SKILL.md) | Takes an iii backend to iii cloud for its first deploy: suggests it when the backend works or the person asks where to host it, installs the `iii-cloud` worker on the person's own engine, walks them through the account (GitHub first), the project, the keys and the deploy button, fixes what iii cloud's plan asks of the code, and follows the deploy to Ready. The person types every key and presses deploy. |
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
@@ -30,8 +30,8 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
 
 ## What the skills need
 
-- The `iii` CLI and `jq` on the engine's machine, plus `curl` for `iii-storage` and Node 22 or later, pnpm 10 or
-  later and `git` for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
+- The `iii` CLI and `jq` on the engine's machine, plus `curl` for `iii-storage` and Node 22 or later and pnpm 10 or
+  later for `iii-native-ui`. The skills check for them and tell the user how to install what is missing.
   They call `iii trigger`, which every CLI from 0.25 on knows (0.26 renamed it `iii call` and kept `trigger` as its
   alias).
 - `iii-backend` needs nothing: it guides the design and the code, and the project adds the workers it chooses with
@@ -63,21 +63,21 @@ in this order:
 
 - **Target:** iii 0.28 (engine, CLI and SDKs on one minor version); for another version, the changelog first.
 - **Workers, not libraries:** each infrastructure need maps to a registry worker added with `compose::add`. Project
-  code keeps business rules, pure logic and the iii SDK; anything that opens a socket, a pool, a file or a process
-  belongs in a worker, an adapter worker of its own when the registry has none.
-- **One worker for the project's code:** one module and one function prefix per business context, each owning its
-  tables, with closed schemas, reads, commands and a `private` change event `x::on-changed { id, revision }`
-  announced after the commit. Never a worker per table, entity or context: a worker of its own is only for a
-  capability the registry lacks and other projects can reuse. Migrations are plain SQL applied through
-  `database::transaction`.
+  code keeps business rules, pure logic, the iii SDK and the library that does a domain's own work when no registry
+  worker does it; any other dependency that opens a socket, a pool, a file or a process belongs in a worker, an
+  adapter worker of its own when the registry has none.
+- **One worker per domain:** each in the language whose ecosystem has a ready library for its work, registering only
+  its own functions and owning its tables, with closed schemas, reads, commands and a `private` change event
+  `x::on-changed { id, revision }` announced after the commit. Never a worker per table or entity, and existing code
+  is not split unasked. Migrations are plain SQL applied through `database::transaction`.
 - **Communication:** `call` for an answer, `queue` for what must not be lost, `observe` to react, a stream for large
   or continuous data of one operation.
 - **Live updates:** observable functions, not the deprecated `iii-stream` and `pubsub`. Clients connect through
   `rbac-proxy` (authentication, middleware, an observer hook that pins filters to the session's tenant, a minimal
   allowlist), observe first, read, apply by revision and read again on reconnect. Native mobile apps have no
   official SDK: a minimal client of the protocol, a Rust core over FFI, or a WebView.
-- **Rust:** the registry's infrastructure workers already are; the project's worker in Rust by default in production,
-  TypeScript for the browser and prototypes, ported per worker without touching callers.
+- **Rust:** the registry's infrastructure workers already are; a project worker too in production where no library
+  decides, TypeScript for the browser and prototypes, ported per worker without touching callers.
 - **Ready for iii cloud from the first commit:** one compose file for the machine and iii cloud, with a `cloud:`
   block (`rbac-proxy` at `/`, the `http` routes under `/api` with the same path in both, a health route), the locks
   committed, every key a `secret://NAME` in the `secrets` vault named in the config of the container that reads it
@@ -137,12 +137,10 @@ in this order:
 
 ## `iii-native-ui` in short
 
-- **SDK:** `@iii-dev/native-ui` is copied from the public `github.com/iii-hq/workers` (`packages/native-ui`) at one
-  pinned commit, the one the templates were built and tested with (fetched by its id and checked, recorded in
-  `vendor/native-ui/SOURCE`, with the repository's license), with a `pnpm-workspace.yaml` that carries that commit's
-  catalog. A folder that already is a pnpm workspace is left alone (the agent is told what to add), and a
-  `vendor/native-ui` that differs (edits, another commit; its `node_modules/` does not count) is replaced only after
-  the user's yes.
+- **SDK:** `@iii-dev/native-ui` comes from npm, the latest, and `pnpm-lock.yaml` keeps the version the app got. The
+  worker's `pnpm-workspace.yaml` exempts it from pnpm's minimum release age, which would take an older SDK without a
+  word. A folder that already is a pnpm workspace is left alone (the agent is told what to add). A worker that holds a
+  copy of the SDK, from kits up to 0.3.2, keeps it until the user says otherwise.
 - **App:** templates for a complete small app (a list, a field, a button, a change event observed), its build
   (`buildNativeUi`: type check, 256 KiB limit, a smoke run) and its tests in the SDK's test host.
 - **Worker:** `serveNativeUi` registers the internal `<ns>::native-ui` with the descriptor (title, icon, blurb, the
@@ -200,8 +198,8 @@ and collisions, refused secrets, the size check and the `iii://` links (checked 
 `tests/storage-links-format.tsv`); the iii cloud blocks (the worker's engine never picked for holding the folder, the
 copy of a found project on the environment the person named, and a replaced deployment followed to its successor); the database blocks (connections, schema, reads and repeated column names,
 writes, the confirmation gate on a set of destructive statements, failures with and without a statement, a write
-that timed out, saved query files and a dangling link); the native UI blocks (the pinned SDK copy with a stand-in
-`git`, the namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
+that timed out, saved query files and a dangling link); the native UI blocks (the workspace, the SDK's version, the
+namespace check, the descriptor rules as the host applies them, icons, and the bundle check), that the
 app templates parse, and that no block assigns a zsh or bash special parameter. CI runs them on Linux (bash 5, zsh,
 GNU tools); they also pass on macOS (bash 3.2, zsh, BSD tools), which CI does not run. Building the app templates
 needs the network (`pnpm install`), so the tests do not; the skill's proof did.
