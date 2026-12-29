@@ -33,6 +33,9 @@
 - **`repositories.hosts` names the only hosts a repository is cloned from.** It
   is empty by default, which allows every host. It counts for the address that
   was given and for wherever git's own settings or the server lead from there.
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)

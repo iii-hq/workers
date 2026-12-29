@@ -31,6 +31,7 @@ mod setup;
 mod sweep;
 #[cfg(test)]
 pub(crate) mod testing;
+mod title;
 pub(crate) mod usage;
 
 pub use aside::bring_all_back;
@@ -52,5 +53,7 @@ pub use restore::{RESTORE_FN_ID, RestoreRequest, restore};
 pub use setup::{Setups, register as register_setups};
 #[allow(unused_imports)]
 pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};
+#[allow(unused_imports)]
+pub use title::{NAME_FN_ID, NameRequest, NameResponse, name};
 #[allow(unused_imports)]
 pub use usage::{USAGE_FN_ID, UsageRequest, UsageResponse, usage};

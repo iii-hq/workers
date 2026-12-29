@@ -16,7 +16,7 @@ mod follow;
 mod guard;
 mod hosts;
 mod lines;
-mod name;
+pub(crate) mod name;
 mod note;
 mod place;
 mod process;

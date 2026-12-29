@@ -775,6 +775,24 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     );
     let st = state.clone();
     iii.register_function(
+        worktree::NAME_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::NameRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::NAME_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::name(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: call the branch of the worktree `path` is in after `title`, when \
+             shell::worktree::create gave it a name of its own (chat-1a2b3c4d), it still is \
+             checked out there, and it is on no remote. Returns { branch, renamed }; every other \
+             branch keeps its name. The folder keeps its own.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
         worktree::USAGE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::UsageRequest| {
             let st = st.clone();
