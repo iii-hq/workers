@@ -134,6 +134,29 @@ async fn what_the_person_writes_after_that_stop_goes_on() {
 
     assert_eq!(said(&stack).last().unwrap(), "c");
     assert_eq!(queue(&stack).await, ["[b]"]);
+    assert!(!turn(&stack).await.abort);
+}
+
+// Prevents: Resume that starts nothing, because the harness died during the automatic
+// compaction of a turn that was stopped after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_left_by_an_automatic_one_holds_nothing_up() {
+    let stack = waiting(&[("/clear", "clear"), ("after", "b")]).await;
+    let mut running = turn(&stack).await;
+    running.compacting = Some("cmp_auto".into());
+    crate::state::put_turn(&stack.deps.iii, &running, 1000)
+        .await
+        .unwrap();
+    assert!(after_a_stop::stop(&stack).await);
+    step(&stack, after_a_stop::FIRST).await;
+    assert_eq!(queue(&stack).await, ["[clear]", "[b]"]);
+    assert!(turn(&stack).await.compacting.is_some());
+
+    resumed(&stack).await;
+    starts_a_turn(&stack).await;
+
+    assert_eq!(said(&stack).last().unwrap(), "b");
+    assert!(queue(&stack).await.is_empty());
 }
 
 // Prevents: a second Stop that does nothing, because the one before ended the automatic

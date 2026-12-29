@@ -1062,133 +1062,136 @@ fn summariser(req: &SendRequest) -> Option<crate::stands_alone::Picks> {
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
 /// answer it with a made-up "summary" and compact nothing). Starts the
 /// compaction in the background and returns at once, like any send. While the
-/// chat works it takes its place in the queue ([`crate::stands_alone`]).
-async fn start_compaction(
+/// chat works it takes its place in the queue ([`crate::stands_alone`]). A box made
+/// in its own frame, as for [`clear`].
+fn start_compaction(
     deps: &Deps,
     req: SendRequest,
     command: crate::compaction::Command,
     caller_holds_session_lock: bool,
     written_at: Option<i64>,
-) -> Result<SendResponse, HarnessError> {
-    let session_id = req.session_id.clone().ok_or_else(|| {
-        HarnessError::InvalidRequest(
-            "nothing to compact: /compact needs an existing session (`session_id`)".into(),
-        )
-    })?;
-    let prev = super::compact::compactable_session(deps, &session_id).await?;
-    let cfg = deps.cfg().await;
-    if let Some(key) = &req.idempotency_key
-        && let Some(existing) =
-            crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
-    {
-        validate_idempotency_session(&existing, req.session_id.as_deref())?;
-        return Ok(SendResponse {
-            session_id: existing.session_id,
-            turn_id: existing.turn_id,
-            accepted: true,
-            merged: None,
-            queued: None,
-            deduplicated: Some(true),
-            reasoning: None,
-            compaction: None,
-            cleared: None,
-        });
-    }
-    let (model, provider) = resolve_model_route(
-        None,
-        &req,
-        prev.as_ref().map(|record| &record.options),
-        None,
-    )?;
-    let compaction_id = ids::new_compaction_id();
-    // The person's command stays in the transcript as a `command` row, under
-    // the sender's `e_idem_` id so its optimistic row reconciles into it;
-    // the model never reads it (window.rs). The start notice has its own id.
-    let entry_id = req
-        .idempotency_key
-        .as_deref()
-        .map(ids::idem_user_entry_id)
-        .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
-    let session = deps.session().await;
-    // A retry whose first send wrote its row but not its idempotency record:
-    // the row is there, so this is the same command, already answered.
-    let existing = match req.idempotency_key {
-        Some(_) => session
-            .entry(&session_id, &entry_id)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::debug!(session_id, %error, "could not look for the /compact row");
-                None
-            }),
-        None => None,
-    };
-    if let Some(existing) = existing {
-        let turn_id = prev.map(|record| record.turn_id).unwrap_or_else(|| {
-            existing["custom"]["data"]["compaction_id"]
-                .as_str()
-                .unwrap_or(&compaction_id)
-                .to_string()
-        });
+) -> BoxFuture<'_, Result<SendResponse, HarnessError>> {
+    Box::pin(async move {
+        let session_id = req.session_id.clone().ok_or_else(|| {
+            HarnessError::InvalidRequest(
+                "nothing to compact: /compact needs an existing session (`session_id`)".into(),
+            )
+        })?;
+        let prev = super::compact::compactable_session(deps, &session_id).await?;
+        let cfg = deps.cfg().await;
+        if let Some(key) = &req.idempotency_key
+            && let Some(existing) =
+                crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
+        {
+            validate_idempotency_session(&existing, req.session_id.as_deref())?;
+            return Ok(SendResponse {
+                session_id: existing.session_id,
+                turn_id: existing.turn_id,
+                accepted: true,
+                merged: None,
+                queued: None,
+                deduplicated: Some(true),
+                reasoning: None,
+                compaction: None,
+                cleared: None,
+            });
+        }
+        let (model, provider) = resolve_model_route(
+            None,
+            &req,
+            prev.as_ref().map(|record| &record.options),
+            None,
+        )?;
+        let compaction_id = ids::new_compaction_id();
+        // The person's command stays in the transcript as a `command` row, under
+        // the sender's `e_idem_` id so its optimistic row reconciles into it;
+        // the model never reads it (window.rs). The start notice has its own id.
+        let entry_id = req
+            .idempotency_key
+            .as_deref()
+            .map(ids::idem_user_entry_id)
+            .unwrap_or_else(|| ids::compaction_command_entry_id(&compaction_id));
+        let session = deps.session().await;
+        // A retry whose first send wrote its row but not its idempotency record:
+        // the row is there, so this is the same command, already answered.
+        let existing = match req.idempotency_key {
+            Some(_) => session
+                .entry(&session_id, &entry_id)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::debug!(session_id, %error, "could not look for the /compact row");
+                    None
+                }),
+            None => None,
+        };
+        if let Some(existing) = existing {
+            let turn_id = prev.map(|record| record.turn_id).unwrap_or_else(|| {
+                existing["custom"]["data"]["compaction_id"]
+                    .as_str()
+                    .unwrap_or(&compaction_id)
+                    .to_string()
+            });
+            remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
+            return Ok(SendResponse {
+                session_id,
+                turn_id,
+                accepted: true,
+                merged: None,
+                queued: None,
+                deduplicated: Some(true),
+                reasoning: None,
+                compaction: None,
+                cleared: None,
+            });
+        }
+        let force = req.options.as_ref().and_then(|options| options.force) == Some(true);
+        let queued = queue_command(
+            deps,
+            &req,
+            None,
+            caller_holds_session_lock,
+            written_at,
+            &entry_id,
+            crate::stands_alone::Alone {
+                force,
+                ..crate::stands_alone::Alone::COMPACT
+            },
+        );
+        if let Some(response) = Box::pin(queued).await? {
+            return Ok(response);
+        }
+        // No turn starts: answer with the session's current one.
+        let turn_id = prev
+            .map(|record| record.turn_id)
+            .unwrap_or_else(|| compaction_id.clone());
+        let ready = crate::compact_command::Asked {
+            session_id: session_id.clone(),
+            words: message_text(&req.message),
+            command,
+            model,
+            provider,
+            force,
+            entry_id: entry_id.clone(),
+            compaction_id: compaction_id.clone(),
+        }
+        .begin(deps)
+        .await?;
         remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
-        return Ok(SendResponse {
+        crate::compact_command::run_later(deps, &session_id, ready);
+        Ok(SendResponse {
             session_id,
             turn_id,
             accepted: true,
             merged: None,
             queued: None,
-            deduplicated: Some(true),
+            deduplicated: None,
             reasoning: None,
-            compaction: None,
+            compaction: Some(CompactionStarted {
+                compaction_id,
+                entry_id,
+            }),
             cleared: None,
-        });
-    }
-    let force = req.options.as_ref().and_then(|options| options.force) == Some(true);
-    let queued = queue_command(
-        deps,
-        &req,
-        None,
-        caller_holds_session_lock,
-        written_at,
-        &entry_id,
-        crate::stands_alone::Alone {
-            force,
-            ..crate::stands_alone::Alone::COMPACT
-        },
-    );
-    if let Some(response) = Box::pin(queued).await? {
-        return Ok(response);
-    }
-    // No turn starts: answer with the session's current one.
-    let turn_id = prev
-        .map(|record| record.turn_id)
-        .unwrap_or_else(|| compaction_id.clone());
-    let ready = crate::compact_command::Asked {
-        session_id: session_id.clone(),
-        words: message_text(&req.message),
-        command,
-        model,
-        provider,
-        force,
-        entry_id: entry_id.clone(),
-        compaction_id: compaction_id.clone(),
-    }
-    .begin(deps)
-    .await?;
-    remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
-    crate::compact_command::run_later(deps, &session_id, ready);
-    Ok(SendResponse {
-        session_id,
-        turn_id,
-        accepted: true,
-        merged: None,
-        queued: None,
-        deduplicated: None,
-        reasoning: None,
-        compaction: Some(CompactionStarted {
-            compaction_id,
-            entry_id,
-        }),
-        cleared: None,
+        })
     })
 }
 

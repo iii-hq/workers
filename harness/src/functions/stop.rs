@@ -572,9 +572,9 @@ pub(crate) async fn cancel_continuation(
 
 /// Whether a stop asked for at `asked_at` leaves what follows the ended turn `record`
 /// alone: the person wrote it since, or a stop before ended only the compaction at the
-/// turn's end. Not once the queue went on after that one, to a `/compact` of its own.
+/// turn's end. Not once the queue goes on after that one, with a `/compact` say.
 fn keeps_what_follows(record: &crate::types::turn::TurnRecord, asked_at: i64) -> bool {
-    (record.compaction_stopped && !waits_for_compaction(record)) || record.written_since(asked_at)
+    (record.compaction_stopped && !record.queue_next) || record.written_since(asked_at)
 }
 
 /// Whether the queue behind the ended turn `record` waits for a `/compact`.
@@ -585,23 +585,25 @@ fn waits_for_compaction(record: &crate::types::turn::TurnRecord) -> bool {
 /// A stop while the queue behind the ended turn `record` waits for a `/compact`: it ends
 /// that one and holds what waited then. The turn had its answer and stays as it is, and
 /// what the person wrote after the stop goes on. The caller holds the session lock.
-async fn stop_compaction(
+fn stop_compaction(
     deps: &Deps,
     mut record: crate::types::turn::TurnRecord,
     asked_at: i64,
     quiet_deadlines: bool,
-) -> Result<(), HarnessError> {
-    if quiet_deadlines {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        flag_parked_turn(deps, &mut record, timeout).await?;
-    }
-    let session_id = record.session_id.as_str();
-    crate::held_queue::hold_all(deps, session_id, asked_at).await?;
-    // The one that runs goes on with the queue when it is through, after this stop.
-    if !deps.compactions.stop(session_id) {
-        crate::turn_loop::alone::go_on_after_compaction(deps, session_id).await?;
-    }
-    Ok(())
+) -> BoxFuture<'_, Result<(), HarnessError>> {
+    Box::pin(async move {
+        if quiet_deadlines {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            flag_parked_turn(deps, &mut record, timeout).await?;
+        }
+        let session_id = record.session_id.as_str();
+        crate::held_queue::hold_all(deps, session_id, asked_at).await?;
+        // The one that runs goes on with the queue when it is through, after this stop.
+        if !deps.compactions.stop(session_id) {
+            crate::turn_loop::alone::go_on_after_compaction(deps, session_id).await?;
+        }
+        Ok(())
+    })
 }
 
 /// A pending call that is neither a hook hold nor a legacy child spawn: an

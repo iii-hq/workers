@@ -5,7 +5,11 @@
 //! The command leaves the queue when its compaction begins. That one runs in the
 //! background: the chat shows "compacting context", a Stop ends it, and what waits behind
 //! it goes on when it is over ([`go_on_after`]).
+//!
+//! What the end of a turn calls here hands out a box made in its own frame, as in
+//! [`crate::held_queue`].
 
+use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::compaction::{COMMAND_ROW, Command, Request, Running, command_data};
@@ -100,21 +104,23 @@ impl Ready {
 /// Begins the `/compact` that waited as `row`, whose claim the caller holds, and takes it
 /// off the queue. Refused for good, it says so in the chat and is gone: nothing that waits
 /// behind it needs it. The caller runs it.
-pub(crate) async fn begin_queued(
-    deps: &Deps,
-    row: &QueuedMessage,
-) -> Result<Option<Ready>, HarnessError> {
-    let ready = match prepared(deps, row).await {
-        Ok(asked) => Some(asked.begin(deps).await?),
-        Err(error @ (HarnessError::InvalidRequest(_) | HarnessError::Rejected(_))) => {
-            say_refused(deps, row, &error).await?;
-            None
-        }
-        Err(error) => return Err(error),
-    };
-    let timeout = deps.cfg().await.session_timeout_ms;
-    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
-    Ok(ready)
+pub(crate) fn begin_queued<'a>(
+    deps: &'a Deps,
+    row: &'a QueuedMessage,
+) -> BoxFuture<'a, Result<Option<Ready>, HarnessError>> {
+    Box::pin(async move {
+        let ready = match prepared(deps, row).await {
+            Ok(asked) => Some(asked.begin(deps).await?),
+            Err(error @ (HarnessError::InvalidRequest(_) | HarnessError::Rejected(_))) => {
+                say_refused(deps, row, &error).await?;
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
+        Ok(ready)
+    })
 }
 
 async fn prepared(deps: &Deps, row: &QueuedMessage) -> Result<Asked, HarnessError> {
@@ -155,13 +161,20 @@ async fn say_refused(
     say(deps, row, "compaction_failed", &message, &row.entry_id).await
 }
 
-/// Another compaction ran when the turn of `row` came: it is held, and all behind it.
-pub(crate) async fn say_held(deps: &Deps, row: &QueuedMessage) -> Result<(), HarnessError> {
-    let message = "This chat was being compacted already when /compact was to run, so it waits.";
-    // A release stamps it anew, so each try has its own number.
-    let attempt = row.written_at.unwrap_or(row.queued_at);
-    let id = format!("{}_refused_{attempt}", row.entry_id);
-    say(deps, row, "compaction_busy", message, &id).await
+/// Another compaction runs now that the turn of `row` came: holds it, and all behind it.
+pub(crate) fn hold_back<'a>(
+    deps: &'a Deps,
+    row: &'a QueuedMessage,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        crate::held_queue::hold_from(deps, row).await?;
+        let message =
+            "This chat was being compacted already when /compact was to run, so it waits.";
+        // A release stamps it anew, so each try has its own number.
+        let attempt = row.written_at.unwrap_or(row.queued_at);
+        let id = format!("{}_refused_{attempt}", row.entry_id);
+        say(deps, row, "compaction_busy", message, &id).await
+    })
 }
 
 async fn say(

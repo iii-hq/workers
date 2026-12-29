@@ -97,48 +97,52 @@ pub(super) fn go_on<'a>(
 
 /// The queue goes on when the compaction that runs is over: that calls
 /// [`go_on_after_compaction`].
-async fn wait_for_compaction(
-    deps: &Deps,
-    record: &mut TurnRecord,
+fn wait_for_compaction<'a>(
+    deps: &'a Deps,
+    record: &'a mut TurnRecord,
     timeout_ms: u64,
-) -> Result<(), HarnessError> {
-    // Whatever keeps that call from coming, or makes it fail, the orphan redrive looks again.
-    crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
-    record.compacting = Some(crate::compaction::STATUS_REASON.to_string());
-    crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
-    // One that began beside the turn left the status to it.
-    crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
-    Ok(())
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        // Whatever keeps that call from coming, or makes it fail, the orphan redrive looks again.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+        record.compacting = Some(crate::compaction::STATUS_REASON.to_string());
+        crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+        // One that began beside the turn left the status to it.
+        crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
+        Ok(())
+    })
 }
 
 /// The compaction the queue of `session_id` waited for is over. The caller holds the
 /// session lock. Nothing happens when a Stop took back what was to follow.
-pub(crate) async fn go_on_after_compaction(
-    deps: &Deps,
-    session_id: &str,
-) -> Result<(), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
-        return Ok(());
-    };
-    if !(last.status.is_terminal() && last.continues && last.queue_next) {
-        return Ok(());
-    }
-    // The size the conversation has now, for the end that is told and for the next turn.
-    match crate::context_snapshot::get(&deps.iii, session_id, timeout).await {
-        Ok(stored) => {
-            let known = last.context_snapshot.take();
-            last.context_snapshot = crate::context_snapshot::newest(known, stored);
+pub(crate) fn go_on_after_compaction<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
+            return Ok(());
+        };
+        if !(last.status.is_terminal() && last.continues && last.queue_next) {
+            return Ok(());
         }
-        Err(error) => {
-            tracing::warn!(session_id, %error, "the compacted size could not be read back");
+        // The size the conversation has now, for the end that is told and for the next turn.
+        match crate::context_snapshot::get(&deps.iii, session_id, timeout).await {
+            Ok(stored) => {
+                let known = last.context_snapshot.take();
+                last.context_snapshot = crate::context_snapshot::newest(known, stored);
+            }
+            Err(error) => {
+                tracing::warn!(session_id, %error, "the compacted size could not be read back");
+            }
         }
-    }
-    let gone_on = go_on(deps, &mut last).await;
-    if gone_on.is_err() {
-        crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
-    }
-    gone_on
+        let gone_on = go_on(deps, &mut last).await;
+        if gone_on.is_err() {
+            crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+        }
+        gone_on
+    })
 }
 
 /// Nothing follows after all. A turn whose end was told already keeps it.
@@ -161,7 +165,8 @@ pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), H
     let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
         return Ok(());
     };
-    if last.compacting.is_some() {
+    // Not a mark that a restart left of an automatic one: `go_on` drops that.
+    if last.compacting.is_some() && last.continues && last.queue_next {
         // The harness that compacted died before it went on. While it lives, this waits.
         return go_on_after_compaction(deps, session_id).await;
     }
