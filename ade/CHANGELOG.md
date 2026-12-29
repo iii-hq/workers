@@ -54,6 +54,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Line breaks, raised numbers and parts that fold in a reply.** A reply that uses `<br>` in a
+  table, `<sup>`, `<sub>`, `<kbd>`, `<mark>`, `<b>`, `<i>`, `<u>`, `<code>` or `<details>` shows
+  them drawn; until now the tags stood there as text. Only these, never with an attribute: every
+  other tag stays text.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
