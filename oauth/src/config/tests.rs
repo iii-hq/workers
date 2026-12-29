@@ -259,3 +259,15 @@ fn a_teams_token_shares_neither_its_client_id_nor_its_readers() {
     mailboxes["tokens"]["email::sales"] = mailboxes["tokens"]["email::support"].clone();
     Settings::parse(&mailboxes).unwrap();
 }
+
+#[test]
+fn a_person_s_token_and_the_app_s_own_have_two_keys() {
+    let key = |grant: &str| {
+        let mut all = both();
+        all["providers"]["tailscale"]["authorize_url"] = json!("https://login.example/authorize");
+        all["providers"]["tailscale"]["grant"] = json!(grant);
+        let settings = Settings::parse(&all).unwrap();
+        settings.token("tailscale").unwrap().key.clone()
+    };
+    assert_ne!(key("authorization_code"), key("client_credentials"));
+}

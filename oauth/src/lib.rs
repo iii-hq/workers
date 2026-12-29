@@ -19,8 +19,18 @@ pub mod store;
 pub mod tokens;
 pub mod worker;
 
-/// Crates that print requests, answers or whole engine frames below INFO: held there whatever `RUST_LOG` says.
-const QUIET: [&str; 5] = ["reqwest", "hyper", "h2", "tungstenite", "tokio_tungstenite"];
+/// Crates that print more than they may, and from which level on they are heard, whatever `RUST_LOG` says. Below INFO
+/// most of these print requests, answers or whole engine frames, and `iii_config_client` warns with words that can hold a
+/// value of the settings. [`configuration`] says what failed without it.
+const QUIET: [(&str, &str); 7] = [
+    ("reqwest", "info"),
+    ("hyper", "info"),
+    ("hyper_util", "info"),
+    ("h2", "info"),
+    ("tungstenite", "info"),
+    ("tokio_tungstenite", "info"),
+    ("iii_config_client", "error"),
+];
 
 /// `RUST_LOG` without what would undo [`QUIET`]: a longer target beats a shorter one, and a span filter beats both, so
 /// only plain `target=level` text for other crates stays.
@@ -33,7 +43,7 @@ pub fn log_directives(rust_log: Option<&str>) -> String {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '=' | '-'))
             && !QUIET
                 .iter()
-                .any(|quiet| target == *quiet || target.starts_with(&format!("{quiet}:")))
+                .any(|(quiet, _)| target == *quiet || target.starts_with(&format!("{quiet}:")))
     };
     let mut kept: Vec<String> = rust_log
         .unwrap_or("")
@@ -45,7 +55,11 @@ pub fn log_directives(rust_log: Option<&str>) -> String {
     if kept.is_empty() {
         kept.push("info".to_owned());
     }
-    kept.extend(QUIET.iter().map(|quiet| format!("{quiet}=info")));
+    kept.extend(
+        QUIET
+            .iter()
+            .map(|(quiet, level)| format!("{quiet}={level}")),
+    );
     kept.join(",")
 }
 
@@ -65,10 +79,12 @@ mod tests {
 
     #[test]
     fn o8_rust_log_cannot_make_requests_show() {
-        let quiet = "reqwest=info,hyper=info,h2=info,tungstenite=info,tokio_tungstenite=info";
+        let quiet = "reqwest=info,hyper=info,hyper_util=info,h2=info,tungstenite=info,tokio_tungstenite=info,iii_config_client=error";
         assert_eq!(log_directives(None), format!("info,{quiet}"));
         assert_eq!(
-            log_directives(Some("debug,reqwest=trace,hyper::proto=trace,oauth=trace")),
+            log_directives(Some(
+                "debug,reqwest=trace,hyper::proto=trace,iii_config_client=warn,oauth=trace"
+            )),
             format!("debug,oauth=trace,{quiet}")
         );
         assert_eq!(

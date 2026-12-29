@@ -77,11 +77,12 @@ impl Live {
     }
 
     pub fn run(&mut self, program: &Path, args: &[&str]) {
-        let log = File::options()
-            .create(true)
-            .append(true)
-            .open(self.log())
-            .unwrap();
+        self.run_with(program, args, &self.log());
+    }
+
+    /// With a log of its own.
+    pub fn run_with(&mut self, program: &Path, args: &[&str], log: &Path) {
+        let log = File::options().create(true).append(true).open(log).unwrap();
         let mut command = Command::new(program);
         // Only what it needs: no proxy, and no address of another engine.
         command
@@ -115,6 +116,15 @@ impl Live {
                 ..InitOptions::default()
             },
         ))
+    }
+
+    /// For a wait of another kind: shows what the programs wrote when it takes too long.
+    pub async fn wait_on(&self, since: Instant, what: &str) {
+        if since.elapsed() > Duration::from_secs(60) {
+            let log = std::fs::read_to_string(self.log()).unwrap_or_default();
+            panic!("never happened: {what}\n{log}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
     /// Asks until the answer is a good one. Shows what the programs wrote when it never is.

@@ -160,9 +160,11 @@ impl Tokens {
                 result = &mut flight => return result,
                 () = tokio::time::sleep(PATIENCE) => {
                     let meanwhile = lock(&cell.meanwhile).clone();
-                    // The one of other settings is somebody else's.
+                    // The one of other settings is somebody else's, and it has got older since it was put there.
+                    let soon = unix_now().saturating_add(LAST_SECONDS);
                     if let Some((key, access)) = meanwhile
                         && key == token.key
+                        && access.expires_at.is_none_or(|end| end > soon)
                     {
                         return Ok(access);
                     }
@@ -266,7 +268,8 @@ impl Tokens {
                                 return Ok((got, None));
                             }
                             Saved::Yes if want == Want::Id => return Err(Trouble::NoIdToken),
-                            Saved::Yes => return Ok((got, None)),
+                            // It ended while it was saved. The sign-in is kept, and the next one who asks renews it.
+                            Saved::Yes => return Err(Trouble::Unreachable),
                             Saved::Lost => continue,
                             Saved::No => {
                                 memory.unsaved = Some(Unsaved {
@@ -430,14 +433,20 @@ impl Tokens {
 
     /// Puts a new sign-in in the place of the old one, and answers the rights it lacks. On trouble the old one stays.
     /// `is_bound`: its ID token carries a key, and is kept as the first one.
+    /// `None`: `may_go_on` said no. It is asked once it is this sign-in's turn, so that a removal finds it either still
+    /// open, or written already.
     pub async fn replace(
         &self,
         token: &Token,
         answer: Answer,
         is_bound: bool,
-    ) -> Result<Vec<String>, Trouble> {
+        may_go_on: impl FnOnce() -> bool,
+    ) -> Result<Option<Vec<String>>, Trouble> {
         let cell = self.cell(&token.name);
         let mut memory = cell.memory.lock().await;
+        if !may_go_on() {
+            return Ok(None);
+        }
         let mut held = Held::new(answer, &token.scopes, None, unix_now()).for_token(token, None);
         // Only a renewal tells whether renewals bring one.
         held.gives_no_id_token = false;
@@ -454,7 +463,7 @@ impl Tokens {
                     memory.unsaved = None;
                     *lock(&cell.trouble) = None;
                     (self.changed)(&token.name);
-                    return Ok(missing);
+                    return Ok(Some(missing));
                 }
                 Ok(false) => {}
                 Err(why) => trouble = why,

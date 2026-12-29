@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_sdk::{CallRequest, IIIClient, InvocationCtx};
+use iii_sdk::{CallRequest, Error, IIIClient, InvocationCtx};
 use serde_json::{Value, json};
 
 use crate::error::{OauthError, Res, codes};
@@ -130,21 +130,28 @@ impl Call {
     }
 }
 
-/// The engine's own functions. `None`: it did not answer, or knows nothing of it.
+/// Nobody said anything, which is not the same as "there is none".
+#[derive(Debug)]
+pub struct Silence;
+
+/// The engine's own functions. `None`: it says that there is none.
 #[async_trait::async_trait]
 pub trait Directory: Send + Sync {
-    async fn ask(&self, function: &'static str, payload: Value) -> Option<Value>;
+    async fn ask(&self, function: &'static str, payload: Value) -> Result<Option<Value>, Silence>;
 }
 
 #[async_trait::async_trait]
 impl Directory for IIIClient {
-    async fn ask(&self, function: &'static str, payload: Value) -> Option<Value> {
-        self.call(CallRequest {
+    async fn ask(&self, function: &'static str, payload: Value) -> Result<Option<Value>, Silence> {
+        let request = CallRequest {
             timeout_ms: Some(LOOKUP_TIMEOUT_MS),
             ..CallRequest::new(function, payload)
-        })
-        .await
-        .ok()
+        };
+        match self.call(request).await {
+            Ok(answer) => Ok(Some(answer)),
+            Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => Ok(None),
+            Err(_) => Err(Silence),
+        }
     }
 }
 
@@ -195,7 +202,7 @@ impl Callers {
             return Err(forbidden());
         }
         let asked = json!({ "name": worker.name, "namespace": self.namespace });
-        match self.holder(asked).await {
+        match self.holder(asked).await? {
             Some(holder) if holder.id == *id && !holder.functions.iter().any(|f| is_relays(f)) => {
                 Ok(worker.name)
             }
@@ -217,9 +224,9 @@ impl Callers {
         if is_relay(&name) || !(screen || is_terminal(&name)) {
             return Err(person_only());
         }
-        // Only what is seen to be something else is refused: several connections may be `iii-cli:call`, and a phone is
-        // in no list.
-        if let Some(holder) = self.holder(json!({ "name": name })).await {
+        // Several connections may be `iii-cli:call`, and a phone is in no list: the engine says that it knows no such
+        // name. When it says nothing, nobody is let in.
+        if let Some(holder) = self.holder(json!({ "name": name })).await? {
             let itself = call.worker_id.as_ref() == Some(&holder.id);
             let relay = itself && holder.functions.iter().any(|f| is_relays(f));
             // The terminal offers nothing. A program that does is a worker nobody gave a name.
@@ -234,6 +241,7 @@ impl Callers {
     /// Where the http worker listens on this machine: it takes the next port when its own is taken.
     pub async fn http_here(&self) -> Res<String> {
         let status = self.directory.ask("http::status", json!({})).await;
+        let status = status.ok().flatten();
         match status.and_then(|status| status["port"].as_u64()) {
             Some(port) => Ok(format!("http://127.0.0.1:{port}")),
             None => Err(OauthError::new(
@@ -248,16 +256,8 @@ impl Callers {
             if attempt > 0 {
                 tokio::time::sleep(NAME_WAIT).await;
             }
-            let list = self
-                .directory
-                .ask("engine::workers::list", json!({}))
-                .await
-                .ok_or_else(|| {
-                    OauthError::new(
-                        codes::CALLER_LOOKUP_FAILED,
-                        "the engine did not say which worker calls",
-                    )
-                })?;
+            let list = self.directory.ask("engine::workers::list", json!({})).await;
+            let list = list.ok().flatten().ok_or_else(lookup_failed)?;
             let worker = list["workers"]
                 .as_array()
                 .into_iter()
@@ -277,16 +277,24 @@ impl Callers {
         Ok(None)
     }
 
-    async fn holder(&self, asked: Value) -> Option<Holder> {
-        let info = self.directory.ask("engine::workers::info", asked).await?;
-        let functions = info["functions"].as_array()?;
-        Some(Holder {
-            id: info["worker"]["id"].as_str()?.to_owned(),
+    /// `None`: no connection has this name.
+    async fn holder(&self, asked: Value) -> Res<Option<Holder>> {
+        let info = self.directory.ask("engine::workers::info", asked).await;
+        let Some(info) = info.map_err(|Silence| lookup_failed())? else {
+            return Ok(None);
+        };
+        let (Some(id), Some(functions)) =
+            (info["worker"]["id"].as_str(), info["functions"].as_array())
+        else {
+            return Err(lookup_failed());
+        };
+        Ok(Some(Holder {
+            id: id.to_owned(),
             functions: functions
                 .iter()
                 .filter_map(|function| Some(function["function_id"].as_str()?.to_owned()))
                 .collect(),
-        })
+        }))
     }
 }
 
@@ -295,6 +303,13 @@ pub fn forbidden() -> OauthError {
     OauthError::new(
         codes::TOKEN_FORBIDDEN,
         "a token goes only to the workers its `readers` name in oauth's settings, and never to an agent or to a worker that calls for others",
+    )
+}
+
+fn lookup_failed() -> OauthError {
+    OauthError::new(
+        codes::CALLER_LOOKUP_FAILED,
+        "the engine did not say which worker calls",
     )
 }
 

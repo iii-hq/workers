@@ -5,28 +5,34 @@ struct Engine {
     workers: Value,
     /// Of whoever is asked for by name.
     hosts: Vec<&'static str>,
-    silent: bool,
+    /// The function it says nothing to, or "" for each.
+    silent: Option<&'static str>,
 }
 
 #[async_trait::async_trait]
 impl Directory for Engine {
-    async fn ask(&self, function: &'static str, payload: Value) -> Option<Value> {
-        if self.silent {
-            return None;
+    async fn ask(&self, function: &'static str, payload: Value) -> Result<Option<Value>, Silence> {
+        if self.silent.is_some_and(|start| function.starts_with(start)) {
+            return Err(Silence);
         }
         if function == "engine::workers::list" {
-            return Some(json!({ "workers": self.workers }));
+            return Ok(Some(json!({ "workers": self.workers })));
         }
-        let worker = self.workers.as_array()?.iter().find(|worker| {
+        let worker = self.workers.as_array().unwrap().iter().find(|worker| {
             worker["name"] == payload["name"]
                 && (payload["namespace"].is_null() || worker["namespace"] == payload["namespace"])
-        })?;
+        });
+        let Some(worker) = worker else {
+            return Ok(None);
+        };
         let functions: Vec<Value> = self
             .hosts
             .iter()
             .map(|id| json!({ "function_id": id }))
             .collect();
-        Some(json!({ "worker": { "id": worker["id"] }, "functions": functions }))
+        Ok(Some(
+            json!({ "worker": { "id": worker["id"] }, "functions": functions }),
+        ))
     }
 }
 
@@ -34,7 +40,7 @@ fn callers(workers: Value, hosts: Vec<&'static str>) -> Callers {
     let engine = Engine {
         workers,
         hosts,
-        silent: false,
+        silent: None,
     };
     Callers::new(Arc::new(engine), None)
 }
@@ -139,7 +145,7 @@ async fn o6_nobody_knows_who_calls() {
     let engine = Engine {
         workers: email(),
         hosts: vec![],
-        silent: true,
+        silent: Some(""),
     };
     let silent = Callers::new(Arc::new(engine), None);
     let error = silent.reader(&call("w1", "email")).await.unwrap_err();
@@ -186,6 +192,31 @@ async fn the_page_and_the_terminal_may_sign_in_and_workers_may_not() {
         assert_eq!(error.code, codes::PERSON_ONLY, "{name}");
     }
     assert!(none.person(&Call::default()).await.is_err());
+}
+
+#[tokio::test]
+async fn nobody_is_let_in_when_the_engine_says_nothing() {
+    let page = "browser:0a1b2c3d";
+    let engine = Engine {
+        workers: json!([
+            { "id": "w1", "name": page, "namespace": "default" },
+            { "id": "w2", "name": "email", "namespace": "default" }
+        ]),
+        hosts: vec![],
+        silent: Some("engine::workers::info"),
+    };
+    let silent = Callers::new(Arc::new(engine), None);
+    for name in [
+        page,
+        "iii-cli:call",
+        "laptop:4711",
+        "ide-android-Pixel9-0a1b2c3d",
+    ] {
+        let error = silent.person(&call("w1", name)).await.unwrap_err();
+        assert_eq!(error.code, codes::CALLER_LOOKUP_FAILED, "{name}");
+    }
+    let error = silent.reader(&call("w2", "email")).await.unwrap_err();
+    assert_eq!(error.code, codes::CALLER_LOOKUP_FAILED);
 }
 
 #[tokio::test]
