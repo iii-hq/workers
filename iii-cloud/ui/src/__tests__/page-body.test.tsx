@@ -3,11 +3,11 @@ import { act, Activity } from 'react'
 import { expect, it, vi } from 'vitest'
 import setup from '../../page'
 import { alerts } from '../fixtures/alerts'
-import { base, connected } from '../fixtures/base'
-import type { Alerts } from '../types'
+import { base, connected, signedOut } from '../fixtures/base'
+import type { Alerts, Connection } from '../types'
 import * as components from './console-ui-mock'
 import { fakeHost } from './host'
-import { click, el, root, text, usePage } from './util'
+import { click, el, mount, root, text, usePage } from './util'
 
 usePage()
 
@@ -95,4 +95,36 @@ it('loads on open, sharing one status observer with the card, and reads alerts o
   expect(el.querySelector('.cl-bellmenu [role=menuitem]')).toBeNull()
   await act(async () => answer({ alerts }))
   expect(bell()?.textContent).toBe(String(alerts.length))
+})
+
+it('the bell belongs to the connected account', async () => {
+  let answer!: (data: Alerts) => void
+  const read = vi.fn(async (): Promise<Alerts> => ({ alerts: [] }))
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+  )
+  const h = await mount(base, {}, { 'iii-cloud::alerts': read })
+  const bell = () => el.querySelector('button[aria-label^="Alerts:"]')
+  const connect = (record: Connection) =>
+    act(async () => {
+      h.handlers.get('iii::iii-cloud-ui::events::console-test')?.({ kind: 'connection', id: 'current', record })
+    })
+
+  expect(bell()?.getAttribute('aria-label')).toBe('Alerts: updating')
+  const next = { ...connected, user: { id: 'u2', email: 'other@example.com', name: null } }
+  await connect(next)
+  expect(read).toHaveBeenCalledTimes(2)
+  await act(async () => answer({ alerts }))
+  expect(bell()?.getAttribute('aria-label')).toBe('Alerts: none')
+
+  read.mockResolvedValueOnce({ alerts })
+  await connect({ ...next, teams: [{ ...next.teams[0], id: 'another-team' }] })
+  expect(bell()?.textContent).toBe(String(alerts.length))
+  await connect(signedOut)
+  expect(bell()).toBeNull()
+  expect([...h.handlers.keys()].some((id) => id.includes('::alerts::bell::'))).toBe(false)
+  expect(read).toHaveBeenCalledTimes(3)
 })
