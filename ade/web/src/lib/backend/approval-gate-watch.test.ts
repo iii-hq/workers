@@ -59,8 +59,10 @@ it('tells of every write of the gate entry, and of no other', async () => {
   const { onChange } = await watching()
   engine.tell?.({ id: 'judge', event_type: 'configuration:updated' })
   engine.tell?.(null)
+  await settle()
   expect(onChange).not.toHaveBeenCalled()
   engine.tell?.({ id: 'my-gate', event_type: 'configuration:updated' })
+  await settle()
   expect(onChange).toHaveBeenCalledTimes(1)
 })
 
@@ -102,10 +104,14 @@ it('leaves nothing behind, also when it ends before it listens', async () => {
   expect(engine.connection).toBeNull()
 })
 
-it('stays quiet when the engine cannot be asked', async () => {
+it("listens although nobody says which entry is the gate's, and asks again", async () => {
   engine.away = true
-  const onChange = vi.fn()
-  watchApprovalGateEntry(onChange)
+  const { onChange } = await watching()
+  engine.tell?.({ id: 'judge', event_type: 'configuration:updated' })
   await settle()
-  expect(onChange).not.toHaveBeenCalled()
+  expect(onChange).toHaveBeenCalledTimes(1)
+  engine.away = false
+  engine.tell?.({ id: 'judge', event_type: 'configuration:updated' })
+  await settle()
+  expect(onChange).toHaveBeenCalledTimes(1)
 })

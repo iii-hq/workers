@@ -20,7 +20,15 @@ export function watchApprovalGateEntry(onChange: () => void): () => void {
   }
   const start = async () => {
     const client = await getIiiClient()
-    const id = await resolveConfigurationId(client, 'approval-gate')
+    let gate: string | undefined
+    // Asked on the first write, not before it listens: that question can fail.
+    // Until it is answered, any write may be the gate's.
+    const written = async (id: string | undefined) => {
+      gate ??= await resolveConfigurationId(client, 'approval-gate').catch(
+        () => undefined,
+      )
+      if (!gate || id === gate) changed()
+    }
     cleanups.push(
       // The filters don't name the entry: an observer of one entry keeps it
       // from expiring, and would start its countdown on leaving.
@@ -33,9 +41,7 @@ export function watchApprovalGateEntry(onChange: () => void): () => void {
             },
           },
         },
-        (event) => {
-          if (event?.id === id) changed()
-        },
+        (event) => void written(event?.id),
         { handler: 'iii::console::approval-gate-entry' },
       ),
     )

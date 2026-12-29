@@ -85,6 +85,8 @@ export function GateListRowsView({
   }
 
   const { lists, known } = view
+  // The gate was replaced by one without this list.
+  if (open && !known[open]) setOpen(null)
   const manage = (list: EditableGateList) => {
     // Somebody may have changed them elsewhere since.
     state.reload()

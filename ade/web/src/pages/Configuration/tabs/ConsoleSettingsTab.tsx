@@ -235,6 +235,8 @@ export function ConsoleSettingsTab({
       setAllowlist(stored.allowlist)
       setLoaded(true)
     } catch (error) {
+      if (saving.current) return
+      setLoaded(false)
       setLoadError(reasonOf(error))
     }
   }, [])
@@ -660,7 +662,7 @@ export function ConsoleSettingsTab({
       ) : null}
 
       <FullModeConfirmDialog
-        open={pendingFull}
+        open={pendingFull && loaded}
         onOpenChange={setPendingFull}
         onConfirm={() => commitMode('full')}
         scope="default"

@@ -380,6 +380,45 @@ describe('Settings › Permissions', () => {
     expect(ticked('context::compact')).toBe('true')
   })
 
+  it('locks the defaults when they cannot be read again, until they can', async () => {
+    const picker = () => modeRow()?.querySelector('[role="combobox"]')
+    const button = () =>
+      document.getElementById(GENERAL_ANCHOR.allowlist)?.querySelector('button')
+    expect(picker()).not.toBeNull()
+    expect(button()?.disabled).toBe(false)
+
+    gate.load.mockRejectedValue(new Error('the engine is away'))
+    await written()
+    expect(picker()).toBeNull()
+    expect(button()?.disabled).toBe(true)
+    expect(modeRow()?.textContent).toContain('Not loaded: the engine is away')
+
+    gate.load.mockResolvedValue({
+      defaultMode: 'full',
+      allowlist: ['context::compact'],
+    })
+    await written()
+    expect(picker()?.textContent).toContain('Full')
+    expect(button()?.disabled).toBe(false)
+    await manage()
+    expect(ticked('context::compact')).toBe('true')
+  })
+
+  it('keeps a save that runs while they cannot be read', async () => {
+    let refuse = (_: unknown) => {}
+    let answer = (_: unknown) => {}
+    gate.load.mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+    gate.save.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await manage()
+    await written()
+    await click(box('context::compact'))
+    await act(async () => refuse(new Error('the engine is away')))
+    expect(ticked('context::compact')).toBe('true')
+    await act(async () => answer(savedAs(['context::compact', 'engine::echo'])))
+    expect(ticked('context::compact')).toBe('true')
+    expect(host?.textContent).not.toContain('Not loaded')
+  })
+
   it('offers nothing to change when nobody knows what is stored', async () => {
     gate.save.mockResolvedValue({
       ...savedAs([]),

@@ -211,6 +211,21 @@ describe('a change', () => {
     expect(ticked('toggle bank::pay')).toBe('true')
   })
 
+  it('closes the dialog when the gate no longer has its list', async () => {
+    gate.load.mockResolvedValue(gateWith({}))
+    await render()
+    await manage(GENERAL_ANCHOR.needsNoHuman)
+    expect(dialog()).not.toBeNull()
+    gate.load.mockResolvedValue(gateWith({}, { needs_no_human: false }))
+    await written()
+    expect(labelled('toggle bank::pay')).toBeNull()
+    // It doesn't open by itself when the list is back.
+    gate.load.mockResolvedValue(gateWith({}))
+    await written()
+    expect(row(GENERAL_ANCHOR.needsNoHuman)).not.toBeNull()
+    expect(labelled('toggle bank::pay')).toBeNull()
+  })
+
   it('stays on the page while somebody else changes the lists', async () => {
     gate.load.mockResolvedValue(gateWith({}))
     gate.save.mockReturnValue(new Promise(() => {}))
