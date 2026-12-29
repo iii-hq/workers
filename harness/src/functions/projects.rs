@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
-use crate::confirmed_scripts::{self, ConfirmScriptsRequest, ConfirmScriptsResponse};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::folders::SavedFolder;
@@ -33,7 +32,7 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
-     skip_permissions, worktree, scripts?, created_at_ms, updated_at_ms }] }; a script a person said yes to has confirmed: true; skip_permissions is { mode: \"inherit\" | \"on\" \
+     skip_permissions, worktree, scripts?, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
      counts, as off). Without `version: 2` it answers the old saved-folder \
@@ -292,12 +291,10 @@ pub async fn list(
     }
     let file_path = deps.cfg().await.projects_file_path.clone();
     let document = deps.projects.list(&file_path).await?;
-    let mut projects: Vec<Project> = document.projects.into_iter().map(shown).collect();
-    confirmed_scripts::mark(deps, &mut projects).await;
     Ok(ProjectsListResponse::Projects(ProjectsListV2 {
         version: 2,
         revision: document.revision,
-        projects,
+        projects: document.projects.into_iter().map(shown).collect(),
     }))
 }
 
@@ -367,11 +364,6 @@ pub async fn update(
     let file_path = deps.cfg().await.projects_file_path.clone();
     let home = projects::home_dir();
     let before = deps.projects.list(&file_path).await?.revision;
-    let new_scripts = request.scripts.is_some();
-    let held = match new_scripts {
-        true => Some(deps.projects.hold_scripts().await),
-        false => None,
-    };
     let written = deps
         .projects
         .update(
@@ -391,11 +383,6 @@ pub async fn update(
             home.as_deref(),
         )
         .await?;
-    // Before anything that can fail: the scripts are changed by now.
-    if new_scripts {
-        confirmed_scripts::forget_changed(deps, &file_path, &written.project.id).await;
-    }
-    drop(held);
     let moved = if request.bring_existing.unwrap_or(false) && !written.added_folders.is_empty() {
         bring_existing(
             deps,
@@ -410,19 +397,9 @@ pub async fn update(
     if written.revision != before {
         emit_changed(deps, written.revision, &written.project.id, "updated").await;
     }
-    let mut project = shown(written.project);
-    confirmed_scripts::mark(deps, std::slice::from_mut(&mut project)).await;
-    Ok(ProjectWriteResponse { project, moved })
-}
-
-pub async fn confirm_scripts(
-    deps: &Deps,
-    request: ConfirmScriptsRequest,
-) -> Result<ConfirmScriptsResponse, HarnessError> {
-    let (revision, project) = confirmed_scripts::confirm(deps, request).await?;
-    emit_changed(deps, revision, &project.id, "updated").await;
-    Ok(ConfirmScriptsResponse {
-        project: shown(project),
+    Ok(ProjectWriteResponse {
+        project: shown(written.project),
+        moved,
     })
 }
 
@@ -433,12 +410,7 @@ pub async fn delete(
     match (request.id, request.path) {
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
-            let held = deps.projects.hold_scripts().await;
             let written = deps.projects.delete(&file_path, &id).await?;
-            if !written.project.scripts.is_empty() {
-                confirmed_scripts::forget_changed(deps, &file_path, &id).await;
-            }
-            drop(held);
             let released = release(deps, &id).await?;
             emit_changed(deps, written.revision, &id, "deleted").await;
             Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
