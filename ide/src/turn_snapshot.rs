@@ -338,6 +338,10 @@ impl SnapshotRepo {
         // snapshot of the session hashed the whole tree again: 1-2.5 s per
         // hook on a large checkout. `--ignore-errors` writes the index anyway
         // and exits 1; the tree then lacks only the paths git skipped.
+        // The listings above can take a while, and this is what reads files.
+        own_settings(&self.git_dir)
+            .await
+            .map_err(|e| e.to_string())?;
         let added = self
             .run_with_paths(&index, &["add", "-A", "--ignore-errors"], &pathspecs)
             .await?;
@@ -1112,7 +1116,7 @@ mod tests {
     /// Whatever the store's settings came to say, git runs with ours.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_stores_settings_are_ours_on_every_open() {
+    async fn the_stores_settings_are_ours_on_every_use() {
         use crate::quiet_git::testing::{Programs, git};
         let dir = tempfile::tempdir().unwrap();
         let (root, store) = (dir.path().join("work"), dir.path().join("store"));
@@ -1169,6 +1173,15 @@ mod tests {
             assert_eq!(listed(&repo, &first).await, ["a.txt"], "{place}");
             assert_eq!(std::fs::read_to_string(&config).unwrap(), ours, "{place}");
         }
+        // Nor by what they came to say since it was opened.
+        let changed = config.to_str().unwrap();
+        git(
+            dir.path(),
+            &["config", "-f", changed, "filter.x.clean", &clean],
+        );
+        std::fs::write(root.join("b.txt"), "later\n").unwrap();
+        snapshot(&repo).await;
+        assert_eq!(programs.ran(), Vec::<String>::new());
 
         // The format of a repository is part of what it holds.
         std::fs::remove_dir_all(&repo.git_dir).unwrap();

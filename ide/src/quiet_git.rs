@@ -44,8 +44,9 @@ pub(crate) const QUIET_ENV: [(&str, &str); 2] =
 /// Subcommands that change files, commits or refs, or talk to a remote. They
 /// need the repository's filters, hooks and transport, so they run as they are
 /// whatever flags they carry; so do the few that are there to start a program,
-/// or take no flag that keeps them from it. Any other counts as a read.
-const AS_GIVEN: [&str; 40] = [
+/// or take no flag that keeps them from it, or that git lets an alias replace.
+/// Any other counts as a read.
+const AS_GIVEN: [&str; 42] = [
     "add",
     "am",
     "apply",
@@ -68,6 +69,7 @@ const AS_GIVEN: [&str; 40] = [
     "mergetool",
     "mv",
     "notes",
+    "pack-redundant",
     "pull",
     "push",
     "range-diff",
@@ -85,6 +87,7 @@ const AS_GIVEN: [&str; 40] = [
     "tag",
     "update-index",
     "update-ref",
+    "whatchanged",
     "write-tree",
 ];
 
@@ -216,7 +219,7 @@ pub(crate) fn quieted(argv: &[String], at: usize, listed: &str) -> Result<Vec<St
         "status" => (at + 1, &DIFF[2..]),
         "diff" | "diff-index" | "diff-files" => (at + 1, &DIFF),
         // Between commits git has no need to look inside a submodule.
-        "diff-tree" | "log" | "show" | "whatchanged" => (at + 1, &DIFF[..2]),
+        "diff-tree" | "log" | "show" => (at + 1, &DIFF[..2]),
         // Behind its own `list`.
         "stash" => (at + 2, &DIFF[..2]),
         "annotate" | "blame" => (at + 1, &DIFF[1..2]),
@@ -438,6 +441,7 @@ mod tests {
         std::os::unix::fs::symlink(programs.add("hook", ""), hook).unwrap();
         set(&root, "diff.submodule", "diff");
         set(&root, "status.submoduleSummary", "true");
+        set(&root, "log.showSignature", "true");
         set(&root, "submodule.recurse", "true");
         for name in ["a.one", "a.two", "a.conv", "a.tool", "a.txt"] {
             std::fs::write(root.join(name), "edit\n").unwrap();
@@ -456,7 +460,7 @@ mod tests {
         let flag = "--no-optional-locks";
         let watch_off = "core.fsmonitor=false";
         #[rustfmt::skip]
-        let reads: [&[&str]; 16] = [
+        let reads: [&[&str]; 18] = [
             &[flag, "status", "--porcelain=v1", "-z", "--branch", "--no-ahead-behind",
               "--untracked-files=all", "--renames", "--", "."],
             &[flag, "status", "--porcelain", "--untracked-files=no"],
@@ -479,6 +483,9 @@ mod tests {
             &[flag, "annotate", "a.conv"],
             // The commit that added the repository inside.
             &[flag, "log", "-p", "--", "inner", "a.conv"],
+            // The GitHub page. The second commit from here added the files.
+            &[flag, "log", "--all", "--format=%H%x1f%P%x1f%D%x1f%an%x1f%ct%x1f%s", "--max-count=300"],
+            &[flag, "show", "--stat", "--patch", "--no-color", "HEAD~2"],
         ];
         // A file with another date and the same body: git notes that down in
         // the index, and tells a hook.
@@ -668,6 +675,8 @@ mod tests {
             (&["git", "--no-optional-locks", "stash", "show"], None),
             (&["git", "--no-optional-locks", "archive", "HEAD"], None),
             (&["git", "--no-optional-locks", "describe", "--dirty"], None),
+            (&["git", "--no-optional-locks", "whatchanged", "-p"], None),
+            (&["git", "--no-optional-locks", "pack-redundant"], None),
             (
                 &["git", "--no-optional-locks", "worktree", "add", "x"],
                 None,
@@ -705,7 +714,7 @@ mod tests {
             "stash", "list", "--no-ext-diff", "--no-textconv", "-p",
         ];
         assert_eq!(quiet[own..], expected);
-        let read = argv(&["git", "--no-optional-locks", "whatchanged", "-p"]);
+        let read = argv(&["git", "--no-optional-locks", "log", "-p"]);
         let quiet = quieted(&read, 2, "").unwrap();
         assert_eq!(quiet[own + 2..], ["--no-ext-diff", "--no-textconv", "-p"]);
         for listed in ["filter.a=b.clean\0", "hook.a\u{FFFD}.command\0"] {

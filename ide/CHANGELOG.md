@@ -286,7 +286,8 @@
   clone shows git's own message for an object it does not have. A diff has a
   file with a filter as it is on disk, so Generate gives the model only its
   name, and Copy as patch and Create patch ask to leave it out. A templates
-  refresh makes a new shallow clone instead of fetching into the old one.
+  refresh makes a new shallow clone instead of fetching into the old one. The
+  file watch goes on after ten seconds when git does not say what is ignored.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
