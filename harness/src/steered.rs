@@ -19,7 +19,8 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
 
-const SCOPE: &str = "harness_steered";
+/// Closed to other workers.
+pub(crate) const SCOPE: &str = "harness_steered";
 
 /// The newest ones of a session; older ones lose their mark in the chat.
 const MAX: usize = 100;
