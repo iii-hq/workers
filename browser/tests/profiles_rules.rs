@@ -4,12 +4,13 @@
 //! fail (`support/profile_world.rs`).
 #![cfg(unix)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use browser::events::{EventKind, ON_HANDOFF_RESOLVED_FN, ON_SESSION_STOPPED_FN};
 use browser::functions::{CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_STOP_ID};
 use browser::profiles::DEFAULT_ID;
-use browser::session::OpenRequest;
+use browser::session::{OpenRequest, Session};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -19,6 +20,8 @@ mod private_home;
 mod profile_worker;
 #[path = "support/profile_world.rs"]
 mod profile_world;
+#[path = "support/required.rs"]
+mod required;
 
 use profile_worker::{open, title, worker};
 use profile_world::{Scratch, serve_site};
@@ -149,54 +152,59 @@ async fn an_older_worker_is_never_shown_a_tab_in_a_profile() {
     sessions.stop_all().await;
 }
 
-/// On the test's own thread: it changes where programs are looked for.
 #[tokio::test]
-async fn closing_a_profile_to_agents_stops_its_recordings() {
+async fn closing_a_profile_to_agents_ends_its_recordings_and_hides_the_older_ones() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
     if !private_home::in_child() {
         return;
     }
     let scratch = Scratch::new();
-    let programs = scratch.0.join("bin");
-    std::fs::create_dir(&programs).unwrap();
-    let ffmpeg = programs.join("ffmpeg");
-    std::fs::write(&ffmpeg, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::var("PATH").unwrap_or_default();
-    // SAFETY: this test is alone in its process, and nothing it started yet
-    // reads the environment.
-    unsafe { std::env::set_var("PATH", format!("{}:{path}", programs.display())) };
-
     let site = serve_site();
     let (sessions, _) = worker(&scratch, |_| {});
     let work = sessions.profiles.create("Work", true, 0).unwrap();
     let in_work = open(&sessions, Some("Work"), format!("{site}/check")).await;
     let plain = open(&sessions, None, format!("{site}/check")).await;
-    let video = scratch.0.join("video.webm");
-    let video = video.to_str().unwrap();
-    for tab in [&in_work, &plain] {
+    let record = async |tab: &Arc<Session>| {
         sessions
-            .start_recording(tab, video, "libvpx")
+            .start_recording(tab, Some("webm"), None, None)
             .await
-            .expect("record");
-    }
-    let (closed, ended) = sessions.set_agents(&work.id, false).await.unwrap();
-    assert!(!closed.agents);
+            .expect("record")
+            .recording_id
+    };
+    let older = record(&in_work).await;
+    let whole = sessions.stop_recording(&in_work.id).await;
+    whole.expect("it recorded").expect("a whole video");
+    let closed = |id: &str| sessions.recording_closed(&sessions.recordings.get(id).unwrap());
+    assert!(!closed(&older), "agents may use the profile so far");
+
+    let (running, not_its) = (record(&in_work).await, record(&plain).await);
+    let (changed, ended) = sessions.set_agents(&work.id, false).await.unwrap();
+    assert!(!changed.agents);
     assert_eq!(ended, std::slice::from_ref(&in_work.id));
     assert!(sessions.stop_recording(&in_work.id).await.is_none());
+    assert!(closed(&older) && closed(&running) && !closed(&not_its));
     assert!(
         sessions.stop_recording(&plain.id).await.is_some(),
         "not its tab"
     );
 
     // It is closed already: this one is a person's.
-    sessions
-        .start_recording(&in_work, video, "libvpx")
-        .await
-        .expect("record again");
+    record(&in_work).await;
     let (_, ended) = sessions.set_agents(&work.id, false).await.unwrap();
     assert!(ended.is_empty());
     assert!(sessions.stop_recording(&in_work.id).await.is_some());
+
+    // A record from before there were profiles is of the default one, and an
+    // incognito tab's of none.
+    let mut old = sessions.recordings.get(&not_its).unwrap();
+    old.profile = None;
+    sessions.set_agents(DEFAULT_ID, false).await.unwrap();
+    assert!(sessions.recording_closed(&old));
+    old.incognito = true;
+    assert!(!sessions.recording_closed(&old));
     timeout(Duration::from_secs(60), sessions.stop_all())
         .await
         .expect("the worker stops");

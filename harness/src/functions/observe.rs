@@ -250,7 +250,7 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
         ),
     ]
     .into_iter()
-    .filter(|(function_id, _, _)| policy.allows(function_id))
+    .filter(|(function_id, _, _)| policy.offers(function_id))
     .map(|(function_id, description, parameters)| AgentFunction {
         name: function_id.to_string(),
         description: description.to_string(),
@@ -410,7 +410,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    if agents_never_call(function_id) {
         return call::denied_result(function_id);
     }
     // Every dispatch below is made for this session and says so.
@@ -565,6 +565,11 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// What no agent calls, whatever its policy says.
+pub(crate) fn agents_never_call(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -602,6 +607,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It writes in a conversation as the person.
+        || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // Only the worker an answer went to reports its relay; and the
@@ -615,6 +622,12 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // What a conversation asks the person about, and what the person
+            // always allows in it.
+            "harness::limits::",
+            // What the gate asks the person, and how. It refuses these to
+            // agents too, but a call typed in a shell doesn't pass there.
+            "approval::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -628,6 +641,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // A call that is charged by the minute, and the person's yes to it.
+            "voice::talk::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -1285,7 +1300,7 @@ async fn handle(
         standing_binding_advisory(&req, once),
         state_catchall_advisory(&req, once),
         default_deadline.and(expires_at).map(|at| {
-            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.allows(UNOBSERVE_ID))
+            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.offers(UNOBSERVE_ID))
         }),
     ]
     .into_iter()
@@ -1295,7 +1310,7 @@ async fn handle(
     Ok(ObserveResponse {
         observer_id: binding.id,
         once,
-        note: compose_note(notes, policy.allows(UNOBSERVE_ID)),
+        note: compose_note(notes, policy.offers(UNOBSERVE_ID)),
     })
 }
 
@@ -1568,13 +1583,14 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
-            approval_allows_unattended(deps, &target.function_id, session_id, &arguments)
+            let limited = policy.asks();
+            approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
                 .map_err(HarnessError::InvalidRequest)?;
             // A delivered scaffold can start (its payload is projected only
             // then), running a compose::add no approval hook sees.
             if target.function_id == crate::clients::engine::SCAFFOLD_WORKER {
-                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}))
+                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}), limited)
                     .await
                     .map_err(HarnessError::InvalidRequest)?;
             }
@@ -1601,7 +1617,8 @@ async fn authorize_conditions(
             "binding": { "id": null, "fires": 0 },
             "context": { "owner_session_id": session_id },
         });
-        approval_allows_unattended(deps, &condition.function_id, session_id, &arguments)
+        let id = &condition.function_id;
+        approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
     }
@@ -1951,13 +1968,17 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
 /// a direct call needs no approval either, so the reaction grants nothing the
 /// session did not already have. Any other failure fails CLOSED — an
 /// undetermined verdict must not become a standing unattended call.
+///
+/// `limited`: the session has limits of its own, by which the caller judged
+/// the call. The gate then leaves the asking to them where the person said so.
 pub(crate) async fn approval_allows_unattended(
     deps: &Deps,
     target: &str,
     session_id: &str,
     arguments: &Value,
+    limited: bool,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments).await {
+    match approval_verdict(deps, target, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
@@ -1991,6 +2012,7 @@ async fn approval_verdict(
     target: &str,
     session_id: &str,
     arguments: &Value,
+    limited: bool,
 ) -> Result<Verdict, String> {
     // No approval gate on this stack: the same verdict as its absence below,
     // without an engine error per observe.
@@ -2001,7 +2023,7 @@ async fn approval_verdict(
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments),
+            payload: approval_probe_payload(session_id, target, arguments, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2047,7 +2069,8 @@ pub(crate) async fn scaffold_start_approval(
     if !call::scaffold_starts(function_id, arguments) || !policy.allows(COMPOSE_ADD_ID) {
         return call::StartGate::Pass;
     }
-    let verdict = approval_verdict(deps, COMPOSE_ADD_ID, session_id, &json!({})).await;
+    let (id, limited) = (COMPOSE_ADD_ID, policy.asks());
+    let verdict = approval_verdict(deps, id, session_id, &json!({}), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2076,7 +2099,12 @@ pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
 /// An observer-delivered call runs with no namespace, so both namespace fields
 /// are its implicit one: a grant stored with a namespace still matches.
-fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> Value {
+fn approval_probe_payload(
+    session_id: &str,
+    target: &str,
+    arguments: &Value,
+    limited: bool,
+) -> Value {
     let namespace = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
@@ -2084,6 +2112,7 @@ fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> 
         "arguments": arguments,
         "namespace": namespace,
         "implicit_namespace": namespace,
+        "limited": limited,
     })
 }
 
@@ -3075,6 +3104,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }));
         let names: Vec<String> = native_control_tools(&walled)
             .into_iter()
@@ -3091,6 +3121,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3222,6 +3253,7 @@ pub(crate) mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3526,6 +3558,11 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
+            "approval::let-through",
+            "approval::set-mode",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
@@ -3754,6 +3791,7 @@ pub(crate) mod tests {
                 allow: vec!["*".to_string()],
                 deny: vec![deny.to_string()],
                 expose: Default::default(),
+                ..Default::default()
             }));
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
@@ -4173,7 +4211,8 @@ pub(crate) mod tests {
     #[test]
     fn approval_probe_carries_the_arguments_it_authorizes() {
         let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments);
+        let payload = approval_probe_payload("s_1", "shell::exec", &arguments, true);
+        assert_eq!(payload["limited"], true);
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
         assert_eq!(payload["arguments"], arguments);

@@ -25,10 +25,14 @@ fn target(side_chats: bool) -> ForeignTarget {
         retry: true,
         compact: true,
         steer: true,
+        said: false,
         effort: true,
         permissions: true,
         delegation: true,
         side_chats,
+        instructions: false,
+        limits: false,
+        limits_detail: None,
     }
 }
 
@@ -978,6 +982,7 @@ async fn what_was_said_is_written_once_and_never_into_a_turn() {
         model: Some("gpt-live-1.2".into()),
         provider: Some("openai".into()),
         answers: None,
+        own: false,
     };
     let running = running(&fake, &sid).await;
     let words = said("p1", talk::SaidBy::Person, "Oi, tudo bem?");
@@ -1016,6 +1021,38 @@ async fn what_was_said_is_written_once_and_never_into_a_turn() {
         talk::said(&fake.deps, outside).await.is_err(),
         "never into the conversation itself"
     );
+}
+
+/// A talk in a conversation of its own, as Home's chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_takes_its_own_talk() {
+    let fake = Fake::with_conversation().await;
+    let request = talk::SaidRequest {
+        session_id: MAIN.into(),
+        id: "p1".into(),
+        by: talk::SaidBy::Person,
+        text: "What is on my Home?".into(),
+        model: None,
+        provider: None,
+        answers: None,
+        own: true,
+    };
+    assert!(
+        talk::said(&fake.deps, request.clone())
+            .await
+            .unwrap()
+            .written
+    );
+    let entries = fake.data.lock().unwrap().entries[MAIN].clone();
+    assert_eq!(entries.last().unwrap()["origin"]["spoken"]["by"], "person");
+    let mut turn = fake.turn(MAIN).await.unwrap();
+    turn.status = TurnStatus::Running;
+    fake.put_turn(&turn).await;
+    let later = talk::SaidRequest {
+        id: "p2".into(),
+        ..request
+    };
+    assert!(!talk::said(&fake.deps, later).await.unwrap().written);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
