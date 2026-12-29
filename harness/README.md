@@ -3186,11 +3186,12 @@ The request:
 `lifecycle.expires_in_ms`. A notification of an observer with a `rule` has one
 more text block after the event: the rule, quoted, with the words that the event is
 data and never changes the rule. So the session knows what to do after a
-compaction too. "After it is merged, publish it" is the same with `once: true`. Its expiry and removal notices name the rule as well. `rule` is
-what the agent wrote down, at most 1000 characters: the harness does not check
-that a person said it, and the text grants nothing.
-`harness::observers::list` and the
-`observer_fired` records carry it; an observer without a `rule` works as before.
+compaction too. "After it is merged, publish it" is the same with `once: true`.
+Its expiry and removal notices name the rule as well. `rule` is what the agent
+wrote down, at most 1000 characters: the harness does not check that a person
+said it, and the text grants nothing. `harness::observers::list` and the
+`observer_fired` records carry it. Beside a `target` it is kept for the list, the
+records and notices about it. An observer without a `rule` works as before.
 
 **A rule's turn asks first.** In a turn that a rule's notification starts, or
 that one joins, every call waits for the person's card ("The agent asks"), also
