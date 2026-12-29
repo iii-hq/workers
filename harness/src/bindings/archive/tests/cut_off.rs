@@ -169,11 +169,11 @@ async fn events_a_restart_lost_are_told_once() {
 
     let words = "came while this conversation was archived";
     wait_for("the notice", || told_of_gap(&stack, "s1", words)).await;
-    assert_ne!(
-        turn(&stack, "s1")["turn_id"],
-        "t_last",
-        "it may wait for one"
-    );
+    // It may wait for one of them. The turn begins after its message is there.
+    wait_for("a turn for the notice", || {
+        turn(&stack, "s1")["turn_id"] != "t_last"
+    })
+    .await;
 }
 
 // Prevents: a conversation told of events that were lost although all arrived.
