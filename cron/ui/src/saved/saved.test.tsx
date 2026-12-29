@@ -204,6 +204,12 @@ describe('the list of saved schedules', () => {
     expect(openConversation).toHaveBeenCalledWith('cron-a')
   })
 
+  it('shows a fresh session even before a schedule is enabled', async () => {
+    schedules = [row('a', { enabled: false, target: { agent: { model: 'm', each_run: 'fresh_session' } } })]
+    await render()
+    expect(view.querySelector('li')?.textContent).toContain('Each run starts fresh in its chat.')
+  })
+
   it('says that a run had nothing to report, and leads to the latest of many chats', async () => {
     schedules = [
       row('a', {
@@ -516,17 +522,17 @@ describe('the editor', () => {
   it('does not offer its own chat, or one that is not there, as a chosen one', async () => {
     schedules = [row('a', { target: { agent: { model: 'm', chat: 'main' } } })]
     await render({ first: { id: 'a' } })
-    expect(field('Runs in').querySelectorAll('option')).toHaveLength(3)
+    expect(field('Runs in').querySelectorAll('option')).toHaveLength(4)
     await act(async () => root.render(null))
     refuse['session::get'] = { message: 'no such chat' }
     await render({ first: {} })
-    expect(field('Runs in').querySelectorAll('option')).toHaveLength(3)
+    expect(field('Runs in').querySelectorAll('option')).toHaveLength(4)
   })
 
   it('can write into the open chat, which keeps its own model', async () => {
     await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
     expect(field('Runs in').textContent).toContain('Keep the release moving')
-    await type('Runs in', 'main')
+    await type('Runs in', 'chat:main')
     expect(view.querySelector('[aria-label="Runs as"]')).toBeNull()
     await press('Save')
     expect(sent('cron::schedules::create')[0]?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
@@ -649,9 +655,20 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Its agent is claude-code, on opus.')
   })
 
+  it('can start fresh each run in a single chat', async () => {
+    await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
+    expect(field('Runs in').textContent).toContain('Same chat, fresh session')
+    await type('Runs in', 'fresh_session')
+    expect(view.textContent).toContain('Each run starts fresh in its chat.')
+    await press('Save')
+    expect(sent('cron::schedules::create')[0]?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'n', each_run: 'fresh_session' },
+    })
+  })
+
   it('can start a new chat for each run and stay quiet', async () => {
     await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
-    await type('Runs in', 'new')
+    await type('Runs in', 'new_chat')
     await act(async () => field('Only tell me when it finds something').click())
     await press('Save')
     expect(sent('cron::schedules::create')[0]?.target).toEqual({

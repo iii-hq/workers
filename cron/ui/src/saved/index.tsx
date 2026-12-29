@@ -232,6 +232,7 @@ function SavedRow({
           {broken ? 'Can’t run' : scheduleLine(schedule, viewerTimezone(), now)}
           {schedule.functionId ? ` · calls ${schedule.functionId}` : ''}
         </span>
+        {schedule.freshSession ? <span className="cron-saved-line">Each run starts fresh in its chat.</span> : null}
         {broken || status || chat || waits ? (
           <span className="cron-saved-facts">
             {waits ? <Badge variant="warn">Waiting</Badge> : null}

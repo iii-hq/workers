@@ -49,7 +49,7 @@ export interface AgentTarget {
   profile: string | null
   /** What runs its chat; null for iii's own agent. */
   harness: string | null
-  /** Where each run goes when it is not the same chat: `new_chat`. */
+  /** How runs start when they do not continue the conversation. */
   eachRun: string | null
   /** A run that finds nothing is left alone. */
   quiet: boolean

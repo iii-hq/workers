@@ -63,6 +63,7 @@ export interface Schedule {
   chat?: string
   /** Somebody chose that chat; otherwise it is its own, made by its first run. */
   chatChosen: boolean
+  freshSession?: boolean
   /** How many runs it has started. */
   fires: number
   /** What it calls, when it starts no agent. */
@@ -143,6 +144,7 @@ export function readSchedules(answer: unknown): Schedule[] {
         last: readLast(row.last),
         chat: asText(agent?.chat) ?? asText(agent?.session_id),
         chatChosen: asText(agent?.session_id) !== undefined,
+        freshSession: agent?.each_run === 'fresh_session',
         fires: asNumber(row.fires) ?? 0,
         functionId: asText(asRecord(row.target)?.function_id),
         broken,

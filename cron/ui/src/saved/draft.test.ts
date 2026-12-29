@@ -186,7 +186,7 @@ describe('what is asked of the worker', () => {
     const agent = { prompt: 'Do it', profile: 'ops', model: 'm' }
     const { change } = open({}, agent)
     expect(change({ quiet: true })?.target).toEqual({ agent: { ...agent, quiet: true } })
-    expect(change({ newChat: true })?.target).toEqual({ agent: { ...agent, each_run: 'new_chat' } })
+    expect(change({ eachRun: 'new_chat' })?.target).toEqual({ agent: { ...agent, each_run: 'new_chat' } })
     // Another choice is another model.
     expect(change({ runsAs: 'profile:dev', quiet: true })?.target).toEqual({
       agent: { prompt: 'Do it', profile: 'dev', quiet: true },
@@ -195,7 +195,12 @@ describe('what is asked of the worker', () => {
 
   it('does not lose what only an own chat has to one chosen meanwhile', () => {
     const before = filled()
-    for (const over of [{ quiet: true }, { newChat: true }, { runsAs: 'model:other' }])
+    for (const over of [
+      { quiet: true },
+      { eachRun: 'new_chat' },
+      { eachRun: 'fresh_session' },
+      { runsAs: 'model:other' },
+    ] as const)
       expect(rebased({ ...before, ...over }, before, { ...before, chat: 'main', runsAs: '' })).toEqual({
         ...before,
         ...over,
@@ -214,19 +219,30 @@ describe('what is asked of the worker', () => {
   })
 
   it('starts a chat for each run, or goes on in one again', () => {
-    expect(createRequest(filled({ newChat: true }), 'i').target).toEqual({
+    expect(createRequest(filled({ eachRun: 'new_chat' }), 'i').target).toEqual({
       agent: { prompt: 'Do it', model: 'm', each_run: 'new_chat' },
     })
     const { draft, change } = open({}, { prompt: 'Do it', model: 'm', each_run: 'new_chat' })
-    expect(draft.newChat).toBe(true)
-    expect(change({ newChat: false })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+    expect(draft.eachRun).toBe('new_chat')
+    expect(change({ eachRun: 'same_chat' })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+  })
+
+  it('keeps fresh sessions on edits and drops them for a chosen chat', () => {
+    const agent = { prompt: 'Do it', model: 'm', each_run: 'fresh_session' }
+    const { draft, change } = open({}, agent)
+    expect(draft.eachRun).toBe('fresh_session')
+    expect(change({ prompt: 'Check it' })?.target).toEqual({ agent: { ...agent, prompt: 'Check it' } })
+    expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
+    expect(change({ eachRun: 'same_chat' })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
+    expect(change({ eachRun: 'new_chat' })?.target).toEqual({ agent: { ...agent, each_run: 'new_chat' } })
+    expect(problem({ eachRun: 'fresh_session', prompt: ' /run this' })).toContain('fresh session')
   })
 
   it('is quiet when asked, and never with a command or in a chosen chat', () => {
     expect(createRequest(filled({ quiet: true }), 'i').target).toEqual({
       agent: { prompt: 'Do it', model: 'm', quiet: true },
     })
-    expect(createRequest(filled({ quiet: true, newChat: true, chat: 'main' }), 'i').target).toEqual({
+    expect(createRequest(filled({ quiet: true, eachRun: 'new_chat', chat: 'main' }), 'i').target).toEqual({
       agent: { prompt: 'Do it', session_id: 'main' },
     })
     expect(problem({ quiet: true, prompt: ' /compact' })).toContain('command')
@@ -318,7 +334,7 @@ describe('what is asked of the worker', () => {
     const now = { ...before, runsAs: '' }
     expect(rebased({ ...before, chat: '' }, before, now)).toEqual({ ...now, chat: '', runsAs: 'model:m' })
     // How a chat of its own is made is lost no more than its model.
-    const quiet = { ...before, chat: '', quiet: true, newChat: true }
+    const quiet = { ...before, chat: '', quiet: true, eachRun: 'new_chat' } as const
     expect(rebased(quiet, { ...quiet, chat: 'main' }, now)).toEqual({ ...quiet, runsAs: 'model:m' })
   })
 

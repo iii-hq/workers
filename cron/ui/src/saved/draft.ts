@@ -31,8 +31,8 @@ export interface Draft {
   chat: string
   /** `model:<id>` or `profile:<id>`, for a chat of its own. */
   runsAs: string
-  /** Each run starts a chat, for a schedule that has no chosen one. */
-  newChat: boolean
+  /** Where runs go when nobody chose an existing chat. */
+  eachRun: 'same_chat' | 'new_chat' | 'fresh_session'
   /** A run that finds nothing is left alone; not in a chosen chat. */
   quiet: boolean
   /** What runs its chats when that is not iii's own agent. Shown, and not changed here. */
@@ -86,7 +86,7 @@ export function newDraft(timezone: string, now: number, over: Partial<Draft> = {
     timezone,
     chat: '',
     runsAs: '',
-    newChat: false,
+    eachRun: 'same_chat',
     quiet: false,
     harness: '',
     ...over,
@@ -121,7 +121,7 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
     ...timesOf(schedule.cadence, schedule.timezone),
     chat: text(agent?.session_id),
     runsAs: profile ? `profile:${profile}` : model ? `model:${model}` : '',
-    newChat: agent?.each_run === 'new_chat',
+    eachRun: agent?.each_run === 'new_chat' || agent?.each_run === 'fresh_session' ? agent.each_run : 'same_chat',
     quiet: agent?.quiet === true,
     harness: agent?.harness === 'iii' ? '' : text(agent?.harness),
   })
@@ -188,6 +188,8 @@ export function problemOf(
   if (startsAgent && !draft.prompt.trim()) return 'Say what the agent should do.'
   // Another harness has a default of its own.
   if (startsAgent && !draft.chat && !draft.harness && !draft.runsAs) return 'Choose the model its chat runs on.'
+  if (startsAgent && !draft.chat && draft.eachRun === 'fresh_session' && draft.prompt.trim().startsWith('/'))
+    return 'Say what to do in the fresh session instead of sending a slash command.'
   if (startsAgent && !draft.chat && draft.quiet && draft.prompt.trim().startsWith('/'))
     return 'A prompt that starts with “/” is a command, and its run can’t be a quiet one.'
   if (draft.mode === 'fixed' && !/^\d\d:\d\d$/.test(draft.time)) return 'Choose a time.'
@@ -222,7 +224,7 @@ function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
   return {
     ...kept,
     prompt,
-    ...(draft.newChat ? { each_run: 'new_chat' } : {}),
+    ...(draft.eachRun === 'same_chat' ? {} : { each_run: draft.eachRun }),
     ...(draft.quiet ? { quiet: true } : {}),
   }
 }
@@ -272,7 +274,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   }
   // A chosen chat keeps its own model, and has nothing else to choose here.
   const own =
-    !draft.chat && (draft.runsAs !== before.runsAs || draft.newChat !== before.newChat || draft.quiet !== before.quiet)
+    !draft.chat && (draft.runsAs !== before.runsAs || draft.eachRun !== before.eachRun || draft.quiet !== before.quiet)
   if (agent && (draft.chat !== before.chat || own)) {
     changed.target = { agent: agentFor(draft, agent, before) }
   } else if (agent && draft.prompt.trim() !== before.prompt.trim()) {
@@ -284,7 +286,7 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
 }
 
 /** What only a chat of the schedule's own has: whoever changes it means one. */
-const OF_ITS_OWN = ['runsAs', 'newChat', 'quiet'] as const
+const OF_ITS_OWN = ['runsAs', 'eachRun', 'quiet'] as const
 const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'once', 'timezone'] as const
 
 /**

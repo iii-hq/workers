@@ -336,7 +336,7 @@ function Fields({
       : []),
   ]
   // A profile only says how a chat is made, and its own has been since its first run.
-  const made = own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0
+  const made = own !== undefined && draft.eachRun !== 'new_chat' && (before?.schedule.fires ?? 0) > 0
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
   return (
     <>
@@ -359,25 +359,37 @@ function Fields({
             <Selector
               id={`${id}-chat`}
               aria-label="Runs in"
-              value={draft.chat || (draft.newChat ? 'new' : 'own')}
+              value={draft.chat ? `chat:${draft.chat}` : draft.eachRun}
               onChange={(to) =>
-                change(to === 'own' || to === 'new' ? { chat: '', newChat: to === 'new' } : { chat: to })
+                change(
+                  to === 'same_chat' || to === 'new_chat' || to === 'fresh_session'
+                    ? { chat: '', eachRun: to }
+                    : { chat: to.slice('chat:'.length) },
+                )
               }
               options={[
                 {
-                  value: 'own',
+                  value: 'same_chat',
                   label: 'A chat of its own',
                   description: 'Made at the first run; every run goes on in it',
                 },
                 {
-                  value: 'new',
+                  value: 'new_chat',
                   label: 'A new chat each run',
                   description: 'Each run knows nothing of the ones before',
                 },
-                ...chats,
+                {
+                  value: 'fresh_session',
+                  label: 'Same chat, fresh session',
+                  description: 'Each run starts fresh in its chat. Replies continue the latest run.',
+                },
+                ...chats.map((chat) => ({ ...chat, value: `chat:${chat.value}` })),
               ]}
             />
           </Field>
+          {!draft.chat && draft.eachRun === 'fresh_session' ? (
+            <span className="cron-saved-line">Each run starts fresh in its chat. Earlier runs stay visible.</span>
+          ) : null}
           <Field label="Prompt" htmlFor={`${id}-prompt`}>
             <TextArea
               id={`${id}-prompt`}
