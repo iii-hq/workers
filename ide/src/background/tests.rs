@@ -566,7 +566,7 @@ async fn what_the_command_left_running_is_stopped_too() {
                 let session_ids = vec![job.session.clone()];
                 let request = crate::functions::types::KillSessionJobsRequest { session_ids };
                 let answer = crate::functions::kill::handle_session(request).await;
-                assert_eq!(answer.killed, [job.job_id.clone()]);
+                assert_eq!(answer.killed, std::slice::from_ref(&job.job_id));
             }
             _ => {}
         }

@@ -57,7 +57,7 @@
             "type": "string"
           },
           {
-            "description": "A stop asked before is still on its way, or the command runs in a sandbox until its timeout.",
+            "description": "A stop asked before is still on its way, the command runs in a sandbox until its timeout, or it had already ended and the item ends now.",
             "enum": [
               "pending"
             ],

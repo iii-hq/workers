@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use iii_sdk::IIIClient;
-use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 
 use crate::pipe;
 use crate::util;
