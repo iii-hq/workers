@@ -50,6 +50,14 @@ import {
   chatsShown,
   useChatsOnScreenVersion,
 } from '@/lib/chats-on-screen'
+import {
+  type ClosedPages,
+  type ClosedPagesActions,
+  pagesElsewhere,
+  parseClosedPages,
+  withClosedPages,
+  withPageBack,
+} from '@/lib/closed-pages'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   findPaneTab,
@@ -127,6 +135,7 @@ function workspaceState(layout: WorkspaceLayoutValue): LocalState {
     activeTabId,
     chatDrafts: parseChatDrafts(layout),
     chatPanels: parseChatPanels(layout),
+    closedPages: parseClosedPages(layout),
   }
 }
 
@@ -184,10 +193,15 @@ export function workspaceLayoutTransform(
         ? tabsOnly
         : withChatDrafts(tabsOnly, drafts)
     const panels = next.chatPanels ?? current.chatPanels
-    const withTabs =
+    const withPanels =
       panels === current.chatPanels || panels === undefined
         ? withDrafts
         : withChatPanels(withDrafts, panels)
+    const closed = next.closedPages ?? current.closedPages
+    const withTabs =
+      closed === current.closedPages || closed === undefined
+        ? withPanels
+        : withClosedPages(withPanels, closed)
     if (parseActiveTabId(layout) === next.activeTabId) return withTabs
     return withActiveTabId(withTabs, next.activeTabId, 'browser', now())
   }
@@ -302,6 +316,7 @@ function loadLocal(): LocalState {
       tabs,
       activeTabId: resolveActiveTab(tabs, activeTabId).id,
       chatPanels: parseChatPanels(parsed),
+      closedPages: parseClosedPages(parsed),
     }
   } catch {
     return fallback
@@ -317,6 +332,7 @@ function persistLocal(state: LocalState): void {
         tabs: state.tabs,
         activeTabId: state.activeTabId,
         chatPanels: state.chatPanels,
+        chatClosedPages: state.closedPages,
       }),
     )
   } catch {
@@ -389,6 +405,8 @@ export interface UseWorkspaceTabsReturn {
   givePaneToChat: (id: string, paneId: string, chatId: string | null) => void
   /** Close a chat's pane whichever chat is on screen. */
   closeChatPane: (paneId: string, tabIds?: readonly string[]) => void
+  /** Pages closed beside a chat that its sub-agents still have open. */
+  closedPages: ClosedPagesActions
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -412,6 +430,7 @@ export interface UseWorkspaceTabsOptions {
 
 const EVERY_SCREEN_SHARED = () => true
 const NO_PANELS: ChatPanels = {}
+const NOTHING_CLOSED: ClosedPages = {}
 
 export function useWorkspaceTabs({
   tabLimit = DEFAULT_TAB_LIMIT,
@@ -522,6 +541,7 @@ export function useWorkspaceTabs({
     [data, local],
   )
   const chatPanels = stored.chatPanels ?? NO_PANELS
+  const closedPages = stored.closedPages ?? NOTHING_CLOSED
   const chatPaneIds = useMemo(() => chatPanelIds(chatPanels), [chatPanels])
   const chatsVersion = useChatsOnScreenVersion()
   const partOf = useSessionPartOf()
@@ -533,9 +553,16 @@ export function useWorkspaceTabs({
   const tabs = useMemo(
     () =>
       stored.tabs.map((tab) =>
-        projectTab(tab, chatPanels, shown[tab.id], partOf),
+        projectTab(
+          tab,
+          chatPanels,
+          shown[tab.id],
+          partOf,
+          undefined,
+          closedPages,
+        ),
       ),
-    [stored.tabs, chatPanels, shown, partOf],
+    [stored.tabs, chatPanels, shown, partOf, closedPages],
   )
   const latestRef = useRef({
     shown,
@@ -1084,6 +1111,19 @@ export function useWorkspaceTabs({
     [write],
   )
 
+  const closedPagesActions = useMemo(
+    (): ClosedPagesActions => ({
+      elsewhere: (chatId) =>
+        pagesElsewhere(chatId, closedPages, chatPanels, partOf),
+      bringBack: (chatId, page) =>
+        write(() => (state) => ({
+          ...state,
+          closedPages: withPageBack(state.closedPages ?? {}, chatId, page),
+        })),
+    }),
+    [chatPanels, closedPages, partOf, write],
+  )
+
   const givePaneToChat = useCallback(
     (id: string, paneId: string, chatId: string | null) =>
       editTab(id, (tab) => withPaneChat(tab, paneId, chatId)),
@@ -1119,5 +1159,6 @@ export function useWorkspaceTabs({
     movePaneTab,
     givePaneToChat,
     closeChatPane,
+    closedPages: closedPagesActions,
   }
 }

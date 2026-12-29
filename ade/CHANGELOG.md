@@ -32,6 +32,10 @@
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
   stands beside the chat it is part of too.
+- **A page you close beside a chat stays closed.** Where a sub-agent or a side chat had the same page
+  open, its copy came up in the place of the one you closed; and closing a sub-agent's page beside
+  the chat took it from the sub-agent. Now it keeps the page, and a line above the message box says
+  so ("Researcher has IDE open"): one click brings it back beside the chat.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

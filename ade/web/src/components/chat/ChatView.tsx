@@ -336,6 +336,7 @@ import {
   type QueuedEditPayload,
   useQueuedEdits,
 } from './use-queued-edits'
+import { SubagentPages } from './SubagentPages'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -5163,6 +5164,16 @@ export function ChatView({
                   rootSessionId={conversation.id}
                   connectionState={conversationsCtx.connectionState}
                   onOpen={conversationsCtx.openConversationInPanel}
+                />
+              ) : null}
+              {conversationsCtx ? (
+                <SubagentPages
+                  className="mb-1 px-1"
+                  chatId={conversation.id}
+                  conversations={
+                    conversationsCtx.conversationRecords ??
+                    conversationsCtx.conversations
+                  }
                 />
               ) : null}
               <ConversationBackground

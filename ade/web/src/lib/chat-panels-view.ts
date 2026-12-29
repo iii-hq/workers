@@ -11,6 +11,7 @@ import {
   withPanelsOf,
 } from '@/lib/chat-panels'
 import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
+import { type ClosedPages, withPagesClosed } from '@/lib/closed-pages'
 import type { PartOf } from '@/lib/session-parents'
 import {
   isChatScreen,
@@ -78,11 +79,12 @@ interface Opening {
 }
 
 /** The panels to draw beside `chat`: its own, then those of its sub-agents and
-    side chats, without the pages that already stand there. */
+    side chats, without the pages that already stand there or were closed. */
 function panelsBeside(
   chat: ShownChat,
   chats: readonly ShownChat[],
   all: ChatPanels,
+  closed: ClosedPages,
   partOf?: PartOf,
   opening?: TabScreen,
 ): { panel: ChatPanel; chatId: string }[] {
@@ -93,6 +95,7 @@ function panelsBeside(
   const pages = new Set(
     own.flatMap(({ panel }) => tabsOf(panel).map((tab) => tab.screen)),
   )
+  for (const page of closed[chat.chatId] ?? []) pages.add(page)
   if (opening !== undefined) pages.add(opening)
   // In the order they were started: stored, a chat just edited comes last.
   const since = (id: string) => partOf?.(id)?.since ?? 0
@@ -122,6 +125,7 @@ export function projectTab(
   shown: readonly ShownChat[] = [],
   partOf?: PartOf,
   opening?: Opening,
+  closed: ClosedPages = {},
 ): WorkspaceTab {
   const paneIds = tabPaneIds(tab)
   const slots = new Map<string, { panel: ChatPanel; chatId: string }[]>()
@@ -135,6 +139,7 @@ export function projectTab(
       chat,
       chats,
       all,
+      closed,
       partOf,
       opening?.screen,
     )) {
@@ -268,13 +273,22 @@ function settleTab(
     ownIds.map((id) => sizes[paneIds.indexOf(id)]),
     ownIds.map((id) => beforeSizes[beforeIds.indexOf(id)] ?? -1),
   )
-  /** The tabs of a panel left out here, because their pages stand there. */
-  const leftOut = (panel: ChatPanel) => {
+  /** Whether a chat only has its panels here because it is part of another:
+      what is closed here, it keeps. */
+  const isPart = (chatId: string) => {
+    const beside = chatBeside(chatId, chats, rules.partOf)
+    return beside !== undefined && beside.chatId !== chatId
+  }
+  /** The tabs of a panel left out here, because their pages stand there, or
+      because they were closed here for a part that keeps them. */
+  const leftOut = (panel: ChatPanel, keepsAll = false) => {
     const drawnHere = before?.paneTabs?.[panel.id]
     if (!drawnHere || !beforeIds.includes(panel.id)) return []
-    return tabsOf(panel).filter(
-      ({ id }) => !drawnHere.some((tab) => tab.id === id),
-    )
+    const still =
+      keepsAll && paneIds.includes(panel.id)
+        ? paneTabsOf(after, panel.id)
+        : drawnHere
+    return tabsOf(panel).filter(({ id }) => !still.some((tab) => tab.id === id))
   }
   /** What stays of a panel that was closed or given away here. */
   const remains = (panel: ChatPanel): ChatPanel[] => {
@@ -302,7 +316,7 @@ function settleTab(
     const { after: _after, tabs: _tabs, ...rest } = kept ?? {}
     let screen = after.screens[index] as TabScreen
     let tabs = drawnTabs?.[id]
-    const missing = kept ? leftOut(kept) : []
+    const missing = kept ? leftOut(kept, isPart(chatId)) : []
     if (kept && missing.length > 0) {
       if (before?.screens[beforeIds.indexOf(id)] === screen)
         screen = kept.screen
@@ -344,7 +358,8 @@ function settleTab(
             ...storedPanels.flatMap((panel) =>
               own.some((index) => paneIds[index] === panel.id)
                 ? []
-                : beforeIds.includes(panel.id)
+                : beforeIds.includes(panel.id) &&
+                    !(isPart(chatId) && !paneIds.includes(panel.id))
                   ? remains(panel)
                   : [panel],
             ),
@@ -380,6 +395,39 @@ function settleTab(
   }
 }
 
+/** The pages an edit closed beside each chat that a part of it has open: its
+    own page, whose copy would come up now, or the part's. */
+function withClosings(
+  closed: ClosedPages,
+  before: WorkspaceTab,
+  after: WorkspaceTab,
+  all: ChatPanels,
+  rules: ChatViewRules,
+): ClosedPages {
+  const chats = chatColumns(after, rules.shown[after.id] ?? [])
+  const pagesOf = (tab: WorkspaceTab) =>
+    tabPaneIds(tab).flatMap((paneId) =>
+      paneTabsOf(tab, paneId).map(({ screen }) => ({ paneId, screen })),
+    )
+  const still = new Set(pagesOf(after).map(({ screen }) => screen))
+  const gone = pagesOf(before).filter(({ screen }) => !still.has(screen))
+  let next = closed
+  for (const { paneId, screen } of gone) {
+    const owner = before.paneChats?.[paneId]
+    const chatId =
+      owner && chatBeside(owner, chats, rules.partOf)?.chatId
+    if (!chatId) continue
+    const partHasIt = Object.entries(all).some(
+      ([id, { panels }]) =>
+        id !== chatId &&
+        chatBeside(id, chats, rules.partOf)?.chatId === chatId &&
+        panels.some((panel) => tabsOf(panel).some((tab) => tab.screen === screen)),
+    )
+    if (partHasIt) next = withPagesClosed(next, chatId, [screen])
+  }
+  return next
+}
+
 /** Run a workspace edit on the tabs as this browser draws them, and store what
     comes out where it belongs. */
 export function inChatView(
@@ -388,11 +436,20 @@ export function inChatView(
 ): (state: WorkspaceState) => WorkspaceState {
   return (state) => {
     const stored = state.chatPanels ?? {}
+    const closed = state.closedPages ?? {}
     const drawn = state.tabs.map((tab) =>
-      projectTab(tab, stored, rules.shown[tab.id], rules.partOf, rules.opening),
+      projectTab(
+        tab,
+        stored,
+        rules.shown[tab.id],
+        rules.partOf,
+        rules.opening,
+        closed,
+      ),
     )
     const next = update({ ...state, tabs: drawn })
     let panels = stored
+    let closedPages = closed
     const tabs = next.tabs.map((after) => {
       const index = drawn.findIndex((tab) => tab.id === after.id)
       if (index >= 0 && drawn[index] === after) return state.tabs[index]
@@ -403,9 +460,17 @@ export function inChatView(
         panels,
         rules,
       )
+      if (index >= 0)
+        closedPages = withClosings(
+          closedPages,
+          drawn[index],
+          after,
+          stored,
+          rules,
+        )
       panels = settled.panels
       return settled.tab
     })
-    return { ...next, tabs, chatPanels: panels }
+    return { ...next, tabs, chatPanels: panels, closedPages }
   }
 }

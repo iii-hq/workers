@@ -82,6 +82,7 @@ import {
   notePaneUsed,
 } from '@/lib/chats-on-screen'
 import { armCompletionBell } from '@/lib/completion-bell'
+import { ClosedPagesContext } from '@/lib/closed-pages'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,
@@ -1913,37 +1914,39 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
-                    <PaneScreens
-                      tab={activeTab}
-                      paneVisible={
-                        !isExiting && (!singleColumn || selectedOnMobile)
-                      }
-                      paneId={paneId}
-                      screen={screen}
-                      panelSide={panelSide}
-                      screenOptions={screenOptions}
-                      extPageTitles={extPageTitles}
-                      onClosePane={closePane}
-                      onActivate={(paneTabId) =>
-                        workspace.activatePaneTab(
-                          activeTab.id,
-                          paneId,
-                          paneTabId,
-                        )
-                      }
-                      onCloseTab={(paneTabId) =>
-                        onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                          workspace.closePaneTab(
+                    <ClosedPagesContext.Provider value={workspace.closedPages}>
+                      <PaneScreens
+                        tab={activeTab}
+                        paneVisible={
+                          !isExiting && (!singleColumn || selectedOnMobile)
+                        }
+                        paneId={paneId}
+                        screen={screen}
+                        panelSide={panelSide}
+                        screenOptions={screenOptions}
+                        extPageTitles={extPageTitles}
+                        onClosePane={closePane}
+                        onActivate={(paneTabId) =>
+                          workspace.activatePaneTab(
                             activeTab.id,
                             paneId,
                             paneTabId,
-                          ),
-                        )
-                      }
-                      onMove={(from, to) =>
-                        workspace.movePaneTab(activeTab.id, paneId, from, to)
-                      }
-                    />
+                          )
+                        }
+                        onCloseTab={(paneTabId) =>
+                          onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                            workspace.closePaneTab(
+                              activeTab.id,
+                              paneId,
+                              paneTabId,
+                            ),
+                          )
+                        }
+                        onMove={(from, to) =>
+                          workspace.movePaneTab(activeTab.id, paneId, from, to)
+                        }
+                      />
+                    </ClosedPagesContext.Provider>
                   </PaneActionsProvider>
                 )}
               </div>
