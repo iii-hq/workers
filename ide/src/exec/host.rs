@@ -197,9 +197,60 @@ pub(crate) fn has_exited(pid: u32) -> bool {
             pid as libc::id_t,
             &mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        ) == 0
-            && info.si_pid() != 0
+        ) != 0
+            || info.si_pid() != 0
     }
+}
+
+/// Whether anything runs in the process group `pid` leads, or led: what a
+/// command started goes on without it. One that ended and that nobody reaped
+/// yet does not run.
+#[cfg(target_os = "linux")]
+pub(crate) fn group_runs(pid: u32) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    processes.flatten().any(|process| {
+        // `<pid> (<command>) <state> <parent> <group> …`; a command may hold
+        // anything, parentheses too.
+        let stat = std::fs::read_to_string(process.path().join("stat")).unwrap_or_default();
+        let mut fields = stat
+            .rsplit_once(')')
+            .map(|(_, rest)| rest.split_ascii_whitespace())
+            .into_iter()
+            .flatten();
+        let state = fields.next();
+        let group = fields.nth(1).and_then(|group| group.parse().ok());
+        group == Some(pid) && !matches!(state, Some("Z" | "X"))
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn group_runs(pid: u32) -> bool {
+    let mut pids = [0 as libc::pid_t; 1024];
+    // SAFETY: each call writes at most the size of the buffer it is given.
+    unsafe {
+        let size = std::mem::size_of_val(&pids) as libc::c_int;
+        libc::proc_listpgrppids(pid as libc::pid_t, pids.as_mut_ptr().cast(), size);
+        pids.iter().filter(|pid| **pid != 0).any(|pid| {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of_val(&info) as libc::c_int;
+            let into = std::ptr::from_mut(&mut info).cast();
+            libc::proc_pidinfo(*pid, libc::PROC_PIDTBSDINFO, 0, into, size) == size
+                && info.pbi_status != libc::SZOMB
+        })
+    }
+}
+
+/// Nothing here says what runs in a group: its leader is what is known.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub(crate) fn group_runs(pid: u32) -> bool {
+    !has_exited(pid)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn group_runs(_pid: u32) -> bool {
+    true
 }
 
 /// The signal holding `pid` stopped, if it is stopped. `wait()` does not report

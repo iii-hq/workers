@@ -507,6 +507,109 @@ async fn a_job_that_ignores_the_stop_is_killed_with_what_it_started() {
     }
 }
 
+/// `cd app && server > server.log`: the shell dies of the signal at once and
+/// the pipes close with it, while the server is still closing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_behind_a_shell_has_its_moment_to_close() {
+    let _alone = alone().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = "trap \"sleep 0.2; echo > closed; exit 0\" TERM; echo > up; \
+                  while :; do sleep 0.02; done";
+    let line = format!(
+        "cd {} && sh -c '{server}' > server.log 2>&1; true",
+        dir.path().display()
+    );
+    let job = start(cfg(0), &line).await;
+    while !dir.path().join("up").exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let asked = Instant::now();
+    assert_eq!(job.stop().await.unwrap().via, Via::Signal);
+    let item = job.ended().await;
+    assert_eq!(item["state"], "stopped");
+    assert!(dir.path().join("closed").exists(), "killed while it closed");
+    // Nor does the stop wait for more than that.
+    assert!(asked.elapsed() < Duration::from_millis(450));
+}
+
+#[cfg(unix)]
+async fn gone(child: i32) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while unsafe { libc::kill(child, 0) } == 0 {
+        assert!(Instant::now() < deadline, "said stopped, and it runs");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `npm run dev &`: the command ended, and what it started holds the output.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_the_command_left_running_is_stopped_too() {
+    let _alone = alone().await;
+    let left = "sleep 60 & echo $!";
+    for by in ["user", "agent", "conversation", "timeout"] {
+        let cap = if by == "timeout" { 300 } else { 0 };
+        let job = start(cfg(cap), left).await;
+        job.until("up", |i| i["last_line"].is_string()).await;
+        let child: i32 = job.read(None).await.text.trim().parse().unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(job.item().await["state"], "running", "{by}");
+        match by {
+            "user" => assert_eq!(job.stop().await.unwrap().via, Via::Signal),
+            "agent" => {
+                let job_id = job.job_id.clone();
+                let kill = crate::functions::kill::handle(KillRequest { job_id });
+                assert!(kill.await.unwrap().killed);
+            }
+            "conversation" => {
+                let session_ids = vec![job.session.clone()];
+                let request = crate::functions::types::KillSessionJobsRequest { session_ids };
+                let answer = crate::functions::kill::handle_session(request).await;
+                assert_eq!(answer.killed, [job.job_id.clone()]);
+            }
+            _ => {}
+        }
+        let item = job.ended().await;
+        let who = if by == "conversation" { "user" } else { by };
+        assert_eq!(
+            (&item["state"], &item["stopped_by"]),
+            (&json!("stopped"), &json!(who)),
+            "{by}"
+        );
+        gone(child).await;
+    }
+}
+
+/// A daemon left the job's group: no signal reaches it, and nobody says one
+/// did. The command ended, and the job does as soon as someone asks.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_job_that_left_only_a_daemon_ends_when_asked_to() {
+    let _alone = alone().await;
+    for person in [true, false] {
+        let job = start(cfg(0), "setsid sleep 4 & sleep 0.1; echo up; exit 3").await;
+        job.until("up", |i| i["last_line"] == "up").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(job.item().await["state"], "running");
+        let asked = Instant::now();
+        if person {
+            assert_eq!(job.stop().await.unwrap().via, Via::Pending);
+        } else {
+            let job_id = job.job_id.clone();
+            let answer = crate::functions::kill::handle(KillRequest { job_id }).await;
+            assert!(!answer.unwrap().killed);
+        }
+        let item = job.ended().await;
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            (&item["state"], &item["exit_code"]),
+            (&json!("exited"), &json!(3))
+        );
+        assert!(item.get("stopped_by").is_none(), "{item}");
+    }
+}
+
 #[tokio::test]
 async fn what_ended_a_job_is_said() {
     let _alone = alone().await;
@@ -565,12 +668,28 @@ async fn stopping_the_conversation_is_the_person_s_stop() {
 async fn a_worker_that_closes_blames_nobody() {
     let _alone = alone().await;
     let job = start(cfg(0), "sleep 30").await;
-    assert!(crate::jobs::kill_running_host_jobs().await >= 1);
+    assert!(close().await >= 1);
+    assert_eq!(sent(&job.id).last().unwrap().1["state"], "stopped");
     let item = job.ended().await;
     assert_eq!(item["state"], "stopped");
     assert!(item.get("stopped_by").is_none(), "{item}");
-    flush().await;
-    assert_eq!(sent(&job.id).last().unwrap().1["state"], "stopped");
+}
+
+/// It ended by itself just before, so there is nothing left to kill.
+#[tokio::test]
+async fn a_worker_that_closes_says_first_what_it_has_to_say() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "true").await;
+    job.ended().await;
+    let before = job.notices().await.len();
+    let handle = jobs::get(&job.job_id).await.unwrap();
+    let background = handle.lock().await.background.clone().unwrap();
+    background.live().told = false;
+    background.ended(None, None);
+    follow(handle, background);
+    assert_eq!(sent(&job.id).len(), before);
+    close().await;
+    assert_eq!(sent(&job.id).len(), before + 1);
 }
 
 #[tokio::test]
@@ -614,6 +733,10 @@ async fn a_job_no_session_owns_is_not_here() {
         .job_id;
     let handle = jobs::get(&job_id).await.unwrap();
     assert!(handle.lock().await.background.is_none());
+    // A job left running outlives this test's runtime, and is never over.
+    while !handle.lock().await.finalized {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

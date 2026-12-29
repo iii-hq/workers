@@ -223,6 +223,8 @@ struct Live {
     /// The signal that ended the process, which has no exit code then.
     exit_signal: Option<i32>,
     pending: Pending,
+    /// The last notice went out.
+    told: bool,
 }
 
 /// What no notice said yet.
@@ -724,10 +726,16 @@ pub async fn stop(req: StopRequest) -> Result<StopAnswer, ExecError> {
     if h.record.status != JobStatus::Running || h.record.stopped_by.is_some() {
         return answer(Via::Pending);
     }
-    if h.host_pid.is_none() {
+    let Some(pid) = h.host_pid else {
         // As shell::kill: nothing reaches the process in the sandbox, whose
         // answer ends the job.
         h.killed(Some(StoppedBy::User));
+        return answer(Via::Pending);
+    };
+    // The command ended, and what still holds its output left its group: no
+    // signal goes out, and the job ends now, by itself.
+    if !crate::exec::host::group_runs(pid) {
+        background.stop.notify_one();
         return answer(Via::Pending);
     }
     h.record.stopped_by = Some(StoppedBy::User);
@@ -769,6 +777,7 @@ pub fn follow(handle: Arc<Mutex<JobHandle>>, background: Arc<Background>) {
                 last_output = Some(Instant::now());
                 Change::Output
             } else if pending.ended {
+                background.live().told = true;
                 return;
             } else {
                 background.changed.notified().await;
@@ -814,16 +823,23 @@ async fn send(notice: Notice) {
     }
 }
 
-/// Waits, briefly, until the notices of the jobs that ended are out: the
-/// worker is closing, and nothing else tells the harness.
-pub async fn flush() {
+/// The worker is closing: ends its host jobs and says so. How many it ended.
+pub async fn close() -> usize {
+    let killed = jobs::kill_running_host_jobs().await;
+    flush().await;
+    killed
+}
+
+/// Waits, briefly, until the notices of the jobs that ended are out: nothing
+/// else tells the harness.
+async fn flush() {
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         let mut unsent = false;
         for handle in jobs::handles().await {
             if let Some(background) = &handle.lock().await.background {
-                let pending = background.live().pending;
-                unsent |= pending.ended && (pending.added || pending.state);
+                let live = background.live();
+                unsent |= live.pending.ended && !live.told;
             }
         }
         if !unsent || Instant::now() >= deadline {

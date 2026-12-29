@@ -166,7 +166,8 @@ pub struct ExecBgRequest {
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
     /// Internal owning harness session, stamped (overwritten) by the harness
-    /// call chokepoint; omitted from published schema.
+    /// call chokepoint and believed only when the call's metadata says the same
+    /// (`exec_bg::vouched`); omitted from published schema.
     #[serde(default)]
     #[schemars(skip)]
     pub session_id: Option<String>,

@@ -143,6 +143,22 @@ pub async fn handle(
     }
 }
 
+/// Where a call the harness makes for a session names it
+/// (`harness/src/clients/engine.rs`).
+const SESSION_STAMP: &str = "__harness_session";
+
+/// `req` with the owner only when the harness says it: the job shows in that
+/// session's Chat, and is stopped with it. The payload alone may be an agent's,
+/// through a pipe, a script or a schedule, and the call's `metadata` never is.
+pub fn vouched(mut req: ExecBgRequest, metadata: Option<&serde_json::Value>) -> ExecBgRequest {
+    let said = metadata.and_then(|metadata| metadata.get(SESSION_STAMP)?.as_str());
+    if said.is_none() || said != req.session_id.as_deref() {
+        req.session_id = None;
+        req.function_call_id = None;
+    }
+    req
+}
+
 pub(crate) async fn spawn_host_job(
     owner: Option<Owner>,
     job_id: Option<String>,
@@ -247,13 +263,15 @@ pub(crate) async fn spawn_host_job(
             })
         });
 
-        // Race the child's exit against (a) the hard cap, (b) an external kill
+        // Race the job's end against (a) the hard cap, (b) an external kill
         // request (shell::kill / shutdown sweep, delivered via `kill_notify`),
         // (c) the person's stop, which leaves the job a moment to end by itself,
-        // and (d) the job staying stopped. On any trigger we kill the child's WHOLE
-        // process group while we still own the un-reaped Child — so the pid/pgid
-        // cannot have been reused and grandchildren die too — then loop back to
-        // reap via wait(). The `if` guards make these arms fire at most once.
+        // and (d) the job staying stopped. On any of them we signal the child's WHOLE
+        // process group, so what it started goes too, and wait on for the end.
+        //
+        // The command ends before its job does when something it started holds
+        // the output (`npm run dev &`). Until the job's end the command stays
+        // un-reaped: its number is then still the group's, which can be signalled.
         let mut kill_reason: Option<String> = None;
         let mut killed_by_request = false;
         let mut stopped_by: Option<StoppedBy> = None;
@@ -271,64 +289,64 @@ pub(crate) async fn spawn_host_job(
             tokio::pin!(cap);
             let stopped = stayed_stopped(pid);
             tokio::pin!(stopped);
+            let mut exited_at: Option<Instant> = None;
             loop {
-                tokio::select! {
-                    r = ch.wait() => break r.ok(),
-                    _ = &mut cap, if kill_reason.is_none() && !killed_by_request => {
+                let asked = kill_reason.is_some() || killed_by_request;
+                let cue = tokio::select! {
+                    _ = has_ended(&mut ch), if exited_at.is_none() => {
+                        exited_at = Some(Instant::now());
+                        continue;
+                    }
+                    _ = closed([&stdout_task, &stderr_task], exited_at), if exited_at.is_some() => {
+                        break;
+                    }
+                    _ = &mut cap, if !asked => Cue::Cap,
+                    _ = kill_notify.notified(), if !asked => Cue::Kill,
+                    _ = stop_asked(background.as_deref()), if !asked => Cue::Stop,
+                    signal = &mut stopped, if !asked => Cue::StayedStopped(signal),
+                };
+                // It had ended. What still holds its output left the group, out
+                // of reach, and nobody is to wait for that any more.
+                if exited_at.is_some() && !pid.is_some_and(crate::exec::host::group_runs) {
+                    break;
+                }
+                match cue {
+                    Cue::Cap => {
                         kill_reason = Some(format!(
                             "background job exceeded the host hard cap of {cap_ms}ms and was killed"
                         ));
                         stopped_by = Some(StoppedBy::Timeout);
-                        #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
-                    _ = kill_notify.notified(), if kill_reason.is_none() && !killed_by_request => {
-                        killed_by_request = true;
-                        #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
-                    }
-                    _ = stop_asked(background.as_deref()), if kill_reason.is_none() && !killed_by_request => {
+                    Cue::StayedStopped(signal) => kill_reason = Some(stopped_note(signal)),
+                    Cue::Kill => killed_by_request = true,
+                    Cue::Stop => {
                         killed_by_request = true;
                         #[cfg(unix)]
                         {
                             crate::exec::host::terminate_process_group(pid);
                             tokio::select! {
-                                _ = ended_by_itself(pid, [&stdout_task, &stderr_task]) => {}
+                                _ = group_ended(pid) => {}
                                 _ = tokio::time::sleep(STOP_GRACE) => {}
                                 _ = kill_notify.notified() => {}
                             }
-                            // The group too when the command itself ended: what it
-                            // started may have ignored the signal.
-                            crate::exec::host::kill_process_group(pid);
                         }
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
-                    }
-                    signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
-                        kill_reason = Some(stopped_note(signal));
-                        #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
                     }
                 }
+                #[cfg(unix)]
+                crate::exec::host::kill_process_group(pid);
+                #[cfg(not(unix))]
+                ch.start_kill()
+                    .unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                // What was held open closes now, and has its moment to.
+                exited_at = exited_at.map(|_| Instant::now());
             }
+            ch.wait().await.ok()
         } else {
             None
         };
 
-        // Join the drains under a bounded grace. After a group-kill the pipes
-        // close so these complete at once; the grace only bites the pathological
-        // case where the direct child exited naturally but a grandchild still
-        // holds the pipe open — there we abort the reader (freeing the fd) and
-        // report what we have as truncated, so the job finalizes and frees its
-        // concurrency slot instead of wedging forever.
         let (stdout_kept, stderr_kept) =
-            tokio::join!(join_drain(stdout_task), join_drain(stderr_task));
+            tokio::join!(take_drained(stdout_task), take_drained(stderr_task));
 
         // Single finalize critical section: status, exit_code, output and
         // finished_at_ms are published together, after the drains' last write. Only
@@ -581,22 +599,60 @@ async fn stop_asked(background: Option<&Background>) {
     }
 }
 
-/// Resolves when the command has exited and nothing holds its output open any
-/// more. Never reaps it: the caller signals its group next.
-#[cfg(unix)]
-async fn ended_by_itself(
-    pid: Option<u32>,
-    drains: [&Option<tokio::task::JoinHandle<KeptOutput>>; 2],
-) {
-    loop {
-        if pid.is_none_or(crate::exec::host::has_exited)
-            && drains
-                .iter()
-                .all(|drain| drain.as_ref().is_none_or(|d| d.is_finished()))
-        {
-            return;
+/// Why a job is ended before its time.
+enum Cue {
+    Cap,
+    Kill,
+    Stop,
+    StayedStopped(i32),
+}
+
+/// Resolves when the command has ended. On unix it is left un-reaped.
+async fn has_ended(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Some(pid) = child.id() else { return };
+        // Before the first look, so an end in between is heard.
+        let mut ended = signal(SignalKind::child()).ok();
+        while !crate::exec::host::has_exited(pid) {
+            let heard = async {
+                match &mut ended {
+                    Some(ended) => ended.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), heard).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    #[cfg(not(unix))]
+    let _ = child.wait().await;
+}
+
+/// Resolves when nothing holds the output open any more, or [`DRAIN_GRACE_MS`]
+/// after the command ended: a job whose command left a daemon behind must end,
+/// and free its concurrency slot, instead of wedging forever.
+async fn closed(
+    drains: [&Option<tokio::task::JoinHandle<KeptOutput>>; 2],
+    exited_at: Option<Instant>,
+) {
+    let grace = Duration::from_millis(DRAIN_GRACE_MS);
+    while drains
+        .iter()
+        .any(|drain| drain.as_ref().is_some_and(|drain| !drain.is_finished()))
+        && exited_at.is_none_or(|at| at.elapsed() < grace)
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Resolves when nothing runs in the job's process group. Neither the command
+/// nor its output says so: in `cd app && server > server.log` the shell dies of
+/// the signal at once, with the pipes, while the server is still closing.
+#[cfg(unix)]
+async fn group_ended(pid: Option<u32>) {
+    while pid.is_some_and(crate::exec::host::group_runs) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -643,25 +699,18 @@ fn stopped_note(signal: i32) -> String {
 /// What a stream leaves for its job's end: the kept text, and whether it was cut.
 type KeptOutput = (String, bool);
 
-/// Join one drain task under [`DRAIN_GRACE_MS`]; `None` when it had to be
-/// aborted. On grace expiry (a grandchild is holding the pipe open after the
-/// child exited) the reader task is aborted to release its file descriptor, so
-/// the owning job can still finalize with the output published so far.
-async fn join_drain(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option<KeptOutput> {
-    let Some(mut task) = task else {
+/// What a drain task kept; `None` when it had to be aborted. Something still
+/// holds the pipe open then ([`closed`]): the reader task goes, to release its
+/// file descriptor, and the output published so far stands.
+async fn take_drained(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option<KeptOutput> {
+    let Some(task) = task else {
         return Some(KeptOutput::default());
     };
-    let grace = Duration::from_millis(DRAIN_GRACE_MS);
-    match tokio::time::timeout(grace, &mut task).await {
-        Ok(joined) => joined.ok(),
-        Err(_) => {
-            task.abort();
-            // Wait it out: an abort lands at the next await, and a write after this
-            // point would overwrite what finalize adds to the record.
-            let _ = task.await;
-            None
-        }
-    }
+    // One that finished keeps what it returned. Waited out: an abort lands at
+    // the next await, and a write after this point would overwrite what finalize
+    // adds to the record.
+    task.abort();
+    task.await.ok()
 }
 
 /// A stream's final text. Without kept output, what the record shows so far stands,

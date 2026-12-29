@@ -59,10 +59,25 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
     // notify its kill-signal channel; the drain task, which still owns the
     // un-reaped Child, kills the process group safely while the pid is guaranteed
     // live, and its finalize-once guard preserves this Killed status + timestamp.
-    if h.host_pid.is_some() {
+    if let Some(pid) = h.host_pid {
+        let notify = jobs::kill_signal_for(&req.job_id);
+        // The command ended, and what still holds its output left its group:
+        // nothing here can be killed, and the job ends now.
+        if !crate::exec::host::group_runs(pid) {
+            let status = h.record.status.clone();
+            drop(h);
+            if let Some(n) = notify {
+                n.notify_one();
+            }
+            return Ok(KillResponse {
+                job_id: req.job_id,
+                killed: false,
+                status,
+                reason: Some("its command has already ended; the job ends now".into()),
+            });
+        }
         h.killed(Some(by));
         let status = h.record.status.clone();
-        let notify = jobs::kill_signal_for(&req.job_id);
         // Release the handle lock BEFORE notifying so the woken drain task can
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);

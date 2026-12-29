@@ -633,15 +633,17 @@ retries or a durable event history.
 The harness shows the person what a conversation's agents left running
 (`iii::background::*`, tech-specs/2026-12-chat-harnesses H26). It asks this
 worker, which knows the jobs and their output, by the sessions it stamped on
-each `shell::exec_bg`. All four are internal and refused to agents whatever a
-policy says: `shell::list` leaves argv out because a command line can hold a
-secret, and these carry it.
+each `shell::exec_bg`. A `session_id` in the payload counts only when the call's
+metadata names the same session (`__harness_session`, which the harness has
+stamped since 1.13.0 and no agent can write). Without it the job has no owner. All
+four are internal and refused to agents whatever a policy says: `shell::list`
+leaves argv out because a command line can hold a secret, and these carry it.
 
 | Function | Answers |
 |---|---|
 | `shell::background::list { session_ids }` | `{ jobs, now_ms }`: every job of those sessions still kept, running or not. |
 | `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept; `truncated` says that what was asked for is gone. |
-| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group and, up to 3 s later, `SIGKILL`. `via` is `pending` for a stop already on its way and for a sandbox job, which has no process here to signal. |
+| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. What the command left running in the group (`npm run dev &`) is stopped too. `via` is `pending` for a stop already on its way, for a sandbox job, which has no process here to signal, and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
 | `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
 
 A job is `{ id, session_id, tool_call_id?, command, description?, state,

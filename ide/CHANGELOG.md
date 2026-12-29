@@ -13,7 +13,9 @@
   `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
   `agent`, `timeout`), and, when the person did, a `note` that it did not fail
   and is not to be started again unless they ask. Agents cannot call the four.
-  A command line still never appears in `shell::list`.
+  A command line still never appears in `shell::list`. Whose a job is comes from
+  the harness alone (1.13.0 or later, by the call's metadata): with an older one,
+  `harness::stop` no longer ends the jobs of the session it stops.
 
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
@@ -282,6 +284,11 @@
   every time — and the walk is name-sorted.
 
 ### Fixed
+
+- **`shell::kill` reaches what a job's command left running** (`npm run dev &`).
+  The job stayed `running` for up to 10 s after its command ended, while the kill
+  answered `killed: true` and signalled nothing. The process group is signalled
+  now, and a kill that reaches nothing says `killed: false`.
 
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
