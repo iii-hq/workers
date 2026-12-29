@@ -1210,6 +1210,12 @@ pub async fn stop(deps: &Deps, req: StopRequest) -> Result<StopAnswer, HarnessEr
 // ---------------------------------------------------------------------------
 // The shells' notices
 
+/// [`ON_JOB_CHANGED_ID`]'s answer: whether it was a shell's word.
+#[derive(Debug, Serialize, JsonSchema)]
+struct DeliveryAck {
+    ok: bool,
+}
+
 /// The target of the observers of [`observe`]. Only what one of them delivers
 /// is a shell's word: a direct call, or another observer with this target,
 /// could put a command in anyone's conversation, or end one there.
@@ -1340,7 +1346,11 @@ pub fn register(deps: &Arc<Deps>) {
         ON_JOB_CHANGED_ID,
         RegisterFunction::new_async(move |delivered: Delivered<Value>| {
             let deps = target.clone();
-            async move { Ok::<_, Error>(json!({ "ok": on_delivery(&deps, delivered).await })) }
+            async move {
+                Ok::<_, Error>(DeliveryAck {
+                    ok: on_delivery(&deps, delivered).await,
+                })
+            }
         })
         .description(
             "Internal: put a shell worker's background job in its conversation and call \
