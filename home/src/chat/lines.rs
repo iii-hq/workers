@@ -300,6 +300,7 @@ const EACH_TIME: &[&str] = &[
     "judge*::evaluate",
     "harness::compact",
     "harness::retry",
+    "harness::usage-limits::carry-on",
     "harness::turn*",
     "harness::side-chat::*",
     "harness::budget::raise",

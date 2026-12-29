@@ -1,0 +1,281 @@
+//! A chat whose answer hit its provider's usage limit waits for the limit to
+//! come back and carries on by itself, once, with every client closed.
+//!
+//! One [`Wait`] per chat, durable in the state scope [`store::SCOPE`], for as
+//! long as the chat's last answer failed at a limit:
+//! - [`decide`] says what the record becomes when a turn ends. No clock, no
+//!   store: every rule is tested there.
+//! - [`turns`] hears from every turn that starts or ends.
+//! - [`run`](mod@run) starts what is due, as `harness::retry` does.
+//! - [`control`] is what a person does about a wait.
+//! - [`check`](mod@check) says whether a chat could run now.
+//!
+//! Where two could write one record (a press while the chat carries on), each
+//! write is a compare-and-set, so one of them wins and the record says which.
+//! As with [`crate::locks`], that is for one harness process.
+
+mod account;
+mod check;
+mod control;
+mod decide;
+mod run;
+mod store;
+mod turns;
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub(crate) use account::{GONE, TryAccount, may_start_on, try_account};
+pub use check::{CheckRequest, CheckResponse, NotReady, check};
+pub use control::{
+    CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
+    carry_on, dont_wait, list,
+};
+pub(crate) use control::{EndNoted, end_noted, setting_changed, stopped, waiting, waiting_after};
+pub use run::run;
+pub use store::SCOPE;
+pub use turns::recover;
+pub(crate) use turns::{foreign_turn_ended, forget, holds_report, starting, turn_ended};
+
+pub const LIST_ID: &str = "harness::usage-limits::list";
+pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at their provider's usage limit, \
+     { waits: [...] }, or only the one named (`session_id`). Each says until when it waits, or why it \
+     does not carry on by itself. A chat leaves the list when an answer gets through.";
+pub const CHECK_ID: &str = "harness::usage-limits::check";
+pub const CHECK_DESC: &str = "Internal control-plane: whether a message sent now would meet a usage limit the \
+     harness knows of. For a chat, `session_id`; for a new one, or a chat whose model may be another by \
+     now, `provider` and `model`, with `harness` and `account` where it has them. `answered_at_ms`: a \
+     limit met by then is lifted. `{ ready: true, met_at_ms? }`, also when nothing is known, or `{ ready: \
+     false, reason, until_ms?, provider_named?, met_at_ms }`: ask again at `until_ms`; absent, nobody \
+     knows when. Starts and changes nothing.";
+pub const CARRY_ON_ID: &str = "harness::usage-limits::carry-on";
+pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a usage limit carries on by itself \
+     when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \
+     the person saw. Refused with `limit_changed` when the chat no longer stands there, `limit_is_back` \
+     when the time has passed or is unknown (use harness::retry), and `unsupported_by_harness` when the \
+     chat cannot carry on by itself (`can_carry_on: false`). Returns the wait.";
+pub const DONT_WAIT_ID: &str = "harness::usage-limits::dont-wait";
+pub const DONT_WAIT_DESC: &str = "Internal control-plane: a chat stops waiting for its usage limit and does not \
+     start by itself; harness::stop on a waiting chat does the same. Safe to repeat. Returns the wait, or \
+     null when the chat stands at no limit.";
+pub const ON_CHANGED_FN: &str = "harness::usage-limits::on-changed";
+pub const ON_CHANGED_DESC: &str = "A chat hit a usage limit, waits for it, tries again or is past it: { session_id, \
+     wait }, `wait` null once an answer got through. For UIs and infrastructure only (filter on \
+     input.session_id): agents cannot observe it.";
+
+/// What a chat at a usage limit does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitState {
+    /// It carries on by itself at `due_at_ms`.
+    Waiting,
+    /// It starts only when a person starts it.
+    Off,
+    /// The limit still held at the last of its tries: it no longer starts by itself.
+    GaveUp,
+    /// It could not start within a day of its time: it no longer starts by itself.
+    Late,
+}
+
+/// Who asked a chat to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedBy {
+    /// The Chat setting `limits.carry_on`.
+    Setting,
+    /// A person, for this chat (`harness::usage-limits::carry-on`).
+    Person,
+}
+
+/// Who started the turn that tries a limit again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Trier {
+    /// The harness, when the wait was over.
+    Harness,
+    /// Anyone else: a retry, a message, a notification.
+    #[default]
+    Person,
+}
+
+/// A chat whose last answer failed at its provider's usage limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LimitWait {
+    pub session_id: String,
+    /// The turn that failed at the limit last.
+    pub turn_id: String,
+    /// The harness that ran it; absent for iii's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The account it ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The limit's window: `five_hour` or `week`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// When the chat first hit the limit (epoch ms), kept over refused tries.
+    pub since_ms: i64,
+    /// When the limit is back (epoch ms), as the provider said last; absent
+    /// when it said nothing that still holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+    pub state: WaitState,
+    pub by: AskedBy,
+    /// When it carries on (epoch ms), only while `waiting`. In the past,
+    /// something else holds it (it is archived, a card is open, a worker it
+    /// needs is away) and it looks again every minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
+    /// Which of its tries without a time from the provider comes next (0, 1,
+    /// 2); absent while it waits for a time the provider named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
+    /// A turn runs that tries the limit again, and who started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trying: Option<Trier>,
+    /// When the limit was last tried again (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tried_at_ms: Option<i64>,
+    /// The chat can carry on by itself. False: its harness can't run a failed
+    /// answer again (`harness::retry` refuses it then), or it is a side chat
+    /// that consults another harness's conversation.
+    pub can_carry_on: bool,
+}
+
+/// The stored record: what clients see, and what only the harness needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Wait {
+    #[serde(flatten)]
+    shown: LimitWait,
+    /// Tries refused in a row, whoever started them.
+    #[serde(default)]
+    refused: u32,
+    /// The person said not to wait: switching the setting on leaves it so.
+    #[serde(default)]
+    person_said_no: bool,
+    /// The person asked it to wait while a turn was trying the limit: they mean
+    /// the limit that turn meets, however long it ran before.
+    #[serde(default)]
+    asked_meanwhile: bool,
+    /// The account it goes on with: the one that hit the limit, or the one the
+    /// person saw when they asked it to wait. On another one ([`account`]),
+    /// nothing starts by itself.
+    #[serde(default)]
+    picked: Option<String>,
+    /// When a turn last ended at the limit ([`Wait::met_at_ms`]).
+    #[serde(default)]
+    met_at_ms: Option<i64>,
+}
+
+impl Wait {
+    /// When the limit was last met. Not `last_tried_at_ms`, which a try that
+    /// has just begun moves too, and one that never got through.
+    fn met_at_ms(&self) -> i64 {
+        self.met_at_ms.unwrap_or(self.shown.since_ms)
+    }
+}
+
+/// How a turn ended, as far as a usage limit cares.
+#[derive(Debug, Clone, PartialEq)]
+enum How {
+    /// At the limit.
+    Limit(Limit),
+    /// It never got through to the provider, and wrote nothing: no try.
+    Unreached,
+    /// It wrote nothing, and nobody can say whether it got through: a try, but
+    /// not one the limit refused.
+    Unclear,
+    /// A `/compact` that failed: the answer still waits as it did.
+    Compact,
+    /// Any other way: completed, stopped, or failed for a reason of its own.
+    Over,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Limit {
+    window: Option<String>,
+    resets_at_ms: Option<i64>,
+}
+
+/// A turn that ended.
+#[derive(Debug, Clone, PartialEq)]
+struct Ended {
+    session_id: String,
+    turn_id: String,
+    harness: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    account: Option<String>,
+    can_carry_on: bool,
+    /// It got real work done before it ended ([`decide::WORKED_MS`]).
+    worked: bool,
+    how: How,
+}
+
+/// What this process knows of the records without reading them. Cloned into
+/// [`crate::deps::Deps`].
+#[derive(Clone, Default)]
+pub struct LimitWaits {
+    /// The chats with a record, read at boot and kept by every write, so the
+    /// turns of every other chat cost no read. A record it misses (a turn
+    /// that ends while the harness boots) is met by the write's
+    /// compare-and-set, or when it is due.
+    known: Arc<Mutex<HashSet<String>>>,
+    /// They could not be read at boot: any chat may have one until they are.
+    unread: Arc<AtomicBool>,
+    changed: Arc<tokio::sync::Notify>,
+    /// A chat that is due is held by something that passes, or none could be
+    /// read; and whether anything that may hold one has changed since the
+    /// loop looked.
+    holds: Arc<AtomicBool>,
+    freed: Arc<AtomicBool>,
+}
+
+impl LimitWaits {
+    /// Whether the chat may have a record.
+    fn has(&self, session_id: &str) -> bool {
+        if self.unread.load(Ordering::SeqCst) {
+            return true;
+        }
+        let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        known.contains(session_id)
+    }
+
+    /// Something that may hold a chat back is gone: a card was answered, or a
+    /// worker's functions are there. Costs nothing while none is held.
+    pub(crate) fn look_again(&self) {
+        self.freed.store(true, Ordering::SeqCst);
+        if self.holds.load(Ordering::SeqCst) {
+            self.changed.notify_one();
+        }
+    }
+
+    fn note(&self, session_id: &str, exists: bool) {
+        let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        if exists {
+            known.insert(session_id.to_string());
+        } else {
+            known.remove(session_id);
+        }
+    }
+}
+
+/// [`ON_CHANGED_FN`]'s event.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LimitsChangedEvent {
+    pub session_id: String,
+    /// `null`: the chat stands at no limit any more.
+    #[schemars(required, schema_with = "Option::<LimitWait>::json_schema")]
+    pub wait: Option<LimitWait>,
+}
+
+#[cfg(test)]
+mod tests;

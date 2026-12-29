@@ -30,6 +30,8 @@ const MAX_PAGES: usize = 20;
 /// How often the approval items are reconciled with the gate when no
 /// engine worker change asks for it sooner.
 pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// The same until the gate has said once what it holds: chats wait for that.
+const FIRST_ANSWER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Apply one approval event the gate called: `created` sets the held
 /// call's item, `resolved` clears it.
@@ -67,6 +69,8 @@ pub(crate) struct Pending {
     pub records: Vec<Value>,
     /// Every page was read: an item missing from `records` is resolved.
     pub complete: bool,
+    /// There is no gate, or none yet.
+    pub absent: bool,
 }
 
 /// Whether a call failed because the function is not registered.
@@ -86,6 +90,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     let absent = Pending {
         records: Vec::new(),
         complete: true,
+        absent: true,
     };
     if deps.function_known_absent(LIST_PENDING_FN).await {
         return Some(absent);
@@ -132,6 +137,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
             return Some(Pending {
                 records,
                 complete: true,
+                absent: false,
             });
         }
     }
@@ -142,6 +148,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     Some(Pending {
         records,
         complete: false,
+        absent: false,
     })
 }
 
@@ -183,6 +190,9 @@ pub async fn reconcile(deps: &Deps) {
         AgentMessage::now_ms(),
     );
     super::announce(deps, events).await;
+    if deps.needs_you.note_approvals_read(pending.absent) {
+        deps.limit_waits.look_again();
+    }
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 
@@ -191,14 +201,18 @@ pub async fn reconcile(deps: &Deps) {
 pub async fn run(deps: Arc<Deps>) {
     loop {
         reconcile(&deps).await;
-        next_round(&deps.kicks.needs_you).await;
+        let every = match deps.needs_you.approvals_read() {
+            true => RECONCILE_EVERY,
+            false => FIRST_ANSWER_EVERY,
+        };
+        next_round(&deps.kicks.needs_you, every).await;
     }
 }
 
 /// Until the next reconcile: an engine worker change (`kick`), or
-/// [`RECONCILE_EVERY`] without one.
-pub(crate) async fn next_round(kick: &tokio::sync::Notify) {
-    let _ = tokio::time::timeout(RECONCILE_EVERY, kick.notified()).await;
+/// `every` without one.
+pub(crate) async fn next_round(kick: &tokio::sync::Notify, every: std::time::Duration) {
+    let _ = tokio::time::timeout(every, kick.notified()).await;
 }
 
 /// Only the engine's delivery of an observed approval event reaches the

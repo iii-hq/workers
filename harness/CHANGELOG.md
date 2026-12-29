@@ -9,6 +9,22 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
+  (internal) says whether a chat, or a new one with a given model, would run into a
+  usage limit the harness knows of, and when to ask again.
+- **A chat at its usage limit carries on by itself.** With the new Chat setting
+  `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
+  answer hit its provider's usage limit waits until the limit is back and then
+  runs the failed answer again, once, as `harness::retry` does, in iii's loop
+  and in every harness that declares `retry`. Without a time from the provider
+  it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
+  does not start more than 24 hours late, nor while the chat is archived or a
+  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
+  `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
+  `harness::usage-limits::on-changed` says every change. `harness::status` carries
+  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
+  hears of the failure only when the sub-agent no longer waits. A side chat that
+  consults another harness's conversation only says when the limit is back.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -58,6 +74,13 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **A message can be for now or not at all.** With `options.drop_if_refused:
+  true` on `harness::send`, a turn in another harness that is refused before its
+  agent got the message (its account could not be read, say) holds no later
+  message back, and neither a later send nor `harness::retry` hands that message
+  over again. Without it nothing changes.
+- **A send that is queued answers `entry_id`**, in iii's own loop and in another
+  harness: what `harness::unqueue` takes the message back by.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -93,6 +116,10 @@
 
 ### Fixed
 
+- **A message is not both taken back and run.** In another harness,
+  `harness::unqueue` could answer `removed: true` for a message the end of the
+  turn before was just starting. It now waits for that end, and answers
+  `removed: false`.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for

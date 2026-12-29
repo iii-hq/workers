@@ -395,3 +395,54 @@ fn a_run_in_progress_is_told_beside_the_hours() {
     // Nor does the stretch end where the run began.
     assert_eq!(ran(running), (61, end));
 }
+
+/// While it waits for its model the history has no row yet of what passed.
+#[test]
+fn the_times_that_wait_for_a_limit_did_not_run() {
+    let at = |ago: i64| ms(now()) / 10_000 * 10_000 - ago * 10_000;
+    let ran = |waiting: Value| {
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false, "armed_at": at(1000) }),
+            json!({ "last_scheduled_at": at(0), "waiting": waiting }),
+        );
+        last_hours(&planned, 2, 20)["band"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let waiting = json!({
+        "id": "w", "reason": "limit", "since": at(300), "until": ms(now()) + HOUR,
+        "provider_named": true, "tries": 0, "at": at(0), "before": at(1), "passed": 301,
+    });
+    assert_eq!(ran(Value::Null) - ran(waiting.clone()), 301);
+    // One of them was skipped before: it did not run once, not twice.
+    let short = |runs: Value| {
+        let mut wait = waiting.clone();
+        (wait["since"], wait["passed"]) = (json!(at(5)), json!(6));
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false, "armed_at": at(1000) }),
+            json!({ "last_scheduled_at": at(0), "waiting": wait, "runs": runs }),
+        );
+        last_hours(&planned, 2, 20)["band"]["count"].clone()
+    };
+    let skipped = json!([{ "id": "s", "status": "skipped", "scheduled_at": at(3) }]);
+    assert_eq!(short(json!([])), json!(ran(Value::Null) - 6));
+    assert_eq!(short(skipped), json!(ran(Value::Null) - 6));
+
+    let told = |more: Value| {
+        let log = json!({ "last_scheduled_at": at(0), "waiting": waiting });
+        row(&of("*/10 * * * * *", more, log))
+    };
+    let on = told(json!({}));
+    assert_eq!(
+        on["waiting"],
+        json!({
+            "reason": "limit", "since": at(300), "until": ms(now()) + HOUR,
+            "provider_named": true, "passed": 301,
+        })
+    );
+    assert_eq!(on["next_at"], json!(at(-1)));
+    // A paused one waits for nothing.
+    assert_eq!(told(json!({ "enabled": false })).get("waiting"), None);
+}

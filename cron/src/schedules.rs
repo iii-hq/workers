@@ -27,11 +27,13 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
+use crate::definition::{
+    Authority, Definition, EachRun, Missed, Overlap, Work, codes::NO_FUTURE_FIRE,
+};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
-use crate::log::{Asker, Run, RunStatus};
+use crate::log::{Asker, Reason, Run, RunStatus, Waiting};
 use crate::on_tick::{ON_TICK_FN, codes as tick_codes};
 use crate::past::past;
 use crate::reader::serve;
@@ -49,6 +51,8 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
+     waiting? ({ reason: 'limit', since, until?, provider_named, passed }: its model is at its usage \
+     limit, nothing runs, and one run is made at until for the fires that passed), \
      last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
@@ -60,7 +64,8 @@ pub const FIRES_DESCRIPTION: &str = "When each schedule fires in [from, to) (epo
      schedules: [{ id, fires: [ms], runs? }] }, or { id, band: { every_ms, count, spans: [{ from, \
      to }] }, runs? } for one with more than max_per_schedule (default 200). Past fires start \
      where this worker began to run the schedule. runs: what happened to a saved one in the \
-     window and did not simply go well, [{ id, at, status, count?, until?, skipped_by? }]. A time \
+     window and did not simply go well, [{ id, at, status, count?, until?, skipped_by?, \
+     waited_for? }]. A time \
      somebody asked to skip is not one of fires. known_from: what a saved one did before it is \
      not known any more.";
 
@@ -233,6 +238,17 @@ pub struct AgentRow {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What runs its chat. Absent for iii's own agent, and for a chat somebody
+    /// chose, which has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// `new_chat` when each run starts one: then there is no `chat`, and each
+    /// run in `cron::runs::list` names its own. Absent for the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each_run: Option<EachRun>,
+    /// A run that finds nothing is `quiet`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -289,6 +305,42 @@ pub struct SavedRow {
     /// Who asked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// While its model cannot work: nothing runs, and one run is made for all
+    /// the fires that pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingRow>,
+}
+
+/// What a saved schedule waits for. Told to an agent of another chat, only
+/// `reason` and `until`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingRow {
+    pub reason: Reason,
+    /// The first time that did not run, epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// When it goes on, or tries again. Epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// The provider said that the limit is back at `until`. `false`: nobody
+    /// did, and it tries again then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_named: Option<bool>,
+    /// How many times have passed. One run is made for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<u64>,
+}
+
+impl WaitingRow {
+    fn of(waiting: &Waiting) -> Self {
+        Self {
+            reason: waiting.reason,
+            since: Some(waiting.since),
+            until: waiting.until,
+            provider_named: Some(waiting.provider_named),
+            passed: Some(waiting.passed),
+        }
+    }
 }
 
 impl SavedRow {
@@ -315,6 +367,7 @@ impl SavedRow {
             running_ids: log.active.iter().map(|run| run.id.clone()).collect(),
             skipped_at,
             skipped_by,
+            waiting: kept.waiting().map(WaitingRow::of),
         }
     }
 }
@@ -379,10 +432,19 @@ pub struct ScheduleRow {
 impl ScheduleRow {
     /// Every time in it, epoch ms. Its runs are between the first and now.
     fn times(&self) -> impl Iterator<Item = i64> + use<> {
-        let skipped_at = self.saved.as_ref().and_then(|saved| saved.skipped_at);
-        [Some(self.since), self.next_at, self.ends_at, skipped_at]
-            .into_iter()
-            .flatten()
+        let saved = self.saved.as_ref();
+        let skipped_at = saved.and_then(|saved| saved.skipped_at);
+        let waiting = saved.and_then(|saved| saved.waiting.as_ref());
+        let until = waiting.and_then(|waiting| waiting.until);
+        [
+            Some(self.since),
+            self.next_at,
+            self.ends_at,
+            skipped_at,
+            until,
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -447,16 +509,20 @@ pub struct Mark {
     /// Epoch ms.
     pub at: i64,
     pub status: RunStatus,
-    /// How many fires it stands for, when more than one was missed.
+    /// How many fires it stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
-    /// Who asked to skip it. Absent for one skipped because the run before it
-    /// was still in progress.
+    /// Who asked to skip it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// What the schedule waited for instead of running. A `skipped` one with
+    /// neither this nor `skipped_by` came while the run before it was still in
+    /// progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 /// More fires than asked for, as the stretches they fill.
@@ -991,6 +1057,7 @@ impl Planned {
                 count: run.count,
                 until: run.until,
                 skipped_by: run.skipped_by.clone(),
+                waited_for: run.waited_for,
             })
             .collect();
         marks.sort_by_key(|mark| mark.at);
@@ -1066,9 +1133,12 @@ fn target_row(definition: &Definition, whole: bool) -> RowTarget {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
                 session_id: agent.session_id.clone(),
-                chat: chat_of(definition),
+                chat: chat_of(definition, None),
                 profile: agent.profile.clone(),
                 model: agent.model.clone(),
+                harness: agent.other_harness().map(str::to_string),
+                each_run: Some(agent.each_run).filter(|each| *each != EachRun::default()),
+                quiet: agent.quiet,
             },
         },
     }

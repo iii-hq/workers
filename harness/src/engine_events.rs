@@ -191,6 +191,8 @@ pub async fn run_catalog(deps: Arc<Deps>) {
             "function-registry cache refreshed on worker announce"
         );
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
+        // Only now does the registry know what the worker brought.
+        deps.limit_waits.look_again();
     }
 }
 

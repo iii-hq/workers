@@ -137,8 +137,10 @@ pub struct TurnCompletedEvent {
     /// `completed`, `cancelled` or `failed`.
     pub status: String,
     /// `false` while the session is still observing (an active observer, fired or not), or
-    /// when this turn drained a queued message and reseeds the session: the
-    /// run continues and a later turn carries the real outcome.
+    /// when this turn drained a queued message and reseeds the session, or while the
+    /// session waits for its usage limit (`waiting_for_limit`): the
+    /// run continues and a later turn carries the real outcome. Should that wait end
+    /// without another turn, the same turn completes once more, `terminal: true`.
     pub terminal: bool,
     pub timestamp: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,6 +160,10 @@ pub struct TurnCompletedEvent {
     /// turns, chat-projects phase 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::AccountRef>,
+    /// The turn failed at its provider's usage limit, and the session carries on by
+    /// itself then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
 }
 
 /// `harness::on-message-queued`: a pointer to a message parked in the
@@ -453,6 +459,12 @@ impl TurnEvents {
         );
         register_event(
             iii,
+            crate::limit_wait::ON_CHANGED_FN,
+            crate::limit_wait::ON_CHANGED_DESC,
+            schema_value::<crate::limit_wait::LimitsChangedEvent>(),
+        );
+        register_event(
+            iii,
             crate::functions::harnesses::ON_MODELS_CHANGED_FN,
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
@@ -460,7 +472,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed"
+             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed"
         );
 
         Self {
@@ -587,7 +599,9 @@ impl TurnEvents {
         context: Option<&crate::context_snapshot::ContextSnapshotV1>,
         open_asks: usize,
         account: Option<&crate::accounts::TurnAccount>,
+        waiting_for_limit: Option<&crate::limit_wait::WaitingForLimit>,
     ) {
+        let terminal = terminal && waiting_for_limit.is_none();
         tracing::info!(
             session_id,
             turn_id,
@@ -628,6 +642,9 @@ impl TurnEvents {
             payload["context"] = serde_json::to_value(snapshot).unwrap_or(Value::Null);
         }
         put_account(&mut payload, account);
+        if let Some(waiting) = waiting_for_limit {
+            payload["waiting_for_limit"] = serde_json::json!(waiting);
+        }
         self.emit(ON_TURN_COMPLETED_FN, payload).await;
     }
 

@@ -222,7 +222,8 @@ session, and an attach, call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one). A guest gives no yes in the person's place either: refused are
 `harness::limits::*` (what a conversation asks them about, and what they always
-allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
+allow in it), `harness::usage-limits::*` (what a chat does at its usage limit),
+`approval::let-through`, `voice::talk::*` (a call that is charged
 by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
 the rest of home that is not an agent's: `home::state::*` and
 `home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a

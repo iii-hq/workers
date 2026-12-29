@@ -2,6 +2,7 @@ use crate::discovery;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
 use crate::stack::Stack;
+use crate::stand_in_harness::StandInHarness;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::PreparedRun;
@@ -22,6 +23,15 @@ impl ScenarioRunner<'_> {
             .register_target(&self.run_id, scenario.target.as_ref())
             .map_err(|error| RunError::setup(phase, "register controlled function", error))?;
         probe.register_stand_ins(&self.fixture.stand_in_functions);
+        for id in &self.fixture.stand_in_harnesses {
+            probe
+                .start_stand_in_harness(&stack.ws_url, id)
+                .map_err(|error| RunError::setup(phase, "start stand-in harness", error))?;
+            let turn = StandInHarness::turn_function(id);
+            discovery::wait_for_functions(services.client(), &[&turn], deadline)
+                .await
+                .map_err(|error| RunError::setup(phase, "wait for stand-in harness", error))?;
+        }
 
         // Observe before the harness exists. Observers of the harness's
         // functions stay pending until it registers them; the engine-hosted

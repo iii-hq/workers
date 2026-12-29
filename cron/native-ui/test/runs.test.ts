@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { type Run, type Runs, readClock, readRuns } from '../src/model/api'
 import { barsOf, lateText, liveBars, slowing, storyOf, withRunIn } from '../src/model/runs'
 import { MINUTE } from '../src/model/time'
-import { stamp } from '../src/model/words'
+import { noteOf, stamp } from '../src/model/words'
 import { at, clockOf, listing, NOW, windowOf } from './data'
 
 const clock = readClock(clockOf())
@@ -23,6 +23,14 @@ const raw = TENTHS.map((tenths, i) => ({
 }))
 const answer = (rows: unknown[]): Runs => readRuns({ runs: [...rows].reverse(), totals: { ok: 47, failed: 1 } })
 const bars = barsOf(answer(raw), 48, clock, NOW)
+
+describe('a run that found nothing', () => {
+  it('says so, and one that found something does not', () => {
+    const note = (more: object) => noteOf(answer([{ ...raw[0], ...more }]).runs[0], clock)
+    expect(note({ quiet: true })).toBe('It found nothing to report.')
+    expect(note({})).not.toMatch(/nothing/)
+  })
+})
 
 describe('the approved bars', () => {
   it('47 of 48 passed, the slow ones in warning, the failed one in danger', () => {

@@ -923,8 +923,8 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      the parent is notified again when the retried turn ends (`report_to_parent`, default true). A \
      conversation in another harness is retried by its worker when that harness declares `retry` \
      (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
-     with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
-     the new turn's id.";
+     with `nothing_to_retry` when the last turn did not fail, or never handed over a message sent with \
+     `options.drop_if_refused`, and `busy` while a turn runs. Returns the new turn's id.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RetryRequest {
@@ -976,10 +976,26 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// the failed turn left partial output), seeded with the failed turn's
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
+    // Asking the harnesses what they are can take seconds. Before the lock, so
+    // the look-up under it is answered from memory; it also says what is wrong.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await;
+    // The turn's first step takes the same lock: the nudge lands before it reads.
+    let _guard = deps.locks.guard(&req.session_id).await;
+    retry_locked(deps, &req, crate::limit_wait::Trier::Person).await
+}
+
+/// [`retry`] under the session lock its caller holds, for whoever starts it:
+/// a chat whose wait for its usage limit is over starts the same way.
+pub(crate) async fn retry_locked(
+    deps: &Deps,
+    req: &RetryRequest,
+    by: crate::limit_wait::Trier,
+) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
     // Another harness's session: its worker continues the conversation
     // when the harness declares `retry`, else the retry is refused.
-    if let Some(turn_id) = crate::functions::ext_turn::retry(deps, session_id).await? {
+    let foreign = crate::functions::ext_turn::retry_locked(deps, session_id, by).await?;
+    if let Some(turn_id) = foreign {
         return Ok(RetryResponse { turn_id });
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -988,8 +1004,6 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     if let Some(metadata) = session.metadata_of(session_id).await? {
         crate::functions::send::ensure_writable(&metadata, session_id)?;
     }
-    // The turn's first step takes the same lock: the nudge lands before it reads.
-    let _guard = deps.locks.guard(session_id).await;
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
     let failed = failed.expect("the gate refuses a missing turn");
@@ -1011,6 +1025,7 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         Some(&failed),
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
+            by,
             ..Default::default()
         },
         &lineage,
