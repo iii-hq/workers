@@ -150,7 +150,12 @@ struct ListSkillsOutput {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-struct IndexSkillsInput {}
+struct IndexSkillsInput {
+    /// Skills to leave out, by the `name` that directory::skills::list gives
+    /// them; capitals don't count.
+    #[serde(default)]
+    without: Vec<String>,
+}
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct IndexSkillsOutput {
@@ -164,6 +169,10 @@ struct IndexSkillsOutput {
     /// overview rows that survived the filter). Cheap sanity check that
     /// doesn't require re-parsing the body.
     workers_count: usize,
+    /// The names of `without`, which are left out. Not there when none was asked
+    /// for: so a caller can tell a directory that knows `without`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    without: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -728,7 +737,7 @@ fn register_index_skills(
     let cache_inner = cache.clone();
     iii.register_function(
         "directory::skills::index",
-        RegisterFunction::new_async(move |_input: IndexSkillsInput| {
+        RegisterFunction::new_async(move |IndexSkillsInput { without }| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
@@ -751,12 +760,14 @@ fn register_index_skills(
                             .any(|root| fs.abs_path.starts_with(root))
                     })
                     .map(|fs| skill_entry_from_fs(fs, &siblings))
+                    .filter(|row| !is_named(&without, &row.name))
                     .collect();
                 let body = render_index_markdown(&rows);
                 let workers_count = rows.iter().filter(|e| is_index_overview(e)).count();
                 Ok::<_, Error>(IndexSkillsOutput {
                     body,
                     workers_count,
+                    without,
                 })
             }
         })
@@ -1328,6 +1339,12 @@ fn is_worker_overview(on_disk_id: &str) -> bool {
 /// `type:`, so without it those workers never appeared in the index at all.
 fn is_index_overview(entry: &SkillEntry) -> bool {
     entry.kind.as_deref() == Some("index") || is_worker_overview(&entry.on_disk_id)
+}
+
+/// Whether `names` has `name`; capitals and blanks around it don't count.
+fn is_named(names: &[String], name: &str) -> bool {
+    let key = |name: &str| name.trim().to_lowercase();
+    names.iter().any(|one| key(one) == key(name))
 }
 
 /// Render a `directory::skills::index` markdown document from already

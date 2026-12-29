@@ -219,6 +219,33 @@ Feature: filesystem-backed reads (directory::skills::list / directory::skills::g
     And  the index response body contains "(legacy `iii://team-b`)."
     And  the index response body does not contain "team-a/foo"
     And  the index response body does not contain "## Foo"
+    And  the index response has no "without"
+
+  # Prevents: a caller that hides a skill has to cut it out of the text.
+  Scenario: directory::skills::index leaves out the skills it is told to
+    Given a skill file at "team-c/index.md" with body:
+      """
+      ---
+      name: Charlie
+      type: index
+      ---
+      # team-c
+
+      Charlie team's worker.
+      """
+    And   a skill file at "team-d/index.md" with body:
+      """
+      ---
+      type: index
+      ---
+      # team-d
+
+      Delta team's worker.
+      """
+    When I index skills without " charlie "
+    Then the index response body does not contain "team-c"
+    And  the index response body contains "## team-d"
+    And  the index response says it left out " charlie "
 
   # ── SKILLS.md alias (case-sensitive entry-point) ────────────────────
 
