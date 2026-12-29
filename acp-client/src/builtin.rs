@@ -312,6 +312,10 @@ const fn row(
     }
 }
 
+/// A file a recheck watches: its canonical path, and its length and modified
+/// time.
+pub type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
+
 /// A row's executable found on the agent PATH.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -329,7 +333,7 @@ pub struct Found {
     /// The fallback's `needs` as found, for a row found through it.
     pub needs: Option<PathBuf>,
     /// The row's `app_server` as found, with its stamp: a recheck watches it too.
-    pub app_server: Option<(Option<PathBuf>, Option<(u64, SystemTime)>)>,
+    pub app_server: Option<FileStamp>,
 }
 
 impl Found {
