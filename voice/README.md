@@ -1273,10 +1273,10 @@ one that turns a sentence must stay as well: "an" and "aus", "vor" and "nach",
 "dich". The verb and who does it may change places, and so may the only day or
 time, within its part of the sentence. "Nein", "Moment", "warte" or "ich meine"
 take back what the words after them replace ("um drei, Moment, um vier"). With a
-"nicht" or a "kein" in what may be taken back nothing is cleaned up. A dictation
-counts as German by its small words, its days and its numbers. A very short one
-may not, and a few of its words in a text of another language may have that one
-compared as German.
+"nicht" or a "kein" before such a word, in the same part of the sentence,
+nothing is cleaned up. A dictation counts as German by its small words, its days
+and its numbers. A very short one may not, and a few of its words in a text of
+another language may have that one compared as German.
 
 ## What the traces keep
 

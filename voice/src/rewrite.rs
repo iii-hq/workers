@@ -124,7 +124,7 @@ const BEFORE_A_DENIAL: &[&str] = &[
     "isto", "ainda", "y", "pero", "yo", "el", "ellos", "usted", "todavia", "and", "but", "that",
     "if", "because", "i", "you", "he", "she", "it", "we", "they", "do", "does", "did", "is", "are",
     "was", "were", "can", "could", "will", "would", "should", "must", "has", "have", "had", "am",
-    "may", "might", "said", "says", "say", "disse", "diz", "dijo", "dice",
+    "may", "might", "said", "says", "say",
 ];
 /// The first word of a question.
 const ASKS: &[&str] = &[
@@ -801,14 +801,33 @@ fn says_the_contrary(said: &[String], kept: &[String], lost: &[&str], new: &[&st
 /// Spanish say theirs twice for once, "não sei não".
 fn lost_one_of_two(said: &[String], kept: &[String]) -> bool {
     let count = |words: &[String], denial: &str| {
-        let again = |at: usize| words.get(at + 1) == Some(&words[at]);
-        let is_it = |at: &usize| words[*at] == denial && !again(*at);
+        let is_it = |at: &usize| words[*at] == denial && !is_said_again(words, *at);
         (0..words.len()).filter(is_it).count()
     };
     let denials = ["not", "never", "without", "nobody", "nothing"];
     denials
         .iter()
         .any(|denial| count(kept, denial) < count(said, denial))
+}
+
+/// A false start: the word at `at` and a few beside it come again right after,
+/// "I don't, uh, I don't want to".
+fn is_said_again(words: &[String], at: usize) -> bool {
+    const MOST: usize = 6;
+    (1..=MOST).any(|long| {
+        let first = (at + 1).saturating_sub(long);
+        (first..=at).any(|from| {
+            let end = from + long;
+            let fillers = words
+                .iter()
+                .skip(end)
+                .take_while(|word| is(word, &[&["uh", "um", "er", "know"]]));
+            let next = end + fillers.count();
+            words
+                .get(from..end)
+                .is_some_and(|said| words.get(next..next + long) == Some(said))
+        })
+    })
 }
 
 /// "Is the server down" is a statement now.
@@ -2669,6 +2688,23 @@ mod tests {
 
     #[test]
     fn a_word_written_right_is_not_a_new_one() {
+        for (raw, cleaned) in [
+            (
+                "I don't I don't want to go there today",
+                "I don't want to go there today.",
+            ),
+            (
+                "please don't uh please don't send the email yet",
+                "Please don't send the email yet.",
+            ),
+            ("I can't can't make it today", "I can't make it today."),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        assert!(!takes(
+            "I don't know and I don't care about it",
+            "I know and I don't care about it."
+        ));
         assert!(takes(
             "right an email to the teem about there order",
             "Write an email to the team about their order."

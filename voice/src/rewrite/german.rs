@@ -21,7 +21,7 @@ const WORDS: &[(&str, &[&str])] = &[
     ("well", &["also"]), ("basically", &["sozusagen"]), ("please", &["bitte"]),
     // What denies or doubts, and its opposites.
     ("no", &["nein", "nee", "no"]), ("kein", &["kein", "keine", "keinen", "keinem", "keiner", "keines", "keins"]),
-    ("never", &["nie", "niemals"]), ("nobody", &["niemand", "niemanden", "niemandem"]), ("nothing", &["nichts", "nix"]),
+    ("never", &["nie", "niemals", "keinesfalls", "keineswegs"]), ("none", &["nirgends", "nirgendwo"]), ("nobody", &["niemand", "niemanden", "niemandem"]), ("nothing", &["nichts", "nix"]),
     ("neither", &["weder"]), ("except", &["ausser"]), ("almost", &["fast", "beinahe", "beinah", "nahezu"]),
     ("maybe", &["vielleicht", "eventuell", "evtl", "moglicherweise", "womoglich"]),
     ("avoid", &["vermeide", "vermeiden", "vermeidet"]), ("stop", &["stopp", "stoppe", "stoppen", "stoppt"]),
@@ -249,7 +249,7 @@ const ASKS_FIRST: &[&str] = &[
 const TURNS: &[&str] = &[
     "herunter", "herauf", "runter", "hinauf", "rauf", "hoch", "unter", "uber", "zuruck", "gegen", "vor", "nach", "ein",
     "aus", "auf", "ent", "ver", "miss", "weg", "los", "mit", "hin", "her", "um", "an", "ab", "zu", "be", "de", "un",
-    "ge", "ex", "in", "im", "off", "on", "frei",
+    "ge", "ex", "in", "im", "il", "ir", "off", "on", "frei",
 ];
 /// The rest of such a word has as many letters or more.
 const LETTERS_OF_A_REST: usize = 4;
@@ -416,24 +416,23 @@ pub fn says_another(
         || lost.iter().any(is_month) && new.iter().any(is_month)
 }
 
-/// A "nicht" went or came. One that a "nein" may have taken back, "wir gehen
-/// nicht hin nein wir gehen hin" or "keinen Kaffee nein Tee", may be right
-/// either way, and nobody can tell, unless the person began again.
+/// A "nicht" went or came. With one before a "nein" in the same part of the
+/// sentence, "nicht am Montag nein Dienstag" or "wir gehen nicht hin nein wir
+/// gehen hin", nobody can tell whether it still stands, unless the person began
+/// again.
 pub fn lost_a_denial(said: &[String], kept: &[String], taken_back: &[bool]) -> bool {
     let began_again = (0..said.len()).any(|at| taken_back[at] && is(&said[at], &[STARTS_AGAIN]));
     let denies = |word: &str| is(word, &[DENIALS]) && word != "no";
     let is_doubtful = |at: usize| {
+        if !taken_back[at] || !is(&said[at], &[CORRECTS]) {
+            return false;
+        }
         let from = takes_back_from(said, at, 2 * super::TAKEN_BACK_WITHIN);
-        taken_back[at]
-            && is(&said[at], &[CORRECTS])
-            && said[from.saturating_sub(1)..at]
-                .iter()
-                .any(|word| denies(word))
+        let part = said[..from].iter().rposition(|word| is(word, &[CLAUSES]));
+        said[part.unwrap_or(0)..at].iter().any(|word| denies(word))
     };
     let stands = |at: &usize| {
-        denies(&said[*at])
-            && !(began_again && taken_back[*at])
-            && said.get(at + 1) != Some(&said[*at])
+        denies(&said[*at]) && !(began_again && taken_back[*at]) && !super::is_said_again(said, *at)
     };
     let was = (0..said.len()).filter(stands).count();
     was != kept.iter().filter(|word| denies(word)).count()
@@ -448,13 +447,25 @@ pub fn changes_who(raw: &str, cleaned: &str) -> bool {
         let pairs = words
             .windows(2)
             .filter(|pair| is(&pair[0].bare, &[articles]));
-        let noun = |pair: &[Word]| pair[1].bare.trim_end_matches(['e', 'n', 's']).to_string();
-        pairs.map(noun).filter(|noun| noun.len() > 2).collect()
+        let noun = |pair: &[Word]| {
+            let noun = &pair[1].bare;
+            let ends = ["en", "es", "e", "n", "s"]
+                .iter()
+                .find_map(|end| noun.strip_suffix(end));
+            ends.filter(|stem| stem.len() > 2)
+                .unwrap_or(noun)
+                .to_string()
+        };
+        pairs.map(noun).collect()
     };
-    let (does, did) = (named(&cleaned, &["der"]), named(&raw, &["der"]));
-    let done_to = named(&raw, &["den", "dem"]);
-    does.iter()
-        .any(|noun| done_to.contains(noun) && !did.contains(noun))
+    let became = |was: &[&str], is_now: &[&str]| {
+        let (was, still) = (named(&raw, was), named(&raw, is_now));
+        named(&cleaned, is_now)
+            .iter()
+            .any(|noun| was.contains(noun) && !still.contains(noun))
+    };
+    // "Die Bank schuldet der Firma": both have to change.
+    became(&["den", "dem"], &["der"]) || became(&["die"], &["der"]) && became(&["der"], &["die"])
 }
 
 /// What may go from a German sentence without a reason that is seen: it says
@@ -623,9 +634,13 @@ pub fn is_of_another_part(said: &[String], kept: &[String], taken_back: &[bool])
                 .all(|word| is(word, &[MAY_GO, CLAUSES, &["umx"]]))
         };
         !taken_back[was]
-            && (over(&[CLAUSES]) || over(&[WHO]) && !is_first(&before) && !is_first(&before_now))
+            && (over(&[CLAUSES])
+                || is_when(word) && over(&[WHO]) && !is_first(&before) && !is_first(&before_now))
     };
-    kept.iter().filter(|word| is_when(word)).any(went_over)
+    let is_denial = |word: &&String| is(word, &[DENIALS]) && *word != "no";
+    kept.iter()
+        .filter(|word| is_when(word) || is_denial(word))
+        .any(went_over)
 }
 
 /// Where what the word at `at` takes back begins: with what comes in its place,
@@ -1256,6 +1271,18 @@ mod tests {
         let mut wrong = Vec::new();
         for (raw, cleaned) in [
             (
+                "ich komme nicht ich komme nicht mit nach Bern",
+                "Ich komme nicht mit nach Bern.",
+            ),
+            (
+                "das brauchen wir nicht äh das brauchen wir nicht mehr",
+                "Das brauchen wir nicht mehr.",
+            ),
+            (
+                "Tom kommt am Montag nein am Dienstag und Anna kommt nicht",
+                "Tom kommt am Dienstag und Anna kommt nicht.",
+            ),
+            (
                 "ich komme nicht mit und Tom kommt auch nicht mit",
                 "Ich komme nicht mit, und Tom kommt auch nicht mit.",
             ),
@@ -1780,6 +1807,42 @@ mod tests {
             (
                 "ähm den Chef hat Monika informiert",
                 "Der Chef hat Monika informiert.",
+            ),
+            (
+                "wir treffen uns nicht am Montag nein Dienstag",
+                "Wir treffen uns nicht am Dienstag.",
+            ),
+            (
+                "ich brauche keine grosse Pizza nein Pasta",
+                "Ich brauche keine grosse Pasta.",
+            ),
+            (
+                "ich möchte keinen schwarzen Kaffee nein Tee",
+                "Ich möchte keinen schwarzen Tee.",
+            ),
+            (
+                "Tom kommt am Montag nein am Dienstag und Anna kommt nicht",
+                "Tom kommt am Dienstag nicht und Anna kommt.",
+            ),
+            (
+                "ähm das ist keinesfalls mein Fehler",
+                "Das ist jedenfalls mein Fehler.",
+            ),
+            (
+                "ähm ich finde den Schlüssel nirgends",
+                "Ich finde den Schlüssel irgendwo.",
+            ),
+            (
+                "ähm das ist in der Schweiz illegal",
+                "Das ist in der Schweiz legal.",
+            ),
+            (
+                "ähm der Hund hat den Mann gebissen",
+                "Den Hund hat der Mann gebissen.",
+            ),
+            (
+                "ähm die Bank schuldet der Firma Geld",
+                "Der Bank schuldet die Firma Geld.",
             ),
             // The words of two languages.
             (
