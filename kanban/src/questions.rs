@@ -145,9 +145,30 @@ pub struct AskEntry {
 
 #[derive(Debug, Deserialize)]
 struct AskPage {
-    entries: Vec<AskEntry>,
+    entries: Vec<ListedEntry>,
     #[serde(default)]
     cursor: Option<String>,
+}
+
+/// An entry as the list gives it, also one the person is not asked yet: no
+/// event carries that.
+#[derive(Debug, Deserialize)]
+struct ListedEntry {
+    #[serde(flatten)]
+    entry: AskEntry,
+    /// While it is open: the sub-agent's parent agent is asked first.
+    #[serde(default)]
+    waits_on: Option<String>,
+}
+
+impl ListedEntry {
+    fn asks_the_person(&self) -> bool {
+        let open = matches!(
+            self.entry.state,
+            AskState::Open | AskState::Answering | AskState::Expired
+        );
+        !(open && self.waits_on.is_some())
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -725,8 +746,10 @@ pub async fn reconcile(ctx: &Ctx) -> Result<(), Error> {
         .await?;
         let page: AskPage = serde_json::from_value(value)
             .map_err(|e| Error::Handler(format!("harness ask list: {e}")))?;
-        for entry in page.entries {
-            mirror_entry(ctx, entry).await?;
+        for listed in page.entries {
+            if listed.asks_the_person() {
+                mirror_entry(ctx, listed.entry).await?;
+            }
         }
         match page.cursor {
             Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
@@ -902,6 +925,21 @@ pub async fn list_questions(ctx: Arc<Ctx>, input: ListInput) -> Result<QuestionL
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a card that says it needs the person for a question a
+    // sub-agent's parent agent is still asked.
+    #[test]
+    fn a_question_still_with_the_parent_agent_is_not_the_persons() {
+        let listed = |state: &str, waits_on: Value| -> ListedEntry {
+            serde_json::from_value(json!({"session_id": "c", "question_id": "q",
+                "turn_id": "t", "questions": [], "asked_at": 1, "state": state,
+                "waits_on": waits_on}))
+            .unwrap()
+        };
+        assert!(!listed("open", json!("agent")).asks_the_person());
+        assert!(listed("open", Value::Null).asks_the_person());
+        assert!(listed("answered", json!("agent")).asks_the_person());
+    }
 
     // Prevents: the board offering a free-text field for a question whose
     // answer the harness then refuses, so the card cannot be sent.

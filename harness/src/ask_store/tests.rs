@@ -1,4 +1,5 @@
 use super::*;
+use crate::ask::AskClass;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -1030,6 +1031,41 @@ async fn an_earlier_dismissal_settles_only_the_card_that_must_have_sent_it() {
     server.abort();
 }
 
+// Prevents: entries, kept as long as their chat and listed all at once,
+// growing by every preview anybody was ever shown.
+#[tokio::test]
+async fn a_closed_question_keeps_no_previews_and_is_still_known_as_the_same_card() {
+    let (deps, _db, server) = fixture().await;
+    let mut asked = request(json!({}));
+    asked.questions[0].options[0].preview = Some("```sh\nmake\n```".into());
+    let card = CardObjects::default();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        accept(&deps, "s", "t", question, &asked).await.unwrap();
+        let open = get(&deps, "s", question).await.unwrap();
+        assert_eq!(open.questions, asked.questions);
+        assert!(same_card(&open, "t", &asked, &card, None));
+    }
+    answer(&deps, response("s", "answered")).await.unwrap();
+    let dismissal = json!({"session_id":"s","question_id":"dismissed","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(dismissal).unwrap())
+        .await
+        .unwrap();
+    let withdrawal = json!({"session_id":"s","question_id":"withdrawn"});
+    withdraw(&deps, serde_json::from_value(withdrawal).unwrap())
+        .await
+        .unwrap();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        let closed = get(&deps, "s", question).await.unwrap();
+        assert_eq!(
+            closed.questions,
+            request(json!({})).questions,
+            "{question} keeps its question, not its previews"
+        );
+        assert!(same_card(&closed, "t", &asked, &card, None), "{question}");
+    }
+    server.abort();
+}
+
 // Prevents: the answer of one old card, sent through the chat with nothing that
 // names it, closing another that asks the same: its answer was then refused and
 // never reached the agent.
@@ -1189,6 +1225,52 @@ async fn a_dismissal_after_the_answer_is_refused() {
     crate::functions::ask_settle::settle(&deps, settle("answered"))
         .await
         .unwrap();
+    server.abort();
+}
+
+// Prevents: every open question keeping an earlier harness from closing its
+// card, for a field that says what is true of all of them.
+#[tokio::test]
+async fn only_a_workers_question_stores_that_it_takes_files() {
+    let (deps, _db, server) = fixture().await;
+    let asked = request(json!({ "takes_files": true }));
+    accept(&deps, "s", "t", "own", &asked).await.unwrap();
+    accept_with(&deps, "s", "t", "worker", &asked, Some("codex".into()))
+        .await
+        .unwrap();
+    for (question, stored) in [("own", Value::Null), ("worker", json!(true))] {
+        let key = format!("s/{question}");
+        let row = crate::state::state_get(&deps.iii, SCOPE, &key, 1000)
+            .await
+            .unwrap();
+        assert_eq!(row["state"], "open", "{question}");
+        assert_eq!(row["takes_files"], stored, "{question}");
+        assert!(get(&deps, "s", question).await.unwrap().takes_files);
+    }
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert!(listed.iter().all(|entry| entry.takes_files), "{listed:?}");
+    server.abort();
+}
+
+// Prevents: an answer with a picture that waits for a lock its own session holds.
+#[tokio::test]
+async fn pictures_are_counted_under_no_sessions_lock() {
+    let (deps, _db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let _held = deps.locks.guard("/ask-pictures").await;
+    let req = serde_json::from_value(json!({"session_id":"s","question_id":"q",
+        "answers":[{"header":"Builds","choice":"Isolate",
+            "attachments":[{"type":"image","mime":"image/png","data":"AAAA"}]}],
+        "by":{"channel":"chat"}}))
+    .unwrap();
+    let answered =
+        tokio::time::timeout(std::time::Duration::from_secs(3), answer(&deps, req)).await;
+    assert_eq!(
+        answered.expect("it waits").unwrap().state,
+        AskState::Answered
+    );
     server.abort();
 }
 
@@ -1375,6 +1457,337 @@ async fn dismissal_tells_the_agent_nothing_and_releases_the_wait_after_the_last_
     server.abort();
 }
 
+// Prevents: a chat that reads "awaiting answer" for good after the agent
+// took its last question back.
+#[tokio::test]
+async fn a_withdrawal_releases_the_wait_after_the_last_question() {
+    let (deps, db, server) = fixture().await;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    record.ask_step = Some(record.step);
+    crate::state::put_turn(&deps.iii, &record, 1000)
+        .await
+        .unwrap();
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    assert!(get(&deps, "s", "q").await.unwrap().keep_working);
+    let taken_back = WithdrawRequest {
+        session_id: "s".into(),
+        question_id: "q".into(),
+        reason: None,
+        detail: None,
+    };
+    {
+        // As from inside the agent's own step, which holds the session lock.
+        let _step = deps.locks.guard("s").await;
+        let withdrawn = withdraw(&deps, taken_back);
+        tokio::time::timeout(std::time::Duration::from_secs(5), withdrawn)
+            .await
+            .expect("a withdrawal never waits for the session lock")
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while db.lock().unwrap().statuses.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the status is written again");
+    let statuses = db.lock().unwrap().statuses.clone();
+    assert_eq!(statuses[0]["status"], "done");
+    assert!(statuses[0].get("reason").is_none_or(Value::is_null));
+    server.abort();
+}
+
+// Prevents: "Could not dismiss the question" after minutes, for a question
+// that is long closed: a step holds the session lock while its calls run.
+#[tokio::test]
+async fn a_dismissal_never_waits_for_a_running_step() {
+    let (deps, _db, server) = fixture().await;
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    let req = json!({"session_id":"s","question_id":"q","by":{"channel":"chat"}});
+    let _step = deps.locks.guard("s").await;
+    let dismissed = dismiss(&deps, serde_json::from_value(req).unwrap());
+    let entry = tokio::time::timeout(std::time::Duration::from_secs(5), dismissed)
+        .await
+        .expect("a dismissal never waits for the session lock")
+        .unwrap();
+    assert_eq!(entry.state, AskState::Dismissed);
+    server.abort();
+}
+
+// Prevents: the answer to the question of an agent that kept working closing
+// another question, the one its turn ended on, unanswered.
+#[tokio::test]
+async fn an_answer_with_lines_closes_only_the_card_it_answers() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    accept(&deps, "s", "t", "working", &working).await.unwrap();
+    let mut last = request(json!({}));
+    last.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "last", &last).await.unwrap();
+    let after = AgentMessage::now_ms() + 60_000;
+    let settled = settle_by_message(&deps, "s", after, "Builds: Isolate")
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(state_of(&db, "s", "working"), "answered");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Two cards with one header: the options say which of them it answers.
+    let mut twin = request(json!({"keep_working": true}));
+    twin.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "twin", &twin).await.unwrap();
+    let mut other = twin.clone();
+    other.questions[0].options[0].label = "Repo".into();
+    accept(&deps, "s", "t", "other", &other).await.unwrap();
+    settle_by_message(&deps, "s", after, "Scope: Repo")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "other"), "answered");
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Words of the person's own that fit two cards alike close neither.
+    let words = "Scope: only the part that was asked for";
+    let settled = settle_by_message(&deps, "s", after, words).await.unwrap();
+    assert!(settled.is_empty());
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // They close the one card that has a line for more of them.
+    let ended_on = json!({"questions":[
+        {"header":"Scope","question":"Where?","options":[{"label":"Here"},{"label":"There"}]},
+        {"header":"Tests","question":"Which?","options":[{"label":"All"},{"label":"None"}]}]});
+    let ended_on = serde_json::from_value(ended_on).unwrap();
+    accept(&deps, "s", "t", "both", &ended_on).await.unwrap();
+    settle_by_message(&deps, "s", after, "Scope: Here\nTests: only the slow ones")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "both"), "answered");
+    assert_eq!(state_of(&db, "s", "twin"), "open");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    accept(&deps, "s", "t", "final", &request(json!({})))
+        .await
+        .unwrap();
+    // Any other message still answers the question the turn ended on.
+    settle_by_message(&deps, "s", after, "The whole repository")
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "final"), "answered");
+    server.abort();
+}
+
+// Prevents: one answer closing two questions of agents that kept working, one of
+// them never answered.
+#[tokio::test]
+async fn an_answer_that_fits_two_working_cards_closes_neither() {
+    for text in ["Builds: Isolate", "Builds: whatever is faster"] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        for question in ["one", "two"] {
+            accept(&deps, "s", "t", question, &working).await.unwrap();
+        }
+        let after = AgentMessage::now_ms() + 60_000;
+        let settled = settle_by_message(&deps, "s", after, text).await.unwrap();
+        assert!(settled.is_empty(), "{text}");
+        assert_eq!(state_of(&db, "s", "one"), "open");
+        assert_eq!(state_of(&db, "s", "two"), "open");
+        // Closed by name, the other is the only one left that it fits.
+        let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"},
+            "answers":[{"header":"Builds","choice":"Isolate"}]});
+        answer(&deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+        let later = AgentMessage::now_ms() + 120_000;
+        let settled = settle_by_message(&deps, "s", later, text).await.unwrap();
+        assert_eq!(settled.len(), 1, "{text}");
+        assert_eq!(state_of(&db, "s", "two"), "answered");
+        server.abort();
+    }
+}
+
+// Prevents: the message that closed a working agent's card closing another one
+// too, when it is looked at again: by a second try, or by the boot heal.
+#[tokio::test]
+async fn a_message_stays_the_answer_of_the_card_it_closed() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    accept(&deps, "s", "t", "working", &working).await.unwrap();
+    let mut last = request(json!({}));
+    last.questions[0].header = "Scope".into();
+    accept(&deps, "s", "t", "last", &last).await.unwrap();
+    let say = async |key: &str, text: &str| {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let at = AgentMessage::now_ms();
+        let row = user_row(&sent_with_key(&db, key, "s", true), text, at, None);
+        let mut db = db.lock().unwrap();
+        db.transcripts.entry("s".into()).or_default().push(row);
+        at
+    };
+    let at = say("k1", "Builds: Isolate").await;
+    for closed in [1, 0] {
+        let settled = settle_by_message(&deps, "s", at, "Builds: Isolate").await;
+        assert_eq!(settled.unwrap().len(), closed);
+        assert_eq!(state_of(&db, "s", "last"), "open");
+    }
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "working"), "answered");
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // Edited while it waited in the queue, it has a later stamp than its card.
+    {
+        let mut db = db.lock().unwrap();
+        let row = &mut db.transcripts.get_mut("s").unwrap()[0]["message"];
+        row["timestamp"] = json!(AgentMessage::now_ms() + 1);
+        row["content"][0]["text"] = json!("Builds: Isolate, but cache it");
+    }
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "last"), "open");
+    // The next message is the answer to the card that is left.
+    say("k2", "The whole repository").await;
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
+    let last = get(&deps, "s", "last").await.unwrap();
+    assert_eq!(last.answer_text.as_deref(), Some("The whole repository"));
+    server.abort();
+}
+
+// Prevents: the same question asked twice, and the second answer lost when the
+// harness stops before it closes the card. Where a message closed the first one,
+// it may be that message, edited in the queue, that stands behind the second.
+#[tokio::test]
+async fn an_earlier_card_that_no_message_closed_holds_no_later_answer_back() {
+    for (closed_by, healed) in [("its card", 1), ("the asker", 1), ("a message", 0)] {
+        let (deps, db, server) = fixture().await;
+        let working = request(json!({"keep_working": true}));
+        let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+        accept(&deps, "s", "t", "one", &working).await.unwrap();
+        pause().await;
+        match closed_by {
+            "its card" => {
+                answer(&deps, response("s", "one")).await.unwrap();
+            }
+            "the asker" => {
+                let req = json!({"session_id": "s", "question_id": "one"});
+                withdraw(&deps, serde_json::from_value(req).unwrap())
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let at = AgentMessage::now_ms();
+                let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+                assert_eq!(settle.await.unwrap().len(), 1);
+            }
+        }
+        assert_ne!(state_of(&db, "s", "one"), "open", "{closed_by}");
+        pause().await;
+        accept(&deps, "s", "t", "two", &working).await.unwrap();
+        pause().await;
+        let entry = sent_with_key(&db, "k", "s", true);
+        let said = user_row(&entry, "Builds: Isolate", AgentMessage::now_ms(), None);
+        let rows = vec![card_result("t", "one"), card_result("t", "two"), said];
+        db.lock().unwrap().transcripts.insert("s".into(), rows);
+        let pass = heal_answered(&deps, None).await.unwrap();
+        assert_eq!(pass.settled, healed, "{closed_by}");
+        let state = if healed == 1 { "answered" } else { "open" };
+        assert_eq!(state_of(&db, "s", "two"), state, "{closed_by}");
+        server.abort();
+    }
+}
+
+// Prevents: a message that fitted two cards alike closing one of them after all
+// once the other is dismissed and the harness starts again.
+#[tokio::test]
+async fn a_message_that_closed_neither_card_stays_no_answer() {
+    let (deps, db, server) = fixture().await;
+    let working = request(json!({"keep_working": true}));
+    for question in ["one", "two"] {
+        accept(&deps, "s", "t", question, &working).await.unwrap();
+    }
+    let say = async |key: &str| {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let at = AgentMessage::now_ms();
+        let row = user_row(
+            &sent_with_key(&db, key, "s", true),
+            "Builds: Isolate",
+            at,
+            None,
+        );
+        let mut db = db.lock().unwrap();
+        db.transcripts.entry("s".into()).or_default().push(row);
+        at
+    };
+    let at = say("k1").await;
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let req = json!({"session_id":"s","question_id":"one","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "one"), "dismissed");
+    // Looked at again: by a second try, and by the boot heal.
+    let settle = settle_by_message(&deps, "s", at, "Builds: Isolate");
+    assert!(settle.await.unwrap().is_empty());
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 0);
+    assert_eq!(state_of(&db, "s", "two"), "open");
+    // Said once more, it can only mean the card that is left.
+    say("k2").await;
+    assert_eq!(heal_answered(&deps, None).await.unwrap().settled, 1);
+    assert_eq!(state_of(&db, "s", "two"), "answered");
+    server.abort();
+}
+
+// Prevents: a remark to a working agent closing the question it still has
+// open; the apps' own answer (one line per question) does close it.
+#[tokio::test]
+async fn only_an_answer_closes_the_card_of_an_agent_that_kept_working() {
+    let (deps, db, server) = fixture().await;
+    accept(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &request(json!({"keep_working": true})),
+    )
+    .await
+    .unwrap();
+    let after = AgentMessage::now_ms() + 1_000;
+    for remark in [
+        "Also update the README",
+        "Buildscripts: gone",
+        "Scope: Repo",
+    ] {
+        let settled = settle_by_message(&deps, "s", after, remark).await.unwrap();
+        assert!(settled.is_empty(), "{remark}");
+        assert_eq!(state_of(&db, "s", "q"), "open");
+    }
+    assert_eq!(
+        waits_for_answer(&deps, "s").await.unwrap(),
+        Some(Awaited::Person)
+    );
+    let settled = settle_by_message(&deps, "s", after, "Builds: my own words")
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(state_of(&db, "s", "q"), "answered");
+    assert_eq!(waits_for_answer(&deps, "s").await.unwrap(), None);
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_dismissed_settlement_for_the_ending_turn_releases_the_wait() {
     // A card with no ask entry (asked before entries existed): only a
@@ -1522,6 +1935,187 @@ fn a_text_question_is_answered_with_text_and_a_fixed_choice_refuses_it() {
     assert!(answer_text(&entry, &typed).is_err());
     let empty = answers(json!([{"header":"Replicas","other":"  "},{"header":"TLS","choice":"No"}]));
     assert!(answer_text(&entry, &empty).is_err());
+}
+
+fn with_files(attachments: Value) -> Result<AnswerRequest, serde_json::Error> {
+    serde_json::from_value(
+        json!({"session_id":"s","question_id":"q","by":{"channel":"chat"},
+        "answers":[{"header":"Builds","choice":"Isolate","attachments":attachments}]}),
+    )
+}
+
+const PDF: &str = r#"{"type":"file","attachment_id":"a_1","name":"build plan.pdf","mime":"application/pdf","size":12}"#;
+const PICTURE: &str = r#"{"type":"image","mime":"image/png","data":"aGk=","attachment_id":"a_2"}"#;
+
+fn block(json: &str) -> Value {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn an_answer_takes_only_pictures_and_files() {
+    for other in [
+        json!({"type":"text","text":"hi"}),
+        json!({"type":"function_call","id":"c","function_id":"f","arguments":{}}),
+        json!({"type":"file","name":"no id","mime":"text/plain","size":1}),
+    ] {
+        assert!(with_files(json!([other])).is_err(), "{other}");
+    }
+    assert!(with_files(json!([block(PDF), block(PICTURE)])).is_ok());
+}
+
+// Prevents: an answer of only files refused as empty, files on a question
+// that takes only its options, and a worker's card swallowing files its
+// agent never gets.
+#[test]
+fn files_answer_a_question_that_takes_them() {
+    let entry = |deliver_to: Value, takes_files: bool, free_text: bool| -> Entry {
+        let mut questions = json!(request(json!({})).questions);
+        questions[0]["free_text"] = json!(free_text);
+        serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+            "questions":questions,"about":{},"asked_at":0,"on_expiry":"block","state":"open",
+            "deliver_to":deliver_to,"takes_files":takes_files}))
+        .unwrap()
+    };
+    let text = |entry: &Entry, answer: Value| {
+        let answers: Vec<Answer> = serde_json::from_value(json!([answer])).unwrap();
+        answer_text(entry, &answers)
+    };
+    let only = json!({"header":"Builds","attachments":[block(PDF), block(PICTURE)]});
+    let own = entry(Value::Null, true, true);
+    assert_eq!(
+        text(&own, only.clone()).unwrap(),
+        "Builds: (attached: build plan.pdf, image)"
+    );
+    let picked = json!({"header":"Builds","choice":"Isolate","attachments":[block(PDF)]});
+    assert_eq!(
+        text(&own, picked).unwrap(),
+        "Builds: Isolate (attached: build plan.pdf)"
+    );
+    let skipped = json!({"header":"Builds","skipped":true,"attachments":[block(PDF)]});
+    assert!(text(&own, skipped).is_err());
+    let empty =
+        json!({"header":"Builds","attachments":[{"type":"image","mime":"image/png","data":""}]});
+    assert!(text(&own, empty).is_err());
+    assert!(text(&entry(Value::Null, true, false), only.clone()).is_err());
+    let refused = text(&entry(json!("acp-fake"), false, true), only.clone()).unwrap_err();
+    assert!(refused.to_string().contains("takes no files"), "{refused}");
+    assert!(text(&entry(json!("acp-fake"), true, true), only).is_ok());
+}
+
+// Prevents: pictures that make a frame larger than the engine takes, for the
+// swap that closes the entry or for the listing every other chat reads.
+#[tokio::test]
+async fn a_pictures_bytes_stay_out_of_listings_and_of_a_deleted_chats_entry() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let picture = |bytes: usize| json!({"type":"image","mime":"image/png","data":"a".repeat(bytes),"attachment_id":"a_2"});
+    let half = MAX_ANSWER_IMAGE_BYTES / 2;
+    let too_large = with_files(json!([picture(half), picture(half + 1)])).unwrap();
+    let refused = answer(&deps, too_large).await.unwrap_err().to_string();
+    assert!(refused.contains("send some of them as files"), "{refused}");
+    assert_eq!(state_of(&db, "s", "q"), "open");
+
+    // An answer still on its way when its chat is deleted.
+    let before = get(&deps, "s", "q").await.unwrap();
+    let reserved = reserve(&before, with_files(json!([block(PICTURE)])).unwrap()).unwrap();
+    assert!(cas(&deps, Some(&before), &reserved).await.unwrap());
+    let kept = get(&deps, "s", "q").await.unwrap();
+    assert_eq!(kept, reserved, "a retry still has the bytes");
+    let bytes = |entry: &Entry| json!(entry)["answers"][0]["attachments"][0]["data"].clone();
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert_eq!(
+        (bytes(&kept), bytes(&listed[0])),
+        (json!("aGk="), json!(""))
+    );
+    purge(&deps, "s").await.unwrap();
+    let event = db.lock().unwrap().events[0].clone();
+    let file = &event["answers"][0]["attachments"][0];
+    assert_eq!(
+        (&file["data"], &file["attachment_id"]),
+        (&json!(""), &json!("a_2"))
+    );
+    server.abort();
+}
+
+// Prevents: answers with pictures that can't be delivered adding up to a listing
+// the engine doesn't take, which every chat and the next start need.
+#[tokio::test]
+async fn pictures_on_their_way_leave_room_for_the_listing() {
+    let (deps, db, server) = fixture().await;
+    let picture =
+        |bytes: usize| json!([{"type":"image","mime":"image/png","data":"a".repeat(bytes)}]);
+    let send = |question: &str, bytes: usize| AnswerRequest {
+        question_id: question.into(),
+        ..with_files(picture(bytes)).unwrap()
+    };
+    for question in ["one", "two", "three"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+    }
+    // Two answers whose delivery hangs.
+    for (question, bytes) in [
+        ("one", MAX_ANSWER_IMAGE_BYTES),
+        ("two", MAX_WAITING_IMAGE_BYTES - MAX_ANSWER_IMAGE_BYTES),
+    ] {
+        let before = get(&deps, "s", question).await.unwrap();
+        let next = reserve(&before, send(question, bytes)).unwrap();
+        let room = room_for_images(&deps, &next).await.unwrap();
+        assert!(room.is_some(), "{question}");
+        assert!(cas(&deps, Some(&before), &next).await.unwrap());
+    }
+    let refused = answer(&deps, send("three", 1)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("send them as files"),
+        "{refused}"
+    );
+    assert_eq!(state_of(&db, "s", "three"), "open");
+    // Once they have arrived there is room again.
+    recover(&deps).await.unwrap();
+    settles_to(&db, "s", "one", "answered").await;
+    answer(&deps, send("three", MAX_ANSWER_IMAGE_BYTES))
+        .await
+        .unwrap();
+    server.abort();
+}
+
+// Prevents: a refused file closing the card, so the answer is lost.
+#[tokio::test]
+async fn a_worker_card_that_takes_no_files_stays_open() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    for (question, takes_files) in [("none", false), ("files", true)] {
+        let req = request(json!({ "takes_files": takes_files }));
+        accept_with(&deps, "s", "t", question, &req, Some("acp-fake".into()))
+            .await
+            .unwrap();
+    }
+    let send = |question: &str| AnswerRequest {
+        question_id: question.into(),
+        ..with_files(json!([block(PDF), block(PICTURE)])).unwrap()
+    };
+    assert!(answer(&deps, send("none")).await.is_err());
+    assert_eq!(state_of(&db, "s", "none"), "open");
+    assert!(db.lock().unwrap().worker_answers.is_empty());
+
+    let closed = answer(&deps, send("files")).await.unwrap();
+    assert_eq!(closed.outcome, Some(Outcome::Answered));
+    let handed = db.lock().unwrap().worker_answers[0].clone();
+    assert_eq!(
+        handed["answers"][0]["attachments"],
+        json!([block(PDF), block(PICTURE)])
+    );
+    // The closed entry keeps the picture's id, not its bytes.
+    let kept = json!(get(&deps, "s", "files").await.unwrap());
+    let kept = &kept["answers"][0]["attachments"];
+    assert_eq!(kept[0], block(PDF));
+    assert_eq!(
+        (&kept[1]["data"], &kept[1]["attachment_id"]),
+        (&json!(""), &json!("a_2"))
+    );
+    server.abort();
 }
 
 /// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two

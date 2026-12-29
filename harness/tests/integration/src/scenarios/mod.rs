@@ -7,8 +7,10 @@ mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
 mod agent_shared_prompt_prefix;
+mod ask_answer_files;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
+mod ask_keep_working;
 mod ask_open_answer;
 mod ask_without_entry;
 mod attachment_names;
@@ -88,8 +90,10 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
         agent_shared_prompt_prefix::scenario(),
+        ask_answer_files::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
+        ask_keep_working::scenario(),
         ask_open_answer::scenario(),
         ask_without_entry::scenario(),
         autocompact_turn_end::scenario(),
@@ -157,7 +161,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 67);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
