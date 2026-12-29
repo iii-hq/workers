@@ -33,6 +33,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
+pub(crate) use judged::reached;
 use judged::{Asks, Called, Judged, judged};
 
 pub mod check;

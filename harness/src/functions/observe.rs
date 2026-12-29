@@ -444,6 +444,16 @@ pub async fn invoke(
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
+    if let Err(refusal) = Box::pin(crate::page_only::check(
+        &deps.iii,
+        function_id,
+        namespace,
+        arguments,
+    ))
+    .await
+    {
+        return error_result(refusal);
+    }
     let files_only;
     let mut start_note = None;
     let arguments =
@@ -1593,6 +1603,9 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
+            crate::page_only::check(&deps.iii, &target.function_id, None, &arguments)
+                .await
+                .map_err(HarnessError::InvalidRequest)?;
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1628,6 +1641,9 @@ async fn authorize_conditions(
             "context": { "owner_session_id": session_id },
         });
         let id = &condition.function_id;
+        crate::page_only::check(&deps.iii, id, None, &Value::Null)
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
         approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
@@ -1818,6 +1834,10 @@ async fn observe_post_turn(
         validate_post_turn_scope(session_id, args.sessions.take())
             .map_err(HarnessError::InvalidRequest)?,
     );
+    let template = args.payload.as_ref().unwrap_or(&Value::Null);
+    crate::page_only::check(&deps.iii, &validator, None, template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
     let args = serde_json::to_value(&args)
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;

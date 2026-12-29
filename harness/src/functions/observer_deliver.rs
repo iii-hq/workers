@@ -769,6 +769,9 @@ async fn call_target(
         Ok(limited) => limited,
         Err(e) => return (payload, Err(e)),
     };
+    if let Err(e) = Box::pin(crate::page_only::check(&deps.iii, target, None, &payload)).await {
+        return (payload, Err(e));
+    }
     let grants = if turn.is_some() {
         match crate::filesystem_grants::roots(
             &deps.iii,
@@ -1296,6 +1299,31 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: an observer that goes on calling a tool its server has since
+    // marked for its app's page only, as the target or as a condition.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tool_that_is_for_the_page_only_by_now_is_not_called() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let tool = "mcp::garden::water";
+        let fake = Fake::with_conversation().await;
+        let binding: Binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+            "capability": { "allow": ["*"] }, "target": { "function_id": tool },
+            "conditions": [{ "function_id": tool }],
+        }))
+        .unwrap();
+        let mark = json!({ "ui": { "visibility": ["app"] } });
+        fake.data.lock().unwrap().functions = [(tool.to_string(), mark)].into();
+        let (_, outcome) = call_target(&fake.deps, &binding, tool, json!({})).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        let steps = json!({ "through": [{ "function": tool, "payload": {} }] });
+        let (_, outcome) = call_target(&fake.deps, &binding, "fp::pipe", steps).await;
+        assert!(outcome.unwrap_err().contains("only for its app's page"));
+        let skipped = conditions::evaluate(&fake.deps, &binding, json!({})).await;
+        assert!(skipped.is_err());
+        assert!(fake.calls_to(tool).is_empty() && fake.calls_to("fp::pipe").is_empty());
     }
 
     // Prevents: a chat that its own call wakes, to call the same again, for as

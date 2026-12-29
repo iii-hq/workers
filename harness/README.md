@@ -3267,7 +3267,9 @@ and its sub-agents did themselves, nor of its own `session::*` events (`own-call
 would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
-accessors, `harness::observer::deliver`) are refused either way. `workflow::start`
+accessors, `harness::observer::deliver`) are refused either way. A tool an MCP server
+marks for its app's page only (`ui.visibility` without `model`) is refused as an agent's
+call, and as a target or a condition. `workflow::start`
 is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,

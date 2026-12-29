@@ -198,6 +198,10 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- **An agent's call to a tool that is only for its app's page is refused.** As MCP Apps hosts
+  do, it is not just left out of the agent's lists: a tool whose metadata has `ui.visibility`
+  without `model` isn't run as an agent's call, nor as an observer's target or condition. The
+  registry is asked at that moment, and only about the functions of MCP servers.
 - Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
   `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
   says it takes only `code` (read once until tmux's functions change); with no schema to read,

@@ -326,7 +326,7 @@ The worker announces the [MCP Apps](https://modelcontextprotocol.io/extensions/a
 - A tool with a view, or with an `outputSchema`, keeps its result's `structuredContent` beside `content` (unless it already became the text, when `content` was empty); a tool with `_meta.ui` (a view, or a tool its views call) also keeps the result's `_meta`. Each only when it fits in 120 KiB and the whole result stays within what the harness hands an agent (256 KiB, counting `content` twice); otherwise it is left out and `content` alone goes on. Other tools' results are as before. The model reads `content` only: a result whose `content` would be empty beside kept data gets the text block an empty result has always rendered as, so `structuredContent` and `_meta` reach a view without reaching the model.
 - A tool with an `outputSchema` has it as the `structuredContent` of its `response_format`, its `$defs` or `definitions` moved to the root; a schema that refers to its own root (`#`, `#/properties/...`) keeps the plain `{content}` format, since those references would point at the response once nested.
 
-- A tool the server marks for its views only (`visibility` without `model`) is registered `internal: true`, so agents' tool lists leave it out, as MCP Apps hosts keep it from the model; whatever shows the views still finds it.
+- A tool the server marks for its views only (`visibility` without `model`) is registered `internal: true`, so agents' tool lists leave it out, and the harness refuses an agent's call to it, as MCP Apps hosts do; whatever shows the views still finds and calls it.
 
 The worker does not show views itself.
 
