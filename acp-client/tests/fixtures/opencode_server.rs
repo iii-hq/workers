@@ -109,8 +109,27 @@ pub(super) fn serve() {
                 let s = events.as_mut().unwrap();
                 send(s, "session.execution.succeeded", json!({}));
                 send(s, "session.inbox.enqueued", json!({"inboxID":key}));
-                send(s, "session.inbox.delivered", json!({"inboxID":key}));
+                if body["text"] != "queued" {
+                    send(s, "session.inbox.delivered", json!({"inboxID":key}));
+                }
                 match body["text"].as_str().unwrap() {
+                    "queued" => {}
+                    "duplicate" | "many" => {
+                        let duplicate = body["text"] == "duplicate";
+                        for i in 0..if duplicate { 2 } else { 33 } {
+                            let id = if duplicate { 1 } else { i };
+                            send(
+                                s,
+                                "permission.asked",
+                                json!({"id":format!("per_{id}"),"action":"shell","resources":["echo hi"]}),
+                            );
+                        }
+                    }
+                    "error" => send(
+                        s,
+                        "session.execution.failed",
+                        json!({"error":{"message":"unknown\nprovider detail"}}),
+                    ),
                     "child" => {
                         send(
                             s,
@@ -215,6 +234,7 @@ pub(super) fn serve() {
                 json!({"data":{"id":key,"sessionID":"ses_chat"}})
             }
             "/api/session/ses_chat/interrupt" => json!({"interrupted":true}),
+            "/api/session/ses_chat/inbox/msg_2" => json!({}),
             "/api/session/ses_chat/form/frm_1/reply"
             | "/api/session/ses_chat/permission/per_1/reply" => {
                 send(

@@ -43,6 +43,13 @@ pub(super) fn terminal(event: &str, data: &Value) -> Option<Value> {
 }
 
 impl Items {
+    pub(super) fn check_size(&self) -> Result<(), Refusal> {
+        if self.tools.len() > 256 || self.text.len() > 256 {
+            return Err(super::acp::too_much());
+        }
+        Ok(())
+    }
+
     pub(super) fn updates(&mut self, event: &str, data: &Value, window: Option<u64>) -> Vec<Value> {
         let update = match event {
             "session.text.delta"
@@ -191,6 +198,19 @@ fn usage(data: &Value, window: Option<u64>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No tool or text end may ever arrive. Do not keep every start.
+    #[test]
+    fn unfinished_tools_and_text_are_bounded() {
+        for event in ["session.tool.input.started", "session.text.delta"] {
+            let mut items = Items::default();
+            for i in 0..257 {
+                let data = json!({"id":i.to_string(),"name":"shell","assistantMessageID":"m","ordinal":i,"delta":"a"});
+                items.updates(event, &data, None);
+            }
+            assert!(items.check_size().is_err());
+        }
+    }
 
     /// Prevents counting reasoning or a cache hit twice and inventing a
     /// cost when the model didn't name one.

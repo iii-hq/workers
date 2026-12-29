@@ -471,7 +471,7 @@ Version 2 was run live with adapter 2.13.0 as an own entry of a test build, on L
 
 ## OpenCode 2 through its server
 
-Set `"opencode_server": true` in the acp-client configuration to send another message while OpenCode 2 works. It reads that message before its next model call. A running command can finish first. Stop interrupts the session and its active children.
+Set `"opencode_server": true` in the acp-client configuration to send another message while OpenCode 2 works. It reads that message before its next model call. A running command can finish first. Stop interrupts the session and its active children. If OpenCode has not confirmed reading a follow-up, the chat says which one.
 
 The switch applies at the next turn to the built-in OpenCode and entries that run `opencode acp` with no other arguments. OpenCode 1 and an unrecognized version still use ACP. The probe, sign-in, session list and history still use ACP in both versions. Turn the switch off to go back.
 

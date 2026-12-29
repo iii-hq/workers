@@ -16,7 +16,14 @@ async fn start(on: bool, version: &str) -> (tempfile::TempDir, Started) {
         {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"by ACP"}}]}]});
     let mut run = fast_run();
     run.idle = Some(Duration::from_millis(300));
-    let s = boot_with(script, entry, json!({"opencode_server":on}), run, None).await;
+    let s = boot_with(
+        script,
+        entry,
+        json!({"opencode_server":on,"protocol_v2":false}),
+        run,
+        None,
+    )
+    .await;
     (dir, s)
 }
 
@@ -110,6 +117,18 @@ async fn streams_a_turn_and_resumes_the_same_session_twice() {
     }
     assert!(!transcript.contains("DoDone"));
     assert_eq!(report["context"]["used"], 20);
+    s.host
+        .invoke("acp-fake::harness::sessions", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        calls(&s, "initialize").last().unwrap()["protocolVersion"],
+        1
+    );
+    assert_eq!(
+        s.manager.describe("fake").await.unwrap()["capabilities"]["steer"],
+        true
+    );
     // The ACP v2 normalizer emits available_commands_update from the open
     // result. A new session and a resumed one must both list our command.
     assert!(
@@ -202,18 +221,63 @@ async fn a_broken_stream_and_a_limit_each_fail_the_turn() {
         ("lose", "lost"),
         ("broken", "unreadable"),
         ("limit", "limit"),
+        ("error", "could not complete"),
+        ("duplicate", "reused"),
+        ("many", "too much"),
     ] {
         let (_dir, s) = start(true, "2.6.7").await;
+        ask_open_echo(&s.host);
         s.turn("s", "t", json!({"message":message(words)}))
             .await
             .unwrap();
         let report = s.completed("s", "t").await;
         assert_eq!(report["status"], "failed", "{report}");
         assert!(report["reason"].as_str().unwrap().contains(why), "{report}");
+        assert!(!report.to_string().contains("provider detail"));
         assert_eq!(calls(&s, "/api/session/ses_chat/prompt").len(), 1);
         assert!(calls(&s, "session/prompt").is_empty());
         s.manager.shutdown().await;
     }
+}
+
+/// A prompt in the inbox can still be unread at Stop. The next message
+/// must not unexpectedly run it, and the chat must say which one it was.
+#[tokio::test]
+async fn stop_withdraws_a_queued_followup_and_names_it() {
+    let (_dir, s) = start(true, "2.6.7").await;
+    s.turn("s", "t", json!({"message":message("wait")}))
+        .await
+        .unwrap();
+    eventually("partial reply", || async {
+        json!(s.host.transcript("s"))
+            .to_string()
+            .contains("Waiting")
+    })
+    .await;
+    let payload = json!({"session_id":"s","turn_id":"t","_caller_worker_id":"w"});
+    let mut steer = payload.clone();
+    steer["message"] = message("queued");
+    steer["user_entry_id"] = json!("next");
+    assert_eq!(
+        s.host
+            .invoke("acp-fake::harness::steer", steer)
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    eventually("second post", || async {
+        calls(&s, "/api/session/ses_chat/prompt").len() == 2
+    })
+    .await;
+    s.host
+        .invoke("acp-fake::harness::cancel", payload)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s", "t").await["status"], "cancelled");
+    assert_eq!(calls(&s, "/api/session/ses_chat/inbox/msg_2").len(), 1);
+    let transcript = json!(s.host.transcript("s")).to_string();
+    assert!(transcript.contains("follow-up #1"), "{transcript}");
+    s.manager.shutdown().await;
 }
 
 /// Prevents a steer opening another turn or a stop leaving the server working.

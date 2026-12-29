@@ -740,7 +740,7 @@ impl Manager {
         if matches!(
             self.app_server_of(&entry),
             Some(crate::route::Direct::OpenCode(_))
-        ) && crate::opencode::second(self.agent_version(key).as_deref())
+        ) && cache.as_ref().is_some_and(|c| c.direct)
         {
             said["capabilities"]["steer"] = json!(true);
         }

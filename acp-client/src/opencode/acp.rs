@@ -57,3 +57,10 @@ pub(super) fn refusal(code: i64, message: impl Into<String>) -> Refusal {
         message: message.into(),
     }
 }
+
+pub(super) fn too_much() -> Refusal {
+    refusal(
+        INTERNAL,
+        "OpenCode sent too much at once. Send another message to resume.",
+    )
+}

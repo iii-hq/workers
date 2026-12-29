@@ -1,5 +1,5 @@
 //! Requests stay with the session that sent them, including a child's.
-use super::acp::{Out, Refusal};
+use super::acp::{INVALID, Out, Refusal, refusal, too_much};
 use super::server::{Server, id, lost};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -59,6 +59,15 @@ impl Cards {
     ) -> Result<(), Refusal> {
         let key = id(&data["id"])?;
         let session = id(&data["sessionID"])?;
+        if self.pending.values().any(|card| card.key == key) {
+            return Err(refusal(
+                INVALID,
+                "OpenCode reused an open question id. The turn stopped.",
+            ));
+        }
+        if self.pending.len() >= 32 {
+            return Err(too_much());
+        }
         let (method, mut params) = if form {
             (
                 "elicitation/create",

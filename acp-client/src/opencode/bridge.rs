@@ -7,9 +7,10 @@ use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::acp::{Out, Refusal};
+use super::acp::{Out, Refusal, too_much};
 use super::cards::Cards;
 use super::events::{self, Items};
+use super::followups::Followups;
 use super::server::{Server, id, lost};
 use super::session::Session;
 use crate::codex::items::chunk;
@@ -51,6 +52,7 @@ pub(super) async fn run(
     .await;
     let mut chat = Chat::new(out, asks, variables);
     loop {
+        let active = chat.active;
         let result = tokio::select! {
             line = lines.next_line() => match line {
                 Ok(Some(line)) => chat.heard(&server, &line).await,
@@ -80,6 +82,9 @@ pub(super) async fn run(
             }
             return;
         }
+        if !active && chat.active {
+            events.new_turn();
+        }
     }
 }
 
@@ -92,6 +97,7 @@ struct Chat {
     active: bool,
     awaiting: Option<String>,
     deadline: Option<Instant>,
+    followups: Followups,
 }
 
 impl Chat {
@@ -105,6 +111,7 @@ impl Chat {
             active: false,
             awaiting: None,
             deadline: None,
+            followups: Followups::default(),
         }
     }
 
@@ -121,6 +128,7 @@ impl Chat {
                     if self.active
                         && let Some(id) = message
                     {
+                        self.followups.sent(id)?;
                         self.out
                             .update(&self.session.key, chunk("user_message_chunk", id, ""))
                             .await;
@@ -138,6 +146,9 @@ impl Chat {
                 }
             }
             (Some("session/cancel"), None) => {
+                self.followups
+                    .stop(&mut self.out, server, &self.session.key)
+                    .await?;
                 for session in self
                     .children
                     .keys()
@@ -165,6 +176,9 @@ impl Chat {
 
     async fn finish(&mut self, state: Value) {
         self.session.commands.shutdown().await;
+        self.followups
+            .finish(&mut self.out, &self.session.key)
+            .await;
         self.active = false;
         self.deadline = None;
         self.awaiting = None;
@@ -194,6 +208,9 @@ impl Chat {
             && (parent == self.session.key || self.children.contains_key(parent))
         {
             let key = id(&data["sessionID"])?;
+            if self.children.len() >= 32 {
+                return Err(too_much());
+            }
             self.children.insert(key.into(), parent.into());
             self.out
                 .update(
@@ -208,6 +225,16 @@ impl Chat {
         let own = session == self.session.key;
         if !own && !self.children.contains_key(session) {
             return Ok(());
+        }
+        if own && matches!(name, "session.inbox.delivered" | "session.inbox.cancelled") {
+            self.followups
+                .settled(
+                    &mut self.out,
+                    session,
+                    id(&data["inboxID"])?,
+                    name == "session.inbox.delivered",
+                )
+                .await;
         }
         match name {
             "session.model.selected" | "session.agent.selected" if own => {
@@ -278,7 +305,9 @@ impl Chat {
             }
         } else {
             let items = self.items.entry(session.into()).or_default();
-            for update in items.updates(name, data, self.session.picks.window()) {
+            let updates = items.updates(name, data, self.session.picks.window());
+            items.check_size()?;
+            for update in updates {
                 self.out.update(session, update).await;
             }
         }
