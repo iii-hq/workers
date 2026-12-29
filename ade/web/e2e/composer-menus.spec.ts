@@ -265,3 +265,43 @@ test('goes on past a space behind @ while a name fits', async ({ page }) => {
     await expect(sent(page)).toHaveText(text)
   }
 })
+
+test('hundreds of skills leave no gap, wherever the list is scrolled to', async ({
+  page,
+}) => {
+  await open(page, '/?skills=300')
+  await page.keyboard.type('/')
+  await expect(row(page, 'many-1000')).toBeVisible()
+  const options = menu(page).getByRole('option')
+  expect(await options.count()).toBeLessThan(45)
+  const list = menu(page).getByRole('listbox')
+  /** What stands at every few pixels down the middle of the list. */
+  const holes = () =>
+    list.evaluate(async (box) => {
+      await new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const { left, top, height, width } = box.getBoundingClientRect()
+      let empty = 0
+      for (let y = 6; y < height - 6; y += 8) {
+        const there = document.elementFromPoint(left + width / 2, top + y)
+        if (!there?.closest('[role="option"]')) empty += 1
+      }
+      return empty
+    })
+  expect(await holes()).toBe(0)
+  for (const part of [0.2, 0.5, 0.93, 0.1]) {
+    await list.evaluate((box, to) => {
+      box.scrollTop = box.scrollHeight * to
+    }, part)
+    await expect.poll(holes).toBe(0)
+  }
+  // Up from the first row goes to the last one, which comes into view.
+  await list.evaluate((box) => {
+    box.scrollTop = 0
+  })
+  await page.keyboard.press('ArrowUp')
+  const last = menu(page).locator('[aria-selected="true"]')
+  await expect(last).toHaveText(/many-1299/)
+  await expect(last).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Enter')
+  await expect(editor(page)).toContainText('many-1299')
+})

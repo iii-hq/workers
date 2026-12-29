@@ -13,12 +13,19 @@ const skill = (id: string, description: string, source: object) => ({
   disable_model_invocation: false,
 })
 
+/** `?skills=300` adds that many more. */
+const more = Number(new URLSearchParams(location.search).get('skills') ?? 0)
+const MANY = Array.from({ length: more }, (_, i) =>
+  skill(`many-${1000 + i}`, LONG, { kind: 'global' }),
+)
+
 const ANSWERS: Record<string, () => unknown> = {
   'directory::skills::list': () => ({
     skills: [
       skill('plan', 'Plans a change.', { kind: 'local' }),
       skill('review', LONG, { kind: 'global' }),
       skill('acme/release-notes', LONG, { kind: 'kit', kit: 'acme/writing' }),
+      ...MANY,
     ],
   }),
   'directory::skills::get': () => ({
