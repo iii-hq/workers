@@ -84,7 +84,8 @@ test('automatic updates belong to one agent and going back turns them off', asyn
       await toggle('One').click()
       await expect(toggle('One')).toBeChecked()
       await expect(toggle('Two')).not.toBeChecked()
-      expect(calls).toEqual([
+      // The engine adds who called.
+      expect(calls).toMatchObject([
         { id: 'one', fingerprint: first.fingerprint, enabled: true },
       ])
 
@@ -95,7 +96,7 @@ test('automatic updates belong to one agent and going back turns them off', asyn
       await page.getByRole('button', { name: 'More for One' }).click()
       await page.getByRole('menuitem', { name: 'Go back to 1.0.0' }).click()
       await expect(toggle('One')).not.toBeChecked()
-      expect(calls.at(-1)).toEqual({
+      expect(calls.at(-1)).toMatchObject({
         id: 'one',
         fingerprint: first.fingerprint,
       })
