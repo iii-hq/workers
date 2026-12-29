@@ -76,6 +76,31 @@ fn jobs_are_numbered_as_they_started_and_listed_oldest_first() {
     assert_eq!((own.len(), &*own[0].id, own[0].n), (1, "late", 2));
 }
 
+/// One value this harness doesn't know must not cost a whole answer: its jobs
+/// would read `lost`.
+#[test]
+fn a_newer_shell_may_name_another_stopper() {
+    let mut newer = job("a", ROOT, "stopped", 2);
+    newer["stopped_by"] = json!("restart");
+    let mut known = job("b", ROOT, "stopped", 2);
+    known["stopped_by"] = json!("user");
+    let answer = json!({ "jobs": [newer, known, job("c", ROOT, "running", 1)] });
+    let jobs = serde_json::from_value::<Jobs>(answer).unwrap().jobs;
+    let by: Vec<_> = jobs.iter().map(|job| (job.state, job.stopped_by)).collect();
+    assert_eq!(
+        by,
+        [
+            (State::Stopped, None),
+            (State::Stopped, Some(StoppedBy::User)),
+            (State::Running, None),
+        ]
+    );
+    let output = json!({ "state": "stopped", "stopped_by": "restart", "from": 0, "next": 2,
+        "text": "ok", "more": false, "truncated": false });
+    let output = serde_json::from_value::<Output>(output).unwrap();
+    assert_eq!((output.stopped_by, output.text.as_str()), (None, "ok"));
+}
+
 #[test]
 fn a_notice_out_of_order_changes_nothing() {
     let mut c = conversation();

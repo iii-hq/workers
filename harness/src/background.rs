@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, RegisterFunction, Source};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -273,6 +273,13 @@ pub struct Notice {
 // ---------------------------------------------------------------------------
 // What the shells answer
 
+/// Who stopped a job, as its shell says it. A newer shell may name somebody this
+/// harness doesn't know: that is "not known", and the rest of its answer stands.
+fn known_stopper<'de, D: Deserializer<'de>>(from: D) -> Result<Option<StoppedBy>, D::Error> {
+    let said = Option::<Value>::deserialize(from)?;
+    Ok(said.and_then(|by| serde_json::from_value(by).ok()))
+}
+
 /// A job as `shell::background::list` answers it and a notice carries it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
@@ -287,7 +294,11 @@ pub struct Job {
     state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exit_code: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "known_stopper",
+        skip_serializing_if = "Option::is_none"
+    )]
     stopped_by: Option<StoppedBy>,
     started_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,7 +322,7 @@ struct Output {
     state: State,
     #[serde(default)]
     exit_code: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_stopper")]
     stopped_by: Option<StoppedBy>,
     from: u64,
     next: u64,
