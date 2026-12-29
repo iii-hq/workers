@@ -201,6 +201,24 @@ async fn what_cannot_be_told_is_left_alone() {
     assert!(made.place.exists() && elsewhere.join("half.txt").exists());
 }
 
+// Prevents: a link deleted that only has the folder's name.
+#[test]
+fn a_link_in_its_place_stays() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link;
+    let dir = tempfile::tempdir().unwrap();
+    let mut made = Made::planned(&dir.path().join("app"));
+    made.make().unwrap();
+    fs::rename(&made.place, dir.path().join("ours")).unwrap();
+    let theirs = dir.path().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    link(&theirs, &made.place).unwrap();
+    assert!(made.remove().is_err());
+    assert!(made.place.symlink_metadata().is_ok() && theirs.exists());
+}
+
 #[tokio::test]
 async fn a_restart_clears_what_was_left_and_offers_another_try() {
     let w = world();

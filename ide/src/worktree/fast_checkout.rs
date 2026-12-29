@@ -503,6 +503,8 @@ async fn run_for(
     }
     let mut child = command.spawn().ok()?;
     let pid = child.id();
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -522,6 +524,10 @@ async fn run_for(
     }
     // With what git started, such as a file watcher.
     kill_process_group(pid);
+    #[cfg(windows)]
+    if let Some(tree) = tree {
+        tree.end();
+    }
     // Where there are no groups, at least git itself.
     let _ = child.start_kill();
     let _ = child.wait().await;
