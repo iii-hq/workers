@@ -8,7 +8,9 @@
 //! could cost somebody their work: when anything about the chats can't be read,
 //! nothing is removed. A clean-up can take long, and a chat can come back
 //! meanwhile. So the sweep only says what would go, and each worktree is
-//! removed by itself, right after another look at the chats.
+//! removed by itself, right after another look at the chats. One that nobody
+//! uses but that has to stay gives back what a build makes again
+//! (`shell::worktree::free`), after the same look.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +33,10 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
 
 const SWEEP_FN: &str = "shell::worktree::sweep";
+/// An IDE worker from before it has none: then they stay as they are.
+const FREE_FN: &str = "shell::worktree::free";
+/// Less is not worth another install when somebody comes back.
+const WORTH_BYTES: u64 = 50 << 20;
 /// A repository can have many large worktrees to look at.
 const SWEEP_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 /// Outwaits the IDE worker's own limit for deleting one.
@@ -286,6 +292,8 @@ async fn queued_folders(deps: &Deps, timeout_ms: u64) -> Result<Vec<String>, Har
 struct Report {
     repositories: u64,
     removed: u64,
+    /// What came free in worktrees that stayed.
+    freed_bytes: u64,
     /// The worktrees that stayed, counted by [`label`].
     kept: BTreeMap<&'static str, u64>,
     /// The first thing that went wrong.
@@ -307,13 +315,14 @@ impl Report {
     /// by this harness or another.
     fn log(&self) {
         let (repositories, removed) = (self.repositories, self.removed);
+        let freed_mb = self.freed_bytes >> 20;
         let kept: u64 = self.kept.values().sum();
         let count = |(why, n): (&&str, &u64)| format!("{n} {why}");
         let why = self.kept.iter().map(count).collect::<Vec<_>>().join(", ");
         if let Some(error) = &self.error {
-            tracing::warn!(%error, repositories, removed, kept, %why, "old worktrees: the clean-up did not finish");
+            tracing::warn!(%error, repositories, removed, freed_mb, kept, %why, "old worktrees: the clean-up did not finish");
         } else if repositories > 0 {
-            tracing::info!(repositories, removed, kept, %why, "old worktrees: cleaned up");
+            tracing::info!(repositories, removed, freed_mb, kept, %why, "old worktrees: cleaned up");
         }
     }
 }
@@ -352,7 +361,11 @@ struct Unused {
 
 #[derive(Deserialize)]
 struct Kept {
+    path: String,
     why: String,
+    /// Nobody uses it any more: only what would be lost keeps it.
+    #[serde(default)]
+    unused: bool,
 }
 
 async fn run(deps: &Deps, days: u16, now: i64) -> Report {
@@ -405,14 +418,8 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
             report.keep(&kept.why);
         }
         for Unused { path } in &swept.removed {
-            let mut used =
-                used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await?;
-            while used == Used::Unknown && waits > 0 {
-                waits -= 1;
-                tokio::time::sleep(LOOK_AGAIN).await;
-                used = used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await?;
-            }
-            if used != Used::No {
+            let file = &cfg.projects_file_path;
+            if !nobody_uses(deps, file, &mut turns, now, path, &mut waits).await? {
                 report.keep("it is in use");
                 continue;
             }
@@ -438,8 +445,51 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
                 },
             }
         }
+        for Kept { path, .. } in swept.kept.iter().filter(|kept| kept.unused) {
+            let file = &cfg.projects_file_path;
+            if !nobody_uses(deps, file, &mut turns, now, path, &mut waits).await? {
+                continue;
+            }
+            if !still_wanted().await {
+                return Ok(());
+            }
+            let request = json!({ "path": path, "at_least_bytes": WORTH_BYTES });
+            match call(deps, FREE_FN, request, REMOVE_TIMEOUT_MS).await {
+                Ok(freed) => {
+                    let bytes = freed["freed_bytes"].as_u64().unwrap_or_default();
+                    if bytes > 0 {
+                        let freed_mb = bytes >> 20;
+                        tracing::info!(%path, freed_mb, unused_days = days, "old worktrees: one that stays gave back its packages and builds");
+                        report.freed_bytes += bytes;
+                    }
+                }
+                Err(error) if absent(&error) => break,
+                // Something runs in it, say: another day.
+                Err(error) if would_lose(&error).is_some() => {}
+                Err(error) => report.fail(reason(&error)),
+            }
+        }
     }
     Ok(())
+}
+
+/// Whether nobody works in `worktree`, as [`used_by_now`] sees it. Waits a few
+/// times in one clean-up when that cannot be told yet.
+async fn nobody_uses(
+    deps: &Deps,
+    projects_file: &str,
+    turns: &mut LocalTurns,
+    now: i64,
+    worktree: &str,
+    waits: &mut usize,
+) -> Result<bool, HarnessError> {
+    let mut used = used_by_now(deps, projects_file, turns, now, worktree).await?;
+    while used == Used::Unknown && *waits > 0 {
+        *waits -= 1;
+        tokio::time::sleep(LOOK_AGAIN).await;
+        used = used_by_now(deps, projects_file, turns, now, worktree).await?;
+    }
+    Ok(used == Used::No)
 }
 
 /// The folders of all projects.

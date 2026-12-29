@@ -131,16 +131,54 @@ async fn each_repository_is_swept_once_a_day() {
     let expected = Report {
         repositories: 1,
         removed: 1,
+        freed_bytes: 0,
         kept,
         error: None,
     };
     assert_eq!(report, expected);
+    // The IDE worker said of none that nobody uses it any more.
+    assert!(yard.stack.calls(FREE_FN).is_empty());
 
     // The next cron run, or a second harness on the same projects.
     assert_eq!(yard.run(NOW + HOUR_MS).await, Report::default());
     assert_eq!(yard.swept().len(), 1);
     yard.run(NOW + 24 * HOUR_MS).await;
     assert_eq!(yard.swept().len(), 2);
+}
+
+// Prevents: packages taken from under a chat that came back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_has_to_stay_gives_back_its_packages() {
+    let yard = Yard::new().await;
+    let archived = json!({ "archived_at": LONG_AGO });
+    let sessions = [
+        session("back", "/w/shop.chat-3/web", json!({})),
+        session("rests", "/w/shop.chat-5", archived),
+    ];
+    yard.answer("session::list", json!({ "sessions": sessions }));
+    let kept = |path: &str, unused: bool| json!({ "path": path, "why": "it has untracked files", "unused": unused });
+    let all = [
+        kept("/w/shop.chat-3", true),
+        kept("/w/shop.chat-4", false),
+        kept("/w/shop.chat-5", true),
+    ];
+    yard.answer(SWEEP_FN, json!({ "removed": [], "kept": all }));
+    yard.answer(
+        FREE_FN,
+        json!({ "path": "/w/shop.chat-5", "folders": ["node_modules"],
+        "freed_bytes": 90 << 20 }),
+    );
+    let report = yard.run(NOW).await;
+    assert_eq!((report.freed_bytes, &report.error), (90 << 20, &None));
+    assert_eq!(report.kept, BTreeMap::from([("with untracked files", 3)]));
+    let asked = json!({ "path": "/w/shop.chat-5", "at_least_bytes": 50 << 20 });
+    assert_eq!(yard.stack.calls(FREE_FN), [asked]);
+
+    // It is said when it goes wrong, and the rest of the clean-up counts.
+    yard.stack.data.lock().unwrap().answers.remove(FREE_FN);
+    let report = yard.run(NOW + 24 * HOUR_MS).await;
+    assert!(report.error.is_some());
+    assert_eq!((report.repositories, report.freed_bytes), (1, 0));
 }
 
 // Prevents: a chat's folder taken away because the list it was missing from
