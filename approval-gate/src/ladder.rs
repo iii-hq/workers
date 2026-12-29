@@ -231,6 +231,11 @@ fn only_lists(
         return false;
     }
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    // The command is judged by this chat's folder, which another machine or
+    // project doesn't have.
+    if ns.is_some() && ns != implicit {
+        return false;
+    }
     let unruled = cfg.rules_if_valid().is_some_and(|rules| {
         rules.check_call(ns, implicit, id, call.arguments, settings.mode) == Decision::NeedsApproval
     });
@@ -998,6 +1003,39 @@ pub(crate) mod tests {
                 run_command(&cfg, &s, "ls -la", &p, Asker::Probe).await,
                 asked
             );
+        }
+    }
+
+    /// The chat's folder says nothing about a command that runs somewhere else.
+    #[tokio::test]
+    async fn a_command_for_another_namespace_asks_though_it_only_lists() {
+        let p = allowing_marked(Ok(Mark::None));
+        let cfg = letting_lists_run(asking_unmarked(config(vec![json!("mail::*")], None)));
+        let arguments = json!({ "command": "ls -la", "fs_scope": { "root": "/work" } });
+        for mode in MODES {
+            let s = settings(mode, &[]);
+            for (namespace, implicit_namespace, runs) in [
+                (None, None, true),
+                (None, Some("laptop"), true),
+                (Some("laptop"), Some("laptop"), true),
+                (Some("server"), Some("laptop"), false),
+                (Some("server"), None, false),
+            ] {
+                let call = CallView {
+                    session_id: "s_1",
+                    function_id: SHELL,
+                    namespace,
+                    implicit_namespace,
+                    arguments: &arguments,
+                    limited: false,
+                };
+                let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
+                assert_eq!(
+                    outcome == Outcome::Allow,
+                    runs,
+                    "{mode:?} {namespace:?} {implicit_namespace:?}: {outcome:?}"
+                );
+            }
         }
     }
 

@@ -455,7 +455,8 @@ One function, `shell::exec`, covers listing a folder and deleting it. With
 - **A command that shows what is in a file asks as before:** `cat`, `head`,
   `tail`, `grep`, `rg`, `sed`, `sort`, `diff` and the like, whatever file it is.
 - **Everything else asks as before:** an unknown program or option, a path that
-  may be outside, `env`, `stdin` or a sandbox `target`, a chat without a folder.
+  may be outside, `env`, `stdin` or a sandbox `target`, a chat without a folder,
+  a call to another namespace than the chat's own.
 - **A line for `sh -c` or `bash -c` is taken apart** at `&&`, `||`, `;`, `|` and
   new lines, and every command in it is judged. With anything the gate cannot
   read for sure in it (a variable, `$(…)`, a wildcard outside quotes, a
