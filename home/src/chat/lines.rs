@@ -374,6 +374,10 @@ const EACH_TIME: &[&str] = &[
     "github::issue::comment",
     "github::issue::close",
     "github::issue::reopen",
+    "github::gist::create",
+    "github::gist::edit",
+    "github::gist::comment",
+    "github::gist::comment::edit",
     "email::send",
     "slack::assistant::*",
     "slack::bookmarks::add",
@@ -552,6 +556,15 @@ const DENIED: &[&str] = &[
     // Another chat, or this one, with a policy of the caller's own.
     "harness::send",
     "harness::chat-settings::set",
+    // The person's own in the console: the harness refuses them to a chat.
+    "harness::filesystem::grant",
+    "harness::folders::upsert",
+    "harness::folders::delete",
+    "harness::projects::create",
+    "harness::projects::update",
+    "harness::projects::upsert",
+    "harness::projects::delete",
+    "harness::projects::assign",
     // The chats as they are written down.
     "session::store::*",
     "session::append*",
@@ -566,6 +579,13 @@ const DENIED: &[&str] = &[
     "kanban::milestone::complete",
     "kanban::milestone::reopen",
     "kanban::milestone::delete",
+    "kanban::team::*",
+    "kanban::board::rekey",
+    "kanban::inbox::read",
+    "kanban::member::invite",
+    "kanban::member::remove",
+    "kanban::backup::create",
+    "kanban::backup::restore",
 ];
 
 /// The policy for the harness (`options.functions`). It says `ask` even when
@@ -851,6 +871,10 @@ mod tests {
                 "configuration::set",
                 "harness::send",
                 "harness::chat-settings::set",
+                "harness::filesystem::grant",
+                "harness::folders::upsert",
+                "harness::projects::create",
+                "harness::projects::delete",
                 "session::append",
                 "session::append-many",
                 "session::store::get-entries",
@@ -861,6 +885,13 @@ mod tests {
                 "kanban::milestone::complete",
                 "kanban::milestone::reopen",
                 "kanban::milestone::delete",
+                "kanban::team::share",
+                "kanban::board::rekey",
+                "kanban::inbox::read",
+                "kanban::member::invite",
+                "kanban::member::remove",
+                "kanban::backup::create",
+                "kanban::backup::restore",
             ] {
                 assert_eq!(verdict(&may, id), "never", "{id}");
             }
