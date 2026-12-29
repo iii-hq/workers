@@ -173,11 +173,11 @@ impl Picks {
     }
 }
 
-fn choice(value: &str, name: &str, description: &str) -> Value {
+pub(crate) fn choice(value: &str, name: &str, description: &str) -> Value {
     json!({"value": value, "name": name, "description": description})
 }
 
-fn select(
+pub(crate) fn select(
     id: &str,
     name: &str,
     description: &str,

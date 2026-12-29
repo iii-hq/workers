@@ -11,14 +11,22 @@ use serde_json::{Value, json};
 
 pub mod replays;
 
-/// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
-/// `mcp-client/tests/support/mod.rs`.
+/// How long a test waits for something: 5 s, or what `ACP_TEST_PATIENCE_S`
+/// says, as a real agent takes longer than the made-up one.
+fn patience() -> Duration {
+    let seconds = std::env::var("ACP_TEST_PATIENCE_S").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    Duration::from_secs(seconds.unwrap_or(5))
+}
+
+/// Polls `check` every 10 ms for as long as the test waits, then panics with
+/// `what`. Copied from `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
 where
     F: Fn() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + patience();
     while !check().await {
         assert!(Instant::now() < deadline, "timed out waiting: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -686,8 +686,11 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        let app_server = self.manager.app_server_of(&self.entry);
+        let mut route = self.manager.route(&self.entry);
+        let server = matches!(app_server, Some(crate::route::Direct::OpenCode(_)));
         let mut once_only = false;
-        if asks {
+        if asks || server {
             let version = self.manager.agent_version(&self.entry.key);
             let spec = SpawnSpec {
                 command: &self.entry.command,
@@ -701,7 +704,15 @@ impl Turn {
                 also: &[],
             };
             let settings = tokio::select! {
-                settings = opencode::settings(&spec, version.as_deref()) => settings,
+                settings = async {
+                    if asks {
+                        let given = opencode::settings(&spec, version.as_deref()).await?;
+                        let direct = server && !given.once_only;
+                        Ok::<_,String>((Some(given),direct))
+                    } else {
+                        Ok((None,opencode::installed(&spec).await))
+                    }
+                } => settings,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
                     return match event {
@@ -710,18 +721,19 @@ impl Turn {
                     };
                 }
             };
-            let given = settings.map_err(|why| self.asks_nobody(&why))?;
-            env.insert(opencode::SETTINGS.to_string(), given.settings);
-            once_only = given.once_only;
+            let (given, direct) = settings.map_err(|why| self.asks_nobody(&why))?;
+            if let Some(given) = given {
+                env.insert(opencode::SETTINGS.to_string(), given.settings);
+                once_only = given.once_only;
+            }
+            if direct {
+                route.direct = app_server;
+            }
         }
         if self.row.asks_by_rules != asks {
             self.row.asks_by_rules = asks;
             self.save().await;
         }
-        // Cleared when this computer's Codex is missing or too old for it:
-        // the adapter brings its own.
-        let mut route = self.manager.route(&self.entry);
-        let app_server = route.direct;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The

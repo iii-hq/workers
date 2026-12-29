@@ -1,0 +1,224 @@
+//! The HTTP side of the made-up OpenCode. Each request gets a fresh
+//! connection. One stays open to carry events, even before a POST answers.
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+
+fn request(stream: &TcpStream, auth: &str) -> (String, Value) {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let path = line.split_whitespace().nth(1).unwrap().to_string();
+    let mut size = 0;
+    let mut authorized = false;
+    loop {
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if line.trim().is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':').unwrap();
+        if name.eq_ignore_ascii_case("authorization") {
+            authorized = value.trim() == auth;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            size = value.trim().parse().unwrap();
+        }
+    }
+    assert!(authorized);
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes).unwrap();
+    let data = if size == 0 {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let log = std::env::var("FAKE_ACP_LOG").unwrap();
+    if path.ends_with("/environment") {
+        assert!(data["variables"].get("OPENCODE_PASSWORD").is_none());
+    } else {
+        super::append(&log, &json!({"method":path,"params":data}));
+    }
+    (path, data)
+}
+
+fn answer(mut stream: TcpStream, body: Value) {
+    let text = body.to_string();
+    write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",text.len()).unwrap();
+}
+
+fn send(stream: &mut TcpStream, name: &str, mut data: Value) {
+    if data.get("sessionID").is_none() {
+        data["sessionID"] = json!("ses_chat");
+    }
+    let event = json!({"type":name,"data":data});
+    write!(stream, "data: {event}\r\n\r\n").unwrap();
+}
+
+pub(super) fn serve() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    assert!(args.len() == 3 && args[1] == "--hostname=127.0.0.1");
+    let port: u16 = args[2].strip_prefix("--port=").unwrap().parse().unwrap();
+    assert_ne!(port, 0);
+    let password = std::env::var("OPENCODE_PASSWORD").unwrap();
+    assert!(URL_SAFE_NO_PAD.decode(&password).unwrap().len() == 32);
+    let auth = format!("Basic {}", STANDARD.encode(format!("opencode:{password}")));
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    print!("opencode server listening on http://127.0.0.1:");
+    std::io::stdout().flush().unwrap();
+    println!("{port}");
+    let mut events = None;
+    let mut prompts = 0;
+    let model = json!({"providerID":"told","id":"m","name":"M","enabled":true,
+        "limit":{"context":4000},"variants":[{"id":"high"}]});
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        let (path, body) = request(&stream, &auth);
+        let result = match path.as_str() {
+            "/api/info" => json!({"version":"2.6.7","pid":std::process::id()}),
+            "/api/event" => {
+                assert!(events.is_none());
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: ready\r\n\r\n").unwrap();
+                send(&mut stream, "server.connected", json!({}));
+                events = Some(stream);
+                continue;
+            }
+            "/api/model" => json!({"data":[model]}),
+            "/api/agent" => json!({"data":[{"id":"build","name":"Build","mode":"primary"}]}),
+            "/api/command" => json!({"data":[{"name":"local","description":"A local action"}]}),
+            "/api/session/ses_chat/command" => Value::Null,
+            "/api/session/active" => json!({"data":{}}),
+            "/api/session/ses_chat/permission" | "/api/session/ses_chat/form" => {
+                json!({"data":[]})
+            }
+            "/api/session" | "/api/session/ses_chat" => {
+                json!({"data":{"id":"ses_chat","model":model,"agent":"build"}})
+            }
+            "/api/session/ses_chat/model" | "/api/session/ses_chat/environment" => json!({}),
+            "/api/session/ses_chat/prompt" => {
+                prompts += 1;
+                let key = format!("msg_{prompts}");
+                let s = events.as_mut().unwrap();
+                send(s, "session.execution.succeeded", json!({}));
+                send(s, "session.inbox.enqueued", json!({"inboxID":key}));
+                send(s, "session.inbox.delivered", json!({"inboxID":key}));
+                match body["text"].as_str().unwrap() {
+                    "child" => {
+                        send(
+                            s,
+                            "session.created",
+                            json!({"parentID":"ses_chat","sessionID":"ses_child","title":"Inspect"}),
+                        );
+                        send(
+                            s,
+                            "session.inbox.enqueued",
+                            json!({"sessionID":"ses_child","inboxID":"msg_task",
+                            "item":{"type":"user","payload":{"text":"Look around"}}}),
+                        );
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"sessionID":"ses_unrelated","assistantMessageID":"no","ordinal":0,"text":"Out of scope"}),
+                        );
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"sessionID":"ses_child","assistantMessageID":"sub","ordinal":0,"text":"Found it"}),
+                        );
+                        send(
+                            s,
+                            "session.execution.succeeded",
+                            json!({"sessionID":"ses_child"}),
+                        );
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"assistantMessageID":"root","ordinal":0,"text":"Parent"}),
+                        );
+                        send(s, "session.execution.succeeded", json!({}));
+                    }
+                    "lose" => {
+                        events.take();
+                    }
+                    "limit" => send(
+                        s,
+                        "session.execution.failed",
+                        json!({"error":{"status":429,"message":password}}),
+                    ),
+                    "wait" => send(
+                        s,
+                        "session.text.delta",
+                        json!({"assistantMessageID":"m","ordinal":0,"delta":"Waiting"}),
+                    ),
+                    "ask" => send(
+                        s,
+                        "permission.asked",
+                        json!({"id":"per_1","action":"shell","resources":["echo hi"]}),
+                    ),
+                    "question" => send(
+                        s,
+                        "form.created",
+                        json!({"form":{"sessionID":"ses_chat","id":"frm_1","title":"Pick one",
+                        "fields":[{"type":"string","title":"Colour","key":"q0","options":[{"value":"r","label":"Red"},{"value":"b","label":"Blue"}]}]}}),
+                    ),
+                    _ => {
+                        send(
+                            s,
+                            "session.reasoning.ended",
+                            json!({"assistantMessageID":"m","ordinal":0,"text":"Thinking"}),
+                        );
+                        send(
+                            s,
+                            "session.tool.input.started",
+                            json!({"id":"call","name":"edit"}),
+                        );
+                        send(
+                            s,
+                            "session.tool.called",
+                            json!({"id":"call","input":{"filePath":"a.txt"}}),
+                        );
+                        send(
+                            s,
+                            "session.tool.success",
+                            json!({"id":"call","content":[{"type":"text","text":"Updated"}],
+                            "metadata":{"files":[{"file":"a.txt","patch":"-old\n+new"}]}}),
+                        );
+                        send(
+                            s,
+                            "session.text.delta",
+                            json!({"assistantMessageID":"m","ordinal":1,"delta":"Do"}),
+                        );
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"assistantMessageID":"m","ordinal":1,"text":"Done"}),
+                        );
+                        send(
+                            s,
+                            "session.step.ended",
+                            json!({"tokens":{"input":10,"output":3,"reasoning":1,"cache":{"read":6,"write":0}},"cost":0.25}),
+                        );
+                        send(s, "session.execution.succeeded", json!({}));
+                    }
+                }
+                json!({"data":{"id":key,"sessionID":"ses_chat"}})
+            }
+            "/api/session/ses_chat/interrupt" => json!({"interrupted":true}),
+            "/api/session/ses_chat/form/frm_1/reply"
+            | "/api/session/ses_chat/permission/per_1/reply" => {
+                send(
+                    events.as_mut().unwrap(),
+                    "session.execution.succeeded",
+                    json!({}),
+                );
+                json!({})
+            }
+            _ => panic!("unexpected request"),
+        };
+        answer(stream, result);
+    }
+}

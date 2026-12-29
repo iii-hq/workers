@@ -1,0 +1,287 @@
+//! A single ordered conversation. The subscription is live before the first
+//! POST, even if OpenCode finishes the turn before replying to that POST.
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::acp::{Out, Refusal};
+use super::cards::Cards;
+use super::events::{self, Items};
+use super::server::{Server, id, lost};
+use super::session::Session;
+use crate::codex::items::chunk;
+
+pub(super) async fn run(
+    pipe: DuplexStream,
+    ready: mpsc::Receiver<String>,
+    pid: u32,
+    password: String,
+    asks: bool,
+    variables: Value,
+) {
+    let (reader, writer) = tokio::io::split(pipe);
+    let mut lines = BufReader::new(reader).lines();
+    let mut out = Out(writer);
+    let Ok(Some(line)) = lines.next_line().await else {
+        return;
+    };
+    let Ok(hello) = serde_json::from_str::<Value>(&line) else {
+        return;
+    };
+    if hello["method"] != "initialize" {
+        return;
+    }
+    let (server, version, mut events) = match Server::open(ready, pid, password).await {
+        Ok(open) => open,
+        Err(error) => {
+            out.reply(hello["id"].clone(), Err(error)).await;
+            return;
+        }
+    };
+    out.reply(
+        hello["id"].clone(),
+        Ok(json!({
+            "protocolVersion":2,"info":{"name":"opencode","title":"OpenCode","version":version},
+            "capabilities":{"session":{"prompt":{"image":{}}}},"authMethods":[]
+        })),
+    )
+    .await;
+    let mut chat = Chat::new(out, asks, variables);
+    loop {
+        let result = tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => chat.heard(&server, &line).await,
+                _ => return,
+            },
+            event = events.next(&server) => match event {
+                Ok(event) => chat.event(&event).await,
+                Err(error) => Err(error),
+            },
+            command = chat.session.commands.join_next(), if !chat.session.commands.is_empty() => {
+                match command {
+                    Some(Ok(Ok(true))) => {
+                        chat.finish(events::end("end_turn")).await;
+                        Ok(())
+                    }
+                    Some(Ok(Ok(false))) => Ok(()),
+                    Some(Ok(Err(error))) => Err(error),
+                    _ => Err(lost()),
+                }
+            },
+            _ = tokio::time::sleep_until(chat.deadline.unwrap_or_else(Instant::now)),
+                if chat.deadline.is_some() => Err(lost()),
+        };
+        if let Err(error) = result {
+            if chat.active {
+                chat.finish(events::failed(error)).await;
+            }
+            return;
+        }
+    }
+}
+
+struct Chat {
+    out: Out,
+    session: Session,
+    cards: Cards,
+    items: HashMap<String, Items>,
+    children: HashMap<String, String>,
+    active: bool,
+    awaiting: Option<String>,
+    deadline: Option<Instant>,
+}
+
+impl Chat {
+    fn new(out: Out, asks: bool, variables: Value) -> Self {
+        Self {
+            out,
+            session: Session::new(asks, variables),
+            cards: Cards::default(),
+            items: HashMap::new(),
+            children: HashMap::new(),
+            active: false,
+            awaiting: None,
+            deadline: None,
+        }
+    }
+
+    async fn heard(&mut self, server: &Server, line: &str) -> Result<(), Refusal> {
+        let frame: Value = serde_json::from_str(line).map_err(|_| lost())?;
+        match (frame["method"].as_str(), frame.get("id")) {
+            (Some(method), Some(number)) => {
+                let result = self.session.request(server, method, &frame["params"]).await;
+                let begun = method == "session/prompt" && result.is_ok();
+                if begun {
+                    let message = result.as_ref().ok().and_then(|r| r["messageId"].as_str());
+                    self.awaiting = message.map(str::to_string);
+                    self.deadline = message.map(|_| Instant::now() + Duration::from_secs(45));
+                    if self.active
+                        && let Some(id) = message
+                    {
+                        self.out
+                            .update(&self.session.key, chunk("user_message_chunk", id, ""))
+                            .await;
+                    }
+                    self.active = true;
+                }
+                self.out.reply(number.clone(), result).await;
+                if begun {
+                    self.out
+                        .update(
+                            &self.session.key,
+                            json!({"sessionUpdate":"state_update","state":"running"}),
+                        )
+                        .await;
+                }
+            }
+            (Some("session/cancel"), None) => {
+                for session in self
+                    .children
+                    .keys()
+                    .chain(std::iter::once(&self.session.key))
+                {
+                    server
+                        .call(
+                            reqwest::Method::POST,
+                            &format!("session/{session}/interrupt"),
+                            None,
+                        )
+                        .await?;
+                }
+                self.finish(events::end("cancelled")).await;
+            }
+            (None, Some(number)) => {
+                if let Some(number) = number.as_u64() {
+                    self.cards.answer(server, number, &frame["result"]).await?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, state: Value) {
+        self.session.commands.shutdown().await;
+        self.active = false;
+        self.deadline = None;
+        self.awaiting = None;
+        self.cards
+            .withdraw(&mut self.out, &self.session.key, None)
+            .await;
+        self.items.remove(&self.session.key);
+        self.out.update(&self.session.key, state).await;
+    }
+
+    async fn event(&mut self, event: &Value) -> Result<(), Refusal> {
+        let name = event["type"].as_str().ok_or_else(lost)?;
+        let data = &event["data"];
+        let data = if name == "form.created" {
+            &data["form"]
+        } else {
+            data
+        };
+        let Some(session) = data["sessionID"].as_str() else {
+            return Ok(());
+        };
+        if self.session.key.is_empty() {
+            return Ok(());
+        }
+        if name == "session.created"
+            && let Some(parent) = data["parentID"].as_str()
+            && (parent == self.session.key || self.children.contains_key(parent))
+        {
+            let key = id(&data["sessionID"])?;
+            self.children.insert(key.into(), parent.into());
+            self.out
+                .update(
+                    parent,
+                    json!({"sessionUpdate":"subagent_update","sessionId":key,
+                "title":data["title"].as_str().or(data["agent"].as_str()).unwrap_or("OpenCode"),
+                "state":{"state":"running"}}),
+                )
+                .await;
+            return Ok(());
+        }
+        let own = session == self.session.key;
+        if !own && !self.children.contains_key(session) {
+            return Ok(());
+        }
+        match name {
+            "session.model.selected" | "session.agent.selected" if own => {
+                if let Some(update) = self.session.picks.changed(name, data) {
+                    self.out.update(session, update).await;
+                }
+                return Ok(());
+            }
+            "session.inbox.enqueued" if !own && data["item"]["type"] == "user" => {
+                if let Some(parent) = self.children.get(session) {
+                    self.out.update(parent,json!({"sessionUpdate":"session_message","messageId":data["inboxID"],
+                        "recipientSessionId":session,"content":[{"type":"text","text":data["item"]["payload"]["text"]}]})).await;
+                }
+            }
+            "session.text.ended" if !own => {
+                if let Some(parent) = self.children.get(session) {
+                    let items = self.items.entry(session.into()).or_default();
+                    for update in items.updates(name, data, None) {
+                        self.out.update(session, update).await;
+                    }
+                    self.out.update(parent,json!({"sessionUpdate":"session_message","messageId":data["assistantMessageID"],
+                        "senderSessionId":session,"content":[{"type":"text","text":data["text"]}]})).await;
+                    return Ok(());
+                }
+            }
+            "permission.asked" | "form.created" => {
+                return self
+                    .cards
+                    .ask(&mut self.out, data, name == "form.created")
+                    .await;
+            }
+            "permission.replied" | "form.replied" | "form.cancelled" => {
+                let key = if name == "permission.replied" {
+                    &data["requestID"]
+                } else {
+                    &data["id"]
+                };
+                self.cards
+                    .withdraw(&mut self.out, session, Some(id(key)?))
+                    .await;
+                return Ok(());
+            }
+            // A late end from an earlier execution can still be in the
+            // stream. Wait for our own inbox item before accepting an end.
+            "session.inbox.enqueued" | "session.inbox.delivered"
+                if own
+                    && self.awaiting.is_some()
+                    && data["inboxID"].as_str() == self.awaiting.as_deref() =>
+            {
+                self.awaiting = None;
+                self.deadline = None;
+            }
+            _ => {}
+        }
+        if own
+            && name != "session.renamed"
+            && (!self.active || self.awaiting.is_some() && events::terminal(name, data).is_some())
+        {
+            return Ok(());
+        }
+        if let Some(state) = events::terminal(name, data) {
+            if own {
+                self.finish(state).await;
+            } else if let Some(parent) = self.children.remove(session) {
+                self.cards.withdraw(&mut self.out, session, None).await;
+                self.items.remove(session);
+                self.out.update(&parent,json!({"sessionUpdate":"subagent_update","sessionId":session,"state":state})).await;
+            }
+        } else {
+            let items = self.items.entry(session.into()).or_default();
+            for update in items.updates(name, data, self.session.picks.window()) {
+                self.out.update(session, update).await;
+            }
+        }
+        Ok(())
+    }
+}

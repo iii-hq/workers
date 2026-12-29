@@ -75,7 +75,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "auto_detect": true,
   "login_shell_path": true,
   "protocol_v2": true,
-  "codex_app_server": false
+  "codex_app_server": false,
+  "opencode_server": false
 }
 ```
 
@@ -97,6 +98,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` speaks version 1 with every agent. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
+| `opencode_server` | `true` runs OpenCode 2 through [its own server](#opencode-2-through-its-server). Default `false`. OpenCode 1 always runs over ACP. |
 | `codex_app_server` | `true` runs the built-in `codex` through Codex's own app server in place of its adapter: turns, probe, sign-in and old sessions; see [Codex without the adapter](#codex-without-the-adapter). Default `false`. A value that is not `true` or `false` reads as `false`. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on (and, for the built-in `codex`, `CODEX_CONFIG`: see [Codex](#codex)), and, in a conversation's process, `III_SESSION_ID` and `III_HARNESS_ID` (see [iii functions for the agent](#iii-functions-for-the-agent)). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
@@ -244,7 +246,7 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its p
 - **What asks.** What OpenCode's own rules would allow, such as a file change, a command, a web address or a tool of an MCP server. Looking stays as they have it: reading and searching files, its list of tasks, loading a skill, a question to you and starting a sub-agent. So does a folder outside the project that they name; a rule that allows any folder asks. What they refuse stays refused, so Plan still changes no file.
 - **Its sub-agents.** In OpenCode 2 they work in the background, and their tools ask on a card in the chat while its turn runs. A question that comes after the turn is declined, with a line in the chat, as between any two turns. In OpenCode 1 the questions of a sub-agent, or of a command that runs in a session of its own such as `/review`, reach nobody, and the turn would wait for good. So file changes, commands and web addresses are refused there. An agent that can run as the chat's own asks there and does not run as a sub-agent. A question that comes up in `/review` all the same, for a tool of an MCP server, an `.env` file or a folder outside the project, waits until the turn's idle limit.
 - **How.** Before the worker starts OpenCode for the chat, it lists OpenCode's agents with their rules in the chat's folder (`opencode agent list`, or `opencode debug agents` for version 2), and gives it the changed ones in `OPENCODE_CONFIG_CONTENT`, for this process alone. Nothing is written to your settings. Then it lists them once more: OpenCode starts only when it shows ours as the last word.
-- **"Always".** A card of OpenCode 1 in such a chat offers only a yes for once: a yes for good would win over what Plan and your own rules refuse. In OpenCode 2 a refusal always wins, so its cards have both; it keeps a yes for good for the project, also one you gave in the terminal.
+- **"Always".** A card of OpenCode 1 in such a chat offers only a yes for once: a yes for good would win over what Plan and your own rules refuse. With `opencode acp` in OpenCode 2 a refusal always wins, so its cards have both; it keeps a yes for good for the project, also one you gave in the terminal.
 - **When it can't,** the message fails and says why: OpenCode listed nothing within 30 s, settings that come after ours, such as your organisation's or a plugin's, allow more, its version is older than 1.15, or it has more agents and skills than one variable can hold (120 KiB, 30,000 characters on Windows). On Full the chat runs without asking.
 - A change of the chat's mode between Full and the others starts OpenCode anew with the next message, in the same conversation. When it changes to one that asks before OpenCode has the message, because OpenCode is still starting, say, that message fails and says so. A mode picked in its list doesn't change this.
 - An `auto_allow` written out, or an `OPENCODE_CONFIG_CONTENT` in the entry's `env`, leaves OpenCode's rules alone. Without approval-gate it keeps its own rules, as above.
@@ -466,6 +468,20 @@ The built-in `codex` speaks version 2 of ACP with the adapter, while `protocol_v
 Not there yet: work Codex keeps running in the background after a turn, the lines a file change adds and removes (the card names the file), going back to an earlier point of a session or forking it, the harness capability `retry`, the details beyond the question and its reason that Codex sends with a permission request, and steering a message that has files attached.
 
 Version 2 was run live with adapter 2.13.0 as an own entry of a test build, on Linux, with a stand-in for the engine (not through a running engine or the ADE): a plain turn; a command, with its output in the card and as the result; a message sent while the command ran, which Codex followed; a permission card in `read-only` mode, with Codex's question and its reason; the effort and the mode set for a turn; a turn stopped while Codex worked; and a session's earlier messages copied with the command and its output. Not run live on version 2: sub-agents, plans, `/review` and `/compact`, an adapter that refuses version 2, a signed-out Codex, a command that fails, and the cards as a console draws them. The rest of this section comes from the adapter's code and the fake agent's tests.
+
+## OpenCode 2 through its server
+
+Set `"opencode_server": true` in the acp-client configuration to send another message while OpenCode 2 works. It reads that message before its next model call. A running command can finish first. Stop interrupts the session and its active children.
+
+The switch applies at the next turn to the built-in OpenCode and entries that run `opencode acp` with no other arguments. OpenCode 1 and an unrecognized version still use ACP. The probe, sign-in, session list and history still use ACP in both versions. Turn the switch off to go back.
+
+- The worker starts one `opencode serve` for the chat, on a free port on `127.0.0.1`, with a fresh password. It never attaches to an existing server. The process ends with the chat process. After an idle stop or worker restart, the next message reopens the OpenCode session by id.
+- Pick a model and one of its variants, or Default for the model's own choice. Send text and pictures as usual. The chat shows thinking, tool output, changes and the work of sub-agents OpenCode reports.
+- The same rules apply as for [other OpenCode chats](#conversations). Permission cards offer Allow once and Reject. Questions use the chat's form cards.
+- If the event stream breaks or goes silent for 45 seconds, the turn fails. The worker never resends a prompt on its own. Check what finished before asking it to continue.
+- OpenCode's step counts and cost travel in ACP usage updates. The chat's progress report shows the context count and size only.
+
+The switch doesn't add rewind, fork, controls for background commands or a way to give OpenCode the app's MCP servers.
 
 ## omp
 

@@ -732,6 +732,13 @@ impl Manager {
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
+        if matches!(
+            self.app_server_of(&entry),
+            Some(crate::route::Direct::OpenCode(_))
+        ) && crate::opencode::second(self.agent_version(key).as_deref())
+        {
+            said["capabilities"]["steer"] = json!(true);
+        }
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
         // A command of its that calls iii is asked about (`limits.rs`), unless
         // a rule of the person's lets it past. Read in Codex's own folder: an
@@ -931,10 +938,13 @@ impl Manager {
             .filter(|direct| direct.enabled(&self.lock().settings))
     }
 
-    /// What to start for `entry`, for a turn as for a look at the agent.
+    /// OpenCode keeps its own ACP commands for discovery, sign-in and
+    /// stored sessions. Only the chat needs a long-lived server.
     pub(crate) fn route(&self, entry: &AgentEntry) -> Route {
         Route {
-            direct: self.app_server_of(entry),
+            direct: self
+                .app_server_of(entry)
+                .filter(|d| !matches!(d, crate::route::Direct::OpenCode(_))),
             missing: missing_adapter(self.options.builtins, entry),
         }
     }

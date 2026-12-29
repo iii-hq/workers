@@ -143,6 +143,8 @@ pub struct Settings {
     pub protocol_v2: bool,
     /// The built-in Codex runs through its own app server, not its adapter.
     pub codex_app_server: bool,
+    /// Use OpenCode 2's server for turns.
+    pub opencode_server: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -258,8 +260,20 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let opencode_server = match present(&raw.0, "opencode_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "opencode_server",
+                "Use OpenCode's server must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
+        opencode_server,
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
@@ -861,6 +875,16 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn opencode_server_requires_an_explicit_true() {
+        for value in [Value::Null, json!("yes"), json!(false), json!(true)] {
+            let s = settings(json!({"opencode_server": value}));
+            assert_eq!(s.opencode_server, value == true);
+            assert_eq!(!s.issues.is_empty(), value == "yes");
+        }
+        assert!(!settings(json!({})).opencode_server);
     }
 
     #[test]

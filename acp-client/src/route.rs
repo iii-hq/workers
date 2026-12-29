@@ -13,24 +13,27 @@ use crate::wire::Wire;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direct {
     Codex(&'static str),
+    OpenCode(&'static str),
 }
 
 impl Direct {
     pub(crate) fn program(self) -> &'static str {
         match self {
-            Self::Codex(program) => program,
+            Self::Codex(program) | Self::OpenCode(program) => program,
         }
     }
 
     pub(crate) fn enabled(self, settings: &Settings) -> bool {
         match self {
             Self::Codex(_) => settings.codex_app_server,
+            Self::OpenCode(_) => settings.opencode_server,
         }
     }
 
     pub(crate) fn command_line(self) -> String {
         match self {
             Self::Codex(program) => format!("{program} app-server"),
+            Self::OpenCode(program) => format!("{program} serve"),
         }
     }
 }

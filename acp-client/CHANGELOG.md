@@ -48,6 +48,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   OpenCode before 1.15 needs an update, or a chat on Full. A chat on Full, an `auto_allow` written out and an
   `OPENCODE_CONFIG_CONTENT` in the entry's `env` leave its rules alone. The
   options view has a new `rules_follow`.
+- **Send a message while OpenCode 2 works.** Set `opencode_server` to
+  `true` to run the chat through OpenCode's own server. The chat can also
+  show a sub-agent's work as it happens. The setting starts off, and
+  OpenCode 1 keeps using ACP.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
   0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro

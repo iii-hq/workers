@@ -10,6 +10,37 @@ use serde_json::{Value, json};
 
 use crate::process::{self, SpawnSpec};
 
+mod acp;
+mod bridge;
+mod cards;
+mod events;
+mod models;
+
+mod server;
+mod session;
+mod stream;
+
+pub(crate) use server::spawn;
+
+pub(crate) fn second(version: Option<&str>) -> bool {
+    matches!(generation(version), Some((2, _)))
+}
+
+/// Check the program about to start. A cached probe can predate an upgrade.
+pub(crate) async fn installed(spec: &SpawnSpec<'_>) -> bool {
+    let version = process::read_output(
+        Path::new(spec.command),
+        &["--version"],
+        &process::env_of(spec),
+        spec.cwd,
+        1024,
+        Duration::from_secs(10),
+        "\0",
+    )
+    .await;
+    second(version.as_deref().ok().map(str::trim))
+}
+
 /// Read after the person's own settings and the project's, for one process.
 pub(crate) const SETTINGS: &str = "OPENCODE_CONFIG_CONTENT";
 

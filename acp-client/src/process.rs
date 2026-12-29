@@ -14,7 +14,7 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -325,7 +325,7 @@ pub struct AgentProcess {
 /// controlling terminal a lost login fails fast instead of waiting on a TTY
 /// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
 pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-    start(spec, |stdout, stdin| {
+    start(spec, false, |stdout, stdin, _| {
         RpcClient::start(stdout, stdin, MAX_FRAME_BYTES)
     })
 }
@@ -337,6 +337,9 @@ pub(crate) fn spawn_direct(
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     match direct {
         Some(Direct::Codex(command)) => spawn_codex(spec, command),
+        Some(Direct::OpenCode(_)) => {
+            crate::opencode::spawn(spec, spec.env.contains_key(crate::opencode::SETTINGS))
+        }
         None => spawn(spec),
     }
 }
@@ -356,15 +359,21 @@ fn spawn_codex(
     let options = bridge::Options {
         iii_url: spec.engine_url.map(str::to_string),
     };
-    start(&spec, |stdout, stdin| {
+    start(&spec, false, |stdout, stdin, _| {
         bridge::connect(stdout, stdin, options)
     })
 }
 
-/// `connect` gets the child's output and input.
-fn start(
+/// A server may announce its address on either pipe. The bridge drains both
+/// in that case, and none of its output goes into the stderr tail.
+pub(crate) fn start(
     spec: &SpawnSpec,
-    connect: impl FnOnce(ChildStdout, ChildStdin) -> (RpcClient, UnboundedReceiver<Inbound>),
+    both: bool,
+    connect: impl FnOnce(
+        ChildStdout,
+        ChildStdin,
+        Option<(ChildStderr, u32)>,
+    ) -> (RpcClient, UnboundedReceiver<Inbound>),
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     // Checked first: a missing directory is `NotFound` too, like a missing command.
     if !spec.cwd.is_dir() {
@@ -411,8 +420,18 @@ fn start(
     // Longest first, so a value that contains another is replaced whole.
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let ring = Arc::new(Mutex::new(StderrRing::default()));
-    let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
-    let (rpc, inbound) = connect(stdout, stdin);
+    let (stderr_task, extra) = if both {
+        (
+            None,
+            Some((stderr, pid.expect("a just started process has an id"))),
+        )
+    } else {
+        (
+            Some(tokio::spawn(read_stderr(stderr, ring.clone(), secrets))),
+            None,
+        )
+    };
+    let (rpc, inbound) = connect(stdout, stdin, extra);
     let process = AgentProcess {
         rpc,
         child: ChildGuard {
@@ -420,7 +439,7 @@ fn start(
             exited: false,
         },
         stderr: ring,
-        stderr_task: Some(stderr_task),
+        stderr_task,
         pid,
     };
     Ok((process, inbound))

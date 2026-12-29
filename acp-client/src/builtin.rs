@@ -194,10 +194,13 @@ pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.moves_sessions)
 }
 
-/// The bridge for `entry`, only when it is a built-in with one.
+/// The bridge for a built-in, or an entry that runs exactly OpenCode's
+/// own ACP command. Both OpenCode transports use the same executable.
 pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<Direct> {
     let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
-    row.and_then(|r| r.app_server)
+    row.and_then(|r| r.app_server).or_else(|| {
+        crate::habits::Habits::opencode_acp(entry).then_some(Direct::OpenCode("opencode"))
+    })
 }
 
 /// The command line a built-in runs, with its arguments; for an entry of the
@@ -217,7 +220,10 @@ pub fn command_line(entry: &AgentEntry) -> String {
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
     row("omp", "omp", "omp", &["acp"]),
-    row("opencode", "OpenCode", "opencode", &["acp"]),
+    Builtin {
+        app_server: Some(Direct::OpenCode("opencode")),
+        ..row("opencode", "OpenCode", "opencode", &["acp"])
+    },
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
     row("cline", "Cline", "cline", &["--acp"]),
