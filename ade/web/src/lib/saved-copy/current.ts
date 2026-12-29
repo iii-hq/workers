@@ -170,9 +170,18 @@ export async function writeSavedCopy(
 export function forgetSavedChats(sessionIds: readonly string[]): void {
   if (!isSavedCopyOn() || !isHome()) return
   const at = Date.now()
-  void mine.then((sure) =>
-    ((sure && pageCopy()) || openSavedCopy('')).deleteChats(sessionIds, at),
-  )
+  // Whose connection it is can take a minute to hear, and the tab may be closed
+  // by then. After that once more: a save may have waited for the same answer.
+  if (undecided)
+    void openSavedCopy(doubt ? '' : (page ?? '')).deleteChats(sessionIds, at)
+  void mine.then((sure) => {
+    // Turned off meanwhile: not even a mark stays.
+    if (!isSavedCopyOn()) return
+    return ((sure && pageCopy()) || openSavedCopy('')).deleteChats(
+      sessionIds,
+      at,
+    )
+  })
 }
 
 /** Off, but still there: turned off while another tab was writing. */

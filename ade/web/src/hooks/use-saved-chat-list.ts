@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import {
+  isSavedCopyInDoubt,
   onSavedCopyInDoubt,
   savedCopyToShow,
   tidySavedCopy,
@@ -19,6 +20,8 @@ import { conversationFromMeta } from './use-conversations'
 
 /** At most this often: a reply that streams changes its chat all the time. */
 const SAVE_EVERY_MS = 2_000
+/** Half as often after each save that failed, down to once in about a minute. */
+const FAILURES_COUNTED = 5
 
 export interface SavedChatList {
   conversations: Conversation[]
@@ -89,7 +92,8 @@ export function useSavedChatList({
       .then((list) => {
         if (!active) return
         setSaved(
-          list
+          // It may have come in doubt while this was read.
+          list && !isSavedCopyInDoubt()
             ? {
                 conversations: list.value.map((row) =>
                   conversationFromMeta(metaFromSavedRow(row)),
@@ -108,14 +112,28 @@ export function useSavedChatList({
 
   const latest = useRef(conversations)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const lastSave = useRef({ at: Number.NEGATIVE_INFINITY, rows: '' })
+  const lastSave = useRef({
+    at: Number.NEGATIVE_INFINITY,
+    rows: '',
+    failures: 0,
+  })
   useEffect(() => {
-    latest.current = conversations
+    void connectionState
+    // What failed on the connection before says nothing about this one.
+    lastSave.current.failures = 0
     // Turned off, the copy is gone: the same rows are news again after that.
     if (!on) lastSave.current.rows = ''
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+  }, [on, connectionState])
+  useEffect(() => {
+    void connectionState
+    latest.current = conversations
     if (!on || !answered || timer.current) return
     const since = Date.now() - lastSave.current.at
-    const wait = since >= 0 ? Math.max(0, SAVE_EVERY_MS - since) : 0
+    const every =
+      SAVE_EVERY_MS * 2 ** Math.min(lastSave.current.failures, FAILURES_COUNTED)
+    const wait = since >= 0 ? Math.max(0, every - since) : 0
     timer.current = setTimeout(() => {
       timer.current = null
       const rows = savedListRows(latest.current)
@@ -126,10 +144,11 @@ export function useSavedChatList({
       // Said before it is stored: rows that change back meanwhile are news.
       lastSave.current.rows = text
       void writeSavedCopy((copy) => copy.writeList(rows, now)).then((done) => {
+        lastSave.current.failures = done ? 0 : lastSave.current.failures + 1
         if (!done && lastSave.current.rows === text) lastSave.current.rows = ''
       })
     }, wait)
-  }, [on, answered, conversations])
+  }, [on, answered, connectionState, conversations])
   useEffect(() => {
     // An answer that is taken back was somebody's who is gone.
     if (answered || !timer.current) return
