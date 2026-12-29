@@ -735,5 +735,68 @@ async fn a_wait_whose_write_failed_is_not_lost() {
         let changed = stack.deps.limit_waits.changed.notified();
         let told = tokio::time::timeout(Duration::from_secs(5), changed).await;
         told.expect("the loop looks again");
+        let says = async {
+            let events = || stack.calls(ON_CHANGED_FN);
+            while !events().iter().any(|event| event["wait"].is_object()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let says = tokio::time::timeout(Duration::from_secs(5), says).await;
+        says.expect("whoever shows the chat hears of it");
     }
+}
+
+// Prevents: a run that whoever follows it waits for in vain, because the answer to the
+// write that ended its wait got lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_write_got_no_answer_is_told_all_the_same() {
+    let stack = agent().await;
+    let turn = hit(&stack).await;
+    stack.data.lock().unwrap().limit_swap_errors = vec![true];
+    crate::functions::stop::handle(&stack.deps, stop_req(None))
+        .await
+        .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    let over = |end: &Value| end["turn_id"] == turn && end["terminal"] == true;
+    let told = async {
+        let ends = || stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        while !ends().iter().any(over) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    told.expect("the end is told");
+}
+
+// Prevents: a chat that starts again hours after somebody ended its wait, because the
+// answer to the write that dropped it got lost, and it looked like a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_that_is_over_stays_over_when_its_write_got_no_answer() {
+    let stack = agent().await;
+    let away = json!({ "status": "failed", "reason": "it is down",
+        "failure": { "code": "llm.transient", "retryable": true } });
+    let sent = crate::functions::ext_turn::tests::request(json!({
+        "session_id": "s1", "message": "every morning", "options": { "carry_on": true } }));
+    let sent = crate::functions::send::handle(&stack.deps, sent).await;
+    end(&stack, "s1", &sent.unwrap().turn_id, away.clone()).await;
+    came(&stack, "s1", 0).await;
+    let retry = crate::accounts::RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry_locked(&stack.deps, &retry, Trier::Harness)
+        .await
+        .unwrap();
+    // While it tries, somebody says not to wait.
+    let session_id = "s1".to_string();
+    let stop = DontWaitRequest {
+        session_id,
+        by: None,
+    };
+    dont_wait(&stack.deps, stop).await.unwrap();
+    stack.data.lock().unwrap().limit_swap_errors = vec![true];
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, away).await;
+    assert!(stack.data.lock().unwrap().limit_swap_errors.is_empty());
+    assert!(stored(&stack, "s1").await.is_none());
 }
