@@ -40,6 +40,8 @@ fn begins(id: &str, at: i64, wait: &Wait, now: i64) -> Waiting {
         at,
         before: None,
         passed: 0,
+        revision: 0,
+        armed_at: 0,
     };
     put_off(&begun, wait, now).unwrap_or(begun)
 }
@@ -117,11 +119,7 @@ impl Keeper {
     /// Whether a fire of the schedule has to wait. Asks before the claim, and
     /// leaves the fires of a schedule that waits to its own clock.
     pub(super) async fn held_back(&self, entry: &Entry) -> Option<Held> {
-        if !self.catch_up_on_a_pause(entry).await {
-            return Some(Held::Already);
-        }
-        let log = entry.log();
-        if log.waiting.is_some() {
+        if entry.waiting().is_some() {
             return Some(Held::Already);
         }
         match self.asked(entry).await {
@@ -140,21 +138,6 @@ impl Keeper {
                 return (answer, definition.target.clone());
             }
         }
-    }
-
-    /// Ends a wait that was over with a pause, when State did not take that in.
-    /// `false` when it still does not.
-    async fn catch_up_on_a_pause(&self, entry: &Entry) -> bool {
-        if !entry.unowed.load(Ordering::SeqCst) {
-            return true;
-        }
-        let written = self
-            .write_log(entry, on_disk, |_, log| log.waited_in_vain())
-            .await;
-        if written.is_ok() {
-            entry.unowed.store(false, Ordering::SeqCst);
-        }
-        written.is_ok()
     }
 
     /// Writes down that the fire at `at` waits. `false` when it does not: it is
@@ -181,12 +164,14 @@ impl Keeper {
                         return None;
                     }
                     let begins = match held {
-                        // That wait is over: this fire is none of it.
-                        Held::Already if entry.unowed.load(Ordering::SeqCst) => return None,
                         Held::Already => None,
                         Held::Begins(wait, target) => {
                             changed.store(definition.target != *target, Ordering::SeqCst);
-                            Some(begins(&id, at, wait, now_ms()))
+                            Some(Waiting {
+                                revision: definition.revision,
+                                armed_at: definition.armed_at,
+                                ..begins(&id, at, wait, now_ms())
+                            })
                         }
                     };
                     let next = joined(definition, log, at, begins)?;
@@ -313,9 +298,16 @@ impl Keeper {
             Err(_) if at_once => entry.looking.lock().await,
             Err(_) => return,
         };
+        if entry.log().waiting.is_none() {
+            return;
+        }
         let over = self
             .write_log(entry, on_disk, |definition, log| {
-                nobody_wants_it(definition, log).then(|| log.waited_in_vain())?
+                match log.waiting {
+                    Some(_) => nobody_wants_it(definition, log).then(|| log.waited_in_vain())?,
+                    // A pause ended it: that is written down now.
+                    None => Some(log.clone()),
+                }
             })
             .await;
         if !matches!(over, Ok(false)) || !self.may_go_on(entry).await {
@@ -357,11 +349,7 @@ impl Keeper {
     /// Asks again. Is the limit still used up, the wait goes on as was
     /// answered.
     async fn may_go_on(&self, entry: &Entry) -> bool {
-        if !self.catch_up_on_a_pause(entry).await {
-            return false;
-        }
-        let log = entry.log();
-        let Some(waiting) = &log.waiting else {
+        let Some(waiting) = entry.waiting() else {
             return false;
         };
         let (answer, target) = self.asked(entry).await;
