@@ -802,6 +802,20 @@ interface PanelDragState {
   overPaneId: string
 }
 
+/** Whether a panel still stands where somebody closed it. With another chat in
+    the pane it's that chat's own panel by now, or gone from the screen: then it
+    is only closed beside the chat it was closed at. */
+function standsWhereClosed(
+  tab: WorkspaceTab | undefined,
+  { paneId, beside }: { paneId: string; beside?: string },
+): tab is WorkspaceTab {
+  return (
+    tab !== undefined &&
+    tabPaneIds(tab).includes(paneId) &&
+    chatOfPanel(tab, paneId)?.chatId === beside
+  )
+}
+
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
 /** Conservative safety net if CSS animation events are interrupted. */
 const PANEL_MOTION_FALLBACK_MS = 400
@@ -896,10 +910,12 @@ export function WorkspacePanes({
       panelCommandInFlightRef.current !== null &&
       panelCommandInFlightRef.current !== workspaceSignature
     const exiting = exitingPanelRef.current
-    if (exiting?.tabId === activeTab.id && !paneIds.includes(exiting.paneId)) {
+    if (
+      exiting?.tabId === activeTab.id &&
+      !standsWhereClosed(activeTab, exiting)
+    ) {
       exitingPanelRef.current = null
       setExitingPanel(null)
-      // It left with its chat before it was gone: close it there.
       workspaceRef.current.closeChatPane(
         exiting.paneId,
         exiting.tabIds,
@@ -949,7 +965,7 @@ export function WorkspacePanes({
       signature: layoutSignature,
     }
   }, [
-    activeTab.id,
+    activeTab,
     arrangement,
     columns,
     layoutSignature,
@@ -1026,20 +1042,25 @@ export function WorkspacePanes({
   useLayoutEffect(() => {
     if (!broughtBackRef.current) return
     const { chatId, page } = broughtBackRef.current
-    broughtBackRef.current = null
     for (const [column, paneId] of tabPaneIds(activeTab).entries()) {
       const entry = paneTabsOf(activeTab, paneId).find(
         ({ screen }) => screen === page,
       )
       if (!entry || chatOfPanel(activeTab, paneId)?.chatId !== chatId) continue
+      // Focus only works once the page is visible: each step draws again.
       if (activeTab.screens[column] !== page)
         workspaceRef.current.activatePaneTab(activeTab.id, paneId, entry.id)
-      focusMobilePanel(column)
-      const root = paneRoot(paneId)
-      if (root) focusPane(root)
+      else if (!desktopPanelMotion && shownMobilePanel !== column)
+        focusMobilePanel(column)
+      else {
+        broughtBackRef.current = null
+        const root = paneRoot(paneId)
+        if (root) focusPane(root)
+      }
       return
     }
-  }, [activeTab, focusMobilePanel])
+    broughtBackRef.current = null
+  }, [activeTab, desktopPanelMotion, focusMobilePanel, shownMobilePanel])
 
   // First-run discoverability for the edge add zones: nudge until the user
   // adds a panel THROUGH a zone (either side), then remember in localStorage
@@ -1276,20 +1297,12 @@ export function WorkspacePanes({
       exitingPanelRef.current = null
       const current = workspaceRef.current
       const target = current.tabs.find((tab) => tab.id === exiting.tabId)
-      if (
-        target &&
-        tabColumns(target) > 1 &&
-        tabPaneIds(target).includes(exiting.paneId)
-      ) {
-        const { tabId, paneId, tabIds, beside } = exiting
-        // It stands beside another chat by now, its own say: closed where it
-        // was. That changes nothing on screen, so nothing waits for it.
-        if (chatOfPanel(target, paneId)?.chatId !== beside)
-          current.closeChatPane(paneId, tabIds, beside)
-        else {
-          setPanelCommandInFlight(workspaceSignatureRef.current)
-          current.removeColumn(tabId, paneId)
-        }
+      if (!standsWhereClosed(target, exiting))
+        // Nothing changes on screen, so nothing waits for it.
+        current.closeChatPane(exiting.paneId, exiting.tabIds, exiting.beside)
+      else if (tabColumns(target) > 1) {
+        setPanelCommandInFlight(workspaceSignatureRef.current)
+        current.removeColumn(exiting.tabId, exiting.paneId)
       }
       setExitingPanel(null)
     },
@@ -1386,40 +1399,30 @@ export function WorkspacePanes({
       const pending = pendingPanelRemovalsRef.current.shift()
       if (!pending) return
 
-      if (pending.tabId !== activeTab.id) {
-        const target = workspaceRef.current.tabs.find(
-          (tab) => tab.id === pending.tabId,
-        )
-        if (
-          !target ||
-          tabColumns(target) <= 1 ||
-          !tabPaneIds(target).includes(pending.paneId)
-        )
-          continue
-        setPanelCommandInFlight(workspaceSignatureRef.current)
-        workspaceRef.current.removeColumn(pending.tabId, pending.paneId)
-        return
-      }
-      const column = paneIds.indexOf(pending.paneId)
-      const moved =
-        column < 0 ||
-        chatOfPanel(activeTab, pending.paneId)?.chatId !== pending.beside
-      if (moved)
+      const here = pending.tabId === activeTab.id
+      const target = here
+        ? activeTab
+        : workspaceRef.current.tabs.find(({ id }) => id === pending.tabId)
+      if (!standsWhereClosed(target, pending)) {
         workspaceRef.current.closeChatPane(
           pending.paneId,
           pending.tabIds,
           pending.beside,
         )
-      if (moved || columns <= 1) continue
-      requestPanelRemoval(column)
+        continue
+      }
+      if (tabColumns(target) <= 1) continue
+      if (here) requestPanelRemoval(tabPaneIds(target).indexOf(pending.paneId))
+      else {
+        setPanelCommandInFlight(workspaceSignatureRef.current)
+        workspaceRef.current.removeColumn(pending.tabId, pending.paneId)
+      }
       return
     }
   }, [
     activeTab,
-    columns,
     enteringPanel,
     isResizing,
-    paneIds,
     panelDrag,
     requestPanelRemoval,
     setPanelCommandInFlight,

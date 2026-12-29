@@ -67,14 +67,21 @@ let mobilePanel: number
 let closedPages: ComponentProps<typeof ClosedPagesContext.Provider>['value']
 let server: WorkspaceLayoutValue
 let root: Root
-let closeIde: (() => void) | undefined
-let unregister: () => void
+let host: HTMLElement
+let closePage: Record<string, (() => void) | undefined>
+let unregister: (() => void)[]
 
-function Ide({ onRequestClose }: PageRenderProps) {
-  useLayoutEffect(() => {
-    closeIde = onRequestClose
-  }, [onRequestClose])
-  return null
+function pageNamed(id: string) {
+  return function Page({ onRequestClose }: PageRenderProps) {
+    useLayoutEffect(() => {
+      closePage[id] = onRequestClose
+    }, [onRequestClose])
+    return (
+      <button type="button" data-autofocus>
+        {id}
+      </button>
+    )
+  }
 }
 
 function Panes() {
@@ -149,20 +156,26 @@ beforeEach(() => {
   vi.mocked(setWorkspaceLayout).mockImplementation(async (value) => {
     server = structuredClone(value)
   })
-  unregister = registerExtPage({
-    id: 'ide',
-    title: 'IDE',
-    scope: 'ide',
-    path: 'ide',
-    render: Ide,
-  })
-  root = createRoot(document.createElement('div'))
+  closePage = {}
+  unregister = ['ide', 'browser'].map((id) =>
+    registerExtPage({
+      id,
+      title: id,
+      scope: id,
+      path: id,
+      render: pageNamed(id),
+    }),
+  )
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
 })
 
 afterEach(async () => {
   await act(async () => root.unmount())
   publishSessionParents([])
-  unregister()
+  for (const remove of unregister) remove()
+  host.remove()
   HTMLElement.prototype.scrollTo = scrollTo
   vi.unstubAllGlobals()
 })
@@ -194,13 +207,42 @@ it('a page brought back is in front on a phone', async () => {
   publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
   await render(true)
   await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
-  await run(() => closeIde?.())
+  await run(() => closePage.ide?.())
   expect(workspace.activeTab.screens).toEqual(['chat'])
   expect(closedPages.elsewhere('a')).toEqual([{ page: 'ext:ide', owner: 'b' }])
   expect(mobilePanel).toBe(0)
+  // A panel that isn't on the screen yet can't take the focus in a browser.
+  const hidden: boolean[] = []
+  host.addEventListener('focusin', ({ target }) =>
+    hidden.push(!!(target as Element).closest('.max-sm\\:hidden')),
+  )
   await run(() => closedPages.bringBack('a', 'ext:ide'))
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   expect(mobilePanel).toBe(1)
+  expect(document.activeElement?.textContent).toBe('ide')
+  expect(hidden).toEqual([false])
+})
+
+it('a page brought back behind another one comes in front', async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  const tabs = ['ide', 'browser'].map((id) => ({
+    id: `tab-${id}`,
+    screen: `ext:${id}`,
+  }))
+  server.chatPanels = {
+    b: {
+      at: 1,
+      panels: [
+        { id: 'p', screen: 'ext:browser', size: 0.5, side: 'right', tabs },
+      ],
+    },
+  }
+  server.chatClosedPages = { a: { at: 1, pages: ['ext:ide'] } }
+  await render(false)
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:browser'])
+  await run(() => closedPages.bringBack('a', 'ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
+  expect(document.activeElement?.textContent).toBe('ide')
 })
 
 it('a sub-agent keeps its page when its own chat comes while the panel closes', async () => {
@@ -209,11 +251,31 @@ it('a sub-agent keeps its page when its own chat comes while the panel closes', 
   await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
   // The panel has arrived, then it leaves, and the chat changes under it.
   await wait(500)
-  await run(() => closeIde?.())
+  await run(() => closePage.ide?.())
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'b'))
   await wait(500)
   expect(workspace.activeTab.screens).toEqual(['chat', 'ext:ide'])
   await run(() => setPaneChatShown('home:pane-chat', 'a'))
   expect(workspace.activeTab.screens).toEqual(['chat'])
+})
+
+it('a close that waits its turn counts where it was asked for', async () => {
+  publishSessionParents([{ id: 'b', parent: 'a', since: 1 }])
+  await render(false, true)
+  await run(() => commandsRef.current?.openScreen('ext:browser'))
+  await wait(500)
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'b' }))
+  await wait(500)
+  expect(workspace.activeTab.screens).toHaveLength(3)
+  // The second one waits for the first; then the chat and the tab are left.
+  await run(() => closePage.browser?.())
+  await run(() => closePage.ide?.())
+  await run(() => {
+    setPaneChatShown('home:pane-chat', 'b')
+    workspace.activateTab('other')
+  })
+  await wait(500)
+  expect(Object.keys(server.chatPanels as object)).toEqual(['b'])
+  expect(server.chatClosedPages).toMatchObject({ a: { pages: ['ext:ide'] } })
 })
