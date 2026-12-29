@@ -177,6 +177,12 @@ pub struct Run {
     /// Only of an `ok` one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// The check said there was nothing to do. No agent was started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_to_do: bool,
+    /// Why the check failed. The agent was asked to run anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -216,6 +222,9 @@ pub struct RunNews {
     /// It went well and found nothing to report: nobody has to be told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// The check said there was nothing to do. No agent was started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_to_do: bool,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -242,6 +251,7 @@ impl From<&Run> for RunNews {
             started_at: run.started_at,
             took_ms: run.took_ms,
             quiet: run.quiet,
+            nothing_to_do: run.nothing_to_do,
             late: run.late,
             count: run.count,
             until: run.until,
@@ -262,6 +272,8 @@ impl Run {
             error: None,
             session_id: None,
             quiet: false,
+            nothing_to_do: false,
+            check: None,
             late: false,
             count: None,
             until: None,

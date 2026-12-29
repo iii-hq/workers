@@ -1540,7 +1540,7 @@ impl Keeper {
         self.ran(entry, &run);
         entry.no_further.store(false, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
-        let outcome = {
+        let (outcome, check) = {
             let authority = match &cause {
                 Cause::ByHand(Some(own)) => Some(own),
                 _ => definition.authority.as_ref(),
@@ -1551,6 +1551,7 @@ impl Keeper {
                 run_id: &run.id,
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
                 waited: matches!(cause, Cause::Owed),
+                by_hand: matches!(cause, Cause::ByHand(_)),
                 on_carried: &|carried| {
                     self.note_carried(entry, carried.map(|carried| (run.id.clone(), carried)));
                 },
@@ -1560,9 +1561,14 @@ impl Keeper {
         };
         self.note_carried(entry, None);
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        run.check = check;
         run.quiet = outcome == Outcome::Quiet;
+        if outcome == Outcome::NothingToDo {
+            run.nothing_to_do = true;
+            run.session_id = None;
+        }
         (run.status, run.error) = match outcome {
-            Outcome::Ok | Outcome::Quiet => (RunStatus::Ok, None),
+            Outcome::Ok | Outcome::Quiet | Outcome::NothingToDo => (RunStatus::Ok, None),
             Outcome::Failed(why) => (RunStatus::Failed, Some(why)),
             Outcome::Blocked(why) => (RunStatus::Blocked, Some(why)),
             Outcome::Interrupted(why) => (RunStatus::Interrupted, Some(why)),

@@ -1110,6 +1110,68 @@ async fn a_run_with_a_chat_of_its_own_says_which() {
     keeper.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(json!(false)));
+    for name in ["harness::send", "harness::status"] {
+        world.serves(name, Duration::ZERO, Ok(json!({ "status": "completed" })));
+    }
+    let checked = |function_id| {
+        let agent =
+            json!({ "prompt": "Look", "model": "m", "only_if": { "function_id": function_id } });
+        let wanted = Wanted {
+            target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+            missed: Some(Missed::RunOnce),
+            max_fires: Some(Some(1)),
+            ..wanted(HOURLY)
+        };
+        left_behind(&world, wanted, TimeDelta::hours(1), None)
+    };
+    let id = checked(SYNC);
+    let missing = checked("acme::missing");
+    let keeper = start(&world).await;
+    until("both ended", || {
+        [&id, &missing]
+            .iter()
+            .all(|id| log(&keeper, id).totals.ok == 1)
+    })
+    .await;
+    let history = log(&keeper, &id);
+    let run = &history.runs[0];
+    assert_eq!(history.fired, 1);
+    assert!(
+        keeper
+            .get(&id)
+            .unwrap()
+            .definition
+            .is_over(history.fired, now_ms())
+    );
+    assert_eq!(run.status, RunStatus::Ok);
+    assert!(run.nothing_to_do && !run.quiet && run.session_id.is_none());
+    let calls = world.calls_of(SYNC);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].trace_id.as_ref(), Some(&run.id));
+    assert_eq!(calls[0].payload, json!({}));
+    until("the event arrived", || {
+        world
+            .events_of(ON_RUN_FN)
+            .iter()
+            .any(|event| event["run"]["id"] == run.id && event["run"]["nothing_to_do"] == true)
+    })
+    .await;
+    let other = log(&keeper, &missing);
+    assert_eq!(other.runs[0].check.as_deref(), Some("Function not found"));
+    assert!(other.runs[0].error.is_none());
+    assert_eq!(world.calls_of("harness::send").len(), 1);
+    keeper.run_now(&id, None).await.unwrap();
+    until("it ran by hand", || log(&keeper, &id).totals.ok == 2).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    assert_eq!(world.calls_of("harness::send").len(), 2);
+    assert_eq!(log(&keeper, &id).fired, 1);
+    keeper.shutdown();
+}
+
 /// Prevents: a client that tells a person of a run that found nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
