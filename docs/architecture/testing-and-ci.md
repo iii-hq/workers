@@ -187,7 +187,7 @@ prove that this metadata is present or typed.
    observer in state `error` (a `pending` observer whose target is not
    registered is a warning)
 
-**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `lsp`).
+**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `acp`).
 The release compiler records this as `interface_capture: skipped`; only that
 explicit immutable policy permits empty `functions` in Registry.
 
@@ -209,7 +209,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
-| `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+| `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 
 The suites with live models
 ([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`

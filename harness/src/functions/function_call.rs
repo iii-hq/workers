@@ -85,7 +85,7 @@ pub async fn handle(
     // A call is a pipeline: fail-closed globs, then the pre_call chain,
     // then the target, then the post_call chain (harness.md §
     // `harness::function::call`).
-    if !policy.allows(&req.call.function_id) {
+    if !policy.offers(&req.call.function_id) {
         let held = record
             .as_ref()
             .is_some_and(|rec| rec.options.keeps_to_folder());
@@ -123,20 +123,20 @@ pub async fn handle(
         filesystem_boundary,
     );
     if let Some(rec) = &record {
-        match deps
-            .hooks
-            .run_pre_call(
-                rec,
-                rec.step,
-                &req.call.id,
-                &req.call.function_id,
-                &namespace,
-                &arguments,
-                // A direct call has no `agent_call` wrapper to describe it.
-                None,
-                None,
-            )
-            .await
+        match crate::limits::pre_call(
+            deps,
+            rec,
+            rec.step,
+            &req.call.id,
+            &req.call.function_id,
+            &namespace,
+            &arguments,
+            // A direct call has no `agent_call` wrapper to describe it.
+            None,
+            // Nothing settles a call that no turn holds.
+            false,
+        )
+        .await
         {
             PreCallOutcome::Continue { arguments: a, .. } => {
                 arguments = crate::filesystem_scope::inject(
