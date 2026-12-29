@@ -1806,7 +1806,7 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
     let Some(harness) = boot_with(&["--allowed-ui-workers", ALLOWED]).await else {
         return;
     };
-    let worker = |name: &str, version: &str| {
+    let worker_in = |namespace: Option<&str>, name: &str, version: &str| {
         let metadata = WorkerMetadata {
             name: name.to_string(),
             version: version.to_string(),
@@ -1816,17 +1816,21 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
             &harness.engine_url,
             InitOptions {
                 metadata: Some(metadata),
+                namespace: namespace.map(str::to_string),
                 ..InitOptions::default()
             },
         )
     };
+    let worker = |name: &str, version: &str| worker_in(None, name, version);
     let ship = |client: &IIIClient, name: &str, path: &str| {
         // One for each, since a worker here ships two.
         let content_fn = format!("{name}::{}", path.replace(['/', '.'], "-"));
         let fetches = recording_content(client, &content_fn, "1");
         let args = json!({ "kind": "script", "path": path });
         let observer = client.observe(
-            Source::function("ade::ui::asset").args(args),
+            Source::function("ade::ui::asset")
+                .namespace("default")
+                .args(args),
             content_fn.as_str(),
         );
         (observer, fetches)
@@ -1911,7 +1915,40 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         .find(|row| row["worker"] == "integration-other")
         .expect("the refused worker is listed");
     assert!(other_row["refused"].is_string(), "{other_row}");
-    for client in [allowed, other, pinned] {
+
+    // One of an allowed name in another namespace, beside the real one and
+    // without it.
+    let namesake = worker_in(Some("elsewhere"), "integration-allowed", "3.2.1");
+    let path = "integration-allowed/page.js";
+    let url = format!(
+        "http://127.0.0.1:{}/ui-files/integration-allowed/a.html",
+        harness.http_port
+    );
+    let mut asked = recording_content(&namesake, "integration-allowed::ui-file", "a namesake's");
+    for (there, page, file) in [(true, 200, 200), (false, 404, 403)] {
+        if !there {
+            allowed.shutdown_async().await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while served(path).await != 404 {
+                assert!(Instant::now() < deadline, "{path} stayed");
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let (refused, mut fetches) = ship(&namesake, "integration-allowed", path);
+        assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
+        let reason = refused.reason().expect("a reason").message;
+        assert!(reason.contains("'elsewhere'"), "{reason}");
+        assert!(
+            fetches.try_recv().is_err(),
+            "a namesake's {path} was fetched"
+        );
+        assert_eq!(served(path).await, page, "the real one there: {there}");
+        let response = reqwest::get(&url).await.expect("GET a file");
+        assert_eq!(response.status(), file, "the real one there: {there}");
+        assert!(asked.try_recv().is_err(), "a namesake's file was fetched");
+        refused.dispose().await.expect("take the observer back");
+    }
+    for client in [namesake, other, pinned] {
         client.shutdown();
     }
 }

@@ -364,9 +364,10 @@ ade --allowed-ui-workers state,kanban@1.4.0   # or III_CONSOLE_ALLOWED_UI_WORKER
   keeps running.
 - The version is the one `engine::workers::list` shows. Many workers report their SDK's there, not
   their own: look before you write one down. Workers built into the engine have none, so leave it out.
-- A name counts in every namespace.
+- A name counts in the ADE's own namespace only.
 - It holds until the next start. No function and no stored configuration changes it; the settings
-  form shows it. A list with a mistake in it stops the start.
+  form shows it. A list with a mistake in it stops the start. A browser may keep a file from an
+  earlier start.
 - Names and versions are what a worker says of itself. Decide at the engine's listener who may
   connect.
 - It is for workers on the engine this ADE is connected to. An ADE on another computer goes by its

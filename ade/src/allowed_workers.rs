@@ -39,6 +39,9 @@ impl AllowedWorkers {
     pub fn admit(&self, worker: &Registrant, path: &str) -> Result<(), String> {
         let name = worker.name.as_str();
         let owner = path.split('/').next().unwrap_or(path);
+        if let Some(elsewhere) = &worker.elsewhere {
+            return Err(elsewhere.clone());
+        }
         if worker.own && owner == OWN_PATH {
             return Ok(());
         }
@@ -143,6 +146,7 @@ mod tests {
             name: name.to_string(),
             version: Some(version.to_string()),
             own: false,
+            elsewhere: None,
         }
     }
 
@@ -226,6 +230,22 @@ mod tests {
                 list.admit(&worker(name, "1.0.0"), "console/form.js")
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn a_name_counts_in_the_ades_namespace_only() {
+        let list = list("state");
+        for own in [false, true] {
+            let namesake = Registrant {
+                own,
+                elsewhere: Some("is in the namespace 'b'".to_string()),
+                ..worker("state", "1.0.0")
+            };
+            for path in ["state/page.js", "console/form.js"] {
+                let refused = list.admit(&namesake, path);
+                assert_eq!(refused, Err("is in the namespace 'b'".to_string()));
+            }
         }
     }
 

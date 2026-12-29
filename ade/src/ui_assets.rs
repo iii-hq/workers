@@ -71,6 +71,10 @@ pub const CODE_NOT_ALLOWED: &str = "UI_ASSET_NOT_ALLOWED";
 /// Rejection of an asset observer whose args name an invalid path.
 const CODE_INVALID_ARGS: &str = "INVALID_ARGS";
 
+/// Refused workers the settings name. One started without a name of its own has
+/// a new one each time.
+const REFUSED_MAX: usize = 50;
+
 /// Max bytes per fetched asset. Multi-MiB assets are a bundling smell; the
 /// cap keeps a misbehaving worker from ballooning ADE worker memory.
 const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
@@ -78,9 +82,6 @@ const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
 /// Content-fetch budget per asset: 2 attempts × 3s + 250ms backoff ≈ 6.5s
 /// worst case. The fetch runs inside the serialized queue, so the budget
 /// bounds how long one slow worker holds up every later asset.
-/// A worker started without a name of its own has a new one each time.
-const REFUSED_MAX: usize = 50;
-
 const FETCH_ATTEMPTS: u32 = 2;
 const FETCH_TIMEOUT_MS: u64 = 3_000;
 const FETCH_BACKOFF_MS: u64 = 250;
@@ -1280,6 +1281,7 @@ mod tests {
                 name: name.to_string(),
                 version: Some(version.to_string()),
                 own: false,
+                elsewhere: None,
             })
         }
 

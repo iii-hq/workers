@@ -20,6 +20,9 @@ pub struct Registrant {
     pub version: Option<String>,
     /// This ADE worker itself.
     pub own: bool,
+    /// Which namespace it is in, when that isn't the ADE's. The engine keeps a
+    /// name to one worker only within a namespace.
+    pub elsewhere: Option<String>,
 }
 
 /// The worker behind an observer of a page at `path`.
@@ -37,6 +40,7 @@ pub async fn of_observer(
             name: path.split('/').next().unwrap_or(path).to_string(),
             version: None,
             own: false,
+            elsewhere: None,
         });
     }
     // By connection: a name can stand there more than once.
@@ -69,13 +73,16 @@ async fn connected(iii: &IIIClient, which: impl Fn(&Value) -> bool) -> Result<Re
     let worker = listed["workers"]
         .as_array()
         .and_then(|workers| workers.iter().find(|worker| which(worker)))
-        .ok_or("its worker is gone")?;
+        .ok_or("the engine doesn't list its worker")?;
     let name = worker["name"].as_str().ok_or("its worker has no name")?;
+    let at = worker["namespace"].as_str().unwrap_or_default();
+    let here = own_namespace(iii);
     Ok(Registrant {
         name: name.to_string(),
         version: worker["version"].as_str().map(str::to_string),
-        // The engine lets no two live workers of a namespace have one name.
-        own: name == own_name() && worker["namespace"] == own_namespace(iii),
+        own: name == own_name() && at == here,
+        elsewhere: (at != here)
+            .then(|| format!("is in the namespace '{at}', and this ADE is in '{here}'")),
     })
 }
 
