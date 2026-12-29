@@ -1,20 +1,12 @@
 import { ArrowUpRight } from '@iii-workers/icons'
+import { type Msg, msg, part, plural, T, useGT, useMessages } from 'gt-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
-import { FunctionAllowlistTree } from '@/components/permissions/FunctionAllowlistTree'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
 import {
   Select,
   SelectContent,
@@ -26,10 +18,10 @@ import { Switch } from '@/components/shadcn/switch'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import type { ThemePreference } from '@/hooks/use-theme'
+import { useShownLanguage } from '@/i18n/language'
 import {
   SETTINGS_TITLE as AUTOCOMPACT_TITLE,
   settingsRowText as autocompactRowText,
@@ -58,7 +50,6 @@ import {
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
-import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
   loadUiSoundsEnabled,
@@ -73,8 +64,10 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AllowlistDialog } from './AllowlistDialog'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { LanguageRow } from './LanguageRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -89,15 +82,17 @@ const TAB_LIMIT_CONFIG_HASH = hashForWorkersConfiguration('console', [
   'limit',
 ])
 
-const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
-  { value: 'light', label: 'Light' },
-  { value: 'system', label: 'System' },
-  { value: 'dark', label: 'Dark' },
+type Label = string | Msg
+
+const THEME_OPTIONS: { value: ThemePreference; label: Label }[] = [
+  { value: 'light', label: msg({ context: 'colour theme' })`Light` },
+  { value: 'system', label: msg({ context: 'follow the device' })`System` },
+  { value: 'dark', label: msg({ context: 'colour theme' })`Dark` },
 ]
 
-const NEW_CHAT_MODE_OPTIONS: { value: NewChatMode; label: string }[] = [
-  { value: 'page', label: 'Blank chat' },
-  { value: 'dialog', label: 'Quick dialog' },
+const NEW_CHAT_MODE_OPTIONS: { value: NewChatMode; label: Label }[] = [
+  { value: 'page', label: msg('Blank chat') },
+  { value: 'dialog', label: msg('Quick dialog') },
 ]
 
 /* Spelled out rather than as key caps, so the closed trigger reads at a
@@ -112,11 +107,19 @@ function buildSendKeyOptions(): { value: SendKey; label: string }[] {
   ]
 }
 
-const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: string }[] = [
-  { value: 'manual', label: 'Manual' },
-  { value: 'auto', label: 'Auto' },
-  { value: 'full', label: 'Full' },
+const PERMISSION_MODE_OPTIONS: { value: PermissionMode; label: Label }[] = [
+  { value: 'manual', label: msg({ context: 'permission mode' })`Manual` },
+  { value: 'auto', label: msg({ context: 'permission mode' })`Auto` },
+  { value: 'full', label: msg({ context: 'permission mode' })`Full` },
 ]
+
+/** The options of a dropdown, in the page's language. */
+function useOptions<Value extends string>(
+  options: readonly { value: Value; label: Label }[],
+) {
+  const m = useMessages()
+  return options.map(({ value, label }) => ({ value, label: m(label) }))
+}
 
 /* A row's dropdown: the shadcn trigger at Linear's width, white on the
  card so it reads as a control and not a chip. */
@@ -171,6 +174,11 @@ export function ConsoleSettingsTab({
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
+  const gt = useGT()
+  const language = useShownLanguage()
+  const themeOptions = useOptions(THEME_OPTIONS)
+  const newChatOptions = useOptions(NEW_CHAT_MODE_OPTIONS)
+  const permissionOptions = useOptions(PERMISSION_MODE_OPTIONS)
 
   // Deployment defaults from the approval-gate configuration entry (single source).
   const [defaultMode, setDefaultMode] = useState<PermissionMode>('manual')
@@ -298,39 +306,32 @@ export function ConsoleSettingsTab({
     [defaultMode, persistDefaults],
   )
 
-  const allowlistSet = useMemo(() => new Set(allowlist), [allowlist])
-
-  const { functionEntries } = useFunctionsCatalog(getDefaultBackend().id)
-  const allowlistCandidates = useMemo(
-    () => filterAllowlistCandidates(functionEntries),
-    [functionEntries],
-  )
   const [allowlistOpen, setAllowlistOpen] = useState(false)
 
   return (
-    <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+    <SettingsPageBody lang={language}>
+      <SettingsSection id={GENERAL_ANCHOR.appearance} title={gt`Appearance`}>
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
-            label="Interface theme"
-            description="System matches your device."
+            label={gt`Interface theme`}
+            description={gt`System matches your device.`}
             control={
               <Select
                 value={theme}
                 onValueChange={(value) =>
                   onThemeChange(value as ThemePreference)
                 }
-                items={THEME_OPTIONS}
+                items={themeOptions}
               >
                 <SelectTrigger
-                  aria-label="Interface theme"
+                  aria-label={gt`Interface theme`}
                   className={ROW_SELECT_TRIGGER}
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
-                  {THEME_OPTIONS.map((option) => (
+                <SelectContent align="end" lang={language}>
+                  {themeOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -339,24 +340,25 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <LanguageRow />
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
-        title="Notifications"
-        description="Sounds only. No browser permission needed."
+        title={gt`Notifications`}
+        description={gt`Sounds only. No browser permission needed.`}
       >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.completionBell}
-            label="Completion bell"
-            description="Rings when a chat finishes. Errors use a different tone."
+            label={gt`Completion bell`}
+            description={gt`Rings when a chat finishes. Errors use a different tone.`}
             layout="inline"
             control={
               <Switch
-                aria-label="Completion bell"
+                aria-label={gt`Completion bell`}
                 checked={completionBellEnabled}
                 onCheckedChange={handleCompletionBellChange}
               />
@@ -364,12 +366,12 @@ export function ConsoleSettingsTab({
           />
           <SettingsRow
             id={GENERAL_ANCHOR.uiSounds}
-            label="Interface sounds"
-            description="Soft sounds when you open or switch models."
+            label={gt`Interface sounds`}
+            description={gt`Soft sounds when you open or switch models.`}
             layout="inline"
             control={
               <Switch
-                aria-label="Interface sounds"
+                aria-label={gt`Interface sounds`}
                 checked={uiSoundsEnabled}
                 onCheckedChange={handleUiSoundsChange}
               />
@@ -377,15 +379,15 @@ export function ConsoleSettingsTab({
           />
           <SettingsRow
             id={GENERAL_ANCHOR.soundCheck}
-            label="Sound check"
-            description="Play the bell to test your sound."
+            label={gt`Sound check`}
+            description={gt`Play the bell to test your sound.`}
             action={
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => void playCompletionBell('completed', true)}
               >
-                Test bell
+                <T>Test bell</T>
               </Button>
             }
           />
@@ -394,7 +396,7 @@ export function ConsoleSettingsTab({
 
       <HarnessesSection onClose={onClose} />
 
-      <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
+      <SettingsSection id={GENERAL_ANCHOR.chat} title={gt`Chat`}>
         <ProjectDialog
           open={projectDialog !== null}
           onOpenChange={(open) => {
@@ -418,8 +420,8 @@ export function ConsoleSettingsTab({
           {chatProjects.available ? (
             <SettingsRow
               id={GENERAL_ANCHOR.projects}
-              label="Projects"
-              description="Group folders and the chats started in them."
+              label={gt`Projects`}
+              description={gt`Group folders and the chats started in them.`}
               layout="stacked"
               control={
                 <ul className="flex w-full flex-col gap-0.5">
@@ -427,7 +429,7 @@ export function ConsoleSettingsTab({
                     <li key={project.id}>
                       <Pressable
                         onClick={() => setProjectDialog({ project })}
-                        aria-label={`Edit project ${project.name}`}
+                        aria-label={gt`Edit project ${{ name: project.name }}`}
                         className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
                         <ProjectDot color={project.color} />
@@ -446,7 +448,7 @@ export function ConsoleSettingsTab({
                       variant="outline"
                       onClick={() => setProjectDialog({ project: null })}
                     >
-                      New project
+                      <T>New project</T>
                     </Button>
                   </li>
                 </ul>
@@ -456,15 +458,15 @@ export function ConsoleSettingsTab({
           {chatCaps.harnessRetry ? (
             <SettingsRow
               id={GENERAL_ANCHOR.claudeAccounts}
-              label={SCREEN_TITLE}
-              description="Sign in, and pick an account per project."
+              label={<span lang="en">{SCREEN_TITLE}</span>}
+              description={gt`Sign in, and pick an account per project.`}
               action={
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setClaudeAccountsOpen(true)}
                 >
-                  Open
+                  {gt({ context: 'button, opens a window' })`Open`}
                 </Button>
               }
             />
@@ -475,17 +477,21 @@ export function ConsoleSettingsTab({
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
-              label={AUTOCOMPACT_TITLE}
-              description={autocompactRowText(
-                chatSettings.loaded ? chatSettings.autocompact : undefined,
-              )}
+              label={<span lang="en">{AUTOCOMPACT_TITLE}</span>}
+              description={
+                <span lang="en">
+                  {autocompactRowText(
+                    chatSettings.loaded ? chatSettings.autocompact : undefined,
+                  )}
+                </span>
+              }
               action={
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setAutocompactOpen(true)}
                 >
-                  Open
+                  {gt({ context: 'button, opens a window' })`Open`}
                 </Button>
               }
             />
@@ -493,21 +499,22 @@ export function ConsoleSettingsTab({
           {chatCaps.chatSettings && chatCaps.setDescription ? (
             <SettingsRow
               id={GENERAL_ANCHOR.sessionDescriptions}
-              label="Session descriptions"
+              label={gt`Session descriptions`}
               description={
-                descriptionsError ??
-                'A one-line summary on each chat. Ones you edit stay yours.'
+                descriptionsError !== null
+                  ? gt`Not saved: ${{ reason: descriptionsError }}`
+                  : gt`A one-line summary on each chat. Ones you edit stay yours.`
               }
               control={
                 <span className="flex items-center gap-3 text-sm text-ink">
                   <label
                     htmlFor={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
                   >
-                    Agents keep descriptions up to date
+                    <T>Agents keep descriptions up to date</T>
                   </label>
                   <Switch
                     id={`${GENERAL_ANCHOR.sessionDescriptions}-switch`}
-                    aria-label="Agents keep descriptions up to date"
+                    aria-label={gt`Agents keep descriptions up to date`}
                     checked={chatSettings.agentWrites}
                     onCheckedChange={(checked) => {
                       setDescriptionsError(null)
@@ -515,7 +522,7 @@ export function ConsoleSettingsTab({
                         .setAgentWrites(checked === true)
                         .catch((err: unknown) =>
                           setDescriptionsError(
-                            `Not saved: ${err instanceof Error ? err.message : String(err)}`,
+                            err instanceof Error ? err.message : String(err),
                           ),
                         )
                     }}
@@ -526,11 +533,11 @@ export function ConsoleSettingsTab({
           ) : null}
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
-            label="Send messages with"
+            label={gt`Send messages with`}
             description={
               sendKey === 'enter'
-                ? 'Enter sends; Shift + Enter adds a new line.'
-                : `${sendKeyOptions.find((option) => option.value === sendKey)?.label} sends; Enter adds a new line.`
+                ? gt`Enter sends; Shift + Enter adds a new line.`
+                : gt`${{ keys: sendKeyOptions.find((option) => option.value === sendKey)?.label ?? '' }} sends; Enter adds a new line.`
             }
             control={
               <Select
@@ -539,12 +546,12 @@ export function ConsoleSettingsTab({
                 items={sendKeyOptions}
               >
                 <SelectTrigger
-                  aria-label="Send messages with"
+                  aria-label={gt`Send messages with`}
                   className={ROW_SELECT_TRIGGER}
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
+                <SelectContent align="end" lang={language}>
                   {sendKeyOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
@@ -560,14 +567,14 @@ export function ConsoleSettingsTab({
       {approvalGateAvailable ? (
         <SettingsSection
           id={GENERAL_ANCHOR.permissions}
-          title="Permissions"
-          description="Applies to new chats."
+          title={gt`Permissions`}
+          description={gt`Applies to new chats.`}
         >
           <SettingsList>
             <SettingsRow
               id={GENERAL_ANCHOR.defaultMode}
-              label="Default mode"
-              description="Manual always asks. Auto runs allowlisted functions. Full never asks."
+              label={gt`Default mode`}
+              description={gt`Manual always asks. Auto runs allowlisted functions. Full never asks.`}
               control={
                 <Select
                   value={loaded ? defaultMode : 'manual'}
@@ -575,16 +582,16 @@ export function ConsoleSettingsTab({
                   onValueChange={(value) =>
                     handleModeChange(value as PermissionMode)
                   }
-                  items={PERMISSION_MODE_OPTIONS}
+                  items={permissionOptions}
                 >
                   <SelectTrigger
-                    aria-label="Default permission mode"
+                    aria-label={gt`Default permission mode`}
                     className={ROW_SELECT_TRIGGER}
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent align="end">
-                    {PERMISSION_MODE_OPTIONS.map((option) => (
+                  <SelectContent align="end" lang={language}>
+                    {permissionOptions.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
                         {option.label}
                       </SelectItem>
@@ -597,12 +604,18 @@ export function ConsoleSettingsTab({
                 runs this list too, whatever the default mode is. */}
             <SettingsRow
               id={GENERAL_ANCHOR.allowlist}
-              label="Auto-mode allowlist"
-              description="Functions Auto mode runs without asking."
+              label={gt`Auto-mode allowlist`}
+              description={gt`Functions Auto mode runs without asking.`}
               meta={
                 allowlist.length === 0
-                  ? 'No functions selected'
-                  : `${allowlist.length} function${allowlist.length === 1 ? '' : 's'} selected`
+                  ? gt`No functions selected`
+                  : gt`${plural(
+                      { count: allowlist.length },
+                      {
+                        one: part`${{ count: allowlist.length }} function selected`,
+                        other: part`${{ count: allowlist.length }} functions selected`,
+                      },
+                    )}`
               }
               action={
                 <Button
@@ -611,7 +624,7 @@ export function ConsoleSettingsTab({
                   disabled={!loaded}
                   onClick={() => setAllowlistOpen(true)}
                 >
-                  Manage
+                  <T>Manage</T>
                 </Button>
               }
             />
@@ -626,52 +639,34 @@ export function ConsoleSettingsTab({
         scope="default"
       />
 
-      <Dialog open={allowlistOpen} onOpenChange={setAllowlistOpen}>
-        <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden [--dialog-max-width:36rem]">
-          <DialogHeader>
-            <DialogTitle>Auto-mode allowlist</DialogTitle>
-            <DialogDescription>
-              Auto mode runs these without asking, in new chats and every
-              namespace.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="min-h-70 flex-1 overflow-y-auto overscroll-contain rounded-xl border border-border p-2">
-            <FunctionAllowlistTree
-              functions={allowlistCandidates}
-              allowlist={allowlistSet}
-              onAdd={addAllow}
-              onRemove={removeAllow}
-              emptyHint="Functions are still loading."
-            />
-          </div>
-          <DialogFooter>
-            <Button type="button" onClick={() => setAllowlistOpen(false)}>
-              Done
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <AllowlistDialog
+        open={allowlistOpen}
+        onOpenChange={setAllowlistOpen}
+        allowlist={allowlist}
+        onAdd={addAllow}
+        onRemove={removeAllow}
+      />
 
-      <SettingsSection id={GENERAL_ANCHOR.workspace} title="Workspace">
+      <SettingsSection id={GENERAL_ANCHOR.workspace} title={gt`Workspace`}>
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.newChat}
-            label="New chat opens"
-            description="What the New chat button opens."
+            label={gt`New chat opens`}
+            description={gt`What the New chat button opens.`}
             control={
               <Select
                 value={newChatMode}
                 onValueChange={(value) => saveNewChatMode(value as NewChatMode)}
-                items={NEW_CHAT_MODE_OPTIONS}
+                items={newChatOptions}
               >
                 <SelectTrigger
-                  aria-label="New chat opens"
+                  aria-label={gt`New chat opens`}
                   className={ROW_SELECT_TRIGGER}
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end">
-                  {NEW_CHAT_MODE_OPTIONS.map((option) => (
+                <SelectContent align="end" lang={language}>
+                  {newChatOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
@@ -682,28 +677,34 @@ export function ConsoleSettingsTab({
           />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
-            label="Tab limit"
-            description="The most tabs you can have open."
-            meta={`${tabLimit} ${tabLimit === 1 ? 'tab' : 'tabs'}`}
+            label={gt`Tab limit`}
+            description={gt`The most tabs you can have open.`}
+            meta={gt`${plural(
+              { count: tabLimit },
+              {
+                one: part`${{ count: tabLimit }} tab`,
+                other: part`${{ count: tabLimit }} tabs`,
+              },
+            )}`}
             action={
               <Button
                 variant="outline"
                 nativeButton={false}
                 render={<a href={TAB_LIMIT_CONFIG_HASH} />}
               >
-                Edit limit
+                <T>Edit limit</T>
               </Button>
             }
           />
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection id={GENERAL_ANCHOR.providers} title="Providers">
+      <SettingsSection id={GENERAL_ANCHOR.providers} title={gt`Providers`}>
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.setup}
-            label="Setup"
-            description="Connect a provider, add a decision model or take the tour."
+            label={gt`Setup`}
+            description={gt`Connect a provider, add a decision model or take the tour.`}
             action={
               <Button
                 variant="outline"
@@ -712,21 +713,21 @@ export function ConsoleSettingsTab({
                   requestOnboardingWizard()
                 }}
               >
-                Run setup
+                <T>Run setup</T>
               </Button>
             }
           />
           <SettingsRow
             id={GENERAL_ANCHOR.modelProviders}
-            label="Model providers"
-            description="API keys and endpoints live in LLM Router."
+            label={gt`Model providers`}
+            description={gt`API keys and endpoints live in LLM Router.`}
             action={
               <Button
                 variant="outline"
                 nativeButton={false}
                 render={<a href={HARNESS_CONFIG_HASH} />}
               >
-                Open LLM Router
+                <T>Open LLM Router</T>
                 <ArrowUpRight data-icon="inline-end" />
               </Button>
             }
@@ -736,21 +737,21 @@ export function ConsoleSettingsTab({
 
       <SettingsSection
         id={GENERAL_ANCHOR.filesystem}
-        title="Filesystem access"
-        description="Chats can always use their own folder. Other folders need access."
+        title={gt`Filesystem access`}
+        description={gt`Chats can always use their own folder. Other folders need access.`}
       >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.permanentRoots}
-            label="Shared folders"
-            description="Folders every chat can use."
+            label={gt`Shared folders`}
+            description={gt`Folders every chat can use.`}
             action={
               <Button
                 variant="outline"
                 nativeButton={false}
                 render={<a href={SHELL_CONFIG_HASH} />}
               >
-                Open IDE
+                <T>Open IDE</T>
                 <ArrowUpRight data-icon="inline-end" />
               </Button>
             }

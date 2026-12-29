@@ -17,6 +17,7 @@ export function SkipPermissionsRow() {
     <SettingsRow
       id={GENERAL_ANCHOR.skipPermissions}
       data-skip-permissions=""
+      lang="en"
       label={SKIP_TITLE}
       description={setting.description}
       control={setting.control}

@@ -1,0 +1,9 @@
+{
+  "name": "ade-language-tool",
+  "private": true,
+  "description": "Writes and checks the console's language files. A package of its own, outside the workspace, so that the tool's many dependencies never reach the console's lockfile.",
+  "packageManager": "pnpm@11.13.1",
+  "dependencies": {
+    "gt": "12.0.0"
+  }
+}

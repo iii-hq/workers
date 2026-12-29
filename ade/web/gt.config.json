@@ -1,0 +1,10 @@
+{
+  "defaultLocale": "en",
+  "locales": ["de"],
+  "src": [
+    "src/**/*.{ts,tsx}",
+    "!src/**/*.{test,stories}.{ts,tsx}",
+    "!src/{demo,stories,test}/**"
+  ],
+  "files": { "gt": { "output": "src/i18n/translations/[locale].json" } }
+}

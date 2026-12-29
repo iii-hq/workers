@@ -25,7 +25,7 @@ export default defineConfig({
   // /console-demo (no trailing slash), making ./assets/* resolve to the
   // domain root. The marketing site vendors this build at /console-demo/.
   base: '/console-demo/',
-  plugins: [react(), tailwindcss(), notice()],
+  plugins: [react({ compiler: true }), tailwindcss(), notice()],
   resolve: {
     alias: [
       // `@pierre/diffs` drags in every shiki grammar (~13MB of chunks) for

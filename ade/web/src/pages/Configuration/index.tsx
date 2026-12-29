@@ -74,7 +74,7 @@ import {
   sharedIdPrefixes,
   stripIdPrefix,
 } from './lib/settings-search'
-import { ConsoleSettingsTab } from './tabs/ConsoleSettingsTab'
+import { GeneralTab } from './tabs/GeneralTab'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 import { EditorEmptyState } from './tabs/WorkersTab/EmptyState'
 import {
@@ -456,7 +456,7 @@ export function Configuration({
                     description="Appearance, chat, permissions and providers."
                     onBack={narrow ? showMobileNavigation : undefined}
                   />
-                  <ConsoleSettingsTab
+                  <GeneralTab
                     theme={theme}
                     onThemeChange={onThemeChange}
                     onClose={onClose}

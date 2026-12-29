@@ -64,8 +64,8 @@ vi.mock('./tabs/WorkersTab/hooks', () => ({
   useWorkerRegistryReactivity: () => undefined,
 }))
 
-vi.mock('./tabs/ConsoleSettingsTab', () => ({
-  ConsoleSettingsTab: () => <div data-testid="general-settings" />,
+vi.mock('./tabs/GeneralTab', () => ({
+  GeneralTab: () => <div data-testid="general-settings" />,
 }))
 
 vi.mock('./tabs/WorkersTab/WorkerEditor', () => ({

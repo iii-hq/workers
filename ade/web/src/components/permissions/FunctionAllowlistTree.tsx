@@ -217,6 +217,7 @@ function TreeBranch({
       >
         {hasChildren ? (
           <Pressable
+            lang="en"
             onClick={() => onToggleBranch(node.path)}
             aria-label={
               isOpen ? `collapse ${node.segment}` : `expand ${node.segment}`
@@ -249,7 +250,7 @@ function TreeBranch({
         <span className="flex-1 min-w-0 truncate text-ink">
           {node.segment}
           {entry && !isAutoAcceptable(entry.id) ? (
-            <span className="ml-2 text-alert text-meta">
+            <span lang="en" className="ml-2 text-alert text-meta">
               · potentially destructive
             </span>
           ) : null}
@@ -293,6 +294,8 @@ function Tristate({ state, onClick, 'aria-label': label }: TristateProps) {
   // ticks when the whole subtree is allowed and dashes when only part is.
   return (
     <Checkbox
+      // The label is English, also where the page around it is translated.
+      lang="en"
       checked={state === 'checked'}
       indeterminate={state === 'mixed'}
       aria-label={label}

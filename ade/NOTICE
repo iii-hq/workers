@@ -48,3 +48,7 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/eslint-rules/no-untranslated-copy.mjs is T3 Code's rule of that name for
+another linter (https://github.com/pingdotgg/t3code, commit f4b9d9a3f13), and
+web/LANGUAGES.md follows its guide. Both are under the MIT License above.

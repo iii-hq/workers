@@ -4,14 +4,18 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import '@/i18n/initialize'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
+import { LanguageProvider } from '@/i18n/LanguageProvider'
+import { saveLanguagePreference, startLanguage } from '@/i18n/language'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
+import { serveLanguageFiles } from '@/test/language-files'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { ConsoleSettingsTab } from './ConsoleSettingsTab'
 ;(
@@ -52,11 +56,13 @@ beforeEach(() => {
   })
   act(() => {
     root?.render(
-      <QueryClientProvider client={queries}>
-        <TooltipProvider delay={0}>
-          <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
-        </TooltipProvider>
-      </QueryClientProvider>,
+      <LanguageProvider>
+        <QueryClientProvider client={queries}>
+          <TooltipProvider delay={0}>
+            <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </LanguageProvider>,
     )
   })
 })
@@ -165,5 +171,102 @@ describe('Settings › Chat › Skip permission prompts', () => {
       document.getElementById(GENERAL_ANCHOR.claudeAccounts),
     ).not.toBeNull()
     expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
+  })
+})
+
+describe('Settings › Language', () => {
+  const texts = () =>
+    [...(host?.querySelectorAll('h2, h3, [data-slot="button"]') ?? [])]
+      .map((element) => element.textContent)
+      .join('|')
+
+  it('changes the page while it is open, and back', async () => {
+    serveLanguageFiles()
+    await act(() => startLanguage())
+    const english = host?.textContent
+    expect(texts()).toContain('Notifications')
+
+    await act(async () => {
+      saveLanguagePreference('de')
+      await vi.waitFor(() =>
+        expect(host?.querySelector('[lang="de"]')).toBeTruthy(),
+      )
+    })
+    // The page says it is German; the rest of the console is English.
+    expect(document.documentElement.lang).toBe('en')
+    expect(texts()).toContain('Benachrichtigungen')
+    expect(texts()).toContain('Ton abspielen')
+    // The values in a dropdown, and what a screen reader hears.
+    expect(
+      host?.querySelector('[aria-label="Neuer Chat startet als"]')?.textContent,
+    ).toContain('Leerer Chat')
+    // Not translated yet: English, never empty or a key.
+    expect(host?.textContent).toContain('Auto-compact')
+
+    await act(async () => {
+      saveLanguagePreference('en')
+      await vi.waitFor(() =>
+        expect(host?.querySelector('[lang="en"]')).toBeTruthy(),
+      )
+    })
+    expect(host?.textContent).toBe(english)
+  })
+
+  it('changes an error that stands there, too', async () => {
+    serveLanguageFiles()
+    await act(() => startLanguage())
+    const row = () =>
+      document.getElementById(GENERAL_ANCHOR.sessionDescriptions)
+    await act(async () => {
+      document
+        .getElementById(`${GENERAL_ANCHOR.sessionDescriptions}-switch`)
+        ?.click()
+    })
+    await vi.waitFor(() => expect(row()?.textContent).toContain('Not saved: '))
+    await act(async () => {
+      saveLanguagePreference('de')
+      await vi.waitFor(() =>
+        expect(host?.querySelector('[lang="de"]')).toBeTruthy(),
+      )
+    })
+    expect(row()?.textContent).toContain('Nicht gespeichert: ')
+    expect(row()?.textContent).not.toContain('Not saved')
+    await act(async () => saveLanguagePreference('en'))
+  })
+
+  it('says so when the language could not be loaded', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response('', { status: 404 }))
+    vi.resetModules()
+    // A page of its own: the one above has the German file already.
+    const { startLanguage: start } = await import('@/i18n/language')
+    await import('@/i18n/initialize')
+    const { LanguageRow } = await import('./LanguageRow')
+    const { LanguageProvider: Provider } = await import(
+      '@/i18n/LanguageProvider'
+    )
+    const { createRoot: createOwnRoot } = await import('react-dom/client')
+    const { act: ownAct } = await import('react')
+    const place = document.createElement('div')
+    const own = createOwnRoot(place)
+    localStorage.setItem('iii-language', 'de')
+    await start()
+    await ownAct(async () =>
+      own.render(
+        <Provider>
+          <LanguageRow />
+        </Provider>,
+      ),
+    )
+    expect(place.querySelector('[role="status"]')?.textContent).toContain(
+      'could not be loaded',
+    )
+    await ownAct(async () => own.unmount())
+  })
+
+  afterEach(() => {
+    localStorage.removeItem('iii-language')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 })

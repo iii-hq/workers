@@ -2,6 +2,7 @@ import {
   type DateTimePreferences,
   formatDateTime,
 } from '@iii-dev/console-ui/format'
+import { type Msg, msg, useGT, useMessages } from 'gt-react'
 import {
   Select,
   SelectContent,
@@ -10,24 +11,25 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { useFormatField, useSaveFormat } from '@/hooks/use-console-date-time'
+import { useShownLanguage } from '@/i18n/language'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
 type Field = keyof DateTimePreferences
 const choices: {
-  [K in Field]: { value: DateTimePreferences[K]; label: string }[]
+  [K in Field]: { value: DateTimePreferences[K]; label: string | Msg }[]
 } = {
   date: [
-    { value: 'system', label: 'System' },
+    { value: 'system', label: msg({ context: 'follow the device' })`System` },
     { value: 'dmy-dot', label: '23.12.2026' },
     { value: 'dmy', label: '23/12/2026' },
     { value: 'mdy', label: '12/23/2026' },
     { value: 'ymd', label: '2026-12-23' },
   ],
   clock: [
-    { value: 'system', label: 'System' },
-    { value: '12h', label: '12-hour' },
-    { value: '24h', label: '24-hour' },
+    { value: 'system', label: msg({ context: 'follow the device' })`System` },
+    { value: '12h', label: msg('12-hour') },
+    { value: '24h', label: msg('24-hour') },
   ],
 }
 
@@ -59,17 +61,23 @@ function FormatRow<K extends Field>({
   preview?: string
 }) {
   const save = useSaveFormat(field)
-  const label = field === 'date' ? 'Date format' : 'Time format'
-  const items = choices[field]
+  const gt = useGT()
+  const m = useMessages()
+  const language = useShownLanguage()
+  const label = field === 'date' ? gt`Date format` : gt`Time format`
+  const items = choices[field].map((item) => ({
+    value: item.value,
+    label: m(item.label),
+  }))
   return (
     <SettingsRow
       id={GENERAL_ANCHOR[field]}
       label={label}
       description={
         save.isError ? (
-          <span role="alert">Couldn’t save the format. Try again.</span>
+          <span role="alert">{gt`Couldn’t save the format. Try again.`}</span>
         ) : field === 'date' ? (
-          'Applies to everyone on this engine. System keeps each view’s default.'
+          gt`Applies to everyone on this engine. System keeps each view’s default.`
         ) : (
           <span aria-live="polite">{preview}</span>
         )
@@ -86,7 +94,7 @@ function FormatRow<K extends Field>({
           <SelectTrigger aria-label={label} className="min-w-40">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="end">
+          <SelectContent align="end" lang={language}>
             {items.map((item) => (
               <SelectItem key={item.value} value={item.value}>
                 {item.label}

@@ -89,6 +89,7 @@ export function LimitCard({
   onOpenAccounts,
   onDismiss,
 }: LimitCardProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

@@ -443,6 +443,7 @@ function ObserverActivityTerminal({
 }
 
 function ActivityStats({ activity }: { activity: ObserverActivityMessage }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const fires =
     activity.lifecycle.maxFires !== undefined

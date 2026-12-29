@@ -667,6 +667,7 @@ def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
 LIGHT_JOBS = {
     ("ci.yml", "scripts-tests"),
     ("ci.yml", "terminology"),
+    ("ci.yml", "file-size"),
     ("ci.yml", "discover"),
     ("ci.yml", "pr-checks"),
     ("ci.yml", "provider-contract-gate"),

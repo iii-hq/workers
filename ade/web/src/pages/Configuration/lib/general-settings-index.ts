@@ -9,6 +9,7 @@ import type { SettingsSearchField } from './settings-search'
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
   theme: 'settings-general-theme',
+  language: 'settings-general-language',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -53,6 +54,21 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'System matches your device.',
     keywords: ['light', 'dark', 'system', 'color scheme', 'mode'],
     anchor: A.theme,
+  },
+  {
+    key: 'language',
+    // eslint-disable-next-line console/no-untranslated-copy -- the settings search is English so far
+    label: 'Language',
+    trail: ['Appearance'],
+    keywords: [
+      'translation',
+      'locale',
+      'english',
+      'german',
+      'deutsch',
+      'sprache',
+    ],
+    anchor: A.language,
   },
   {
     key: 'date',

@@ -17,6 +17,10 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -58,6 +62,11 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **The console can speak another language than English.** Settings › Appearance has "Language":
+  English, German, or what the browser asks for. It is kept on this device. So far most of the
+  settings' General page is translated; everything else stays English, and so do chats, code and
+  what goes to an agent. The language files are part of the console, and no outside
+  service is asked. How to write a text: `ade/web/LANGUAGES.md`.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

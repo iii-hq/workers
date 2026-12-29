@@ -67,7 +67,12 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
+  plugins: [
+    react({ compiler: true }),
+    tailwindcss(),
+    workerUiOverrides(),
+    notice(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -77,6 +82,19 @@ export default defineConfig({
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
   test: {
+    alias: [
+      {
+        // Node would get the library's server half, which can't change the
+        // language: the tests run what the browser runs.
+        find: /^gt-react$/,
+        replacement: fileURLToPath(
+          new URL(
+            './node_modules/gt-react/dist/index.client.mjs',
+            import.meta.url,
+          ),
+        ),
+      },
+    ],
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined
     // without --localstorage-file); vitest only copies window keys the global

@@ -81,6 +81,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { LiveText } from '@/hooks/use-live-text'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -369,6 +370,7 @@ export function ChatContextPanel({
   phone = false,
   sideChats,
 }: ChatContextPanelProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
@@ -1029,7 +1031,6 @@ export function ChatContextPanel({
         >
           {checklistRows.shown.map((list, index) => {
             const open = listOpen[list.finishedAt] ?? index === 0
-            const ago = formatRelative(list.finishedAt)
             return (
               <div
                 key={list.finishedAt}
@@ -1038,7 +1039,13 @@ export function ChatContextPanel({
                 <Row
                   icon={<CircleCheck aria-hidden className="text-ok" />}
                   label={checklistTitle(list)}
-                  description={`${list.items.length} ${list.items.length === 1 ? 'step' : 'steps'} · ${ago === 'just now' ? ago : `${ago} ago`}`}
+                  description={
+                    <LiveText
+                      read={() =>
+                        `${list.items.length} ${list.items.length === 1 ? 'step' : 'steps'} · ${agoText(list.finishedAt)}`
+                      }
+                    />
+                  }
                   aria-expanded={open}
                   onActivate={() =>
                     setListOpen((current) => ({
@@ -1632,7 +1639,9 @@ export function ChatContextPanel({
             onActivate={() => sideChats.onOpen(row.id)}
             meta={
               <span className={uiClasses.treeItemMeta} data-keep-mono="">
-                {sideChatRowMeta(row, (at) => shortAge(at))}
+                <LiveText
+                  read={() => sideChatRowMeta(row, (at) => shortAge(at))}
+                />
               </span>
             }
             actions={
@@ -2109,7 +2118,9 @@ function SubagentStatus({
     return (
       <>
         <StatusDot tone="ghost" />
-        <span className={uiClasses.treeItemMeta}>{formatRelative(at)}</span>
+        <span className={uiClasses.treeItemMeta}>
+          <LiveText read={() => formatRelative(at)} />
+        </span>
       </>
     )
   }
@@ -2175,7 +2186,9 @@ function TicketItem({ row }: { row: TicketRow }) {
           <span className="font-mono">{ticket.key} ·</span>
           {deleted ? null : <StatusDot tone={columnTone(ticket.status)} />}
           <span className="text-ink">{status}</span>
-          <span className="truncate">· {ticketTouchText(row)}</span>
+          <span className="truncate">
+            · <LiveText read={() => ticketTouchText(row)} />
+          </span>
         </>
       }
       meta={
@@ -2198,11 +2211,16 @@ function TicketItem({ row }: { row: TicketRow }) {
   )
 }
 
+/** `just now`, `12m ago`. */
+function agoText(at: number): string {
+  const ago = formatRelative(at)
+  return ago === 'just now' ? ago : `${ago} ago`
+}
+
 /** `moved here 12m ago`, the sub-agent's name, or `mentioned`. */
 function ticketTouchText(row: TicketRow): string {
   if (row.action) {
-    const ago = formatRelative(row.at)
-    return `${row.action} here ${ago === 'just now' ? ago : `${ago} ago`}`
+    return `${row.action} here ${agoText(row.at)}`
   }
   return row.by ?? 'mentioned'
 }
@@ -2902,7 +2920,6 @@ function FileRow({
       />
     )
   }
-  const ago = formatRelative(file.at)
   return (
     <Row
       icon={<Icon aria-hidden />}
@@ -2912,7 +2929,7 @@ function FileRow({
       description={
         <>
           <span className="shrink-0">
-            Written {ago === 'just now' ? ago : `${ago} ago`} ·
+            Written <LiveText read={() => agoText(file.at)} /> ·
           </span>
           <span className="truncate font-mono text-ink-ghost">
             {parentDir(file.path)}

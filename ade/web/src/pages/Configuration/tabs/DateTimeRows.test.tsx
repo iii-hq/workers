@@ -4,6 +4,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
+import '@/i18n/initialize'
+import { LanguageProvider } from '@/i18n/LanguageProvider'
 import { DateTimeRows } from './DateTimeRows'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -68,11 +70,13 @@ it('saves only display settings and keeps the confirmed choice when both save an
   vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
   await act(async () =>
     root.render(
-      <QueryClientProvider client={qc}>
-        <ul>
-          <DateTimeRows />
-        </ul>
-      </QueryClientProvider>,
+      <LanguageProvider>
+        <QueryClientProvider client={qc}>
+          <ul>
+            <DateTimeRows />
+          </ul>
+        </QueryClientProvider>
+      </LanguageProvider>,
     ),
   )
   async function settle() {
