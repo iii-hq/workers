@@ -22,6 +22,7 @@
 import { deleteAttachment } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
+import { readMarks } from './marks'
 
 /**
  * Why the composer's chip list changed. Only a `remove` may release stored
@@ -103,6 +104,26 @@ export function draftAttachmentsFromMeta(
     type: a.mime,
     attachmentId: a.attachment_id,
   }))
+}
+
+/**
+ * The draft a session holds: its words, and its files where they stand. The
+ * iii app shares it, and writes a file's place into the words.
+ */
+export function draftFromMeta(
+  meta: Pick<SessionMeta, 'draft' | 'draft_attachments'>,
+): { draftText?: string; draftAttachments?: Attachment[] } {
+  const files = draftAttachmentsFromMeta(meta)
+  if (!meta.draft || !files) {
+    return { draftText: meta.draft || undefined, draftAttachments: files }
+  }
+  const { text, attachments } = readMarks(meta.draft, files)
+  // Each file once: taking out one of two chips would delete it for both.
+  const ids = new Set(files.map(({ id }) => id))
+  return {
+    draftText: text || undefined,
+    draftAttachments: attachments.filter(({ id }) => ids.has(id)),
+  }
 }
 
 /**

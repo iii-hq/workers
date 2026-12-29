@@ -46,7 +46,7 @@ import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
   draftAttachmentIds,
-  draftAttachmentsFromMeta,
+  draftFromMeta,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
@@ -1333,11 +1333,7 @@ function conversationFromMeta(
       typeof md.function_call_id === 'string' ? md.function_call_id : undefined,
     depth: typeof md.depth === 'number' ? md.depth : undefined,
     spawnedBy: spawnedByOf(md.spawned_by),
-    draftText:
-      typeof meta.draft === 'string' && meta.draft.length > 0
-        ? meta.draft
-        : undefined,
-    draftAttachments: draftAttachmentsFromMeta(meta),
+    ...draftFromMeta(meta),
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,

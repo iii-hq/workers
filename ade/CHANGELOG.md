@@ -7,10 +7,11 @@
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
   above the words. The same after a reload and in a fork.
-- **Pictures reach the model where your sentence names them.** Each picture now goes right where its
-  chip stands, and two files of one name are told apart: the second `image.png` is `image-2.png`.
-  Before, the pictures went after the text in the order you added them: paste one, put another in
-  front of it, and the model took each for the other.
+- **The agent reads your files' names in your sentence.** "Make [shop.png] look like [bikes.png]"
+  reaches it with both names in place, and the second `image.png` is `image-2.png`. The console
+  writes `@attachment(id="…")` there, as the iii app does, for every agent that says it reads it
+  (`attachment_mentions`); for others a file goes between the words where its chip stands. Before,
+  the names were left out and the pictures went after the text in the order you added them.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the

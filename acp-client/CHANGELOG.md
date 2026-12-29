@@ -20,6 +20,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **The agents' descriptions say that a file's name in the sentence is read**
+  (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a

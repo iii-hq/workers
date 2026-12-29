@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { readMarks } from '@/lib/attachments/marks'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -691,7 +692,8 @@ function isTrailing(blocks: ContentBlock[], at: number): boolean {
  * The console sends it ALONGSIDE the expansion of the same file, so a message
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
  * pair into the one chip that can hand the original back out. Where a
- * reference sits among the text blocks is where its chip sat in the words.
+ * reference sits among the text blocks is where its chip sat in the words,
+ * unless the words say it themselves (`readMarks`).
  */
 function splitUserContent(blocks: ContentBlock[]): {
   text: string
@@ -760,7 +762,7 @@ function splitUserContent(blocks: ContentBlock[]): {
     // After all the words says nothing: every picture used to be there.
     if (offset < text.length) slot.chip = { ...slot.chip, offset }
   }
-  return { text, attachments: mergeFileChips(slots) }
+  return readMarks(text, mergeFileChips(slots))
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */

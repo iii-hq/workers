@@ -18,6 +18,7 @@ import type {
   ChecklistState,
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
+import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
@@ -207,6 +208,7 @@ export function buildMessageInput(
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
+  marks = false,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -215,11 +217,14 @@ export function buildMessageInput(
   ) {
     return prompt
   }
-  // An attachment whose chip sat inside the words goes between the text blocks
-  // at that point, a picture right behind its reference: the transcript keeps
-  // where it was (placement.ts), and the model sees each picture where it is
-  // spoken of.
-  const { lead, rest } = placeBlocks(prompt, attachedFiles, attachedImages)
+  // With `marks` the words say where an attachment's chip sat (marks.ts). Else
+  // it goes between the text blocks at that point, a picture right behind its
+  // reference: the transcript keeps where it was (placement.ts), and the model
+  // sees each picture where it is spoken of.
+  const marked = marks
+    ? writeMarks(prompt, attachedFiles, attachedImages)
+    : { prompt, files: attachedFiles, rest: attachedImages }
+  const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
   return {
     role: 'user' as const,
     content: [
@@ -274,6 +279,7 @@ async function buildSendRequest(
     opts?.attachedBlocks ?? [],
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
+    readsMarks(opts?.harness),
   )
 
   return {
@@ -316,6 +322,7 @@ export function buildLockedSendRequest(
       opts?.attachedBlocks ?? [],
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
+      readsMarks(opts?.harness),
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
@@ -575,16 +582,24 @@ async function realListQueued(
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId).catch(() => null)
-  return (status?.queued ?? []).map((row) => ({
-    id: row.entry_id,
-    text: (row.message.content ?? [])
+  return (status?.queued ?? []).map((row) => {
+    const files = (row.message.content ?? []).flatMap((b) => {
+      const id = b.type === 'file' ? b.attachment_id : undefined
+      return id ? [{ id, attachmentId: id, name: '', size: 0, type: '' }] : []
+    })
+    const words = (row.message.content ?? [])
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text)
-      .join('\n'),
-    queuedAt: row.queued_at,
-    channel: row.channel,
-    origin: row.origin,
-  }))
+      .join('\n')
+    return {
+      id: row.entry_id,
+      // A file's mark is no word of the message. The preview doesn't show files.
+      text: readMarks(words, files).text,
+      queuedAt: row.queued_at,
+      channel: row.channel,
+      origin: row.origin,
+    }
+  })
 }
 
 /**

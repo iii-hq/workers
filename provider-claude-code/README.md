@@ -332,7 +332,8 @@ What the Chat gets:
   Code would act on (`<`, `` ` ``, `@`, `/`) or nobody would see. Two files with
   one name have their ids behind it. A token inside code, or of a file the
   conversation doesn't have, stays as written. A message without tokens has the
-  list of paths alone.
+  list of paths alone. The description says so with
+  `capabilities.attachment_mentions: true`.
 - **Files in a message that Claude Code runs** (`!…`, `/name …`) are paths, never
   names, and there is no list: the shell would run its lines, and a command would
   take its words for arguments. A file the text mentions has its path in that
