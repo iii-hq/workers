@@ -91,12 +91,13 @@ pub fn ask(path: &Path, branch: Option<&str>) -> CreateRequest {
         branch: branch.map(str::to_string),
         base: None,
         from_remote: true,
+        setup: None,
     }
 }
 
 /// A new worktree for `branch`, made by the worker.
 pub async fn made(r: &Repos, branch: &str) -> PathBuf {
-    let made = create(ask(&r.repo, Some(branch)), cfg(), None);
+    let made = create(ask(&r.repo, Some(branch)), cfg(), None, None);
     PathBuf::from(made.await.unwrap().path)
 }
 

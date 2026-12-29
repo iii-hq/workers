@@ -149,7 +149,9 @@ async fn whatever_a_use_leaves_behind_counts() {
         .unwrap();
     assert_eq!(paths(&answer.removed), [folder.as_path()]);
     assert_eq!(last_use(&folder, &admin), Some(long_ago));
-    let again = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let again = create(ask(&r.repo, Some("a")), cfg(), None, None)
+        .await
+        .unwrap();
     assert!(!again.created);
     let answer = sweep(unused(&r.repo, &[], false), cfg(), None)
         .await

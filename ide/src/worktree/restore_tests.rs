@@ -202,7 +202,9 @@ async fn a_note_in_one_repository_counts_more_than_a_name_in_another() {
     sh(&r.repo, &["branch", "a.b"]);
     sh(&top, &["clone", "-q", "remote", "repo.a"]);
     let other = top.join("repo.a");
-    let made = create(ask(&other, Some("b")), cfg(), None).await.unwrap();
+    let made = create(ask(&other, Some("b")), cfg(), None, None)
+        .await
+        .unwrap();
     let folder = PathBuf::from(made.path);
     assert_eq!(folder, top.join("repo.a.b"));
     goes(&folder).await;

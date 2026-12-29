@@ -190,7 +190,9 @@ async fn one_that_was_left_aside_comes_back() {
     made(&r, "b").await;
     is_back(&r, &folder);
     die(&r, &folder);
-    let again = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    let again = create(ask(&r.repo, Some("a")), cfg(), None, None)
+        .await
+        .unwrap();
     assert_eq!((again.created, Path::new(&again.path)), (false, &*folder));
     is_back(&r, &folder);
 
