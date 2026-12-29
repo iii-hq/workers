@@ -49,7 +49,10 @@ export function ChatListRow() {
           <SelectTrigger aria-label="Chat list" className="min-w-40">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="end">
+          <SelectContent
+            align="end"
+            className="w-auto min-w-(--anchor-width) max-w-(--available-width)"
+          >
             {options.map(({ value, label }) => (
               <SelectItem key={value} value={value}>
                 {label}

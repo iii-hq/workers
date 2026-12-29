@@ -58,7 +58,10 @@ const emit = () => {
 }
 function subscribe(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (event.key === LIST_KEY || event.key === null) listener()
+    if (event.key !== LIST_KEY && event.key !== null) return
+    // Another tab could write: what it chose counts.
+    unsaved = null
+    listener()
   }
   listeners.add(listener)
   window.addEventListener('storage', onStorage)

@@ -314,6 +314,24 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(true)
   })
 
+  it("follows another tab after this one couldn't save its choice", async () => {
+    offer(() => <p>Mine</p>)
+    await draw()
+    const full = vi.spyOn(Storage.prototype, 'setItem')
+    full.mockImplementation(() => {
+      throw new Error('full')
+    })
+    await act(async () => chooseChatList('worker/mine'))
+    full.mockRestore()
+    expect(builtIn()).toBe(false)
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+      )
+    })
+    expect(builtIn()).toBe(true)
+  })
+
   it("gives a sub-agent's row no archive and no project of its own", async () => {
     offer(({ Row }) => (
       <>
