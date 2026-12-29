@@ -34,6 +34,7 @@ import {
   isConnectionGone,
   notConnectedError,
   onEngineReturned,
+  watchConnectionGone,
 } from '@/lib/engine-return'
 import {
   activeSavedEngine,
@@ -338,13 +339,29 @@ export function wrapSdk(
 
   // The engine answers on the connection a call came in on. When that one is
   // gone the answer is too, and the SDK waits for it until the timeout, five
-  // minutes by default. Calls made while it is away are sent afterwards.
+  // minutes by default. Calls made in a blink are sent after it. In a longer
+  // break they fail: the SDK would keep them and send them on return, however
+  // late that is.
   type Waiting = { sent: boolean; giveUp: (error: Error) => void }
   const waiting = new Set<Waiting>()
   const unanswerable = new Set<Waiting>()
   let connected = false
+  let hasConnected = false
+  type Held = { send: () => void; fail: (error: Error) => void }
+  const held = new Set<Held>()
+  const release = (go: (call: Held) => void) => {
+    const calls = [...held]
+    held.clear()
+    for (const call of calls) go(call)
+  }
+  const offGone = watchConnectionGone(() => {
+    if (!connected && isConnectionGone())
+      release(({ fail }) => fail(notConnectedError()))
+  })
   sdk.addConnectionStateListener?.((state) => {
     connected = state === 'connected'
+    if (connected) hasConnected = true
+    if (connected) release(({ send }) => send())
     if (connected) for (const call of waiting) call.sent = true
     else for (const call of waiting) if (call.sent) unanswerable.add(call)
   })
@@ -354,14 +371,26 @@ export function wrapSdk(
     for (const { giveUp } of lost) giveUp(connectionLostError())
   })
 
-  function sdkCall<T>(
+  async function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    if (!connected && isConnectionGone())
-      return Promise.reject(notConnectedError())
+    // Again when it breaks once more in the same moment.
+    while (hasConnected && !connected) {
+      if (isConnectionGone()) throw notConnectedError()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((send, fail) => {
+        const call: Held = { send, fail }
+        held.add(call)
+        // A page without the note never hears that it is gone.
+        timer = setTimeout(() => {
+          held.delete(call)
+          fail(notConnectedError())
+        }, timeoutMs)
+      }).finally(() => clearTimeout(timer))
+    }
     return new Promise<T>((resolve, reject) => {
       const call: Waiting = { sent: connected, giveUp: reject }
       waiting.add(call)
@@ -534,6 +563,8 @@ export function wrapSdk(
 
   async function dispose(): Promise<void> {
     offReturned()
+    offGone()
+    release(({ fail }) => fail(notConnectedError()))
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }

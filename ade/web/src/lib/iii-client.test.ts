@@ -98,6 +98,26 @@ describe('a call whose connection breaks', () => {
     await client.dispose()
   })
 
+  it('fails when a break it was made in turns out longer', async () => {
+    const { client, state } = hanging()
+    state('disconnected')
+    const answer = client.call('session::delete')
+    state('reconnecting')
+    setConnectionGone(true)
+    await expect(answer).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    setConnectionGone(false)
+    await client.dispose()
+  })
+
+  it('waits no longer than its own time where nobody says that it is gone', async () => {
+    const { client, state } = hanging()
+    state('disconnected')
+    await expect(
+      client.call('session::get', {}, { timeoutMs: 20 }),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await client.dispose()
+  })
+
   it('fails at once when it is made while the connection is gone', async () => {
     const { client, state } = hanging()
     state('disconnected')

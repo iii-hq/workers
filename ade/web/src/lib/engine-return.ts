@@ -51,7 +51,8 @@ export function setConnectionGone(isGone: boolean): void {
 
 export const isConnectionGone = () => gone
 
-const watchGone = (listener: () => void) => {
+/** Run `listener` whenever `isConnectionGone` changes. */
+export const watchConnectionGone = (listener: () => void) => {
   goneListeners.add(listener)
   return () => {
     goneListeners.delete(listener)
@@ -59,7 +60,7 @@ const watchGone = (listener: () => void) => {
 }
 
 export const useConnectionGone = () =>
-  useSyncExternalStore(watchGone, isConnectionGone, () => false)
+  useSyncExternalStore(watchConnectionGone, isConnectionGone, () => false)
 
 /**
  * What a call made without a connection rejects with. The SDK would keep it
