@@ -1599,7 +1599,8 @@ set it.
 `ide` worker once to call the chat's branch after it (`shell::worktree::name`):
 `chat-1a2b3c4d` becomes `fix-the-login-button`. That worker only does it for a
 branch it named itself and that is on no remote. The session's metadata has
-`branch_named` from then on.
+`branch_named` from then on. The chat's title is in the branch's name then, so it
+goes out with a push.
 
 **Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
 clean up each repository the projects' folders are in, once a day, with the
@@ -2991,6 +2992,7 @@ it from its next call on, and so does every later one.
   where the harness declares `follows_folder`.
 - Changes that are not committed stay in the old folder, and so do files git
   ignores. `left_behind` names the first 20 of the changed ones.
+- Commands and terminals that were started before go on in the old folder.
 - The chat is always the calling one, and the call names no folder.
 - A project's scripts do not run.
 - Refused with `not_moved` and the reason: for a sub-agent or a side chat, in a
