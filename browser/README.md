@@ -1056,9 +1056,9 @@ browser:
   screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
   frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
   live_view_quality: 70     # JPEG quality 1-100 of live-view frames
-  live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
-  live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
-  live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
+  live_video: true          # the live view as video (WebRTC); false = JPEG pictures only; see below
+  live_view_max_kbps: 25000 # video: most one stream may use, 500-100000
+  live_view_ice_servers: [] # video: stun:/turn: servers for a viewer on another network
   allowed_schemes: [http, https, file]  # `file` lets browser::navigate open local files; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
   render_pdf_max_concurrent: 2  # slots held from decoding through disposal
@@ -1303,10 +1303,12 @@ Every tab opens on `about:blank` before its first page; `browser::history`
 never steps back (or forward) onto it, so Back from a tab's first page
 answers `moved: false` at once.
 
-## Video live view (WebRTC, experimental)
+## Video live view (WebRTC)
 
-`live_view: webrtc` streams the live view as video instead of JPEG frames.
-Chromium does every expensive step itself: a small extension the worker
+The live view is video wherever the tab can be captured, and JPEG frames
+where it can't or with `live_video: false`. (`live_video` took the place of
+`live_view: screencast | webrtc`; a stored `live_view` is accepted and no
+longer read.) Chromium does every expensive step itself: a small extension the worker
 loads into its own Chromium (`live-view/`, loaded over CDP
 `Extensions.loadUnpacked`, nothing installed in a profile of yours) captures
 the tab with `chrome.tabCapture` straight from the compositor, encodes it
@@ -1316,7 +1318,9 @@ viewer's `<video>`. Clicks, keys, wheel and hover come back on two data
 channels of the same connection (an ordered one for presses and keys, a
 lossy one for hover) and reach the page as real `Input.*` events through
 `chrome.debugger`, so `:hover`, keydown handlers, drags, ⌘/Ctrl shortcuts,
-copy and paste behave as in a local browser. The worker's iii functions
+copy and paste behave as in a local browser. Outside macOS the capture host
+opens with the first stream, so a browser nobody watches pays nothing for it.
+The worker's iii functions
 only carry the handshake:
 
 | Function | Input | Output |
@@ -1331,8 +1335,9 @@ A stream holds a lease like a named screencast viewer (renew inside
 the tab (it does not sleep), and follows `browser::resize` and the viewer's
 `scale` (up to `frame_density`) without reconnecting. Several viewers of one
 tab share one capture. A dropped connection reconnects on its own and keeps
-the last frame on screen until the new one plays. The console falls back to
-the screencast whenever a stream cannot start: incognito tabs (Chromium
+the last frame on screen until the new one plays. The viewer falls back to
+the screencast whenever a stream cannot start (the error says `live view
+unavailable`): incognito tabs (Chromium
 cannot capture another browser context), attached browsers, the Lightpanda
 and Obscura engines, a browser without WebRTC, or
 `localStorage['iii.browser.live-view'] = 'screencast'` in the console.

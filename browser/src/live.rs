@@ -1,4 +1,4 @@
-//! The WebRTC live view (`live_view: webrtc`).
+//! The WebRTC live view (`live_video`).
 //!
 //! The screencast live view asks Chromium for a JPEG per frame
 //! (`Page.startScreencast`), base64s it into an iii call, and the console
@@ -16,7 +16,8 @@
 //!   which renders it in a `<video>`.
 //! - **Input** comes back on the same peer connection's data channels and
 //!   the extension dispatches it with `chrome.debugger` (CDP `Input.*`),
-//!   coalescing moves and wheel ticks while one is in flight.
+//!   coalescing moves and wheel ticks while one is in flight. Fingers go in
+//!   as fingers, with the time they moved, and Chromium does the scrolling.
 //!
 //! The worker's part is signaling, over iii: `browser::stream::start`
 //! returns the extension's offer, `browser::stream::answer` hands it the

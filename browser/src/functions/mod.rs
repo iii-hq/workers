@@ -237,7 +237,7 @@ pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when
      capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
      browser::on-frame-event. Not an agent function.";
 pub const STREAM_START_ID: &str = "browser::stream::start";
-pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and \
+pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_video) and \
      return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's \
      input returns on the same connection. Answer with browser::stream::answer, keep it with \
      browser::stream::renew. Console-UI plumbing, not an agent function.";

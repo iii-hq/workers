@@ -36,8 +36,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    BrowserEngine, LiveView, SharedConfig, WorkerConfig, origin_label,
-    origin_policy_config_key_for, origin_policy_for,
+    BrowserEngine, SharedConfig, WorkerConfig, origin_label, origin_policy_config_key_for,
+    origin_policy_for,
 };
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
@@ -834,12 +834,12 @@ pub struct SharedBrowser {
     /// jar on the way out).
     child: tokio::sync::Mutex<Option<tokio::process::Child>>,
     /// The WebRTC live view's extension loaded into this browser
-    /// (`live_view: webrtc` at launch, and `Extensions.loadUnpacked` took
-    /// it). Without it every stream start is refused and viewers keep the
+    /// (`live_video` at launch, and `Extensions.loadUnpacked` took it).
+    /// Without it every stream start is refused and viewers keep the
     /// screencast.
     pub live_loaded: AtomicBool,
-    /// The extension's host page, opened once per browser (eagerly after
-    /// launch, so its encoder warm-up runs before anyone watches).
+    /// The extension's host page, opened once per browser: by the first
+    /// stream, or on a Mac right after launch (`load_live_extension`).
     live_host: tokio::sync::Mutex<Option<Arc<crate::live::LiveHost>>>,
 }
 
@@ -2694,7 +2694,7 @@ impl Sessions {
                     Some(headful) => !headful,
                     None => cfg.headless,
                 };
-                let live_extension = if cfg.live_view == LiveView::Webrtc {
+                let live_extension = if cfg.live_video {
                     match crate::live::install(&self.data_dir) {
                         Ok(dir) => Some(dir),
                         Err(error) => {
@@ -3709,11 +3709,13 @@ impl Sessions {
     }
 
     // -----------------------------------------------------------------------
-    // WebRTC live view (`live_view: webrtc`; see `crate::live`)
+    // WebRTC live view (`live_video`; see `crate::live`)
 
     /// Load the live-view extension into a freshly launched Chromium over
-    /// CDP (branded Chrome ignores `--load-extension`), then open its host
-    /// in the background so the encoder warm-up runs before anyone watches.
+    /// CDP (branded Chrome ignores `--load-extension`). On a Mac its host
+    /// also opens in the background: the hardware encoder takes about two
+    /// seconds to come up the first time, so it warms up before anyone
+    /// watches. Elsewhere nothing runs until the first stream.
     async fn load_live_extension(
         self: &Arc<Self>,
         shared: &Arc<SharedBrowser>,
@@ -3727,6 +3729,9 @@ impl Sessions {
             Ok(response) if response.result.id == crate::live::EXTENSION_ID => {
                 shared.live_loaded.store(true, Ordering::Relaxed);
                 tracing::info!("webrtc live view ready (extension loaded)");
+                if !cfg!(target_os = "macos") {
+                    return;
+                }
                 let sessions = self.clone();
                 let shared = shared.clone();
                 tokio::spawn(async move {
@@ -3825,8 +3830,8 @@ impl Sessions {
 
     /// Why a tab cannot stream over WebRTC, if it cannot.
     fn stream_refusal(&self, session: &Session) -> Option<String> {
-        if self.config.load().live_view != LiveView::Webrtc {
-            return Some("the live view is set to screencast (live_view)".to_string());
+        if !self.config.load().live_video {
+            return Some("video is off (live_video)".to_string());
         }
         if session.incognito {
             return Some("incognito tabs stream over the screencast".to_string());

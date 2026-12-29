@@ -1423,14 +1423,14 @@ async fn measure_frame_bytes_at_density_one_and_two() {
     }
 }
 
-/// `live_view: webrtc`: the worker loads its capture extension into the
-/// Chromium it launches, and `browser::stream::*` hands a viewer a video
-/// offer with the input data channel, holds it on renewals, and lets it go
-/// on stop (twice is fine). An incognito tab, which Chromium cannot
-/// capture, is refused so the console keeps its screencast.
+/// The live view as video, on by default: the worker loads its capture
+/// extension into the Chromium it launches, and `browser::stream::*` hands a
+/// viewer a video offer with the input data channel, holds it on renewals,
+/// and lets it go on stop (twice is fine). An incognito tab, which Chromium
+/// cannot capture, is refused so the viewer keeps its screencast.
 #[tokio::test]
 async fn webrtc_live_view_offers_video_and_input_and_stops_cleanly() {
-    let Some(h) = boot("  live_view: webrtc\n").await else {
+    let Some(h) = boot("").await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
