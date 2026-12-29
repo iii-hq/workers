@@ -87,7 +87,7 @@ async fn emulate(session: &Session, appearance: Appearance) -> Result<(), String
 }
 
 /// Bring the page to its tab's appearance. The value is read under the
-/// `emulation` lock, so of two changes at once the page ends with the tab's.
+/// `emulation` lock, so a page told twice at once ends with the tab's.
 async fn apply(session: &Session) -> Result<(), String> {
     let _emulation = session.emulation.lock().await;
     emulate(session, session.tab.appearance()).await
@@ -164,21 +164,26 @@ impl Sessions {
         })?;
         let before = tab.set_appearance(appearance);
         let live = self.get(&tab.id);
-        if let Some(session) = &live
-            && let Err(error) = apply(session).await
-        {
-            tab.set_appearance(before);
-            return Err(error);
+        let told = match &live {
+            Some(session) => apply(session).await,
+            None => Ok(()),
+        };
+        match told {
+            Ok(()) => tab.touch(),
+            Err(_) => {
+                tab.set_appearance(before);
+            }
         }
-        tab.touch();
-        if before == appearance {
-            return Ok(());
+        // Taken back or not: while the page was told, a save or an event for
+        // another reason already carried the new value.
+        if before != appearance {
+            if tab.persists() {
+                self.persist();
+            }
+            // Asked again: it may have gone to sleep while its page was told.
+            self.emit_updated(tab, self.get(&tab.id).is_some()).await;
         }
-        if tab.persists() {
-            self.persist();
-        }
-        self.emit_updated(tab, live.is_some()).await;
-        Ok(())
+        told
     }
 }
 

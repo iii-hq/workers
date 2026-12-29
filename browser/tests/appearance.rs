@@ -171,12 +171,15 @@ async fn a_change_the_page_never_heard_of_is_taken_back_whole() {
 
     // Its page is gone, and the tab doesn't know yet: two changes at once.
     session.shutdown().await;
+    std::fs::remove_file(dir.join("tabs.json")).expect("saved tabs");
     let (dark, light) = tokio::join!(
         sessions.set_appearance(&tab, Dark),
         sessions.set_appearance(&tab, Light)
     );
     assert!(dark.is_err() && light.is_err(), "{dark:?} {light:?}");
     assert_eq!(tab.appearance(), System, "neither of the two");
+    // Saved again: another tab's save may have written a value taken back since.
+    assert!(!saved().contains("\"dark\"") && !saved().contains("\"light\""));
 
     // Set while it slept, and the page it woke into can't be told any more.
     sessions.sleep(&tab.id, "test").await;
