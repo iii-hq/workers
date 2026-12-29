@@ -1045,6 +1045,7 @@ export function Composer({
   }, [
     submitDisabled,
     holdSubmit,
+    heldSendsRef,
     attachments,
     onSubmit,
     browseId,
