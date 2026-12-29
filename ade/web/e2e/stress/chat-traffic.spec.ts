@@ -57,10 +57,10 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
   /** To a chat that was left a moment ago. */
   back: { kilobytes: 300, pages: 1 },
   /**
-   * Mostly the console once more where the page loads anew. With room for the
-   * chat that was open, which a reload may bring back or not.
+   * Mostly the console once more where the page loads anew. The chat is read
+   * before that, and once more where the reload brings it back.
    */
-  reconnect: { kilobytes: 1_150, pages: 1 },
+  reconnect: { kilobytes: 1_250, pages: 2 },
   /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
   /** An agent reads 20 files in the open chat. */
