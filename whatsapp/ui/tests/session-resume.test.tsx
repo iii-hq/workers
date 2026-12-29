@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Host, PageCommand } from '@iii-dev/console-ui'
-import { Activity, act, type ComponentProps } from 'react'
+import { Activity, act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { EventPage } from '../src/model'
@@ -10,6 +10,13 @@ vi.mock('@iii-dev/console-ui', () => ({
   Button: ({ variant: _variant, ...props }: ComponentProps<'button'> & { variant?: string }) => (
     <button type="button" {...props} />
   ),
+  Badge: 'span',
+  Input: 'input',
+  List: 'div',
+  ListItem: ({ label }: { label: ReactNode }) => <div>{label}</div>,
+  SettingsField: () => null,
+  SettingsList: 'div',
+  StatusPanel: ({ headline }: { headline: ReactNode }) => <div>{headline}</div>,
   Skeleton: () => null,
   EmptyState: () => null,
   LiveRegion: () => null,
@@ -59,9 +66,14 @@ it('waits for this visit’s session details before enabling the buttons and com
     expect(start()?.enabled?.()).toBe(false)
     await act(async () => {
       await start()?.run()
-      pending.resolve(empty)
+      pending.resolve({
+        events: [{ session_id: 'work', sequence: 1, kind: 'session.connected', timestamp_ms: 1, data: {} }],
+        next_sequence: 1,
+        truncated: false,
+      })
     })
     expect(call).not.toHaveBeenCalledWith('whatsapp::sessions::start')
+    expect(container.querySelector('.wa-ui-activity-list')?.textContent).toContain('Session connected')
     expect(actions.find((action) => action.id === 'stop')?.enabled?.()).toBe(true)
   } finally {
     await act(async () => root.unmount())
