@@ -20,11 +20,14 @@ async function remove(ctx: CaseContext, keys: string[]): Promise<void> {
   await ctx.call('storage::deleteObjects', { bucket: ctx.bucket, keys });
 }
 
-/** Ask until the bucket is not being read any more. */
-async function latest(ctx: CaseContext, request: object = {}): Promise<any> {
+/** Ask until the bucket is not being read any more. A `refresh` is asked for
+ * once: each one would begin a reading of its own. */
+async function latest(ctx: CaseContext, request: Record<string, unknown> = {}): Promise<any> {
   const deadline = Date.now() + 20_000;
+  let refresh = request.refresh;
   for (;;) {
-    const answer = await ctx.call('storage::latestObjects', { buckets: [ctx.bucket], ...request });
+    const answer = await ctx.call('storage::latestObjects', { buckets: [ctx.bucket], ...request, refresh });
+    refresh = undefined;
     const state = answer.buckets[0].state;
     if (state === 'ready') return answer;
     if (state === 'failed') throw new Error(`failed: ${JSON.stringify(answer.buckets[0].error)}`);
