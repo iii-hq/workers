@@ -14,6 +14,7 @@
  * and hidden from the Traces view (same convention as turn-events-live).
  */
 
+import { noteHostTime } from '@/lib/host-clock'
 import type { IiiClient } from '@/lib/iii-client'
 import type {
   MessageAddedEvent,
@@ -40,7 +41,10 @@ function bind<P>(
 ): () => void {
   const localFnId = `${HANDLER_BASE}_${functionId.replace(/::/g, '_')}_${scope}`
   const offHandler = client.on(localFnId, (payload: unknown) => {
-    if (payload && typeof payload === 'object') onEvent(payload as P)
+    if (!payload || typeof payload !== 'object') return
+    // All but a new session's carry session-manager's time of the change.
+    noteHostTime((payload as { timestamp?: unknown }).timestamp)
+    onEvent(payload as P)
   })
   // `on()` registers under `<fn>::<browserId>`; the observer targets that id.
   let offObserver: () => void
