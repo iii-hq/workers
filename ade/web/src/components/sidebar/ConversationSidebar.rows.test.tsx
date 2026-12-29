@@ -258,6 +258,10 @@ describe('the chat list’s row forms', () => {
     render({ grouping: 'recent' }, { conversations })
     expect(mark('Hooks')).toBe('letters')
     expect(mark('Elsewhere')).toBeUndefined()
+    // The folder's mark, and nothing else, has this box.
+    expect(
+      row('Elsewhere').querySelector('[viewBox="0 0 20 20"]'),
+    ).not.toBeNull()
     const icon = { kind: 'emoji', emoji: '🦊' } as const
     render(
       { grouping: 'recent' },
