@@ -102,7 +102,7 @@ export function MoveToProjectDialog({
             <FormDialogTitle>Move to project</FormDialogTitle>
             <FormDialogDescription>
               {withFolder
-                ? "Use the first folder if needed."
+                ? 'The chat goes on in the project’s folder.'
                 : 'The chat goes on in the folder it is in.'}
             </FormDialogDescription>
           </div>
@@ -131,7 +131,7 @@ export function MoveToProjectDialog({
               }}
               label={
                 <>
-                  Also work in the project's folder
+                  Also work in the project’s folder
                   <span className="block text-xs text-ink-faint">
                     From the next message on. Opens the chat.
                   </span>
