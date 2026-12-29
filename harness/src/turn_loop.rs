@@ -754,6 +754,7 @@ async fn generate_step(
     if note_delivered(&mut record, &drained) {
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
+    crate::steered::read_by_turn(deps, &record, &drained).await;
     drain?;
     // A user message this step reads is this step's to answer: the kept
     // reply is no longer the turn's answer.

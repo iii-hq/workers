@@ -92,8 +92,8 @@ pub struct StatusReport {
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
-    /// The messages sent into a running turn of another harness, oldest first, and whether
-    /// its agent has read them. Verbose only.
+    /// The messages sent into a running turn, oldest first, and whether its agent has read
+    /// them. In iii's own loop a message waits in `queued` until then. Verbose only.
     #[serde(default)]
     pub steered: Option<Vec<crate::steered::SteeredMessage>>,
     pub result: Option<Value>,
@@ -395,6 +395,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let steered = if req.verbose {
+        Some(crate::steered::list(deps, &record.session_id, None).await)
+    } else {
+        None
+    };
     let waiting_for_limit = crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
         .await?
         // iii's loop notes it a moment before the turn reads `failed`.
@@ -430,8 +435,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         skip_permissions: None,
         children,
         queued,
-        // In iii's own loop a message waits in the queue until a turn reads it.
-        steered: None,
+        steered,
         result: record.result.clone(),
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).

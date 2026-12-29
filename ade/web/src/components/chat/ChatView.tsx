@@ -333,7 +333,11 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
-import { SteerMarksContext, useSteerMarks } from './steer-mark'
+import {
+  SteerMarksContext,
+  useOncePerRun,
+  useSteerMarks,
+} from './steer-mark'
 import {
   beginStop,
   endStop,
@@ -1257,7 +1261,8 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  const [steerMarks, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
+  const [steered, onSteered, onSteeredLost] = useSteerMarks(conversation.id)
+  const steerMarks = useOncePerRun(conversation.messages, steered)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -5530,6 +5535,14 @@ export function ChatView({
           ? 'steers'
           : 'waits',
     )
+  // In iii's own chats the running turn reads it between two steps. Another harness's agent
+  // has what joined its turn already, so what still waits there does not.
+  const joinsTurn = (id: string) => {
+    if (harnessId !== DEFAULT_HARNESS_ID || !(isStreaming || serverWorking))
+      return false
+    const row = serverQueued.find((queued) => queued.id === id)
+    return !!row && !row.held && !row.afterTurn
+  }
   const queue =
     !readOnly && visibleQueued.length > 0 ? (
       <QueuedStrip
@@ -5538,6 +5551,7 @@ export function ChatView({
           attachments: queuedDrafts.find((draft) => draft.id === row.id)
             ?.attachments,
           editing: row.id === browsedQueuedId,
+          joins: joinsTurn(row.id),
         }))}
         onCancelEdit={() => setCancelEditRequest((count) => count + 1)}
         // No edits while they are being delivered: the person would lose.

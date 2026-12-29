@@ -88,6 +88,11 @@
   "iconlyName": "Danger",
   "note": "same path data as the iOS app (apple/IiiIde/UI/Icons/Iconly.swift)"
  },
+ "Redo2": {
+  "file": "redo-2",
+  "source": "custom",
+  "note": "UI glyph: outline, 1.5 on 24 (Iconly Light weight), round caps; Undo2 mirrored"
+ },
  "Undo2": {
   "file": "undo-2",
   "source": "custom",

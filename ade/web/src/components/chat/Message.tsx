@@ -670,6 +670,7 @@ function UserMessage({
       className="chat-message group flex flex-col items-end gap-2"
       data-message-role="user"
     >
+      <SteerMark messageId={message.id} />
       {quoted && sideQuotes ? (
         <Pressable
           onClick={() => sideQuotes.jump(quoted.quote)}
@@ -735,7 +736,6 @@ function UserMessage({
         </div>
       ) : null}
       {message.upload ? <UploadStatus upload={message.upload} /> : null}
-      <SteerMark messageId={message.id} />
       {blocks.length > 0 ? (
         <div
           data-message-blocks=""

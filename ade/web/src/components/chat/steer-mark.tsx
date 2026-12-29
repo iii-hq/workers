@@ -1,11 +1,20 @@
-import { CornerDownRight } from '@iii-workers/icons'
-import { createContext, useCallback, useContext, useState } from 'react'
+// The mark is T3 Code's: Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+
+import { Redo2 } from '@iii-workers/icons'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+} from 'react'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import type { SteeredMessage, SteeredState } from '@/lib/backend/types'
+import type { Message } from '@/types/chat'
 
 /** What the agent has read of the messages sent while it worked, by message id. */
 export type SteerMarks = ReadonlyMap<string, SteeredState>
@@ -72,7 +81,30 @@ function same(a: SteerMarks, b: SteerMarks): boolean {
   return a.size === b.size && [...a].every(([id, state]) => b.get(id) === state)
 }
 
-/** Under a message that was sent while the agent worked: whether the agent has read it. */
+/** One mark says it for messages that follow each other and say the same. */
+export function useOncePerRun(
+  messages: readonly Pick<Message, 'id' | 'role'>[],
+  marks: SteerMarks,
+): SteerMarks {
+  // An answer that streams in changes the messages, never their order.
+  const order =
+    marks.size < 2
+      ? ''
+      : messages.map(({ id, role }) => (role === 'user' ? id : '')).join('\n')
+  return useMemo(() => {
+    if (!order) return marks
+    let before: SteeredState | undefined
+    const shown = order.split('\n').flatMap((id) => {
+      const state = marks.get(id)
+      const again = state !== undefined && state === before
+      before = state
+      return state && !again ? [[id, state] as const] : []
+    })
+    return new Map(shown)
+  }, [order, marks])
+}
+
+/** Above a message that was sent while the agent worked: whether the agent has read it. */
 export function SteerMark({ messageId }: { messageId: string }) {
   const state = useContext(SteerMarksContext).get(messageId)
   // Scrolling back mounts old marks again: only a change is news.
@@ -80,6 +112,19 @@ export function SteerMark({ messageId }: { messageId: string }) {
   const [first, setFirst] = useState(state)
   if (!first && state) setFirst(state)
   if (!state) return null
+  return (
+    // Said when it changes, the reason with it: a pointer alone reaches the tooltip.
+    <SteerLabel state={state} news={state === 'waiting' || state !== first} />
+  )
+}
+
+export function SteerLabel({
+  state,
+  news = false,
+}: {
+  state: SteeredState
+  news?: boolean
+}) {
   const { label, hint } = MARKS[state]
   return (
     <Tooltip>
@@ -87,12 +132,10 @@ export function SteerMark({ messageId }: { messageId: string }) {
         render={
           <span
             data-steer-mark={state}
-            // Said when it changes, the reason with it: a pointer alone reaches
-            // the tooltip.
-            role={state === 'waiting' || state !== first ? 'status' : undefined}
-            className="inline-flex items-center gap-1 pe-1 font-sans text-xs text-ink-faint"
+            role={news ? 'status' : undefined}
+            className="me-1 flex items-center justify-end gap-1 font-sans text-xs text-ink-faint leading-none"
           >
-            <CornerDownRight aria-hidden className="size-4 shrink-0" />
+            <Redo2 aria-hidden className="size-3 shrink-0" />
             {label}
             <span className="sr-only">. {hint}</span>
           </span>

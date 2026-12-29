@@ -19,6 +19,7 @@ import { Markdown } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { ATTACHMENTS_ONLY } from './held-queue'
+import { SteerLabel } from './steer-mark'
 
 export interface QueuedStripRow {
   id: string
@@ -31,6 +32,8 @@ export interface QueuedStripRow {
   unconfirmed?: boolean
   /** It is open in the message box. */
   editing?: boolean
+  /** The running turn reads it, between two steps. */
+  joins?: boolean
 }
 
 export interface QueuedStripProps {
@@ -181,6 +184,9 @@ export function QueuedStrip({
               }
               className="chat-queued group/queued relative flex w-full flex-col items-end gap-1"
             >
+              {row.joins && !rows[index - 1]?.joins ? (
+                <SteerLabel state="waiting" />
+              ) : null}
               <div className="chat-user-bubble-wrap">
                 <div
                   data-queued-bubble=""

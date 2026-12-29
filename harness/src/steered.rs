@@ -1,13 +1,12 @@
-//! The messages sent into another harness's running turn, and whether its agent has
-//! read them.
+//! The messages sent into a running turn, and whether its agent has read them.
 //!
 //! A worker that takes such a message (`<namespace>::harness::steer`) has it, but the agent
 //! reads it only between two steps. A worker that can tell when answers `confirms_read: true`
 //! and names the message in `harness::turn::report { read }` once the agent has it. Of any
 //! other worker nothing is claimed.
 //!
-//! iii's own loop needs none of this: a message is in the transcript once the turn reads it,
-//! and in the queue until then.
+//! In iii's own loop a message is in the transcript once the turn reads it, and in the queue
+//! until then: it is noted as read when the turn takes it in ([`read_by_turn`]).
 //!
 //! What the turn and the status run hands out its own box: they stand deep in the stack.
 
@@ -18,7 +17,10 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::send::DeliveryChannel;
+use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnRecord;
 
 const SCOPE: &str = "harness_steered";
 
@@ -116,10 +118,54 @@ pub(crate) fn taken<'a>(
     })
 }
 
+/// iii's own turn took in what waited, before its next step: whatever came once it ran has
+/// joined it. What was there before it began started it, and `after_turn` waits for its end.
+/// Best effort. The caller holds the session lock.
+pub(crate) fn read_by_turn<'a>(
+    deps: &'a Deps,
+    record: &'a TurnRecord,
+    taken: &'a [QueuedMessage],
+) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let rows: Vec<Row> = taken
+            .iter()
+            .filter(|row| {
+                matches!(row.message, AgentMessage::User(_))
+                    && row.channel != Some(DeliveryChannel::Notification)
+                    && row
+                        .origin
+                        .as_ref()
+                        .is_none_or(|from| from["notification"] != true)
+                    && !row.after_turn
+                    && row.written_at.unwrap_or(row.queued_at) >= record.created_at
+            })
+            .map(|row| Row {
+                entry_id: row.entry_id.clone(),
+                turn_id: record.turn_id.clone(),
+                read: Some(true),
+                lost: false,
+                given: None,
+            })
+            .collect();
+        let Some(last) = rows.last().map(|row| row.entry_id.clone()) else {
+            return;
+        };
+        if let Err(error) = note_all(deps, &record.session_id, rows).await {
+            tracing::warn!(session_id = %record.session_id, %error, "messages that joined the turn have no mark");
+            return;
+        }
+        ring(deps, &record.session_id, &last).await;
+    })
+}
+
 async fn note(deps: &Deps, session_id: &str, row: Row) -> Result<(), HarnessError> {
+    note_all(deps, session_id, vec![row]).await
+}
+
+async fn note_all(deps: &Deps, session_id: &str, new: Vec<Row>) -> Result<(), HarnessError> {
     let mut rows = rows(deps, session_id).await?;
-    rows.retain(|noted| noted.entry_id != row.entry_id);
-    rows.push(row);
+    rows.retain(|noted| new.iter().all(|row| row.entry_id != noted.entry_id));
+    rows.extend(new);
     let over = rows.len().saturating_sub(MAX);
     rows.drain(..over);
     store(deps, session_id, &rows).await

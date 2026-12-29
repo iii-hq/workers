@@ -57,6 +57,21 @@ it('a held message keeps its actions while others are delivered', async () => {
   }
 })
 
+it('says once which messages the running turn reads', async () => {
+  await show({
+    rows: [
+      { id: 'a', text: 'one', joins: true },
+      { id: 'b', text: 'two', joins: true },
+      { id: 'c', text: 'after the turn' },
+    ],
+  })
+  const marks = [...host.querySelectorAll('li')].map(
+    (row) => row.querySelector('[data-steer-mark]')?.textContent ?? '',
+  )
+  expect(marks[0]).toContain('Steer · waiting to be read')
+  expect(marks.slice(1)).toEqual(['', ''])
+})
+
 it('says nothing of a pause when nothing is held', async () => {
   await show({ rows: [{ id: 'a', text: 'waits' }], onResume: () => {} })
   expect(host.textContent).not.toContain('aused')

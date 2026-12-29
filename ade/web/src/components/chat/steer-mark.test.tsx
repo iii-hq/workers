@@ -4,7 +4,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SteeredMessage, SteeredState } from '@/lib/backend/types'
-import { SteerMark, SteerMarksContext, useSteerMarks } from './steer-mark'
+import {
+  SteerMark,
+  SteerMarksContext,
+  type SteerMarks,
+  useOncePerRun,
+  useSteerMarks,
+} from './steer-mark'
 
 let root: Root
 let host: HTMLDivElement
@@ -89,11 +95,42 @@ it('says when nobody confirmed it', async () => {
   expect(mark()?.textContent).toContain('Steer · may not have arrived')
 })
 
-it('shows nothing under any other message, nor in another chat', async () => {
+it('shows nothing on any other message, nor in another chat', async () => {
   await show()
   await says('waiting', 'm2')
   expect(mark()).toBeNull()
   await says('waiting')
   await show('s2')
   expect(mark()).toBeNull()
+})
+
+it('says it once for messages that follow each other', async () => {
+  const user = (id: string) => ({ id, role: 'user' as const })
+  const answer = { id: 'a', role: 'assistant' as const }
+  const marks = new Map<string, SteeredState>([
+    ['1', 'read'],
+    ['2', 'read'],
+    ['3', 'unconfirmed'],
+    ['5', 'read'],
+  ])
+  const seen: SteerMarks[] = []
+  const Marks = ({ messages }: { messages: ReturnType<typeof user>[] }) => {
+    seen.push(useOncePerRun(messages, marks))
+    return null
+  }
+  const messages = () =>
+    [
+      user('0'),
+      user('1'),
+      user('2'),
+      user('3'),
+      answer,
+      user('4'),
+      user('5'),
+    ] as ReturnType<typeof user>[]
+  await act(async () => root.render(<Marks messages={messages()} />))
+  expect([...seen[0].keys()]).toEqual(['1', '3', '5'])
+  // An answer that streams in draws no message again.
+  await act(async () => root.render(<Marks messages={messages()} />))
+  expect(seen[1]).toBe(seen[0])
 })
