@@ -313,7 +313,6 @@ struct Output {
     exit_code: Option<i64>,
     #[serde(default)]
     stopped_by: Option<StoppedBy>,
-    rev: u64,
     from: u64,
     next: u64,
     text: String,
@@ -334,10 +333,11 @@ struct Known {
     n: u32,
     /// Where its shell runs.
     namespace: String,
+    /// As its shell last said it. Its `rev` only orders what that shell says.
     job: Job,
-    /// Added to the shell's `rev`; see [`Known::raise`].
+    /// What the apps are told; see [`Known::raise`].
     #[serde(default)]
-    rev_offset: u64,
+    rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lost_at_ms: Option<u64>,
     /// It ended and its shell has no record of it any more: pruned, or gone
@@ -365,16 +365,14 @@ impl Known {
         }
     }
 
-    fn rev(&self) -> u64 {
-        self.job.rev + self.rev_offset
-    }
-
-    /// Puts `rev` above all that was told of the job, also by a run of the
-    /// harness that ended before keeping it: the apps drop a notice that is not
-    /// above the last. The clock is, since a job changes far less often than
-    /// once a millisecond (the other harnesses count from it too).
-    fn raise(&mut self, told: u64, now_ms: u64) {
-        self.rev_offset = (told + 1).max(now_ms).saturating_sub(self.job.rev);
+    /// Something of the item changed: puts `rev` above all that was told of it,
+    /// also by a run of the harness that ended before keeping it. The apps drop
+    /// a notice that is not above the last. The clock is above, as the harness
+    /// hears of a job far less often than once a millisecond; provider-claude-code
+    /// counts the same way. The shell's own `rev` is no count of that: it goes up
+    /// with every write, a hundred times a millisecond in a burst.
+    fn raise(&mut self, now_ms: u64) {
+        self.rev = (self.rev + 1).max(now_ms);
     }
 
     /// Whether its shell can still say what it wrote.
@@ -394,7 +392,7 @@ impl Known {
     fn lose(&mut self, now_ms: u64) {
         self.lost_at_ms = Some(now_ms);
         self.missing_since = None;
-        self.raise(self.rev(), now_ms);
+        self.raise(now_ms);
     }
 
     fn item(&self, root: &str) -> Item {
@@ -417,7 +415,7 @@ impl Known {
             stop_requested_at_ms: job.stop_requested_at_ms,
             last_line: job.last_line.clone(),
             bytes: job.bytes,
-            rev: self.rev(),
+            rev: self.rev,
             output_gen: 0,
         }
     }
@@ -450,20 +448,20 @@ impl Conversation {
             Some(known) if known.job.started_at_ms > job.started_at_ms => return None,
             Some(known) if known.job.started_at_ms == job.started_at_ms => known,
             before => {
-                let told = before.map_or(0, |known| known.rev());
+                let told = before.map_or(0, |known| known.rev);
                 self.last_n += 1;
                 let mut known = Known {
                     n: self.last_n,
                     namespace: namespace.to_string(),
                     job,
-                    rev_offset: 0,
+                    rev: told,
                     lost_at_ms: None,
                     forgotten: false,
                     untold: false,
                     missing_since: None,
                     seen: Some(at),
                 };
-                known.raise(told, now_ms);
+                known.raise(now_ms);
                 self.jobs.insert(known.job.id.clone(), known);
                 return Some(Change::Added);
             }
@@ -474,10 +472,9 @@ impl Conversation {
         let untold = std::mem::take(&mut known.untold);
         if known.lost_at_ms.is_some() {
             // Its shell was only away.
-            let told = known.rev();
             known.lost_at_ms = None;
             known.job = job;
-            known.raise(told, now_ms);
+            known.raise(now_ms);
             return Some(Change::State);
         }
         if job.rev <= known.job.rev {
@@ -490,6 +487,7 @@ impl Conversation {
             Change::State
         };
         known.job = job;
+        known.raise(now_ms);
         Some(change)
     }
 
@@ -876,7 +874,7 @@ async fn restore(deps: &Deps) -> Result<(), HarnessError> {
                 continue;
             };
             for known in c.jobs.values_mut() {
-                known.raise(known.rev(), now_ms);
+                known.raise(now_ms);
                 world.unchecked.insert(known.job.session_id.clone());
             }
             world.unchecked.insert(c.session_id.clone());
@@ -1053,7 +1051,9 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
                     state: output.state,
                     exit_code: (output.state == State::Exited).then_some(output.exit_code),
                     stopped_by: (output.state == State::Stopped).then_some(output.stopped_by),
-                    rev: output.rev + known.rev_offset,
+                    // From before the shell was asked: what it answered is at
+                    // least as new.
+                    rev: known.rev,
                     output_gen: 0,
                     from: output.from,
                     next: output.next,
@@ -1078,7 +1078,7 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
         state,
         exit_code: (state == State::Exited).then_some(known.job.exit_code),
         stopped_by: (state == State::Stopped).then_some(known.job.stopped_by),
-        rev: known.rev(),
+        rev: known.rev,
         output_gen: 0,
         from: end,
         next: end,

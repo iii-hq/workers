@@ -96,7 +96,7 @@ fn a_notice_out_of_order_changes_nothing() {
         c.apply("default", parsed(job("a", ROOT, "exited", 8)), at, NOW),
         Some(Change::State)
     );
-    assert_eq!(states(&c), [("a".into(), State::Exited, NOW + 3)]);
+    assert_eq!(states(&c), [("a".into(), State::Exited, NOW + 2)]);
 }
 
 #[test]
@@ -776,24 +776,25 @@ async fn the_next_harness_loses_what_a_shell_lost_meanwhile() {
 }
 
 /// The harness and the shell restart together, with an engine or with an
-/// update of both. What the job wrote was told and not kept.
+/// update of both. What the job wrote was told and not kept: 400,000 lines in a
+/// few seconds, each of them a `rev` of the shell's, in a few notices.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rev_never_goes_back_after_a_restart() {
     for (shell, state) in [
         (Some(Vec::new()), "lost"),
-        (Some(vec![job("a", ROOT, "running", 50)]), "running"),
+        (Some(vec![job("a", ROOT, "running", 400_000)]), "running"),
     ] {
         let before = fake(None).await;
-        for rev in 1..=50 {
+        for rev in [1, 100_000, 200_000, 300_000, 400_000] {
             told_of(&before, job("a", ROOT, "running", rev)).await;
             if rev == 1 {
                 kept(&before).await;
             }
         }
-        let told = notices(&before, 50).await;
+        let told = notices(&before, 5).await;
         let told = told.last().unwrap()["rev"].as_u64().unwrap();
         let first = before.state(SCOPE, ROOT);
-        // A job that wrote 50 times runs for 12 s at least.
+        // A shell takes a second to say so much.
         tokio::time::sleep(Duration::from_millis(60)).await;
 
         let after = fake(shell).await;

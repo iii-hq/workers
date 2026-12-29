@@ -2974,7 +2974,8 @@ and one whose shell does not answer for 30 s is too, with a notice, or an app
 would show it running for ever. What its shell no longer has stays listed for an
 hour after it ended, without its output, and then leaves the state; a deleted
 session leaves nothing there. `rev` never goes back, a restart included: what the
-state holds may be a little old, so a restored item's goes on from the clock.
+state holds may be a little old, so each change takes an item's to the clock, or one
+above the last. The shell's own `rev` only orders what that shell says.
 An older shell worker, or none, is an empty list.
 
 ### Needs-you index
