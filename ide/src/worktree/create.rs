@@ -358,7 +358,7 @@ async fn add(
         Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),
         None => args.extend(["--", &path, branch]),
     }
-    let out = git_for(repo, &args, CHECKOUT_LIMIT, setup).await?;
+    let out = git_for(repo, &args, CHECKOUT_LIMIT, setup, Some(folder)).await?;
     if out.ok() {
         return Ok(None);
     }
@@ -375,10 +375,13 @@ async fn add(
     let mut left = false;
     if out.code.is_none() {
         // Stopped half-way. Git takes back only what it was still writing: not
-        // a folder whose hook runs already.
-        let args = ["worktree", "remove", "--force", "--force", "--", &path];
-        let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-        left = folder.symlink_metadata().is_ok();
+        // a folder whose hook runs already. One that was gone when git ended is
+        // somebody else's by now.
+        if out.left {
+            let args = ["worktree", "remove", "--force", "--force", "--", &path];
+            let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+            left = folder.symlink_metadata().is_ok();
+        }
     } else if !branch_taken
         && !folder_taken
         && holder(repo, branch).await?.as_deref() == Some(folder)

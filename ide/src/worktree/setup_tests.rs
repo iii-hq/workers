@@ -540,3 +540,58 @@ async fn a_cancel_kills_a_hook_that_does_not_listen() {
         assert!(!lives, "{pid} goes on");
     }
 }
+
+// Prevents: a cancel that takes away a worktree somebody else has made where git
+// had just cleaned up its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_leaves_what_somebody_made_after_git_had_cleaned_up() {
+    let (_dir, repo) = cloned();
+    let theirs = repo.with_file_name("repo.a");
+    let started = repo.with_file_name("started");
+    // Still writing the files, git takes its folder back when it is asked to end.
+    // The filter it waits for outlives it, and makes a worktree in the same place.
+    let script = format!(
+        r#"#!/bin/sh
+theirs() {{
+  while [ -e '{at}' ]; do sleep 0.01; done
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+  git -C '{repo}' -c filter.slow.smudge=cat worktree add -q -b theirs '{at}' main
+  echo mine > '{at}/mine.txt'
+  exit 1
+}}
+trap theirs TERM
+touch '{started}'
+sleep 600 & wait
+"#,
+        at = theirs.display(),
+        repo = repo.display(),
+        started = started.display(),
+    );
+    let filter = repo.with_file_name("filter.sh");
+    std::fs::write(&filter, script).unwrap();
+    let smudge = format!("sh '{}'", filter.display());
+    std::fs::write(repo.join(".git/info/attributes"), "*.txt filter=slow\n").unwrap();
+    sh(&repo, &["config", "filter.slow.smudge", &smudge]);
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let answer = all.cancel("chat").await;
+    assert!(
+        theirs.join("mine.txt").exists(),
+        "the cancel deleted somebody else's worktree"
+    );
+    assert_eq!(sh(&theirs, &["branch", "--show-current"]), "theirs");
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+    assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
+}

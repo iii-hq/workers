@@ -209,7 +209,7 @@ async fn fetched(
             return Err(cancelled());
         };
         let args = ["fetch", "--quiet", "--no-tags", "--", remote, &refspec];
-        git_for(repo, &args, FETCH_LIMIT, setup).await?
+        git_for(repo, &args, FETCH_LIMIT, setup, None).await?
     };
     let reached = out.ok();
     // Gone on the remote: what is left of it here is old, the local branch counts.

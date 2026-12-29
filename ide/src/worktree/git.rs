@@ -21,6 +21,8 @@ pub struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// Stopped, git left the folder it was to make: see [`git_for`].
+    pub left: bool,
 }
 
 impl Output {
@@ -62,16 +64,18 @@ pub struct At<'a> {
 /// Started the way `shell::exec` starts a command, so that a hook or a
 /// credential helper sees no more of the worker's environment than there.
 pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
-    git_for(at, args, limit, None).await
+    git_for(at, args, limit, None, None).await
 }
 
 /// The same for somebody who waits for it: `setup` hears the percent of the
-/// files git writes, and can stop it.
+/// files git writes, and can stop it. `makes` is the folder it makes, looked at
+/// in the moment a stopped git has ended: what is there later is somebody else's.
 pub async fn git_for(
     at: At<'_>,
     args: &[&str],
     limit: Duration,
     setup: Option<&Setup>,
+    makes: Option<&Path>,
 ) -> Result<Output, FsError> {
     let argv: Vec<String> = std::iter::once("git")
         .chain(args.iter().copied())
@@ -99,10 +103,11 @@ pub async fn git_for(
     let pid = child.id();
     let stdout = Pipe::read(child.stdout.take());
     let stderr = Pipe::read(child.stderr.take());
-    let stopped = |why: String| Output {
+    let stopped = |why: String, left: bool| Output {
         code: None,
         stdout: String::new(),
         stderr: why,
+        left,
     };
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
@@ -122,22 +127,21 @@ pub async fn git_for(
         }
     };
     let Some(ended) = ended else {
-        end(&mut child, pid, limit).await;
-        return Ok(stopped("it was cancelled".into()));
+        let left = end(&mut child, pid, limit, makes).await;
+        return Ok(stopped("it was cancelled".into(), left));
     };
     match ended {
         Err(_) => {
-            end(&mut child, pid, limit).await;
-            Ok(stopped(format!(
-                "git took longer than {}s",
-                limit.as_secs()
-            )))
+            let left = end(&mut child, pid, limit, makes).await;
+            let why = format!("git took longer than {}s", limit.as_secs());
+            Ok(stopped(why, left))
         }
         Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
         Ok(Ok(status)) => Ok(Output {
             code: status.code(),
             stdout: stdout.text().await,
             stderr: without_progress(&stderr.text().await),
+            left: false,
         }),
     }
 }
@@ -284,11 +288,20 @@ const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// Ends git and all that it started: asked first, and killed if that is not enough.
 /// Asked, git takes its lock files back, and a worktree it is still filling, which
 /// lasts as long as deleting the files does: it gets `limit` for that, as for the
-/// command. Killed in the middle, it leaves a folder it no longer knows.
-async fn end(child: &mut tokio::process::Child, pid: Option<u32>, limit: Duration) {
+/// command. Killed in the middle, it leaves a folder it no longer knows. Answers
+/// whether `makes` was still there when git itself had ended.
+async fn end(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    limit: Duration,
+    makes: Option<&Path>,
+) -> bool {
+    let there = || makes.is_some_and(|folder| folder.symlink_metadata().is_ok());
     let mut group = Group(pid);
     if signal_group(pid, ASK) {
-        let _ = tokio::time::timeout(limit, child.wait()).await;
+        let ended = tokio::time::timeout(limit, child.wait()).await.is_ok();
+        // Before the wait for the others: the path is free for anybody now.
+        let left = there();
         let others = async {
             while signal_group(pid, IS_THERE) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -296,13 +309,17 @@ async fn end(child: &mut tokio::process::Child, pid: Option<u32>, limit: Duratio
         };
         if tokio::time::timeout(LAST_CHANCE, others).await.is_ok() {
             group.0 = None;
-            return;
+            return left;
+        }
+        if ended {
+            return left;
         }
     }
     drop(group);
     // Where there are no groups, at least git itself.
     let _ = child.start_kill();
     let _ = child.wait().await;
+    there()
 }
 
 /// Killed when it goes, also when the worker does while it waits in `end`.
