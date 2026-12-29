@@ -120,6 +120,29 @@ describe('findChatFile', () => {
     expect(await find('a.ts', one, '/repo/api')).toBe(one[0])
   })
 
+  it('knows the chat’s own checkout by its other path', async () => {
+    // `/link` leads to `/real`, as `/Users/ann` may to `/home/ann`.
+    const real = (path: string) => path.replace(/^\/link/, '/real')
+    const disk = worker([
+      '/real/.git/HEAD',
+      '/real/web/src/a.ts',
+      '/real/ide/a.ts',
+    ])
+    const call: typeof disk = vi.fn(async (id, payload) =>
+      disk(
+        id,
+        JSON.parse(JSON.stringify(payload).replaceAll('"/link', '"/real')),
+      ),
+    )
+    for (const [chat, went] of [
+      ['/real/web', '/link/web'],
+      ['/link/web', '/real/web'],
+    ]) {
+      const found = findChatFile('a.ts', chat, call, all(went))
+      expect(await found).toBe(real('/link/web/src/a.ts'))
+    }
+  })
+
   it('knows one file by two paths, through a symlink', async () => {
     const real = '/repo/api/a.ts'
     const disk = worker([real, '/link/a.ts'])
@@ -247,8 +270,11 @@ describe('findChatFile', () => {
         const { results } = answer as {
           results?: { path: string; error?: { code: string } }[]
         }
+        // It is there, but only its owner may look into it.
         for (const result of results ?? [])
-          if (result.path.startsWith('/root/')) result.error = { code: 'C216' }
+          if (result.path === '/root') result.error = { code: 'C210' }
+          else if (result.path.startsWith('/root/'))
+            result.error = { code: 'C216' }
         return answer
       })
       const folders = all('/root', '/old')

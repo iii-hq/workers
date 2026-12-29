@@ -94,39 +94,36 @@ export async function findChatFile(
   }
   /** What a folder the agent worked in has at `path`, and the checkout it is
       in, none when the folder is gone. */
-  const lookWhereItWorked = async (where: string) => {
+  const lookWhereItWorked = async (folder: string) => {
     // By itself: one folder the IDE may not read refuses the whole call.
-    const looked = await look(placesIn(where, path)).catch((error) => {
-      if (errText(error).includes('C215')) return null
+    const [self] = await look([folder]).catch((error) => {
+      if (errText(error).includes('C215')) return [null]
       throw error
     })
-    if (looked === null) return { where, unclear: true }
-    const first = looked.find((at) => !at.missing)
+    // The real path: a symlink can lead into the chat's own checkout.
+    const where = self?.real ?? folder
+    if (self === null) return { where, unclear: true }
+    if (self.missing) return { where }
+    const first = (await look(placesIn(where, path))).find((at) => !at.missing)
     const hit = first?.there ? first.real : undefined
     const names = where.split('/').slice(1)
     const above = names.map((_, i) => `/${names.slice(0, i + 1).join('/')}`)
-    // A folder answers that it is no file. It has a `.git` where a checkout
-    // begins: a folder, or a file in a linked worktree.
-    const git = (folder: string) => `${folder}/.git`
-    const [self, ...gits] = await look([where, ...above.map(git)]).catch(() =>
-      look([where, git(where)]),
-    )
+    // A checkout begins where a `.git` is: a folder, which answers that it is no
+    // file, or a file in a linked worktree.
+    const gits = await look(above.map((at) => `${at}/.git`)).catch(() => null)
     const top = gits
-      .reverse()
+      ?.reverse()
       .find((at) => !at.missing)
       ?.place.slice(0, -'/.git'.length)
-    return {
-      where,
-      hit,
-      unclear: first && !hit,
-      top: self.missing ? undefined : top,
-    }
+    return { where, hit, unclear: gits === null || (first && !hit), top }
   }
   let found: string[] = []
   // Whatever isn't clear is for the IDE to say, about the path as written. The
   // worker answers alike for a file that isn't there and one it protects.
   try {
-    const own = (await look(placesIn(root, path))).find((at) => !at.missing)
+    const looks = await look([...placesIn(root, path), root])
+    const home = looks.pop()?.real ?? root
+    const own = looks.find((at) => !at.missing)
     if (own) return own.there ? own.place : written
     const { folders, complete } = (await worked?.().catch(() => undefined)) ?? {
       folders: [],
@@ -141,9 +138,9 @@ export async function findChatFile(
       `${folder}/`.startsWith(`${of}/`)
     const outside = looked.flatMap(({ where, top }) => {
       if (top === undefined) return []
-      if (!inside(root, top)) return top
-      if (inside(where, root)) return []
-      return inFolder.length === 0 || !inside(root, where) ? where : []
+      if (!inside(home, top)) return top
+      if (inside(where, home)) return []
+      return inFolder.length === 0 || !inside(home, where) ? where : []
     })
     const others = await Promise.all(
       [...new Set(outside)].map((folder) => search(folder).catch(() => null)),
