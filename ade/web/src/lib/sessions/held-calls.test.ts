@@ -405,19 +405,9 @@ describe('the request that will run, where it is not what the agent wrote', () =
       sessionId: CHAT,
     })
     expect(request(chat({ messages: upserted }))).toEqual(sent)
-    const read = mergeHydratedConversation(
-      waiting,
-      [call('e_1')],
-      [],
-      page,
-    )
+    const read = mergeHydratedConversation(waiting, [call('e_1')], [], page)
     expect(request(read)).toEqual(sent)
-    const again = mergeHydratedConversation(
-      read,
-      [call('e_1')],
-      [],
-      page,
-    )
+    const again = mergeHydratedConversation(read, [call('e_1')], [], page)
     expect(rows(again)).toEqual(rows(read))
     expect(request(again)).toEqual(sent)
   })

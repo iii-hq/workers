@@ -11,6 +11,7 @@ import type { ChatBackend } from '@/lib/backend'
 import type { ApprovalStreamEvent } from '@/lib/backend/types'
 import {
   applyEntryUpsert,
+  applyMessagePatch,
   transcriptToMessages,
 } from '@/lib/sessions/entry-mapper'
 import { callKey } from '@/lib/sessions/held-calls'
@@ -116,12 +117,14 @@ const noop = vi.fn()
 const NO_MODELS: [] = []
 const append = (_id: string, m: Message) =>
   change((now) => appendMessageToConversation(now, m))
-const patch = (_id: string, messageId: string, next: object) =>
+const patch = (
+  _id: string,
+  messageId: string,
+  next: Parameters<typeof applyMessagePatch>[2],
+) =>
   change((now) => ({
     ...now,
-    messages: now.messages.map((m) =>
-      m.id === messageId ? ({ ...m, ...next } as Message) : m,
-    ),
+    messages: applyMessagePatch(now.messages, messageId, next),
   }))
 
 /** The chat over the same state changes the page makes. */

@@ -179,12 +179,12 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
-import { heldCall } from '@/lib/sessions/stored-records'
 import {
   callKey,
   placeOfWaitingCall,
   rowsNoLongerHeld,
 } from '@/lib/sessions/held-calls'
+import { heldCall } from '@/lib/sessions/stored-records'
 import {
   expandSlashInvocations,
   loadedSkillIds,

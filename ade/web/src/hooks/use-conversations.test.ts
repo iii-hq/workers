@@ -1995,6 +1995,7 @@ describe('appendMessageToConversation', () => {
         ...row,
         running: false,
         pendingApproval: true,
+        unresolvedTarget: false,
         sessionId: 'console-1',
         namespace: 'default',
       },
