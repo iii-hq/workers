@@ -1591,9 +1591,9 @@ and after how many days without use a worktree is removed (a whole number from
 1 to 365; `null`, the default: never). It is stored in `harness-chat` and
 always in the answer, like `claude_code`.
 
-Only the person's own apps set the number of days (`person_only` for any other
-call); turning it off (`null`) is open to anybody. The log names the app that
-set it.
+The harness takes the number of days from the console and the person's other
+apps, not from an agent (`person_only`); turning it off (`null`) is open to
+anybody. The log names the app that set it.
 
 **The branch of a chat's worktree.** Once a chat has a title, the harness asks the
 `ide` worker once to call the chat's branch after it (`shell::worktree::name`):

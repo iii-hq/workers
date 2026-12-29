@@ -76,8 +76,9 @@
   `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
   harness has the `ide` worker remove the worktrees it made that nobody used for
   that long and that hold nothing to lose, and never one a chat still works in.
-  Only the person's own apps set the number of days (`person_only`). Needs an
-  `ide` worker with `shell::worktree::sweep`.
+  The harness takes the number of days from the console and the person's other
+  apps, not from an agent (`person_only`). Needs an `ide` worker with
+  `shell::worktree::sweep`.
 - **A worktree that has to stay gives back its packages and builds.** The daily
   clean-up asks the `ide` worker for it (`shell::worktree::free`) when nobody used
   the worktree for the days that are set. Unsaved files, `.env` and commits stay.

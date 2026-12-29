@@ -46,8 +46,8 @@ pub const SET_DESC: &str = "Internal control-plane: change the Chat settings wit
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
      that is not an object, holds another key or a skip_permissions that is not a boolean; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
-     characters). tidy_after_days is 1 to 365, or null for never (`bad_setting` otherwise); only \
-     the person's own apps set a number (`person_only`). Answers { settings }.";
+     characters). tidy_after_days is 1 to 365, or null for never (`bad_setting` otherwise); a \
+     number is taken from the console and the person's other apps, not from an agent (`person_only`). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
 pub const ON_CHANGED_DESC: &str =
     "The Chat settings changed (from any device, or the harness configuration): { settings }.";
