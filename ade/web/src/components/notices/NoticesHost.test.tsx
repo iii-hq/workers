@@ -458,7 +458,7 @@ describe('what agents and programs send', () => {
     answers([sent])
     await mount()
     expect(readable()[0]).toContain('The build failed')
-    expect(readable()[0]).toContain('From Groceries')
+    expect(readable()[0]).toContain('From the chat “Groceries”')
     mocks.once.mockClear()
     await bell()
     expect(mocks.once).toHaveBeenCalledTimes(1)
