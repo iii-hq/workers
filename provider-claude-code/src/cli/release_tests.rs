@@ -64,6 +64,27 @@ async fn a_released_conversation_starts_a_new_session_and_keeps_what_is_its_own(
     assert_eq!(w.on_release("other").await, Ok(ReleaseResponse::Released));
 }
 
+// Prevents: a message stopped in the old session looked for in the fresh one,
+// by this worker or by one that starts again.
+#[tokio::test]
+async fn a_fresh_session_knows_no_message_that_may_be_put_back() {
+    let root = tempfile::tempdir().unwrap();
+    let w = moving(root.path(), "[]");
+    w.with("c1", |s| {
+        s.typed = Some(crate::cli::put_back::Typed::new("the old message"));
+        s.earlier = Some(Default::default());
+        s.pasted = Some(7);
+        crate::cli::put_back::stopped(s);
+    });
+    w.save_now().await.unwrap();
+    let saved = || std::fs::read_to_string(w.config.state_file()).unwrap();
+    assert!(saved().contains("the old message"));
+    assert_eq!(w.on_release("c1").await, Ok(ReleaseResponse::Released));
+    let left = w.with("c1", |s| (s.typed.clone(), s.pasted, s.earlier.clone()));
+    assert_eq!(left, Some((None, None, None)));
+    assert!(!saved().contains("the old message"), "{}", saved());
+}
+
 #[tokio::test]
 async fn what_still_needs_the_session_keeps_it() {
     let card = |s: &mut Sess| s.term_card = Some(("cc_term_1".into(), "dialog".into()));
