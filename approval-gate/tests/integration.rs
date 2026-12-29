@@ -66,8 +66,19 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
             assert!(out.get("pending_timeout_ms").is_none());
         }
 
+        // From a connection of its own: the gate's client would answer itself.
+        let inbox = iii_sdk::register_worker(
+            &stack.engine_url,
+            iii_sdk::InitOptions {
+                metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                    name: "test-inbox".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
         let res = call(
-            iii,
+            &inbox,
             "approval::resolve",
             json!({ "session_id": "s_1", "function_call_id": "c_allow", "decision": "allow" }),
         )
@@ -76,7 +87,7 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
         assert_eq!(res["resolved"], json!(true));
 
         let res = call(
-            iii,
+            &inbox,
             "approval::resolve",
             json!({
                 "session_id": "s_1",
@@ -94,6 +105,12 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
         assert_eq!(harness[0]["action"], json!("execute"));
         assert_eq!(harness[1]["action"], json!("deliver"));
         assert_eq!(harness[1]["details"]["denied_by"], json!("user"));
+        // The way each decision came in, for the reader of the chat: the name
+        // the engine gave the connection that called.
+        for (sent, decision) in [(&harness[0], "allow"), (&harness[1], "deny")] {
+            assert_eq!(sent["approval"]["decision"], json!(decision));
+            assert_eq!(sent["approval"]["by"], json!("test-inbox"));
+        }
 
         let listed = call(iii, "approval::list-pending", json!({}))
             .await
@@ -105,7 +122,12 @@ async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
             "approval::on-pending-resolved should reach the observing recorder"
         );
         settle().await;
-        assert_eq!(log_snapshot(&stack.resolved).len(), 2);
+        let resolved = log_snapshot(&stack.resolved);
+        assert_eq!(resolved.len(), 2);
+        assert!(
+            resolved.iter().all(|e| e["decided_by"] == "test-inbox"),
+            "{resolved:?}"
+        );
     })
     .await;
 }

@@ -55,6 +55,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { approvalNote } from './approval-note'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -1299,6 +1300,7 @@ export type FcallPatch = Partial<
     FunctionCallMessage,
     | 'running'
     | 'pendingApproval'
+    | 'approval'
     | 'output'
     | 'durationMs'
     | 'sessionId'
@@ -1382,10 +1384,12 @@ export function applyEntryUpsert(
       )
       return kept.length === messages.length ? messages : kept
     }
+    const approval = approvalNote(item.origin)
     const settled: FcallPatch = {
       running: false,
       pendingApproval: false,
       resultEntryId: item.entry_id,
+      ...(approval ? { approval } : {}),
     }
     const patch = elided
       ? (row: FunctionCallMessage): FcallPatch =>
@@ -1424,6 +1428,7 @@ export function applyEntryUpsert(
         ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
+      ...(approval ? { approval } : {}),
       functionCallId: result.function_call_id,
       sessionId: opts?.sessionId,
       createdAt: result.timestamp,
@@ -1472,6 +1477,7 @@ export function applyEntryUpsert(
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
       eachTime: existing.eachTime,
+      approval: existing.approval,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),

@@ -33,6 +33,7 @@ where
                         function_id: deleted.function_id,
                         outcome: ResolvedOutcome::Aborted,
                         reason: None,
+                        decided_by: None,
                         session_metadata: deleted.session_metadata,
                         resolved_at: now_ms(),
                     })
