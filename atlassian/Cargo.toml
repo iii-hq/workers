@@ -39,6 +39,8 @@ clap = { version = "4", features = ["derive", "env"] }
 
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
+# Reads what this worker makes of a hostile text as whoever shows it would.
+pulldown-cmark = { version = "0.13", default-features = false }
 wiremock = "0.6"
 
 [profile.release]

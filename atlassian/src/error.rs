@@ -2,6 +2,8 @@
 //! shortened and without the person's email address ([`Failure::refused`]).
 use std::fmt;
 
+use crate::text::{clean, plain};
+
 /// The codes a caller sees.
 pub mod codes {
     pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
@@ -92,47 +94,22 @@ impl Failure {
     }
 }
 
-/// `text` without `email`, in whatever case, and without line breaks and characters nobody can see.
+/// `text` without `email`, in whatever case, and as plain as a name.
 fn without(text: &str, email: &str) -> String {
-    let visible: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_hidden(*c))
-        .collect();
+    let visible = clean(text);
+    if email.is_empty() {
+        return plain(&visible);
+    }
     // Lower case only where that keeps every byte's place.
     let (lower, email) = (visible.to_ascii_lowercase(), email.to_ascii_lowercase());
-    if email.is_empty() {
-        return visible;
-    }
-    let (mut clean, mut from) = (String::new(), 0);
+    let (mut without, mut from) = (String::new(), 0);
     for (at, found) in lower.match_indices(&email) {
-        clean.push_str(&visible[from..at]);
-        clean.push_str("[email]");
+        without.push_str(&visible[from..at]);
+        without.push_str("[email]");
         from = at + found.len();
     }
-    clean + &visible[from..]
-}
-
-/// Zero width, direction marks, tag characters and the like: they show nothing and can carry a text.
-pub fn is_hidden(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{E0100}'..='\u{E01EF}'
-    )
+    // Last, since what took the address's place begins with a bracket.
+    plain(&(without + &visible[from..]))
 }
 
 impl fmt::Display for Failure {
@@ -172,6 +149,12 @@ mod tests {
             failure.message,
             "Jira says: The user [email] may not do this. ÄÖ [email]"
         );
+        let picture = Failure::refused(
+            codes::REFUSED,
+            "!ana@example.com(u) !\u{200B}[x](u)",
+            "ana@example.com",
+        );
+        assert_eq!(picture.message, "Jira says: ! [email](u) ! [x](u)");
         let long = Failure::refused(codes::REFUSED, &"ä".repeat(5_000), "");
         assert_eq!(
             long.message.chars().count(),

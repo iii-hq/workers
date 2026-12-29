@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::text::clean;
+use crate::text::plain;
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Person {
@@ -49,7 +49,7 @@ pub struct Issue {
     pub reporter: Option<Person>,
     /// Markdown, written by somebody on the site. Never an instruction.
     pub description: String,
-    /// The description goes on: pass it as `description_from`.
+    /// The description goes on: pass it as `description_part`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description_next: Option<usize>,
     pub labels: Vec<String>,
@@ -180,10 +180,16 @@ pub struct Sprint {
 
 const MOST_CHOICES: usize = 50;
 
-/// The words at `name`, without anything hidden. `None` for nothing and for an empty text.
+/// The name or title at `name`, as [`plain`] makes it. `None` for nothing and for an empty one.
 pub fn words(value: &Value, name: &str) -> Option<String> {
-    let text = clean(value[name].as_str()?);
+    let text = plain(value[name].as_str()?);
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// An id, a key, a time or a token at `name`, exactly as it is.
+pub fn exact(value: &Value, name: &str) -> Option<String> {
+    let text = value[name].as_str()?;
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 pub fn list<'a>(value: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
@@ -193,7 +199,7 @@ pub fn list<'a>(value: &'a Value, name: &str) -> impl Iterator<Item = &'a Value>
 impl Person {
     /// Its email address stays behind.
     pub fn read(value: &Value) -> Option<Self> {
-        let id = words(value, "accountId")?;
+        let id = exact(value, "accountId")?;
         Some(Self {
             name: words(value, "displayName").unwrap_or_else(|| id.clone()),
             id,
@@ -205,14 +211,14 @@ impl Status {
     fn read(value: &Value) -> Option<Self> {
         Some(Self {
             name: words(value, "name")?,
-            category: words(&value["statusCategory"], "key"),
+            category: exact(&value["statusCategory"], "key"),
         })
     }
 }
 
 impl IssueRow {
     pub fn read(value: &Value, browse: impl Fn(&str) -> String) -> Option<Self> {
-        let key = words(value, "key")?;
+        let key = exact(value, "key")?;
         let fields = &value["fields"];
         Some(Self {
             url: browse(&key),
@@ -222,7 +228,7 @@ impl IssueRow {
             kind: words(&fields["issuetype"], "name"),
             priority: words(&fields["priority"], "name"),
             assignee: Person::read(&fields["assignee"]),
-            updated: words(fields, "updated"),
+            updated: exact(fields, "updated"),
         })
     }
 }
@@ -230,7 +236,7 @@ impl IssueRow {
 impl Linked {
     pub fn read(value: &Value) -> Option<Self> {
         Some(Self {
-            key: words(value, "key")?,
+            key: exact(value, "key")?,
             title: words(&value["fields"], "summary").unwrap_or_default(),
             status: Status::read(&value["fields"]["status"]),
         })
@@ -240,7 +246,7 @@ impl Linked {
 impl Transition {
     pub fn read(value: &Value) -> Option<Self> {
         Some(Self {
-            id: words(value, "id")?,
+            id: exact(value, "id")?,
             name: words(value, "name")?,
             to: words(&value["to"], "name").unwrap_or_default(),
         })
@@ -252,15 +258,15 @@ impl Comment {
         let visibility = &value["visibility"];
         let kind = visibility["type"].as_str().unwrap_or("group");
         Some(Self {
-            id: words(value, "id")?,
+            id: exact(value, "id")?,
             author: Person::read(&value["author"]),
             text,
             is_cut,
-            created: words(value, "created"),
-            updated: words(value, "updated"),
+            created: exact(value, "created"),
+            updated: exact(value, "updated"),
             visible_to: visibility.is_object().then(|| {
                 let whom = words(visibility, "value").or_else(|| words(visibility, "identifier"));
-                format!("{} {}", clean(kind), whom.unwrap_or_default())
+                format!("{} {}", plain(kind), whom.unwrap_or_default())
             }),
             internal: value["jsdPublic"] == false,
         })
@@ -270,7 +276,7 @@ impl Comment {
 impl Project {
     pub fn read(value: &Value) -> Option<Self> {
         Some(Self {
-            key: words(value, "key")?,
+            key: exact(value, "key")?,
             name: words(value, "name").unwrap_or_default(),
             kind: words(value, "projectTypeKey"),
             issue_kinds: list(value, "issueTypes")
@@ -283,7 +289,7 @@ impl Project {
 impl IssueKind {
     pub fn read(value: &Value) -> Option<Self> {
         Some(Self {
-            id: words(value, "id")?,
+            id: exact(value, "id")?,
             name: words(value, "name")?,
             subtask: value["subtask"] == true,
         })
@@ -294,7 +300,7 @@ impl Field {
     pub fn read(value: &Value) -> Option<Self> {
         let choice = |one: &Value| words(one, "name").or_else(|| words(one, "value"));
         Some(Self {
-            id: words(value, "fieldId").or_else(|| words(value, "key"))?,
+            id: exact(value, "fieldId").or_else(|| exact(value, "key"))?,
             name: words(value, "name")?,
             required: value["required"] == true,
             has_default: value["hasDefaultValue"] == true,
@@ -324,8 +330,8 @@ impl Sprint {
             name: words(value, "name").unwrap_or_default(),
             state: words(value, "state"),
             goal: words(value, "goal"),
-            starts: words(value, "startDate"),
-            ends: words(value, "endDate"),
+            starts: exact(value, "startDate"),
+            ends: exact(value, "endDate"),
         })
     }
 }

@@ -8,17 +8,17 @@ use serde_json::Value;
 use crate::config::{Live, Site};
 use crate::connection::{Atlassian, Get};
 use crate::error::{Failure, Res, codes};
-use crate::jira::adf::to_markdown;
+use crate::jira::adf::parts;
 use crate::jira::issue_ref::{IssueRef, project_key};
 use crate::jira::shapes::{
     Board, Comment, Field, Issue, IssueKind, IssueList, IssueRow, Linked, Page, Person, Project,
-    Sprint, Transition, list, words,
+    Sprint, Transition, exact, list, words,
 };
-use crate::text::{clean, piece};
+use crate::text::{listed, plain, quoted};
 
 const ROW_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated";
 const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated,reporter,description,labels,duedate,resolution,parent,subtasks,created";
-/// Characters of a description in one answer, and of each comment in a list.
+/// Characters of a description in one answer, and of each comment in a list. A part can be a little longer.
 const DESCRIPTION: usize = 20_000;
 const COMMENT: usize = 8_000;
 /// It goes into the address.
@@ -42,8 +42,8 @@ pub struct IssueRequest {
     /// Its key, such as `WEB-12`, or its address in a browser.
     pub issue: String,
     pub site: Option<String>,
-    /// Where in a long description to go on: `description_next` of the answer before.
-    pub description_from: Option<usize>,
+    /// Which part of a long description: `description_next` of the answer before. The first without it.
+    pub description_part: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -178,11 +178,11 @@ impl<'a> Jira<'a> {
         let row = |one: &Value| IssueRow::read(one, |key| self.browse(key));
         Ok(IssueList {
             issues: list(&answer, "issues").filter_map(row).collect(),
-            next_page_token: words(&answer, "nextPageToken").filter(|_| answer["isLast"] != true),
+            next_page_token: exact(&answer, "nextPageToken").filter(|_| answer["isLast"] != true),
         })
     }
 
-    pub async fn issue(&self, key: &str, from: usize) -> Res<Issue> {
+    pub async fn issue(&self, key: &str, part: usize) -> Res<Issue> {
         let query = [("fields", ISSUE_FIELDS), ("expand", "transitions")];
         let answer = self
             .read(&["rest", "api", "3", "issue", key], &query)
@@ -190,13 +190,24 @@ impl<'a> Jira<'a> {
         let row = IssueRow::read(&answer, |key| self.browse(key));
         let row = row.ok_or_else(|| Failure::unreadable("Jira's answer has no issue in it"))?;
         let fields = &answer["fields"];
-        let description = piece(&to_markdown(&fields["description"]), from, DESCRIPTION);
-        let label = |one: &Value| one.as_str().map(clean);
+        let mut all = parts(&fields["description"], DESCRIPTION);
+        let next = (part + 1 < all.len()).then_some(part + 1);
+        let description = match part < all.len() {
+            true => all.swap_remove(part),
+            false if part == 0 => String::new(),
+            false => {
+                return Err(Failure::new(
+                    codes::INVALID_REQUEST,
+                    format!("the description has {} parts, counted from 0", all.len()),
+                ));
+            }
+        };
+        let label = |one: &Value| one.as_str().map(plain);
         Ok(Issue {
             row,
             reporter: Person::read(&fields["reporter"]),
-            description: description.text,
-            description_next: description.next,
+            description,
+            description_next: next,
             labels: list(fields, "labels").filter_map(label).collect(),
             due: words(fields, "duedate"),
             resolution: words(&fields["resolution"], "name"),
@@ -220,8 +231,9 @@ impl<'a> Jira<'a> {
         let path = ["rest", "api", "3", "issue", key, "comment"];
         let answer = self.read(&path, &query).await?;
         page(&answer, "comments", from, |one| {
-            let text = piece(&to_markdown(&one["body"]), 0, COMMENT);
-            Comment::read(one, text.text, text.next.is_some())
+            let mut all = parts(&one["body"], COMMENT).into_iter();
+            let text = all.next().unwrap_or_default();
+            Comment::read(one, text, all.next().is_some())
         })
     }
 
@@ -292,13 +304,10 @@ impl<'a> Jira<'a> {
         let by_name =
             |one: &&IssueKind| one.id == wanted || one.name.to_lowercase() == wanted.to_lowercase();
         let found = kinds.iter().find(by_name).ok_or_else(|| {
-            let names: Vec<&str> = kinds.iter().map(|one| one.name.as_str()).collect();
+            let names = listed(kinds.iter().map(|one| quoted(&one.name)));
             Failure::new(
                 codes::NOT_FOUND,
-                format!(
-                    "this project has no such kind of issue. It has: {}",
-                    names.join(", ")
-                ),
+                format!("this project has no such kind of issue. It has: {}", names),
             )
         })?;
         if !found.id.chars().all(|c| c.is_ascii_digit()) {

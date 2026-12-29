@@ -155,7 +155,7 @@ async fn search(ctx: Arc<Ctx>, request: SearchRequest) -> Res<IssueList> {
 
 async fn issue(ctx: Arc<Ctx>, request: IssueRequest) -> Res<Issue> {
     let (jira, key) = ctx.issue(request.site.as_deref(), &request.issue)?;
-    jira.issue(&key, request.description_from.unwrap_or(0))
+    jira.issue(&key, request.description_part.unwrap_or(0))
         .await
 }
 

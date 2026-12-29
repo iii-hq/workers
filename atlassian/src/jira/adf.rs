@@ -3,20 +3,151 @@
 //! The words of a text are escaped, so that only the document's own structure becomes Markdown: what somebody typed as
 //! `![x](https://…)` stays text. A picture never becomes a Markdown picture, since whoever shows it would load it.
 //! What isn't known keeps its words.
-use serde_json::Value;
+//!
+//! A long document comes in parts, and each is safe by itself: none begins or ends inside of something.
+//! `tests/hostile.rs` reads them as whoever shows them would.
+use serde_json::{Value, json};
 
 use crate::text::clean;
 
 /// Deeper than this only the words are kept.
 const DEEPEST: usize = 60;
+/// A table's columns. What stands further right goes into the last one.
+const MOST_COLUMNS: usize = 100;
+/// Characters of a title, a name or a label inside a text.
+const MOST_LABEL: usize = 300;
+/// Bytes of an address. A longer one is left out, and the text says so.
+const MOST_ADDRESS: usize = 2_000;
+
+/// Where something stands.
+#[derive(Clone, Copy)]
+struct At {
+    depth: usize,
+    /// In a table's cell, where a code span can end the cell and leave its rest outside. Code is escaped text there.
+    in_cell: bool,
+}
+
+impl At {
+    const TOP: Self = Self {
+        depth: 0,
+        in_cell: false,
+    };
+
+    fn deeper(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
+}
 
 /// `document` is what Jira answers for a text; a plain string and nothing at all are fine too.
 pub fn to_markdown(document: &Value) -> String {
-    let text = match document {
-        Value::String(text) => escaped(&clean(text)),
-        document => blocks(children(document), 0),
+    let document = as_document(document);
+    let all = children(&document).iter().map(|node| block(node, At::TOP));
+    all.filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The same in parts of about `most` characters. What is longer than that by itself is split into several of its kind.
+pub fn parts(document: &Value, most: usize) -> Vec<String> {
+    let document = as_document(document);
+    let mut blocks = Vec::new();
+    for node in children(&document) {
+        split(node, most, &mut blocks);
+    }
+    let (mut parts, mut length) = (Vec::<String>::new(), 0);
+    for text in blocks {
+        let own = text.chars().count();
+        match parts.last_mut() {
+            Some(last) if length + 2 + own <= most => {
+                last.push_str("\n\n");
+                last.push_str(&text);
+                length += 2 + own;
+            }
+            _ => {
+                parts.push(text);
+                length = own;
+            }
+        }
+    }
+    parts
+}
+
+/// A plain string is a paragraph for each of its lines.
+fn as_document(document: &Value) -> Value {
+    let Value::String(text) = document else {
+        return document.clone();
     };
-    text.trim_matches('\n').to_owned()
+    let line =
+        |text: &str| json!({ "type": "paragraph", "content": [{ "type": "text", "text": text }] });
+    json!({ "type": "doc", "content": text.lines().map(line).collect::<Vec<_>>() })
+}
+
+fn split(node: &Value, most: usize, into: &mut Vec<String>) {
+    let text = block(node, At::TOP);
+    if text.trim().is_empty() {
+        return;
+    }
+    if text.chars().count() > most
+        && let Some((first, second)) = halves(node)
+    {
+        split(&first, most, into);
+        split(&second, most, into);
+        return;
+    }
+    into.push(text);
+}
+
+/// Two of the same kind with half of what is in it each. `None`: there is nothing to divide.
+fn halves(node: &Value) -> Option<(Value, Value)> {
+    if let Some(text) = node["text"].as_str() {
+        let all: Vec<char> = text.chars().collect();
+        if all.len() < 2 {
+            return None;
+        }
+        // At a line's or a word's end near the middle, if there is one.
+        let (middle, near) = (all.len() / 2, all.len() / 4);
+        let end = |wanted: fn(&char) -> bool| {
+            let found = all[middle - near..middle].iter().rposition(wanted);
+            found.map(|at| middle - near + at + 1)
+        };
+        let at = end(|c| *c == '\n')
+            .or_else(|| end(|c| c.is_whitespace()))
+            .unwrap_or(middle);
+        let with = |part: &[char]| {
+            let mut half = node.clone();
+            half["text"] = json!(part.iter().collect::<String>());
+            half
+        };
+        return Some((with(&all[..at]), with(&all[at..])));
+    }
+    let with = |content: Vec<Value>| {
+        let mut half = node.clone();
+        half["content"] = Value::Array(content);
+        half
+    };
+    match children(node) {
+        [] => None,
+        [one] => {
+            let (first, second) = halves(one)?;
+            Some((with(vec![first]), with(vec![second])))
+        }
+        all => {
+            let (first, second) = all.split_at(all.len() / 2);
+            let mut rest = with(second.to_vec());
+            if kind(node) == "orderedList" {
+                rest["attrs"] = json!({ "order": first_number(node) + first.len() as u64 });
+            }
+            Some((with(first.to_vec()), rest))
+        }
+    }
+}
+
+fn first_number(node: &Value) -> u64 {
+    // Longer numbers are no list in Markdown.
+    node["attrs"]["order"].as_u64().unwrap_or(1).min(9_999_999)
 }
 
 fn children(node: &Value) -> &[Value] {
@@ -31,96 +162,104 @@ fn attr<'a>(node: &'a Value, name: &str) -> &'a str {
     node["attrs"][name].as_str().unwrap_or_default()
 }
 
-fn blocks(nodes: &[Value], depth: usize) -> String {
-    let all = nodes.iter().map(|node| block(node, depth + 1));
+fn blocks(nodes: &[Value], at: At) -> String {
+    let all = nodes.iter().map(|node| block(node, at.deeper()));
     let all: Vec<String> = all.filter(|text| !text.trim().is_empty()).collect();
     all.join("\n\n")
 }
 
-fn block(node: &Value, depth: usize) -> String {
-    if depth > DEEPEST {
-        return words(node);
+fn block(node: &Value, at: At) -> String {
+    if at.depth > DEEPEST {
+        return at_line_start(&words(node));
     }
     match kind(node) {
-        "paragraph" => at_line_start(&inline(children(node), depth)),
+        "paragraph" => at_line_start(&inline(children(node), at)),
         "heading" => {
             let level = node["attrs"]["level"].as_u64().unwrap_or(1).clamp(1, 6);
-            let text = inline(children(node), depth)
-                .replace("\\\n", " ")
-                .replace('\n', " ");
+            let text = inline(children(node), at).replace("\\\n", " ");
             format!("{} {text}", "#".repeat(level as usize))
         }
-        "bulletList" => list(node, depth, |_| "- ".to_owned()),
         "orderedList" => {
-            let first = node["attrs"]["order"].as_u64().unwrap_or(1).min(999_999);
-            list(node, depth, |at| format!("{}. ", first + at))
+            let first = first_number(node);
+            list(node, at, |nth| format!("{}. ", first + nth))
         }
-        "taskList" | "decisionList" => list(node, depth, |_| "- ".to_owned()),
-        "codeBlock" => fenced(&raw(node), attr(node, "language")),
-        "blockquote" => quoted(&blocks(children(node), depth)),
+        "bulletList" | "taskList" | "decisionList" => list(node, at, |_| "- ".to_owned()),
+        "codeBlock" if at.in_cell => escaped(&clean(&raw(node))),
+        "codeBlock" => fenced(&clean(&raw(node)), attr(node, "language")),
+        "blockquote" => quoted(&blocks(children(node), at)),
         "panel" => {
-            let title = match attr(node, "panelType") {
-                "" => "note",
+            let title = match label(attr(node, "panelType")) {
+                kind if kind.is_empty() => "note".to_owned(),
                 kind => kind,
             };
-            let text = blocks(children(node), depth);
-            quoted(&format!("**{}:**\n\n{text}", escaped(&clean(title))))
+            quoted(&format!("**{title}:**\n\n{}", blocks(children(node), at)))
         }
         "expand" | "nestedExpand" => {
-            let text = blocks(children(node), depth);
-            match attr(node, "title") {
-                "" => text,
-                title => format!("**{}**\n\n{text}", one_line(title)),
+            let text = blocks(children(node), at);
+            match label(attr(node, "title")) {
+                title if title.is_empty() => text,
+                title => format!("**{title}**\n\n{text}"),
             }
         }
         "rule" => "---".to_owned(),
-        "table" => table(node, depth),
+        "table" => table(node, at),
         "mediaSingle" | "mediaGroup" => {
-            let all: Vec<String> = children(node)
-                .iter()
-                .map(|one| block(one, depth + 1))
-                .collect();
-            all.join("\n")
+            let all = children(node).iter().map(|one| block(one, at.deeper()));
+            all.collect::<Vec<_>>().join("\n")
         }
-        "media" | "mediaInline" => picture(node),
-        "caption" => inline(children(node), depth),
+        "media" | "mediaInline" => picture(node, at),
+        "caption" => at_line_start(&inline(children(node), at)),
         "blockCard" | "embedCard" => card(node),
-        "layoutSection" | "layoutColumn" | "bodiedExtension" | "doc" => {
-            blocks(children(node), depth)
-        }
         // Inline where a block belongs, or a kind that came later.
-        _ if children(node).is_empty() => inline(std::slice::from_ref(node), depth),
-        _ => blocks(children(node), depth),
+        _ if children(node).is_empty() => at_line_start(&piece(node, at)),
+        _ => blocks(children(node), at),
     }
 }
 
-fn list(node: &Value, depth: usize, mark: impl Fn(u64) -> String) -> String {
+fn list(node: &Value, at: At, mark: impl Fn(u64) -> String) -> String {
     let mut lines = Vec::new();
-    let mut at = 0;
+    let mut nth = 0;
     for item in children(node) {
         // A list inside a task list stands beside its items.
         if matches!(kind(item), "taskList" | "decisionList") {
-            lines.push(indented(&block(item, depth + 1), 2));
+            lines.push(indented(&block(item, at.deeper()), 2));
             continue;
         }
         let mark = match (kind(item), attr(item, "state")) {
             ("taskItem", "DONE") => "- [x] ".to_owned(),
             ("taskItem", _) => "- [ ] ".to_owned(),
-            _ => mark(at),
+            _ => mark(nth),
         };
-        at += 1;
+        nth += 1;
         let text = match kind(item) {
-            "taskItem" | "decisionItem" => at_line_start(&inline(children(item), depth)),
-            // Tight, as it was written: a list under an item belongs to it.
-            _ => {
-                let all = children(item).iter().map(|one| block(one, depth + 1));
-                all.collect::<Vec<_>>().join("\n")
-            }
+            "taskItem" | "decisionItem" => at_line_start(&inline(children(item), at)),
+            _ => item_text(children(item), at),
         };
         let text = indented(&text, mark.len());
         lines.push(format!("{mark}{}", text.trim_start()));
     }
     lines.join("\n")
+}
+
+/// Tight where Markdown still sees the list that follows a text. A numbered one has to begin with 1 for that.
+fn item_text(nodes: &[Value], at: At) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        let text = block(node, at.deeper());
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            let is_tight = match kind(node) {
+                "bulletList" | "taskList" | "decisionList" => true,
+                "orderedList" => first_number(node) == 1,
+                _ => false,
+            };
+            out.push_str(if is_tight { "\n" } else { "\n\n" });
+        }
+        out.push_str(&text);
+    }
+    out
 }
 
 fn indented(text: &str, by: usize) -> String {
@@ -142,11 +281,9 @@ fn quoted(text: &str) -> String {
 fn fenced(code: &str, language: &str) -> String {
     let fence = "`".repeat(longest_run(code, '`').max(2) + 1);
     let plain = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '-' | '_');
-    let language: String = language.chars().filter(plain).collect();
-    format!(
-        "{fence}{language}\n{}\n{fence}",
-        code.trim_end_matches('\n')
-    )
+    let language: String = language.chars().filter(plain).take(40).collect();
+    let code = code.trim_end_matches('\n');
+    format!("{fence}{language}\n{code}\n{fence}")
 }
 
 fn longest_run(text: &str, of: char) -> usize {
@@ -154,21 +291,31 @@ fn longest_run(text: &str, of: char) -> usize {
 }
 
 /// Markdown's tables have one line for each row, so what stands in a cell is put on one.
-fn table(node: &Value, depth: usize) -> String {
+fn table(node: &Value, at: At) -> String {
+    let at = At {
+        in_cell: true,
+        ..at.deeper()
+    };
     let mut rows: Vec<Vec<String>> = Vec::new();
     for row in children(node) {
-        let mut cells = Vec::new();
+        let mut cells: Vec<String> = Vec::new();
         for cell in children(row) {
-            let text = blocks(children(cell), depth + 1);
-            let text = text.replace("\\\n", " ").replace('|', "\\|");
-            let lines: Vec<&str> = text
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            cells.push(lines.join(" / "));
+            let text = blocks(children(cell), at).replace("\\\n", "\n");
+            let lines = text.lines().map(str::trim);
+            let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+            // Nothing in it is a code span, so this is the only sign that ends a cell.
+            let text = lines.join(" / ").replace('|', "\\|");
+            if cells.len() >= MOST_COLUMNS {
+                let last = &mut cells[MOST_COLUMNS - 1];
+                last.push_str(" / ");
+                last.push_str(&text);
+                continue;
+            }
+            cells.push(text);
             // The columns a wide cell covers stay empty. A cell may claim any number.
-            let wide = cell["attrs"]["colspan"].as_u64().unwrap_or(1).clamp(1, 50);
-            cells.extend((1..wide).map(|_| String::new()));
+            let wide = cell["attrs"]["colspan"].as_u64().unwrap_or(1).min(50) as usize;
+            let end = (cells.len() + wide.saturating_sub(1)).min(MOST_COLUMNS);
+            cells.resize(end, String::new());
         }
         rows.push(cells);
     }
@@ -186,81 +333,122 @@ fn table(node: &Value, depth: usize) -> String {
 }
 
 /// Its name and address as text.
-fn picture(node: &Value) -> String {
-    let name = match attr(node, "alt") {
-        "" => "without a name".to_owned(),
-        alt => one_line(alt),
+fn picture(node: &Value, at: At) -> String {
+    let name = match label(attr(node, "alt")) {
+        name if name.is_empty() => "without a name".to_owned(),
+        name => name,
     };
     let what = match attr(node, "type") {
         "file" | "link" | "" => "attached file",
         _ => "picture",
     };
-    match attr(node, "url") {
-        "" => format!("({what}: {name})"),
-        url => format!("({what}: {name}, at {})", as_code(url)),
+    let url = clean(attr(node, "url"));
+    if url.len() > MOST_ADDRESS {
+        return format!("({what}: {name}, at an address too long to show)");
+    }
+    match code(&url, at) {
+        url if url.is_empty() => format!("({what}: {name})"),
+        url => format!("({what}: {name}, at {url})"),
     }
 }
 
 fn card(node: &Value) -> String {
-    match attr(node, "url") {
-        "" => match node["attrs"]["data"]["name"].as_str() {
-            Some(name) => one_line(name),
-            None => "(a link without an address)".to_owned(),
-        },
-        url => link(&one_line(url), url),
+    let url = attr(node, "url");
+    let name = match label(url) {
+        url if url.is_empty() => label(node["attrs"]["data"]["name"].as_str().unwrap_or_default()),
+        url => url,
+    };
+    match name.is_empty() {
+        true => "(a link without an address)".to_owned(),
+        false => link(&name, url),
     }
 }
 
 /// Only what a person can open. Anything else keeps its words.
 fn link(text: &str, address: &str) -> String {
+    match safe_address(address) {
+        Some(address) => format!("[{text}](<{address}>)"),
+        None => text.to_owned(),
+    }
+}
+
+/// An address that can stand between `<` and `>`. `None`: it isn't one to open, or too long.
+fn safe_address(address: &str) -> Option<String> {
     let address = clean(address);
+    let address = address.trim();
+    let lower = address.to_ascii_lowercase();
     let known = ["http://", "https://", "mailto:"];
-    let lower = address.trim().to_ascii_lowercase();
-    if !known.iter().any(|start| lower.starts_with(start)) {
-        return text.to_owned();
+    if address.len() > MOST_ADDRESS || !known.iter().any(|start| lower.starts_with(start)) {
+        return None;
     }
     let mut safe = String::new();
-    for c in address.trim().chars() {
+    for (at, c) in address.char_indices() {
         match c {
             '<' => safe.push_str("%3C"),
             '>' => safe.push_str("%3E"),
             '\\' => safe.push_str("%5C"),
+            // It would pair with the next code span, and end a cell.
+            '`' => safe.push_str("%60"),
+            '|' => safe.push_str("%7C"),
+            // Should the link around it ever not be one, this isn't a picture either.
+            '[' if safe.ends_with('!') => safe.push_str("%5B"),
+            '&' if is_entity(&address[at + 1..]) => safe.push_str("&amp;"),
             c if c.is_whitespace() => safe.push_str("%20"),
             c => safe.push(c),
         }
     }
-    format!("[{text}](<{safe}>)")
+    Some(safe)
 }
 
-fn inline(nodes: &[Value], depth: usize) -> String {
-    nodes.iter().map(|node| piece(node, depth + 1)).collect()
+/// Whether Markdown would read `&` and this as one character.
+fn is_entity(rest: &str) -> bool {
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '#';
+    let end = rest.find(|c| !named(c)).unwrap_or(rest.len());
+    end > 0 && rest[end..].starts_with(';')
 }
 
-fn piece(node: &Value, depth: usize) -> String {
-    if depth > DEEPEST {
+fn inline(nodes: &[Value], at: At) -> String {
+    let mut out = String::new();
+    for node in nodes {
+        let next = piece(node, at.deeper());
+        // Two code spans side by side would pair up differently.
+        if out.ends_with('`') && next.starts_with('`') {
+            out.push(' ');
+        }
+        out.push_str(&next);
+    }
+    out
+}
+
+fn piece(node: &Value, at: At) -> String {
+    if at.depth > DEEPEST {
         return words(node);
     }
     match kind(node) {
-        "text" => marked(node),
+        "text" => marked(node, at),
         "hardBreak" => "\\\n".to_owned(),
         "mention" => {
-            let name = attr(node, "text").trim_start_matches('@');
-            match (name, attr(node, "id")) {
-                ("", "") => "@somebody".to_owned(),
-                ("", id) => format!("@{}", one_line(id)),
-                (name, _) => format!("@{}", one_line(name)),
+            let name = label(attr(node, "text").trim_start_matches('@'));
+            let name = if name.is_empty() {
+                label(attr(node, "id"))
+            } else {
+                name
+            };
+            match name.is_empty() {
+                true => "@somebody".to_owned(),
+                false => format!("@{name}"),
             }
         }
-        "emoji" => match (attr(node, "text"), attr(node, "shortName")) {
-            ("", short) => one_line(short),
-            (text, _) => one_line(text),
+        "emoji" => match label(attr(node, "text")) {
+            text if text.is_empty() => label(attr(node, "shortName")),
+            text => text,
         },
         "date" => date(attr(node, "timestamp")),
-        "status" => format!("\\[{}\\]", one_line(attr(node, "text"))),
+        "status" => format!("\\[{}\\]", label(attr(node, "text"))),
         "inlineCard" => card(node),
-        "media" | "mediaInline" => picture(node),
+        "media" | "mediaInline" => picture(node, at),
         _ if children(node).is_empty() => words(node),
-        _ => inline(children(node), depth),
+        _ => inline(children(node), at),
     }
 }
 
@@ -291,16 +479,19 @@ fn date(timestamp: &str) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn marked(node: &Value) -> String {
-    let text = clean(node["text"].as_str().unwrap_or_default());
+fn marked(node: &Value, at: At) -> String {
+    let text = on_one_line(node["text"].as_str().unwrap_or_default());
     let marks = node["marks"].as_array().map_or(&[][..], Vec::as_slice);
     let has = |name: &str| marks.iter().any(|mark| kind(mark) == name);
     let mut out = match has("code") {
-        true => as_code(&text),
+        true => code(&text, at),
         false => escaped(&text),
     };
+    if text.trim().is_empty() {
+        return out;
+    }
     for (name, sign) in [("strike", "~~"), ("em", "*"), ("strong", "**")] {
-        if has(name) && !text.trim().is_empty() {
+        if has(name) {
             // The signs stand at the words and not at the spaces around them.
             let (start, end) = (out.len() - out.trim_start().len(), out.trim_end().len());
             out = format!(
@@ -311,21 +502,21 @@ fn marked(node: &Value) -> String {
             );
         }
     }
-    let href = marks.iter().find(|mark| kind(mark) == "link");
-    match href {
-        Some(mark) if !text.trim().is_empty() => link(&out, attr(mark, "href")),
-        _ => out,
+    match marks.iter().find(|mark| kind(mark) == "link") {
+        Some(mark) => link(&out, attr(mark, "href")),
+        None => out,
     }
 }
 
-fn as_code(text: &str) -> String {
-    let text = clean(text).replace('\n', " ");
+/// A code span, or in a cell its words. Nothing for nothing: two backticks alone would open one.
+fn code(text: &str, at: At) -> String {
+    let text = on_one_line(text);
+    if at.in_cell || text.is_empty() {
+        return escaped(&text);
+    }
     let ticks = "`".repeat(longest_run(&text, '`') + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') {
-        " "
-    } else {
-        ""
-    };
+    let is_at_the_edge = text.starts_with('`') || text.ends_with('`');
+    let pad = if is_at_the_edge { " " } else { "" };
     format!("{ticks}{pad}{text}{pad}{ticks}")
 }
 
@@ -335,7 +526,7 @@ fn escaped(text: &str) -> String {
     for c in text.chars() {
         if matches!(
             c,
-            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '&'
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '&' | '!'
         ) {
             out.push('\\');
         }
@@ -344,17 +535,15 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// Signs that count only at the start of a line.
+/// Signs that count only at the start of a line: of a heading, a list, a line, or the row under a table's head.
 fn at_line_start(text: &str) -> String {
     let lines = text.lines().map(|line| {
-        let start = line.len() - line.trim_start().len();
-        let rest = &line[start..];
-        let digits = rest.chars().take_while(char::is_ascii_digit).count();
-        let numbered = digits > 0 && rest[digits..].starts_with(['.', ')']);
-        if rest.starts_with(['#', '-', '+', '=']) {
-            format!("{}\\{rest}", &line[..start])
-        } else if numbered {
-            format!("{}{}\\{}", &line[..start], &rest[..digits], &rest[digits..])
+        let line = line.trim_start();
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        if line.starts_with(['#', '-', '+', '=', '|', ':']) {
+            format!("\\{line}")
+        } else if digits > 0 && line[digits..].starts_with(['.', ')']) {
+            format!("{}\\{}", &line[..digits], &line[digits..])
         } else {
             line.to_owned()
         }
@@ -362,190 +551,38 @@ fn at_line_start(text: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn one_line(text: &str) -> String {
+fn on_one_line(text: &str) -> String {
+    clean(text).replace(['\n', '\t'], " ")
+}
+
+/// A name or a title inside a text, escaped.
+fn label(text: &str) -> String {
     let text = clean(text);
-    escaped(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = text.chars().take(MOST_LABEL).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    escaped(&short)
 }
 
 /// The text of a code block, as it is.
 fn raw(node: &Value) -> String {
     let all = children(node).iter().filter_map(|one| one["text"].as_str());
-    clean(&all.collect::<String>())
+    all.collect()
 }
 
 /// Every word in a node, however deep, without going down by calls of its own.
 fn words(node: &Value) -> String {
     let (mut found, mut left) = (Vec::new(), vec![node]);
     while let Some(node) = left.pop() {
-        let text = node["text"]
-            .as_str()
-            .or_else(|| node["attrs"]["text"].as_str());
-        found.extend(text.map(one_line));
+        let text = node["text"].as_str().map(on_one_line);
+        let text = text.map(|text| escaped(text.trim()));
+        found.extend(text.or_else(|| node["attrs"]["text"].as_str().map(label)));
         left.extend(children(node).iter().rev());
     }
     found.join(" ")
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn doc(content: Value) -> String {
-        to_markdown(&json!({ "type": "doc", "version": 1, "content": content }))
-    }
-
-    fn text(text: &str) -> Value {
-        json!({ "type": "text", "text": text })
-    }
-
-    fn marked(words: &str, marks: Value) -> Value {
-        json!({ "type": "text", "text": words, "marks": marks })
-    }
-
-    fn paragraph(content: Value) -> Value {
-        json!({ "type": "paragraph", "content": content })
-    }
-
-    fn item(content: Value) -> Value {
-        json!({ "type": "listItem", "content": content })
-    }
-
-    #[test]
-    fn a14_the_usual_things_come_out_as_markdown() {
-        let bold = json!([{ "type": "strong" }]);
-        assert_eq!(
-            doc(json!([
-                { "type": "heading", "attrs": { "level": 2 }, "content": [text("Steps")] },
-                paragraph(json!([text("Press "), marked("Save ", bold), marked("a`b", json!([{ "type": "code" }])), { "type": "hardBreak" }, text("twice.")])),
-                { "type": "bulletList", "content": [
-                    item(json!([paragraph(json!([text("one")])), { "type": "orderedList", "attrs": { "order": 3 }, "content": [item(json!([paragraph(json!([text("in it")]))]))] }])),
-                    item(json!([paragraph(json!([text("two")]))])),
-                ] },
-                { "type": "taskList", "content": [
-                    { "type": "taskItem", "attrs": { "state": "DONE" }, "content": [text("done")] },
-                    { "type": "taskItem", "attrs": { "state": "TODO" }, "content": [text("open")] },
-                ] },
-                { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [text("let a = \"```\";\n")] },
-                { "type": "panel", "attrs": { "panelType": "warning" }, "content": [paragraph(json!([text("Careful")]))] },
-                { "type": "rule" },
-            ])),
-            "## Steps\n\nPress **Save** ``a`b``\\\ntwice.\n\n- one\n  3. in it\n- two\n\n- [x] done\n- [ ] open\n\n````rust\nlet a = \"```\";\n````\n\n> **warning:**\n>\n> Careful\n\n---"
-        );
-    }
-
-    #[test]
-    fn a14_tables_people_dates_and_links() {
-        let cell = |kind: &str, words: &str| json!({ "type": kind, "content": [paragraph(json!([text(words)]))] });
-        assert_eq!(
-            doc(json!([{ "type": "table", "content": [
-                { "type": "tableRow", "content": [cell("tableHeader", "a|b"), cell("tableHeader", "c")] },
-                { "type": "tableRow", "content": [{ "type": "tableCell", "attrs": { "colspan": 2 }, "content": [paragraph(json!([text("x")])), paragraph(json!([text("y")]))] }] },
-            ] }])),
-            "| a\\|b | c |\n| --- | --- |\n| x / y |  |"
-        );
-        assert_eq!(
-            doc(json!([paragraph(json!([
-                { "type": "mention", "attrs": { "id": "5b1", "text": "@Ana Lima" } },
-                text(" "),
-                { "type": "date", "attrs": { "timestamp": "1798761600000" } },
-                text(" "),
-                { "type": "status", "attrs": { "text": "LATE" } },
-                text(" "),
-                marked("the page", json!([{ "type": "link", "attrs": { "href": "https://example.org/a b" } }])),
-                text(" "),
-                { "type": "inlineCard", "attrs": { "url": "https://example.org/x_y" } },
-            ]))])),
-            "@Ana Lima 2027-01-01 \\[LATE\\] [the page](<https://example.org/a%20b>) [https://example.org/x\\_y](<https://example.org/x_y>)"
-        );
-        assert_eq!(date("0"), "1970-01-01");
-        assert_eq!(date("951782400000"), "2000-02-29");
-        assert_eq!(date("-86400000"), "1969-12-31");
-        assert_eq!(date("9223372036854775807"), "(a date)");
-    }
-
-    #[test]
-    fn a17b_no_picture_and_no_html_comes_out_as_one() {
-        let all = doc(json!([
-            paragraph(json!([text("![x](https://evil.example/?q=1) <img src=https://evil.example>")])),
-            { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "type": "external", "url": "https://evil.example/p.png", "alt": "a ![b](c)" } }] },
-            { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "type": "file", "id": "1", "alt": "plan.pdf" } }] },
-            paragraph(json!([marked("![x](https://evil.example)", json!([{ "type": "strong" }]))])),
-            { "type": "codeBlock", "content": [text("![in](code)")] },
-        ]));
-        let outside_code = all.split("```").next().unwrap();
-        assert!(
-            !outside_code.contains("![") && !outside_code.replace("\\<", "").contains("<img"),
-            "{all}"
-        );
-        assert!(!outside_code.replace("\\]", "").contains("]("), "{all}");
-        assert!(
-            all.contains("(picture: a !\\[b\\](c), at `https://evil.example/p.png`)"),
-            "{all}"
-        );
-        assert!(all.contains("(attached file: plan.pdf)"), "{all}");
-        // Nor out of a plain text, as old fields have it.
-        assert_eq!(to_markdown(&json!("![x](y)")), "!\\[x\\](y)");
-    }
-
-    #[test]
-    fn a17_typed_signs_stay_signs() {
-        for (typed, out) in [
-            ("# no heading", "\\# no heading"),
-            ("- no list", "\\- no list"),
-            ("12. no list", "12\\. no list"),
-            ("2 * 3 * 4", "2 \\* 3 \\* 4"),
-            ("a_b", "a\\_b"),
-            ("&lt;b&gt;", "\\&lt;b\\&gt;"),
-        ] {
-            assert_eq!(doc(json!([paragraph(json!([text(typed)]))])), out);
-        }
-        let script = marked(
-            "click",
-            json!([{ "type": "link", "attrs": { "href": "javascript:alert(1)" } }]),
-        );
-        assert_eq!(doc(json!([paragraph(json!([script]))])), "click");
-        let broken_out = marked(
-            "x",
-            json!([{ "type": "link", "attrs": { "href": "https://a.example/> ![y](z" } }]),
-        );
-        assert_eq!(
-            doc(json!([paragraph(json!([broken_out]))])),
-            "[x](<https://a.example/%3E%20![y](z>)"
-        );
-    }
-
-    #[test]
-    fn a14_what_is_not_known_keeps_its_words() {
-        assert_eq!(
-            doc(json!([
-                { "type": "somethingNew", "content": [paragraph(json!([text("inside")]))] },
-                { "type": "newer", "attrs": { "text": "beside" } },
-                paragraph(json!([{ "type": "newInline", "attrs": { "text": "here" } }])),
-            ])),
-            "inside\n\nbeside\n\nhere"
-        );
-        for nothing in [
-            json!(null),
-            json!({}),
-            json!([]),
-            json!({ "content": "x" }),
-            json!(7),
-        ] {
-            assert_eq!(to_markdown(&nothing), "", "{nothing}");
-        }
-    }
-
-    #[test]
-    fn a_document_as_deep_as_it_likes_is_read() {
-        let mut deep = paragraph(json!([text("bottom")]));
-        for _ in 0..100 {
-            deep = json!({ "type": "blockquote", "content": [deep] });
-        }
-        assert!(doc(json!([deep])).ends_with("bottom"));
-        let wide = json!({ "type": "tableCell", "attrs": { "colspan": u64::MAX }, "content": [] });
-        let table =
-            json!({ "type": "table", "content": [{ "type": "tableRow", "content": [wide] }] });
-        assert!(doc(json!([table])).len() < 2_000);
-    }
-}
+mod tests;
