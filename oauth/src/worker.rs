@@ -127,6 +127,7 @@ impl Worker {
 
     /// Whether the provider ended it too.
     pub async fn remove(&self, name: &str) -> Res<bool> {
+        // One that is being saved has the token's turn until it is written, and is removed after that.
         self.sign_ins.cancel_for(name);
         match self.tokens.remove(name).await? {
             Some(revoked) => Ok(revoked),
@@ -223,10 +224,9 @@ impl Worker {
                 trouble => trouble,
             })?;
         self.unchanged(token)?;
-        if !self.sign_ins.commit(id) {
-            return Err(End::Stopped);
-        }
-        Ok(self.tokens.replace(token, answer).await?)
+        let commit = || self.sign_ins.commit(id);
+        let replaced = self.tokens.replace(token, answer, commit).await?;
+        replaced.ok_or(End::Stopped)
     }
 
     /// The settings still have this token, for the same addresses and client id.

@@ -135,9 +135,11 @@ impl Tokens {
                 result = &mut flight => return result,
                 () = tokio::time::sleep(PATIENCE) => {
                     let meanwhile = lock(&cell.meanwhile).clone();
-                    // The one of other settings is somebody else's.
+                    // The one of other settings is somebody else's, and it has got older since it was put there.
+                    let soon = unix_now().saturating_add(LAST_SECONDS);
                     if let Some((key, access)) = meanwhile
                         && key == token.key
+                        && access.expires_at.is_none_or(|end| end > soon)
                     {
                         return Ok(access);
                     }
@@ -198,10 +200,14 @@ impl Tokens {
                             Some(refresh_token.clone()),
                             unix_now(),
                         );
-                        let access = next.access();
+                        let got = next.clone();
                         let next = record.with(Some(next)).text();
                         match self.save(&name, &text, &next).await {
-                            Saved::Yes => return Ok((access, None)),
+                            Saved::Yes if got.is_alive(unix_now()) => {
+                                return Ok((got.access(), None));
+                            }
+                            // It ended while it was saved. The sign-in is kept, and the next one who asks renews it.
+                            Saved::Yes => return Err(Trouble::Unreachable),
                             Saved::Lost => continue,
                             Saved::No => {
                                 memory.unsaved = Some(Unsaved {
@@ -362,9 +368,19 @@ impl Tokens {
     }
 
     /// Puts a new sign-in in the place of the old one, and answers the rights it lacks. On trouble the old one stays.
-    pub async fn replace(&self, token: &Token, answer: Answer) -> Result<Vec<String>, Trouble> {
+    /// `None`: `may_go_on` said no. It is asked once it is this sign-in's turn, so that a removal finds it either still
+    /// open, or written already.
+    pub async fn replace(
+        &self,
+        token: &Token,
+        answer: Answer,
+        may_go_on: impl FnOnce() -> bool,
+    ) -> Result<Option<Vec<String>>, Trouble> {
         let cell = self.cell(&token.name);
         let mut memory = cell.memory.lock().await;
+        if !may_go_on() {
+            return Ok(None);
+        }
         let held = Held::new(answer, &token.scopes, None, unix_now());
         let missing = held.missing(&token.scopes);
         let text = Record::new(token, held).text();
@@ -376,7 +392,7 @@ impl Tokens {
                     memory.unsaved = None;
                     *lock(&cell.trouble) = None;
                     (self.changed)(&token.name);
-                    return Ok(missing);
+                    return Ok(Some(missing));
                 }
                 Ok(false) => {}
                 Err(why) => trouble = why,

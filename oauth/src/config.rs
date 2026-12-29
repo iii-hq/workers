@@ -306,7 +306,13 @@ impl Token {
                 ));
             }
         }
+        // A person's token and the app's own are two things, also at the same addresses.
+        let grant = match provider.grant {
+            Grant::AuthorizationCode => "person",
+            Grant::ClientCredentials => "app",
+        };
         let mut parts = vec![
+            grant,
             provider.binding.as_str(),
             provider.client_secret.as_deref().unwrap_or(""),
         ];

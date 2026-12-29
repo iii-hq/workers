@@ -222,3 +222,15 @@ fn a_provider_gets_no_sign_in_as_its_secret() {
     let value = with("/providers/google", "client_secret", json!(own));
     assert!(problem(&value).contains("oauth's own"));
 }
+
+#[test]
+fn a_person_s_token_and_the_app_s_own_have_two_keys() {
+    let key = |grant: &str| {
+        let mut all = both();
+        all["providers"]["tailscale"]["authorize_url"] = json!("https://login.example/authorize");
+        all["providers"]["tailscale"]["grant"] = json!(grant);
+        let settings = Settings::parse(&all).unwrap();
+        settings.token("tailscale").unwrap().key.clone()
+    };
+    assert_ne!(key("authorization_code"), key("client_credentials"));
+}

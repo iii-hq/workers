@@ -250,6 +250,34 @@ async fn o17_a_sign_in_cancelled_during_the_exchange_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_removal_ends_a_sign_in_that_waits_to_be_saved() {
+    let world = World::new().await;
+    world.signed_in("old", Some("r0"), -5);
+    let (begun, mut browser, address) = at_the_provider(&world).await;
+    // A renewal has the token's turn, and the code is traded meanwhile.
+    let slow = answer(200, tokens("renewed", Some("r1"), 3_600));
+    world
+        .provider
+        .next(slow.set_delay(Duration::from_millis(800)));
+    let state = part(&address, "state");
+    let query = [("state", state.as_str()), ("code", "c")];
+    let back = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        browser.come_back(&world.worker, &query).await
+    };
+    let removal = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(world.provider.asked().len(), 2, "the code is traded");
+        world.worker.remove("mail").await.unwrap();
+    };
+    let (_, page, ()) = tokio::join!(world.mail(), back, removal);
+    assert!(shows(&page, Ending::Stopped), "{page}");
+    assert_eq!(stands(&world, &begun), SignInState::Cancelled);
+    assert_eq!(world.stored(), None);
+    assert_eq!(world.mail().await, Err(codes::NEEDS_SIGN_IN));
+}
+
+#[tokio::test]
 async fn o18_a_second_start_ends_the_first() {
     let world = World::new().await;
     let (first, mut browser, address) = at_the_provider(&world).await;

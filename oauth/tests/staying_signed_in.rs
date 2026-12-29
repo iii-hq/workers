@@ -399,6 +399,26 @@ async fn o24_a_slow_provider_costs_two_seconds_while_the_token_counts() {
 }
 
 #[tokio::test]
+async fn nobody_gets_a_token_that_ends_while_they_wait() {
+    // Good enough when the renewal begins, and not two seconds later.
+    let world = World::new().await;
+    world.signed_in("left", Some("r0"), 12);
+    let slow = answer(200, tokens("new", Some("r1"), 3_600));
+    world.provider.next(slow.set_delay(Duration::from_secs(3)));
+    assert_eq!(world.mail().await.unwrap(), "new");
+
+    // The new one is over before it is saved.
+    world.signed_in("old", Some("r1"), -5);
+    let brief = answer(200, tokens("brief", Some("r2"), 1));
+    world.provider.next(brief);
+    world.vault.fail_swaps(3);
+    assert_eq!(world.mail().await, Err(codes::PROVIDER_UNREACHABLE));
+    assert_eq!(world.stored().unwrap()["held"]["refresh_token"], "r2");
+    assert_eq!(world.mail().await.unwrap(), "access-made-up-1");
+    assert_eq!(world.provider.asked()[2]["refresh_token"], "r2");
+}
+
+#[tokio::test]
 async fn o27_no_token_is_handed_out_for_settings_that_changed_meanwhile() {
     let world = World::new().await;
     world.signed_in("old", Some("r0"), -5);
