@@ -516,13 +516,16 @@ pub(crate) fn session_observing(resp: &Value) -> bool {
 }
 
 /// The node's turn failed with something the harness waits for (`observing`): its
-/// provider's usage limit, or what the last try met instead, a provider that was away or
-/// a sign-in that ran out. A stop ends that wait and leaves the turn `failed`, not
-/// `cancelled`. Pure.
+/// provider's usage limit, or what the last try met instead: a provider or a worker that
+/// was away, or a sign-in that ran out. A stop ends that wait and leaves the turn
+/// `failed`, not `cancelled`. An older harness names no failure. Pure.
 fn may_have_waited(resp: &Value) -> bool {
     let failure = &resp["failure"];
+    let code = failure["code"].as_str().unwrap_or_default();
     resp["status"] == "failed"
-        && (failure["code"] == "llm.usage_limit"
+        && (failure.is_null()
+            || code == "llm.usage_limit"
+            || code.eq_ignore_ascii_case("function_not_found")
             || failure["retryable"] == true
             || failure["details"]["signed_out"] == true)
 }
@@ -618,9 +621,9 @@ fn pollable(record: &WorkflowRunRecord) -> Vec<(String, String, bool)> {
 /// later turn in the same session). A finished reply is trusted only from the
 /// confirming poll `SETTLE_CONFIRM_MS` later (`settle_outcomes`). An attempt that
 /// submitted its result settles despite an active observer; a node settled that way
-/// has the run written, then its session stopped so the observer never fires. A
-/// tolerant node cancelled by a stop of the caller's turn, or that failed and may
-/// have waited for its usage limit until that stop, aborts the run
+/// has the run written, then its session stopped so the observer never fires. When
+/// the caller's turn was stopped, a tolerant node it cancelled, or one that failed
+/// and may have waited for its usage limit, aborts the run
 /// (`caller_to_check`); a failed caller poll defers that cancel to the next pass.
 /// A read-only node whose turn failed transiently waits for its continue
 /// (`transient_outcome`) and is not polled (`pollable`) until `send_due_retries`
