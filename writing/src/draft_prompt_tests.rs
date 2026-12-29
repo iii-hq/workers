@@ -7,6 +7,7 @@ fn system(rules: &Rules, change: Option<Change>, has_previous: bool) -> String {
         kind_template: Some("USUAL"),
         rules,
         once: Some("ONCE"),
+        is_answer: false,
         has_previous,
         change,
     }
