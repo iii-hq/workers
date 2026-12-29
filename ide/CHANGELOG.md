@@ -12,10 +12,10 @@
   fills a folder of its own that gets its name at the end, so half a clone
   never stands where a project is expected; a crash leaves nothing behind.
   Three run at once. New settings `repositories.max_size_mb`, `max_files`,
-  `stall_secs` and `max_secs`, new code `S226`. The list of clones follows T3
+  `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
   Code's (MIT).
 - **What a worktree costs is known before.** `shell::worktree::create` works
-  out what the new checkout will take and refuses with the new code `S225`
+  out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
   would stay free, before it fetches or writes anything. Its answer has
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it

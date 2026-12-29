@@ -119,7 +119,7 @@ async fn without_room_nothing_starts_and_nothing_goes_on() {
         .clones
         .start_through(w.ask("web"), Arc::new(full), w.near());
     let err = started.await.unwrap_err();
-    assert_eq!(err.code, "S225");
+    assert_eq!(err.code, "S227");
     assert!(
         err.message.contains("worktrees.keep_free_mb"),
         "{}",

@@ -80,7 +80,7 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
              shell::repository::on-changed tells when it moves on. A second call with the same \
              `key` gives the same clone. Nothing of the repository runs, submodules and Git LFS \
              files are not fetched, and a login in `url` is not used. S210: not such an address. \
-             S213: the folder is not empty. S226: it is this repository already. S225: too \
+             S213: the folder is not empty. S228: it is this repository already. S227: too \
              little disk space.",
         )
         .metadata(internal.clone()),
