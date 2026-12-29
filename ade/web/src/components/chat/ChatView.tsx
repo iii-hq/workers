@@ -5572,6 +5572,7 @@ export function ChatView({
                 insertsWait={preparing > 0}
                 dropHeld={failedSwitches}
                 onHeldDropped={tellNotSent}
+                onHeld={onUsed}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

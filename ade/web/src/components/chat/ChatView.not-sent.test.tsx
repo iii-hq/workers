@@ -275,6 +275,23 @@ describe('a chat says that somebody uses it', () => {
     expect(used).toHaveBeenCalled()
   })
 
+  it('once they send what was restored, also while the chat still loads', async () => {
+    draft = { text: 'from yesterday' }
+    const used = vi.fn()
+    const stream = vi.fn(async function* () {})
+    await open(
+      { ...chat, hydrated: false, messages: [] },
+      { id: 'real', stream },
+      used,
+    )
+    expect(used).not.toHaveBeenCalled()
+    await send()
+    expect(used).toHaveBeenCalledOnce()
+    // It waits in the composer until the chat is there.
+    expect(stream).not.toHaveBeenCalled()
+    expect(editor().textContent).toContain('from yesterday')
+  })
+
   it('before what they send is on its way', async () => {
     draft = { text: 'from yesterday' }
     const seen: string[] = []
