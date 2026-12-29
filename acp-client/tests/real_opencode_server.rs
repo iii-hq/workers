@@ -179,6 +179,21 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     send(&s, "restart", "hello again").await;
     assert_eq!(completed(&s, "restart").await, session);
     assert!(!s.folder.path().join("finished").exists());
-    s.manager.shutdown().await;
     println!("resumed after idle and restart");
+
+    // Leave the server alone after the launch. A further call of the
+    // made-up model shows whether the CLI itself continues an idle chat.
+    send(&s, "background", "run: sleep 4 && touch background-done").await;
+    assert_eq!(completed(&s, "background").await, session);
+    let marker = s.folder.path().join("background-done");
+    println!(
+        "Background experiment: turn ended, file present = {}",
+        marker.exists()
+    );
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    println!(
+        "Background experiment: after eight seconds, file present = {}",
+        marker.exists()
+    );
+    s.manager.shutdown().await;
 }

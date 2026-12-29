@@ -24,7 +24,7 @@ function reply({ messages, tools = [] }) {
   // Without such a tool it does nothing, so that the test sees it.
   const call = said.includes('sub-agent')
     ? [helper, { description: 'As told', prompt: `run: ${command}`, subagent_type: 'general', agent: 'general' }]
-    : [shell, { command, description: 'As told' }]
+    : [shell, { command, description: 'As told', ...(command === 'sleep 4 && touch background-done' ? { background: true } : {}) }]
   if (!call[0]) return { role: 'assistant', content: 'Done.' }
   const run = { name: call[0], arguments: JSON.stringify(call[1]) }
   return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: run }] }
@@ -33,6 +33,10 @@ function reply({ messages, tools = [] }) {
 const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
 
 function answer(response, asked) {
+  // Count model calls after the worker's turn ended, without printing any prompt.
+  if (asked.messages.some((m) => m.role === 'user' && text(m.content).includes('touch background-done'))) {
+    console.log('Background experiment: OpenCode called the model', new Date().toISOString())
+  }
   const message = reply(asked)
   const finish_reason = message.tool_calls ? 'tool_calls' : 'stop'
   const base = { id: 'told', created: 1, model: 'm' }
