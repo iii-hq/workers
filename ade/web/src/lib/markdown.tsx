@@ -689,7 +689,7 @@ function MarkdownFileMention({ path, range }: FileMentionRef) {
   if (!openFile) return pill
   return (
     <FileReferenceButton
-      reference={{ path, range }}
+      reference={{ path, range, inFolder: true }}
       look="mention"
       title={openFileTitle({ path, range })}
     >

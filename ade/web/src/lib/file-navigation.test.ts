@@ -205,6 +205,12 @@ describe('resolveChatFile', () => {
     expect(resolveChatFile({ path: '/other/file.ts' }, null)).toBe(
       '/other/file.ts',
     )
+    expect(resolveChatFile({ path: '~/notes/a.md' }, '/repo')).toBe(
+      '~/notes/a.md',
+    )
+    expect(
+      resolveChatFile({ path: '~/notes/a.md', inFolder: true }, '/repo'),
+    ).toBe('/repo/~/notes/a.md')
     expect(resolveChatFile({ path: '../symlink/file.ts' }, '/repo/')).toBe(
       '/repo/../symlink/file.ts',
     )

@@ -1081,7 +1081,9 @@ function ReplyFooter({
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => openFile({ path }) : undefined
+  const open = openFile
+    ? (path: string) => openFile({ path, inFolder: true })
+    : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">

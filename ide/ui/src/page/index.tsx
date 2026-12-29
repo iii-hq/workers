@@ -79,7 +79,7 @@ import {
   withMissing,
   withMissingPaths,
 } from './missing-files'
-import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
+import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceHome, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
 import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
@@ -110,7 +110,7 @@ import {
   recentPaths,
 } from './nav-history'
 import { paneScopeToken, paneStateKey } from './pane-scope'
-import { parseShellPanelContext } from './panel-context'
+import { contextFilePath, parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
@@ -1782,23 +1782,8 @@ export function ShellExplorerPage({
   const pendingOpenRetryTimerRef = useRef<number | null>(null)
   const [pendingOpenError, setPendingOpenError] = useState<string | null>(null)
   const [openBump, setOpenBump] = useState(0)
-  const requestOpen = useCallback((abs: string, line?: number, endLine?: number, column?: number) => {
-    if (rootRef.current !== null) rootResolveSeqRef.current += 1
-    pendingOpenCaptureSeqRef.current += 1
-    pendingOpenRef.current = { abs, line, endLine, column }
-    pendingOpenRootRequestRef.current = null
-    pendingOpenWaitingForRetryRef.current = false
-    pendingOpenRetryRef.current = 0
-    setPendingOpenError(null)
-    if (pendingOpenRetryTimerRef.current !== null) {
-      window.clearTimeout(pendingOpenRetryTimerRef.current)
-      pendingOpenRetryTimerRef.current = null
-    }
-    setOpenBump((n) => n + 1)
-  }, [])
-  /** Forget a file that could not be opened yet: something newer was asked for. */
+  /** A newer opening takes the place of one that still waits for its folder. */
   const dropPendingOpen = useCallback(() => {
-    // It may be changing the root for that file at this moment.
     if (rootRef.current !== null) rootResolveSeqRef.current += 1
     pendingOpenCaptureSeqRef.current += 1
     pendingOpenRef.current = null
@@ -1811,6 +1796,14 @@ export function ShellExplorerPage({
       pendingOpenRetryTimerRef.current = null
     }
   }, [])
+  const requestOpen = useCallback(
+    (abs: string, line?: number, endLine?: number, column?: number) => {
+      dropPendingOpen()
+      pendingOpenRef.current = { abs, line, endLine, column }
+      setOpenBump((n) => n + 1)
+    },
+    [dropPendingOpen],
+  )
   // biome-ignore lint/correctness/useExhaustiveDependencies: openBump and rootChangeSettledEpoch re-run the pending open
   useEffect(() => {
     const pending = pendingOpenRef.current
@@ -1895,6 +1888,7 @@ export function ShellExplorerPage({
       setSideTab('files')
       if (!uncoverEditor()) setCollapsed(false)
       if (!path.startsWith('/')) {
+        dropPendingOpen()
         openFileTab(path, { pin: true, line, endLine, column })
         return true
       }
@@ -1904,7 +1898,7 @@ export function ShellExplorerPage({
       requestOpen(path, line, endLine, column)
       return true
     },
-    [root, frameEl, openFileTab, requestOpen, uncoverEditor],
+    [root, frameEl, openFileTab, requestOpen, dropPendingOpen, uncoverEditor],
   )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
@@ -1955,6 +1949,11 @@ export function ShellExplorerPage({
   const { open: openFolder, forget: forgetFolder } = folder
 
   const appliedContextRef = useRef(0)
+  // Asked for with the first `~/` path, and again with the next one after no
+  // answer.
+  const [home, setHome] = useState<{ askedFor: number; path: string | null } | null>(null)
+  /** The `~/` path that couldn't be opened, for want of a home folder. */
+  const [homelessPath, setHomelessPath] = useState<string | null>(null)
   useEffect(() => {
     if (!panelContext || panelContext.id === appliedContextRef.current) return
     const context = parseShellPanelContext(panelContext.context)
@@ -1963,7 +1962,19 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      if (!openContextFile(context.path, context.line, context.endLine, context.column)) return
+      if (context.homePath !== undefined && !home?.path && home?.askedFor !== panelContext.id) {
+        let current = true
+        void workspaceHome(host).then((path) => {
+          if (current) setHome({ askedFor: panelContext.id, path })
+        })
+        return () => {
+          current = false
+        }
+      }
+      const path = contextFilePath(context, home?.path)
+      if (path === null) dropPendingOpen()
+      else if (!openContextFile(path, context.line, context.endLine, context.column)) return
+      setHomelessPath(path === null ? (context.homePath ?? null) : null)
       appliedContextRef.current = panelContext.id
       forgetFolder()
       return
@@ -1972,6 +1983,7 @@ export function ShellExplorerPage({
       if (root === null) return
       appliedContextRef.current = panelContext.id
       dropPendingOpen()
+      setHomelessPath(null)
       openFolder(context.path)
       return
     }
@@ -2018,7 +2030,7 @@ export function ShellExplorerPage({
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
     uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
+  }, [panelContext, home, host, openContextFile, openFolder, forgetFolder, dropPendingOpen, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2921,6 +2933,34 @@ export function ShellExplorerPage({
                 <span className="shui-review-notice-actions">
                   <Button type="button" variant="ghost" size="sm" onClick={folder.forget}>
                     Dismiss
+                  </Button>
+                </span>
+              </Panel>
+            ) : null}
+            {homelessPath !== null ? (
+              <Panel className="shui-review-notice warn" role="alert">
+                <span className="shui-review-notice-icon" aria-hidden="true">
+                  <CircleAlert />
+                </span>
+                <span className="shui-review-notice-copy">
+                  <span className="shui-review-notice-title">{homelessPath} could not be opened</span>
+                  <span className="shui-review-notice-detail">
+                    The IDE&apos;s worker doesn&apos;t know the home folder. Start it with HOME set.
+                  </span>
+                </span>
+                <span className="shui-review-notice-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      appliedContextRef.current = 0
+                      setHomelessPath(null)
+                      setHome(null)
+                    }}
+                  >
+                    <RefreshCw aria-hidden="true" />
+                    Retry
                   </Button>
                 </span>
               </Panel>

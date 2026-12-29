@@ -1060,7 +1060,7 @@ export function ChatView({
       if (!workingDirEnabled) return
       setFileOpenError(null)
       try {
-        openChatFile(ref, workingDirRef.current)
+        openChatFile({ ...ref, inFolder: true }, workingDirRef.current)
       } catch (error) {
         setFileOpenError(
           error instanceof Error ? error.message : 'Could not open this file.',

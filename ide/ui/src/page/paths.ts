@@ -3,6 +3,11 @@
    slash (directories in the FileTree model carry the slash; strip it at
    the boundary with `stripDirSlash`). */
 
+/** `~/a.md` under the worker's home folder; null while that isn't known. */
+export function expandHome(homePath: string, home: string | null | undefined): string | null {
+  return home ? home.replace(/\/$/, '') + homePath.slice(1) : null
+}
+
 export function basename(path: string): string {
   const trimmed = stripDirSlash(path)
   const idx = trimmed.lastIndexOf('/')

@@ -130,6 +130,9 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**
