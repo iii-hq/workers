@@ -4,7 +4,7 @@ import {
   mainButton,
   queueLabel,
 } from '@/lib/merge-button'
-import type { ItemAction, ItemAnswer, Need } from '../types'
+import type { ItemAction, ItemAnswer, NamedValue, Need } from '../types'
 import { summarizeChecks } from './checks'
 
 export const findAction = (
@@ -148,12 +148,27 @@ const CHECKS = {
 /** The ways this repository lets it in. */
 export const methodsOf = (action: ItemAction | undefined): string[] =>
   action?.choices?.map(({ id }) => id) ??
-  action?.needs?.find(({ field }) => field === 'method')?.values ??
+  action?.needs
+    ?.find(({ field }) => field === 'method')
+    ?.values?.filter((one) => typeof one === 'string') ??
   []
 
 /** What else a merge asks, such as whether its branch is deleted. */
 export const mergeSwitches = (action: ItemAction | undefined): Need[] =>
-  action?.needs?.filter(({ of }) => of === 'boolean') ?? []
+  action?.needs?.filter(({ of, values }) => of === 'boolean' && !values) ?? []
+
+/** Why an answer can't be written in place: it needs more than its words. */
+export const whyNotHere = (action: ItemAction): string | undefined =>
+  action.blocked?.why ??
+  (action.needs?.some((need) => need.required && answersOf(need))
+    ? 'It asks who reads it. Answer it on the service.'
+    : undefined)
+
+/** The answers of a question; `null` for any other field. */
+export const answersOf = ({ values }: Need): NamedValue[] | null => {
+  const named = values?.filter((one) => typeof one === 'object') ?? []
+  return named.length > 0 ? named : null
+}
 
 /** GitHub takes a method by its name, GitLab as fields of its own. */
 export const mergeInput = (
