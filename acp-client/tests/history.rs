@@ -8,7 +8,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, batches, from_replay, strip_iii,
+    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,
@@ -162,6 +162,18 @@ fn pi_replay_shows_each_shell_commands_output_and_each_tools_text() {
     );
 }
 
+// Prevents: a record of a voice talk shown as the person's words, in a chat
+// that goes on from the agent's own session.
+#[test]
+fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
+    let harness = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/said.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{SAID_ALOUD}");
+    assert!(harness.contains(&head), "{head}");
+}
+
 #[test]
 fn the_note_and_the_earlier_conversation_are_stripped() {
     let d = Duration::from_secs(600);
@@ -183,6 +195,7 @@ fn the_note_and_the_earlier_conversation_are_stripped() {
         context.to_string(),
         format!("{context}\n{left_out}"),
         format!("{NOTE_HEAD}\na note cut short"),
+        format!("{SAID_ALOUD}the last message you got.]\nSaid aloud: hi"),
     ] {
         assert_eq!(strip_iii(&only_iii), "");
     }

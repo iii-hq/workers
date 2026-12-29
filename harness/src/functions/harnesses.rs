@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
      switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
@@ -63,7 +63,8 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations \
      of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` \
      gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a \
-     function policy that asks the person (`options.functions.ask`). `mark` names the \
+     function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one \
+     that could doesn't now. `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
      \"codex\"), null for none.";
@@ -255,6 +256,12 @@ pub struct HarnessCapabilities {
     /// for the turn to end.
     #[serde(default)]
     pub steer: bool,
+    /// What was said aloud in the conversation and its agent has not read
+    /// (home-views H63) reaches the agent beside the next message, as the
+    /// turn's or the steer's `said`. Without it that is put at the head of the
+    /// message itself.
+    #[serde(default)]
+    pub said: bool,
     /// The conversation's background shells and monitors, in
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
@@ -330,6 +337,11 @@ pub struct HarnessEntry {
     /// of `harness::accounts::list`, `null` for none. Always written.
     #[serde(default)]
     pub account_family: Option<String>,
+    /// Why a harness that can hold a conversation to its limits doesn't
+    /// declare `limits` now, for the person: a rule of theirs in its agent
+    /// lets it past them (chat-harnesses H56).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_detail: Option<String>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -369,6 +381,8 @@ struct Description {
     #[serde(default)]
     account_family: Option<Value>,
     #[serde(default)]
+    limits_detail: Option<String>,
+    #[serde(default)]
     capabilities: HarnessCapabilities,
 }
 
@@ -385,6 +399,7 @@ pub fn iii_entry() -> HarnessEntry {
         icon_svg: None,
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
+        limits_detail: None,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -397,6 +412,7 @@ pub fn iii_entry() -> HarnessEntry {
             accounts: true,
             retry: true,
             steer: true,
+            said: true,
             background: false,
             permissions: false,
             delegation: false,
@@ -567,19 +583,21 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         description.account_family.as_ref(),
         &capabilities,
     );
+    let detail = |detail: Option<String>| {
+        let detail = detail.map(|d| clipped(d.trim(), MAX_DETAIL_CHARS));
+        detail.filter(|d| !d.is_empty())
+    };
     Ok(HarnessEntry {
         id: description.id,
         name: clipped(name, MAX_NAME_CHARS),
         description: clipped(description.description.trim(), MAX_DESCRIPTION_CHARS),
         worker,
         state: description.state,
-        detail: description
-            .detail
-            .map(|d| clipped(d.trim(), MAX_DETAIL_CHARS))
-            .filter(|d| !d.is_empty()),
+        detail: detail(description.detail),
         mark,
         icon_svg,
         account_family,
+        limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
         capabilities,
     })
 }
@@ -1106,6 +1124,9 @@ pub struct ForeignTarget {
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
+    /// The harness declares `said`: what was said aloud reaches its agent
+    /// beside the message, as the turn's `said`.
+    pub said: bool,
     /// The harness declares `effort`: a turn's `thinking_level` reaches its
     /// effort control.
     pub effort: bool,
@@ -1126,6 +1147,8 @@ pub struct ForeignTarget {
     /// The harness declares `limits`: it holds a conversation to a policy
     /// that asks.
     pub limits: bool,
+    /// Why it doesn't now ([`HarnessEntry::limits_detail`]).
+    pub limits_detail: Option<String>,
 }
 
 /// Where a send runs.
@@ -1176,12 +1199,14 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
+                said: entry.capabilities.said,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
                 side_chats: entry.capabilities.side_chats,
                 instructions: entry.capabilities.instructions,
                 limits: entry.capabilities.limits,
+                limits_detail: entry.limits_detail,
             },
         );
     }
@@ -1205,6 +1230,12 @@ impl Routes {
             return None;
         }
         cache.targets.get(harness).cloned()
+    }
+
+    /// Have the next lookup read the descriptions again: what a harness says
+    /// of itself changes without the registry, too.
+    pub fn forget(&self) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = RouteCache::default();
     }
 
     /// The names of those that hold a conversation to a policy that asks, when
@@ -1810,6 +1841,24 @@ mod tests {
         assert!(x.name.ends_with('…'));
         assert_eq!(x.description.chars().count(), MAX_DESCRIPTION_CHARS);
         assert_eq!(x.detail, None);
+        assert_eq!(x.limits_detail, None);
+    }
+
+    // Prevents: a reason beside a harness that does hold a conversation.
+    #[test]
+    fn why_it_holds_nobody_is_kept_only_while_it_holds_nobody() {
+        for (limits, detail) in [(false, Some("A rule.")), (true, None)] {
+            let list = catalogue(vec![(
+                "x::harness::describe",
+                json!({ "id": "x", "name": "X", "state": "ready", "limits_detail": " A rule. ",
+                        "capabilities": { "limits": limits } }),
+            )]);
+            let x = &list.harnesses[1];
+            assert_eq!(
+                (x.capabilities.limits, x.limits_detail.as_deref()),
+                (limits, detail)
+            );
+        }
     }
 
     #[test]
@@ -2092,12 +2141,14 @@ mod tests {
                 retry: false,
                 compact: false,
                 steer: false,
+                said: false,
                 effort: false,
                 permissions: false,
                 delegation: false,
                 side_chats: false,
                 instructions: false,
                 limits: false,
+                limits_detail: None,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());
