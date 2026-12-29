@@ -238,16 +238,16 @@ function nextOfEdit(id: string, step: () => Promise<void>): void {
   editSteps.set(id, next)
 }
 
-/** Keeps how a queued message is changed right now, in place of what was kept before. */
-export function keepEdit(
+type Edit = Pick<KeptMessage, 'text' | 'attachments'>
+
+function putEdit(
+  id: string,
   conversationId: string,
-  queuedId: string,
-  edit: Pick<KeptMessage, 'text' | 'attachments'>,
+  editOf: string,
+  { text, attachments }: Edit,
 ): void {
   const at = store()
   if (!at) return
-  const { text, attachments } = edit
-  const id = idOfEdit(queuedId)
   nextOfEdit(id, async () => {
     await saysItLives()
     await at.put({
@@ -255,7 +255,7 @@ export function keepEdit(
       conversationId,
       text,
       attachments,
-      editOf: queuedId,
+      editOf,
       state: 'preparing',
       tab,
       at: Date.now(),
@@ -263,10 +263,35 @@ export function keepEdit(
   })
 }
 
+/** Keeps how a queued message is changed right now, in place of what was kept before. */
+export function keepEdit(
+  conversationId: string,
+  queuedId: string,
+  edit: Edit,
+): void {
+  putEdit(idOfEdit(queuedId), conversationId, queuedId, edit)
+}
+
+let draftedEdits = 0
+/** Keeps an edit that ended in the composer, apart from the next one of the same message,
+ *  until what it answers is called. */
+export function keepDraftedEdit(
+  conversationId: string,
+  queuedId: string,
+  edit: Edit,
+): () => void {
+  draftedEdits += 1
+  const id = `${idOfEdit(queuedId)}, draft ${draftedEdits}`
+  putEdit(id, conversationId, queuedId, edit)
+  return () => dropEdit(id)
+}
+
 /** This tab's edit is saved, given up, or back in the composer. */
 export function forgetEdit(queuedId: string): void {
+  dropEdit(idOfEdit(queuedId))
+}
+function dropEdit(id: string): void {
   const at = store()
-  const id = idOfEdit(queuedId)
   if (at) nextOfEdit(id, () => at.remove(id))
 }
 

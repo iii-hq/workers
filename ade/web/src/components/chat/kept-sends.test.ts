@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  forgetEdit,
   type KeptMessage,
   keepEdit,
   type OutboxStore,
@@ -9,7 +10,6 @@ import {
   askWhetherArrived,
   cameBack,
   composerEmptied,
-  editIsOver,
   editWentToDraft,
 } from './kept-sends'
 
@@ -51,32 +51,31 @@ it('a send that ended without a word is asked for, and kept until it is there', 
   expect(kept.done).toHaveBeenCalledOnce()
 })
 
-// Prevents: an edit that comes back after every reload although it was sent since.
-it.each(['before', 'after'])(
-  'an edit in the composer is kept until that is saved, when its end is told %s it',
-  async (told) => {
-    const rows = new Map<string, KeptMessage>()
-    const store: Partial<OutboxStore> = {
-      put: async (message) => void rows.set(message.id, message),
-      remove: async (id) => void rows.delete(id),
-    }
-    setOutboxStoreForTests(store as OutboxStore)
-    const edit = { text: 'And the pears', attachments: [] }
-    let saves = false
-    keepEdit('s-1', 'e_9', edit)
-    if (told === 'before') editIsOver('e_9')
-    editWentToDraft('s-1', 'e_9', edit, async () => saves)
-    if (told === 'after') editIsOver('e_9')
-    await vi.advanceTimersByTimeAsync(400)
-    expect(rows.size).toBe(1)
-    saves = true
-    await vi.advanceTimersByTimeAsync(600)
-    expect(rows.size).toBe(0)
-    // The next edit of the same message ends as any other.
-    keepEdit('s-1', 'e_9', edit)
-    editIsOver('e_9')
-    await vi.advanceTimersByTimeAsync(1)
-    expect(rows.size).toBe(0)
-    setOutboxStoreForTests(null)
-  },
-)
+// Prevents: an edit that comes back after every reload although it was sent since, and one
+// whose copy goes with that of the edit before it.
+it('an edit in the composer is kept until that is saved, apart from the next one', async () => {
+  const rows = new Map<string, KeptMessage>()
+  const store: Partial<OutboxStore> = {
+    put: async (message) => void rows.set(message.id, message),
+    remove: async (id) => void rows.delete(id),
+  }
+  setOutboxStoreForTests(store as OutboxStore)
+  const words = () => [...rows.values()].map((row) => row.text)
+  let saves = false
+  keepEdit('s-1', 'e_9', { text: 'And the pears', attachments: [] })
+  // Its end is told before or after it went to the draft.
+  forgetEdit('e_9')
+  const pears = { text: 'And the pears', attachments: [] }
+  editWentToDraft('s-1', 'e_9', pears, async () => saves)
+  forgetEdit('e_9')
+  await vi.advanceTimersByTimeAsync(400)
+  expect(words()).toEqual(['And the pears'])
+  keepEdit('s-1', 'e_9', { text: 'And the figs', attachments: [] })
+  saves = true
+  await vi.advanceTimersByTimeAsync(600)
+  expect(words()).toEqual(['And the figs'])
+  forgetEdit('e_9')
+  await vi.advanceTimersByTimeAsync(1)
+  expect(rows.size).toBe(0)
+  setOutboxStoreForTests(null)
+})

@@ -110,6 +110,13 @@ it('one that arrived leaves another draft alone', async () => {
   expect(steps).toEqual(['saved', 'forgotten'])
 })
 
+it('a short one is not taken for a word of the draft', async () => {
+  left.messages = [{ ...message('preparing'), text: 'Continue' }]
+  draft.text = 'Continue with the tests after that'
+  await open()
+  expect(steps[0]).toBe('back: Continue|')
+})
+
 it('one nobody can tell about comes back with a warning', async () => {
   hasMessage.mockResolvedValue(undefined)
   left.messages = [message('out')]

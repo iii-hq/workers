@@ -315,7 +315,6 @@ import {
   askWhetherArrived,
   cameBack,
   composerEmptied,
-  editIsOver,
   editWentToDraft,
 } from './kept-sends'
 import { LimitCard } from './LimitCard'
@@ -548,6 +547,8 @@ const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
+const EDIT_UNSURE =
+  'Your edit may have been saved. It is in the composer too: look before you send it.'
 const NOTHING_TO_EDIT: readonly { id: string }[] = []
 /** What is typed into a queued message is kept once the keys rest for this long. */
 const KEEP_EDIT_AFTER_MS = 250
@@ -1430,10 +1431,7 @@ export function ChatView({
       onAppendMessage(
         conversationId,
         reason === 'unsure'
-          ? makeSystemNotice(
-              'Your edit may have been saved. It is in the composer too: look before you send it.',
-              'warn',
-            )
+          ? makeSystemNotice(EDIT_UNSURE, 'warn')
           : makeSystemNotice(
               reason === 'edit'
                 ? 'Your edit was not sent. It is back in the composer.'
@@ -1531,7 +1529,7 @@ export function ChatView({
       keepingEditRef.current = null
     }
     reopenedEditsRef.current.delete(id)
-    editIsOver(id)
+    forgetEdit(id)
   }, [])
   const keepQueuedEdit = useCallback(
     (id: string, edit: QueuedEditPayload) => {
@@ -4231,6 +4229,8 @@ export function ChatView({
         },
       )
       if (missing) keepQueuedAsDraft(id, missing, unsure ? 'unsure' : 'edit')
+      else if (unsure)
+        onAppendMessage(id, makeSystemNotice(EDIT_UNSURE, 'warn'))
     },
   })
   useKeptMessages({

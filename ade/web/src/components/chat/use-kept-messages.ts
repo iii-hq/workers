@@ -67,15 +67,20 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 }
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
-/** What a draft lacks of a message or an edit. A file that was stored with the draft
- *  stands there under its stored id. */
+/**
+ * What a draft lacks of a message or an edit. Its words are there when they stand in a
+ * paragraph of their own, as they are put back: a short one can stand in any sentence. A
+ * file that was stored with the draft stands there under its stored id.
+ */
 export function missingFromDraft(
   copy: Copy,
   now: { text: string; attachments: Attachment[] },
 ): Copy | null {
   const attachments = copy.attachments.map((a) => ({ ...a, id: storedId(a) }))
   const there = now.attachments.map((a) => ({ id: storedId(a) }))
-  return missingFromComposer({ ...copy, attachments }, now.text, there)
+  const own = `\n\n${copy.text.trim()}\n\n`
+  const typed = `\n\n${now.text.trim()}\n\n`.includes(own) ? now.text : ''
+  return missingFromComposer({ ...copy, attachments }, typed, there)
 }
 
 async function settle(
