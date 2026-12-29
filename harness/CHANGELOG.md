@@ -681,6 +681,10 @@
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A question card of a later harness can be closed.** After going back to an earlier
+  harness, a card with a field that one doesn't know stayed open whatever the person
+  chose, and deleting its chat never finished. The harness now compares what it can
+  read of the card. Fields it doesn't know are lost with the next change to the card.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

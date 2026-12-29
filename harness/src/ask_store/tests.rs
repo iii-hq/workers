@@ -2335,6 +2335,96 @@ async fn malformed_rows_do_not_break_listing_counts_recovery_or_deletion() {
     server.abort();
 }
 
+/// The row of `question` as a later harness could have written it.
+fn has_more_than_is_read(db: &Arc<Mutex<Store>>, question: &str) {
+    let mut db = db.lock().unwrap();
+    let row = db.rows.get_mut(&format!("s/{question}")).unwrap();
+    row["of_later"] = json!(true);
+    row["questions"][0]["options"][0]["of_later"] = json!("more");
+}
+
+/// What `work` answers. It fails here where it would try again without end.
+async fn ends<T>(work: impl Future<Output = T>) -> T {
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, work).await.expect("it ends")
+}
+
+// Prevents: after going back to an earlier harness, a card that nobody can close.
+#[tokio::test]
+async fn a_card_of_a_later_harness_can_be_closed() {
+    let (deps, db, server) = fixture().await;
+    for question in ["answered", "dismissed", "withdrawn"] {
+        accept(&deps, "s", "t", question, &request(json!({})))
+            .await
+            .unwrap();
+        has_more_than_is_read(&db, question);
+    }
+    let dismissal = json!({"session_id":"s","question_id":"dismissed","by":{"channel":"chat"}});
+    dismiss(&deps, serde_json::from_value(dismissal).unwrap())
+        .await
+        .unwrap();
+    let withdrawal = json!({"session_id":"s","question_id":"withdrawn"});
+    withdraw(&deps, serde_json::from_value(withdrawal).unwrap())
+        .await
+        .unwrap();
+    ends(answer(&deps, response("s", "answered")))
+        .await
+        .unwrap();
+    for question in ["answered", "dismissed", "withdrawn"] {
+        assert_eq!(state_of(&db, "s", question), question);
+    }
+    server.abort();
+}
+
+// Prevents: a harness that never gets ready, because it goes on delivering an
+// answer a later one had begun to.
+#[tokio::test]
+async fn an_answer_a_later_harness_was_delivering_arrives() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    db.lock().unwrap().fail_close = true;
+    assert!(answer(&deps, response("s", "q")).await.is_err());
+    assert_eq!(state_of(&db, "s", "q"), "answering");
+    has_more_than_is_read(&db, "q");
+    ends(recover(&deps)).await.unwrap();
+    assert_eq!(state_of(&db, "s", "q"), "answered");
+    server.abort();
+}
+
+// Prevents: a chat whose deletion never ends.
+#[tokio::test]
+async fn a_card_of_a_later_harness_goes_with_its_chat() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    has_more_than_is_read(&db, "q");
+    ends(purge(&deps, "s")).await.unwrap();
+    assert!(db.lock().unwrap().rows.is_empty());
+    server.abort();
+}
+
+// Prevents: a card that changed meanwhile being taken for the one that was read.
+#[tokio::test]
+async fn a_card_of_a_later_harness_that_changed_is_not_overwritten() {
+    let (deps, db, server) = fixture().await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let read = get(&deps, "s", "q").await.unwrap();
+    has_more_than_is_read(&db, "q");
+    db.lock().unwrap().rows.get_mut("s/q").unwrap()["state"] = json!("expired");
+    let next = Entry {
+        state: AskState::Withdrawn,
+        ..read.clone()
+    };
+    assert!(!cas(&deps, Some(&read), &next).await.unwrap());
+    assert_eq!(state_of(&db, "s", "q"), "expired");
+    server.abort();
+}
+
 #[tokio::test]
 async fn purge_preserves_reserved_answers_and_dismissals_as_not_delivered() {
     let (deps, db, server) = fixture().await;

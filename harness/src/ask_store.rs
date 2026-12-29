@@ -531,19 +531,32 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
         .collect())
 }
 
+/// Store `after` where the store still holds `before`. A later harness may have
+/// written fields this one doesn't know: `before` lost them when it was read, so
+/// a row that reads as `before` is the one meant. They go with this write.
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
     let expected = before.map(Entry::to_row).transpose()?;
     let value = after.to_row()?;
-    Ok(crate::state::cas_value(
-        &deps.iii,
-        SCOPE,
-        &after.key(),
-        expected,
-        value,
-        deps.cfg().await.session_timeout_ms,
-    )
-    .await?
-    .is_none())
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let swap = async |expected: Option<Value>| {
+        crate::state::cas_value(
+            &deps.iii,
+            SCOPE,
+            &after.key(),
+            expected,
+            value.clone(),
+            timeout,
+        )
+        .await
+    };
+    let Some(stored) = swap(expected.clone()).await? else {
+        return Ok(true);
+    };
+    let same = expected.as_ref() != Some(&stored)
+        && before.is_some_and(|before| {
+            Entry::from_row(stored.clone()).is_ok_and(|read| read == *before)
+        });
+    Ok(same && swap(Some(stored)).await?.is_none())
 }
 
 pub async fn accept(
