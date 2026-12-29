@@ -3,6 +3,7 @@ import { TailscalePage } from './src/page/index'
 
 export default function setup(host: Host) {
   host.pages.register({
+    resumable: true,
     id: 'tailscale',
     title: 'Tailscale',
     configurationId: 'tailscale',
