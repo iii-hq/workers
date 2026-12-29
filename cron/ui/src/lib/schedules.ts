@@ -23,8 +23,6 @@ export type Cadence =
   | { kind: 'once'; at: number }
   | { kind: 'custom' }
 
-export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed'
-
 /** When something runs: a saved schedule, or a reminder an agent set. */
 export interface Timing {
   expression: string
@@ -43,15 +41,14 @@ export interface Schedule extends Timing {
   stopped: boolean
   /** How many of its runs are in progress. */
   running: number
-  /** How its latest run went. */
-  last?: { status: RunStatus; error?: string }
+  /** How its latest run went, as the worker calls it: a newer one may have a word this page doesn't know. */
+  last?: { status: string; error?: string }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
 }
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
-const RUN_STATUSES: readonly string[] = ['running', 'ok', 'failed', 'blocked', 'interrupted', 'skipped', 'missed']
 
 function readCadence(value: unknown): Cadence {
   const raw = asRecord(value)
@@ -79,8 +76,7 @@ function readCadence(value: unknown): Cadence {
 function readLast(value: unknown): Schedule['last'] {
   const raw = asRecord(value)
   const status = asText(raw?.status)
-  if (!status || !RUN_STATUSES.includes(status)) return undefined
-  return { status: status as RunStatus, error: asText(raw?.error) }
+  return status ? { status, error: asText(raw?.error) } : undefined
 }
 
 const readTiming = (row: Json, expression: string): Timing => ({
@@ -209,10 +205,10 @@ export function scheduleLine(schedule: Schedule, viewer: string, now: number): s
 }
 
 /** Whether a run did not do its work. */
-export const wentWrong = (status: RunStatus | undefined): boolean =>
+export const wentWrong = (status: string | undefined): boolean =>
   status === 'failed' || status === 'blocked' || status === 'interrupted'
 
-const RUN_WORDS: Record<RunStatus, string> = {
+const RUN_WORDS: Record<string, string> = {
   running: 'Running now',
   ok: 'Last run went well',
   failed: 'Last run failed',
@@ -227,5 +223,6 @@ export function runWords(schedule: Schedule): string {
   if (schedule.running > 0) return RUN_WORDS.running
   if (!schedule.last) return 'Has not run yet'
   const { status, error } = schedule.last
-  return error ? `${RUN_WORDS[status]}: ${error}` : RUN_WORDS[status]
+  const words = RUN_WORDS[status] ?? `Last run: ${status}`
+  return error ? `${words}: ${error}` : words
 }
