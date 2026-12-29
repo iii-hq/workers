@@ -243,6 +243,40 @@ describe('workspace layout ring', () => {
     },
   )
 
+  it('reads again on the ring while the first read is never answered', async () => {
+    server = home(['workers'])
+    vi.mocked(fetchWorkspaceLayout).mockReturnValueOnce(new Promise(() => {}))
+    await mount()
+    await settle()
+    expect(api.layoutSource).toBe('pending')
+    await ring()
+    await settle()
+    expect(api.layoutSource).toBe('server')
+    expect(api.tabs[0].screens).toEqual(['workers'])
+  })
+
+  it('asks for a missing layout when it comes back on screen', async () => {
+    vi.mocked(fetchWorkspaceLayout).mockResolvedValueOnce(null)
+    server = home(['workers'])
+    await mount()
+    await settle()
+    expect(api.layoutSource).toBe('local')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    })
+    await settle()
+    expect(api.layoutSource).toBe('server')
+    const reads = vi.mocked(fetchWorkspaceLayout).mock.calls.length
+
+    // With a layout it doesn't: that is up to the ring.
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+    })
+    await settle()
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
+  })
+
   it('stores a change again whose write failed, also without focus', async () => {
     vi.useFakeTimers()
     await mount()
