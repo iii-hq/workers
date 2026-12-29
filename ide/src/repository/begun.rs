@@ -113,7 +113,8 @@ impl Key {
                 && long_ago(&note::note_of(&self.dir, id))
                 && let Ok(_held) = note::lock(&self.dir, id)
             {
-                note::forget(&self.dir, id);
+                // What stays is tried again another time.
+                let _ = note::forget(&self.dir, id);
             }
         }
     }
