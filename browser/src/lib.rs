@@ -19,6 +19,7 @@ pub mod obscura;
 pub mod pace;
 pub mod pdf_render;
 pub mod pull;
+pub mod recorder;
 pub mod scrapling;
 pub mod session;
 pub mod sharp;

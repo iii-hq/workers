@@ -119,6 +119,7 @@ const READ: &[&str] = &[
     "engine::queue::dlq_topics",
     "storage::listBuckets",
     "storage::listObjects",
+    "storage::latestObjects",
     "storage::headObject",
     "database::listDatabases",
     "database::listTables",
@@ -416,6 +417,7 @@ const EACH_TIME: &[&str] = &[
     "tailscale::devices::*::set",
     "tailscale::devices::rename",
     "tailscale::disconnect",
+    "tailscale::dns::config::set",
     "tailscale::drive::share",
     "tailscale::exit-node::set",
     "tailscale::file::send",
@@ -424,7 +426,12 @@ const EACH_TIME: &[&str] = &[
     "tailscale::prefs::set",
     "tailscale::serve::add",
     "tailscale::share",
+    "tailscale::tailnet::settings::set",
     "tailscale::update",
+    "tailscale::users::approve",
+    "tailscale::users::restore",
+    "tailscale::users::role::set",
+    "tailscale::users::suspend",
     // Runs what it is given, now or later: the card shows what that is. An
     // observer calls or wakes this chat at every event from then on, and a
     // redrive runs what the dead jobs name.
