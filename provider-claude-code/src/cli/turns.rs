@@ -14,6 +14,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
+use crate::cli::put_back::Typed;
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -1803,19 +1804,26 @@ impl Worker {
         }
         let typed = match self.pane(id) {
             Some(pane) => {
-                // Known before the Enter: a short command is over at once.
-                let shell = crate::cli::shell::typed(&prompt);
-                let before = self.with(id, |s| std::mem::replace(&mut s.shell, shell));
-                // `erase_stopped_command`, with no Stop's wait to do it.
-                if let Some(command) = before.flatten() {
-                    pane.leave(command);
-                }
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let entered = pane.paste_command_and_enter(&prompt, stopped).await;
-                if !matches!(entered, Ok(true)) {
-                    self.with(id, |s| s.shell = None);
+                self.clear_prompt(id, &pane, stopped).await;
+                if stopped() {
+                    Ok(false)
+                } else {
+                    // Known before the Enter: a short command is over at once.
+                    let message = Typed::new(&prompt);
+                    let paste = message.id.clone();
+                    self.with(id, |s| s.typed = Some(message));
+                    self.save_state();
+                    let entered = pane.paste_command_and_enter(&prompt, stopped).await;
+                    self.with(id, |s| {
+                        pane.note_paste(&prompt, &mut s.pasted);
+                        if !matches!(entered, Ok(true)) {
+                            s.typed.take_if(|typed| typed.id == paste);
+                        }
+                    });
+                    self.save_state();
+                    entered.map_err(|e| e.to_string())
                 }
-                entered.map_err(|e| e.to_string())
             }
             None => Err("no terminal attached".to_string()),
         };
@@ -2849,6 +2857,9 @@ impl Worker {
         }
         self.with(&id, |s| {
             s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+            if pressed {
+                crate::cli::put_back::stopped(s);
+            }
         });
         self.save_state();
         let me = self.clone();
@@ -2858,11 +2869,17 @@ impl Worker {
             tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
         }
         tokio::spawn(async move {
-            sleep_ms(CANCEL_GRACE_MS).await;
-            if me.turn_is(&id, &turn_id) {
-                if pressed {
-                    me.erase_stopped_command(&id, &turn_id);
+            // Put back in the prompt: Claude Code stopped, and says no more.
+            let until = now_ms() + CANCEL_GRACE_MS;
+            while me.turn_is(&id, &turn_id) && now_ms() < until {
+                sleep_ms(100).await;
+                if let Some(pane) = me.pane(&id)
+                    && me.take_back(&id, &pane, true).await
+                {
+                    break;
                 }
+            }
+            if me.turn_is(&id, &turn_id) {
                 me.end_turn(&id, "cancelled", json!({}), false).await;
             }
         });
