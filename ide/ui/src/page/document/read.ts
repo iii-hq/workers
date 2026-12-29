@@ -42,8 +42,6 @@ const TIMEOUT_MS = 120_000
 /** The engine sends a page at most 16 MiB in one message, and base64 makes a
     third more of these. */
 export const PICTURE_BYTES = 11 * 1024 * 1024
-/** The worker leaves out a picture larger than this and says so. */
-const WORKER_PICTURE_BYTES = 8 * 1024 * 1024
 
 /** What is drawn. Others (EMF, TIFF) are only counted, and so is an SVG: a
     small one can describe a billion elements. */
@@ -118,8 +116,8 @@ export async function readPictures(host: Host, blob: Blob, name: string): Promis
   let left = PICTURE_BYTES
   let count = 0
   for (const { size_bytes: size } of found) {
-    const bytes = typeof size === 'number' ? size : 0
-    if (bytes <= WORKER_PICTURE_BYTES) left -= bytes
+    // Also one the worker may leave out: its limit is a setting of its own.
+    left -= typeof size === 'number' ? size : 0
     if (left < 0) break
     count++
   }

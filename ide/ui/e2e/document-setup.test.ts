@@ -20,7 +20,10 @@ function consoleHost(sdk: ISdk) {
     browserId: 'e2e',
     call: (function_id: string, payload: Record<string, unknown> = {}, { timeoutMs }: { timeoutMs?: number } = {}) => {
       called.push(function_id)
-      return sdk.call({ function_id, payload, timeoutMs })
+      // The one thing that is not as in the pane: the worker that was built here
+      // is added, not the one the public registry has today.
+      const workers = function_id === 'compose::add' ? { workers: ['path://./document'] } : {}
+      return sdk.call({ function_id, payload: { ...payload, ...workers }, timeoutMs })
     },
     on: (id: string, handler: (event: unknown) => void) => {
       const fn = sdk.registerFunction(`${id}::e2e`, async ({ output }: { output: unknown }) => handler(output))
@@ -66,6 +69,8 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
     engine = await startEngine(III_BIN ?? '')
     const worker = (name: string, program = '') => {
       mkdirSync(path.join(engine.folder, name))
+      // What Compose runs when the worker is added by its folder.
+      writeFileSync(path.join(engine.folder, name, 'iii.worker.yaml'), `iii: v1\nname: ${name}\nscripts:\n  start: exec ${JSON.stringify(program)} --url ${engine.url}\n`)
       return `  ${name}:\n    worker: path://./${name}\n    scripts:\n      run: exec ${JSON.stringify(program)} --url ${engine.url}\n`
     }
     const file = path.join(engine.folder, 'worker-compose.yaml')
@@ -101,7 +106,7 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
     expect((await read()).body).toContain('# Orchard plan')
   }, 60_000)
 
-  it('adds the one that is not there, from the registry, and reads the file', async () => {
+  it('adds the one that is not there, and reads the file', async () => {
     await engine.call('compose::remove', { workers: ['document'] })
     await vi.waitFor(async () => expect(await readWorkerState(page.host)).toMatchObject({ is: 'absent' }), { timeout: 30_000, interval: 500 })
     page.called.length = 0

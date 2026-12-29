@@ -60,6 +60,8 @@ describe('readBinaryFile', () => {
   it('goes by what a document begins with, not by its name', async () => {
     const document = { kind: 'document', mime: 'x' } as const
     const read = (bytes: string) => readBinaryFile(host(bytes), '/a.xls', document, {})
+    // A table whose first column is called PK is no ZIP.
+    expect(await read('PK\tName\n1\tAlice\n')).toBeNull()
     // Rich text called .doc is a document, a table with one stray NUL is text.
     for (const bytes of ['{\\rtf1 Hi}', 'PK\x03\x04', '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', '\x09\x04\x06\0\0\0\x10\0']) expect((await read(bytes))?.size).toBe(bytes.length)
     expect(await read(`name\tcity\n${'Kim\tBern\n'.repeat(30)}\0`)).toBeNull()

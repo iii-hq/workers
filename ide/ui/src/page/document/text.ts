@@ -53,6 +53,8 @@ export function prepareText(markdown: string, max: number): PreparedText {
     if (size + line.length > max) {
       cut = true
       const left = max - size
+      // The line before took all there was.
+      if (left <= 0) continue
       if (isCode || !line.startsWith('|')) body.push(isCode ? line.slice(0, left) : clean(line.slice(0, cutAt(line, left)), shown))
       // Of a row only its first values would show: it goes as a whole. A header
       // is all there is of its table, so it shows the columns that fit.
@@ -146,8 +148,9 @@ function clean(line: string, marks?: Set<string>): string {
     if (char === '\\') at += 2
     else if (char === '`') {
       const end = afterCode(line, at)
-      // Two stray backticks in two cells are no code.
-      if (line.startsWith('|') && line.slice(at, end).includes('|')) at++
+      // Two stray backticks in two cells are no code: the border of a cell is
+      // between them. Code in one cell can hold a `|`.
+      if (line.startsWith('|') && line.slice(at, end).includes(' | ')) at++
       else at = end
     }
     else if (char === '<' || char === '[') {

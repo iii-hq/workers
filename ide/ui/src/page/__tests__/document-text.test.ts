@@ -61,6 +61,17 @@ describe('what the converter writes', () => {
     expect(last).toMatchObject({ body: 'Sales\\[1\\] and more\\[2\\]\n\n\\[2\\]: values in euro', notes: '\\[1\\] One.\n\n\\[2\\] Two.' })
   })
 
+  it('keeps code in a cell as it is, also with a `|` in it', () => {
+    const row = '| `<a id="a"></a>|x` | <a id="b"></a>y |'
+    expect(prepareText(row, 1000).body).toBe('| `<a id="a"></a>|x` | y |')
+  })
+
+  it('shows nothing more once a line has taken all the room', () => {
+    for (const next of ['y'.repeat(200), `- ${'y'.repeat(200)}`]) {
+      expect(prepareText(`${'x'.repeat(100)}\n${next}`, 100)).toMatchObject({ body: 'x'.repeat(100), cut: true })
+    }
+  })
+
   it('sees its own marks between the stray backticks of two cells', () => {
     expect(prepareText('| don`t | a<br>b[^1] | won`t |\n\n[^1]: Note', 1000)).toMatchObject({ body: '| don`t | a b\\[1\\] | won`t |', notesMissing: false })
   })

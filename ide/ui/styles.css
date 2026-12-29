@@ -3417,6 +3417,8 @@
   .shui-document-text { margin: 0; font: 400 12px / 18px var(--font-mono); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
   .shui-document-grid { display: flex; flex-direction: column; max-height: 420px; margin: 12px 0; border: 1px solid var(--color-edge); }
   .shui-document-grid > .shui-grid { flex: 0 1 auto; }
+  /* A share of a height that only has a maximum would be no limit. */
+  .shui-document-grid > .shui-grid-value { max-height: 140px; }
   .shui-document-heading { margin: 32px 0 8px; font: var(--font-weight-semibold) 15px / 20px var(--font-sans); color: var(--color-ink); }
   .shui-document-left { margin: 8px 0; font: 400 12px / 18px var(--font-sans); color: var(--color-ink-faint); }
   .shui-media-preview { display: flex; align-items: center; justify-content: center; height: 100%; padding: 16px; box-sizing: border-box; }

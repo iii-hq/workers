@@ -70,9 +70,9 @@ describe('reading a document', () => {
     }))
     const read = await readPictures(host, file, 'a.pptx')
     expect(PICTURE_BYTES).toBeLessThan(12 * MIB)
-    // The 9 MiB one is left out by the worker itself, so it takes no room.
-    expect(call.mock.calls.map(([, { include_bytes, max_assets }]) => [include_bytes, max_assets])).toEqual([[false, undefined], [undefined, 3]])
-    expect(read).toEqual({ sources: ['data:image/png;base64,AAAA', 'data:image/png;base64,AAAA'], total: 30 })
+    // The 9 MiB one no longer fits, whatever limit the worker has for one.
+    expect(call.mock.calls.map(([, { include_bytes, max_assets }]) => [include_bytes, max_assets])).toEqual([[false, undefined], [undefined, 1]])
+    expect(read).toEqual({ sources: ['data:image/png;base64,AAAA'], total: 30 })
   })
 
   it('asks for no bytes when not even the first picture fits', async () => {
