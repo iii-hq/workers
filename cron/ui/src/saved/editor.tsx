@@ -32,6 +32,7 @@ import {
   newId,
   problemOf,
   rebased,
+  timesFor,
   updateRequest,
   withMode,
 } from './draft'
@@ -62,6 +63,19 @@ async function readBefore(host: Host, id: string): Promise<Before> {
 /** Whether what it runs as was chosen for a harness it is not in `now`. */
 const leftBehind = (draft: Draft, since: Draft, now: Draft): boolean =>
   now.harness !== since.harness && draft.runsAs !== since.runsAs
+
+/**
+ * The draft with what the worker says of its expression: one time is saved so
+ * that it isn't lost. Asked only for new times: the worker refuses to look at
+ * ones that are over, which may still get another name.
+ */
+async function asOneTime(host: Host, draft: Draft, before?: Draft): Promise<Draft> {
+  if (draft.mode !== 'expression') return draft
+  const { expression, timezone } = timesFor(draft)
+  if (before && expression === before.expression && timezone === before.timezone) return { ...draft, once: before.once }
+  const seen = asRecord(await host.iii.call('cron::schedules::preview', { expression, timezone, count: 1 }))
+  return { ...draft, once: asRecord(seen?.description)?.kind === 'once' }
+}
 
 export function ScheduleEditor({
   host,
@@ -193,7 +207,7 @@ export function ScheduleEditor({
     }
     setSaving(true)
     setProblem(undefined)
-    const refused = await send(draft).catch(errorMessage)
+    const refused = await asOneTime(host, draft, before?.draft).then(send).catch(errorMessage)
     setSaving(false)
     onSaved()
     if (refused) setProblem(refused)
