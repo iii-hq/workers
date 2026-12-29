@@ -14,6 +14,53 @@ describe('secrets in what is kept of a chat', () => {
     expect(masked(text)).toBe(text)
   })
 
+  const long = 'correct horse battery '.repeat(40)
+  const longWord = 'c0rrect-h0rse-'.repeat(60)
+
+  it.each([
+    ['a long value in double quotes', `password: "${long}"`],
+    ['a long value in single quotes', `password: '${long}'`],
+    ['a long value with escaped quotes', `{\\"password\\": \\"${long}\\"}`],
+    ['a value cut before its double quote', 'password = "correct horse batt'],
+    ['a value cut before its single quote', "password = 'correct horse batt"],
+    [
+      'a long password in a web address',
+      `https://ann:${longWord}@example.com/`,
+    ],
+    ['a long token in a web address', `https://${longWord}@example.com/`],
+    ['a long token in another address', `ssh://${longWord}@example.com/`],
+    [
+      'a long password in a database address',
+      `postgres://ann:${longWord}@db.example.com/app`,
+    ],
+  ])('masks all of %s', (_name, text) => {
+    const kept = masked(text)
+    expect(kept).toContain('[masked]')
+    expect(kept).not.toMatch(/c[o0]rrect|h[o0]rse|batt/)
+    expect(masked(kept)).toBe(kept)
+  })
+
+  it('stops at the end of the line when a quote is missing', () => {
+    expect(masked('password = "correct horse\nwater the beans')).toBe(
+      'password = [masked]\nwater the beans',
+    )
+  })
+
+  it.each(['tcp', 'unix'])(
+    'keeps nothing while a %s( address still shows its password',
+    (kind) => {
+      const address = (password: string) =>
+        `connect ann:${password}@${kind}(db:3306)/app`
+      expect(maskedOrNothing(address('hunter2'))).toBe(
+        'connect [masked]db:3306)/app',
+      )
+      expect(maskedOrNothing(address(longWord))).toBeUndefined()
+      expect(maskedOrNothing(`dial: a ${kind}(db:3306)`)).toBe(
+        `dial: a ${kind}(db:3306)`,
+      )
+    },
+  )
+
   it('keeps nothing when it fails', () => {
     const fails = () => {
       throw new RangeError('Maximum call stack size exceeded')
@@ -40,12 +87,17 @@ describe('secrets in what is kept of a chat', () => {
     'curl -u ',
     'mysql x ',
     'a://',
+    'https://a:',
+    'password="',
+    "password='",
+    ':a',
+    ':a@tcp(',
     'a_',
     'a',
   ])('is quick on a long text of %j', (part) => {
     const text = part.repeat(200_000 / part.length)
     const from = performance.now()
-    masked(text)
+    maskedOrNothing(text)
     expect(performance.now() - from).toBeLessThan(1_000)
   })
 })
