@@ -31,6 +31,7 @@ pub mod probe;
 pub mod process;
 pub mod reconcile;
 pub mod report;
+pub mod route;
 pub mod rpc;
 pub mod rules;
 pub mod runtime;

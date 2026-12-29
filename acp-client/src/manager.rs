@@ -17,7 +17,6 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::codex::route::Route;
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
@@ -26,6 +25,7 @@ use crate::options::{Records, follows_new_chats};
 use crate::probe::{ProbeTimings, probe};
 use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
+use crate::route::Route;
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
 
@@ -332,10 +332,12 @@ impl Manager {
             let level_changed = inner.settings.auto_allow != new.auto_allow;
             // Another program answers for these now. What the last one told
             // stands until the probe ends.
-            let switched = inner.settings.codex_app_server != new.codex_app_server;
+            let switched = |entry: &AgentEntry| {
+                crate::builtin::app_server(self.options.builtins, entry)
+                    .is_some_and(|direct| direct.enabled(&inner.settings) != direct.enabled(&new))
+            };
             let rerouted: Vec<String> = (new.agents.values())
-                .filter(|e| switched && !e.disabled)
-                .filter(|e| crate::builtin::app_server(self.options.builtins, e).is_some())
+                .filter(|e| !e.disabled && switched(e))
                 .filter(|e| fresh.iter().all(|f| f.key != e.key))
                 .map(|e| e.key.clone())
                 .collect();
@@ -923,11 +925,10 @@ impl Manager {
         )
     }
 
-    /// The program that runs `entry`'s turns in place of its command: Codex's
-    /// own app server, while the setting is on.
-    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<&'static str> {
-        let on = self.lock().settings.codex_app_server;
-        crate::builtin::app_server(self.options.builtins, entry).filter(|_| on)
+    /// The bridge for this built-in while its setting is on.
+    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<crate::route::Direct> {
+        crate::builtin::app_server(self.options.builtins, entry)
+            .filter(|direct| direct.enabled(&self.lock().settings))
     }
 
     /// What to start for `entry`, for a turn as for a look at the agent.
@@ -1048,7 +1049,7 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
             .and_then(|_| crate::builtin::app_server(crate::builtin::BUILTINS, entry))
             .map_or_else(
                 || crate::builtin::command_line(entry),
-                |p| format!("{p} app-server"),
+                crate::route::Direct::command_line,
             ),
         state,
         detail,

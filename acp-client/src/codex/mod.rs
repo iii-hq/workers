@@ -30,7 +30,7 @@ pub mod models;
 pub mod modes;
 pub mod peer;
 pub mod picks;
-pub mod route;
+pub use crate::route;
 pub mod server;
 pub mod spent;
 pub mod stored;

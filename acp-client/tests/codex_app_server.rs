@@ -33,7 +33,7 @@ const TABLE: &[Builtin] = &[Builtin {
     moves_sessions: true,
     account_family: None,
     asks_in: &[],
-    app_server: Some("fake-codex"),
+    app_server: Some(acp_client::route::Direct::Codex("fake-codex")),
 }];
 
 /// The same with an adapter that npm would bring.
