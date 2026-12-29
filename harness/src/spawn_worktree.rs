@@ -22,7 +22,9 @@ use crate::error::HarnessError;
 use crate::filesystem_scope::FilesystemBoundary;
 use crate::functions::spawn::{Isolation, SpawnRequest};
 use crate::policy::PlannedCall;
-use crate::types::turn::{CallCheckpoint, CallState, FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, TurnRecord};
+use crate::types::turn::{
+    CallCheckpoint, CallState, FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, TurnOptions, TurnRecord,
+};
 
 pub(crate) const CREATE_FN: &str = "shell::worktree::create";
 /// Outwaits the IDE worker's own limit for a checkout.
@@ -256,7 +258,7 @@ pub(crate) async fn make(
     let made = tokio::select! {
         biased;
         Ok(_) = stop.wait_for(|fired| *fired) => None,
-        made = create(deps, parent, &folder, Some(&branch)) => Some(made),
+        made = create(deps, Some(&parent.options), &folder, Some(&branch)) => Some(made),
     };
     match made {
         Some(made) => Ok(Made(Some(made.map_err(|why| failed(&why))?))),
@@ -279,12 +281,12 @@ struct Created {
     note: Option<String>,
 }
 
-/// A new worktree from the commit that is checked out in `folder`, where the turn
-/// `parent` works. Without `branch` the IDE worker names it. The error is the
+/// A new worktree from the commit that is checked out in `folder`, where a turn
+/// with `options` works (none: another harness's). Without `branch` the IDE worker names it. The error is the
 /// reason, for a sentence.
 pub(crate) async fn create(
     deps: &Deps,
-    parent: &TurnRecord,
+    options: Option<&TurnOptions>,
     folder: &str,
     branch: Option<&str>,
 ) -> Result<SpawnWorktree, String> {
@@ -314,7 +316,7 @@ pub(crate) async fn create(
     let below = below.strip_suffix('\n').unwrap_or(below);
     // A new worktree's top stands in for a subfolder the commit does not have.
     // For a parent held to that subfolder it would be more than it sees itself.
-    let boundary = deps.filesystem_boundary(EXEC_FN, Some(&parent.options));
+    let boundary = deps.filesystem_boundary(EXEC_FN, options);
     let held = boundary.await == FilesystemBoundary::Workspace;
     let sees_more = || {
         format!(

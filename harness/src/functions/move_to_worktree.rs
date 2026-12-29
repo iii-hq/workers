@@ -5,11 +5,15 @@
 //! as with a sub-agent's (`spawn_worktree.rs`). The chat is the calling one, as
 //! the turn loop stamps it, and the loop takes the running turn along
 //! ([`folder_of`]), as it does after a `git worktree add` of the agent's own.
+//!
+//! Another harness's agent stays where its turn began. Its chat's next turn runs
+//! in the new folder, when that harness says it can (`follows_folder`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::harnesses::{Route, resolve_route};
 use super::projects::is_root;
 use crate::call::ResultData;
 use crate::chat_folders::{CALL_TIMEOUT_MS, EXEC_FN, call, reason, rev_parse};
@@ -17,16 +21,18 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::projects::project_of;
 use crate::spawn_worktree;
-use crate::types::turn::{CallCheckpoint, CallState};
+use crate::types::turn::{CallCheckpoint, CallState, TurnOptions};
 
 pub const ID: &str = "harness::move-to-worktree";
 pub const DESC: &str = "Go on with this chat in a git worktree of its own: a new folder beside the \
 repository's, on a new branch, from the commit you have checked out. Use it when the person asks for \
 a worktree, or before work that must not touch the folder you are in. You work there from your next \
-call on. Changes that are not committed stay in the old folder; `left_behind` names them. So do \
+call on, or, where `after_this_turn` says so, from the next message on: until then you are still in \
+the old folder. Changes that are not committed stay in the old folder; `left_behind` names them. So do \
 files git ignores, such as installed packages. Only in a project's folder that is in a git \
 repository, and only in a chat that is in no worktree yet.";
 
+const NO_TURN: &str = "no turn of its agent is running";
 /// So many files are named.
 const NAMED: usize = 20;
 
@@ -47,6 +53,8 @@ pub struct MoveResponse {
     /// Where the chat works from now on.
     pub folder: String,
     pub branch: String,
+    /// This turn stays in the old folder: the next message starts in the new.
+    pub after_this_turn: bool,
     /// The files with changes that are not committed, up to 20. They are in the
     /// old folder only.
     pub left_behind: Vec<String>,
@@ -77,18 +85,12 @@ pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Harne
              can give it a worktree with options.isolation \"worktree\"",
         ));
     }
-    let turn = crate::state::get_turn(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
-        return Err(refused("no turn of its agent is running"));
+    let ours = chat.harness == super::harnesses::III;
+    let at = match ours {
+        true => here(deps, &req.session_id).await?,
+        false => elsewhere(deps, &req.session_id).await?,
     };
-    // A released call keeps the folder its approver saw (`adopt_moved_root`).
-    let waits = |call: &CallCheckpoint| call.state == CallState::Pending && call.held_by.is_some();
-    if turn.calls.values().any(waits) {
-        return Err(refused(
-            "another call of this turn waits for approval. Call this again when it is answered",
-        ));
-    }
-    let Some(folder) = turn.options.filesystem_root() else {
+    let Some(folder) = at.folder.as_deref() else {
         return Err(refused("it works in no folder"));
     };
     let projects = deps.projects.list(&cfg.projects_file_path).await?.projects;
@@ -105,14 +107,68 @@ pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Harne
         return Err(refused(format!("{folder} is in a git worktree already")));
     }
     let left_behind = uncommitted(deps, folder).await?;
-    let made = spawn_worktree::create(deps, &turn, folder, req.branch.as_deref()).await;
-    let made = made.map_err(refused)?;
+    let made = spawn_worktree::create(deps, at.options.as_ref(), folder, req.branch.as_deref());
+    let made = made.await.map_err(refused)?;
+    if !ours {
+        let session = deps.session().await;
+        let named =
+            crate::turn_loop::name_folder(&session, &req.session_id, &made.folder, folder).await;
+        named.map_err(|error| {
+            let made = &made.folder;
+            refused(format!(
+                "the worktree {made} is there, but the chat could not be taken to it ({error})"
+            ))
+        })?;
+    }
     Ok(MoveResponse {
         folder: made.folder,
         branch: made.branch,
+        after_this_turn: !ours,
         left_behind_count: left_behind.len(),
         left_behind: left_behind.into_iter().take(NAMED).collect(),
         note: made.note,
+    })
+}
+
+/// Where the calling agent works.
+struct At {
+    folder: Option<String>,
+    /// Of iii's own turn.
+    options: Option<TurnOptions>,
+}
+
+async fn here(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn(&deps.iii, session_id, timeout_ms).await?;
+    let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
+        return Err(refused(NO_TURN));
+    };
+    // A released call keeps the folder its approver saw (`adopt_moved_root`).
+    let waits = |call: &CallCheckpoint| call.state == CallState::Pending && call.held_by.is_some();
+    if turn.calls.values().any(waits) {
+        return Err(refused(
+            "another call of this turn waits for approval. Call this again when it is answered",
+        ));
+    }
+    Ok(At {
+        folder: turn.options.filesystem_root().map(str::to_string),
+        options: Some(turn.options),
+    })
+}
+
+async fn elsewhere(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
+    let turn = super::ext_turn::get_record(deps, session_id).await?;
+    let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
+        return Err(refused(NO_TURN));
+    };
+    let (route, _) = resolve_route(deps, None, Some(session_id)).await?;
+    if !matches!(route, Route::Foreign(target) if target.follows_folder) {
+        let name = turn.name;
+        return Err(refused(format!("{name} stays in the folder it started in")));
+    }
+    Ok(At {
+        folder: turn.cwd,
+        options: None,
     })
 }
 

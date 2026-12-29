@@ -306,6 +306,11 @@ pub struct HarnessCapabilities {
     /// runs there, and only the agent's own rules hold it.
     #[serde(default)]
     pub limits: bool,
+    /// Its agent works in the folder each turn names (`cwd`). Without it a
+    /// conversation stays in the folder of its first turn, so a client does not
+    /// offer to move it.
+    #[serde(default)]
+    pub follows_folder: bool,
 }
 
 /// One harness in the catalogue.
@@ -419,6 +424,7 @@ pub fn iii_entry() -> HarnessEntry {
             side_chats: true,
             instructions: true,
             limits: true,
+            follows_folder: true,
         },
     }
 }
@@ -1149,6 +1155,9 @@ pub struct ForeignTarget {
     pub limits: bool,
     /// Why it doesn't now ([`HarnessEntry::limits_detail`]).
     pub limits_detail: Option<String>,
+    /// The harness declares `follows_folder`: its agent works in the folder
+    /// each turn names.
+    pub follows_folder: bool,
 }
 
 /// Where a send runs.
@@ -1207,6 +1216,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 instructions: entry.capabilities.instructions,
                 limits: entry.capabilities.limits,
                 limits_detail: entry.limits_detail,
+                follows_folder: entry.capabilities.follows_folder,
             },
         );
     }
@@ -2149,6 +2159,7 @@ mod tests {
                 instructions: false,
                 limits: false,
                 limits_detail: None,
+                follows_folder: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());

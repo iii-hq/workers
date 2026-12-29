@@ -100,6 +100,9 @@ async fn a_chat_gets_a_worktree_from_its_own_commit() {
     let moved = moved.await.unwrap();
     assert_eq!(moved.folder, "/w/shop.fix");
     assert_eq!(moved.branch, "fix");
+    assert!(!moved.after_this_turn);
+    // The turn loop takes the chat along (`folder_of`).
+    assert!(yard.stack.calls("session::set-meta").is_empty());
     assert!(moved.note.unwrap().contains("last commit"));
     assert_eq!((moved.left_behind.len(), moved.left_behind_count), (0, 0));
     let asked = json!({ "path": "/w/shop", "base": COMMIT, "from_remote": false,
@@ -209,4 +212,54 @@ fn only_this_functions_own_answer_names_the_folder() {
     // Another worker's function of that name, and another function.
     assert_eq!(folder_of(ID, false, &said(false)), None);
     assert_eq!(folder_of("shell::exec", true, &said(false)), None);
+}
+
+/// A running turn of another harness's chat in `/w/shop`, which can or cannot
+/// go on in another folder.
+async fn foreign(follows_folder: bool) -> Yard {
+    let mut yard = Yard::new().await;
+    yard.stack = yard.stack.with_fake_worker().await;
+    {
+        let mut data = yard.stack.data.lock().unwrap();
+        data.harness = json!("acp-fake");
+        data.describe.insert(
+            "acp-fake".into(),
+            json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
+                "capabilities": { "follows_folder": follows_folder } }),
+        );
+    }
+    let send = json!({ "session_id": "s1", "message": "hello", "options": { "metadata":
+        { "fs_scope": { "root": "/w/shop" } } } });
+    let send = serde_json::from_value(send).unwrap();
+    crate::functions::send::handle(&yard.stack.deps, send)
+        .await
+        .unwrap();
+    assert_eq!(
+        yard.stack.record("s1").await.cwd.as_deref(),
+        Some("/w/shop")
+    );
+    yard
+}
+
+// Prevents: Claude Code told that it works in the new folder already, and a chat
+// whose next turn starts in the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_chat_goes_there_with_its_next_message() {
+    let yard = foreign(true).await;
+    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    assert!(moved.after_this_turn);
+    let named = yard.stack.calls("session::set-meta").pop().unwrap();
+    let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
+    assert_eq!(named["metadata"]["fs_scope"], scope);
+}
+
+// Prevents: a chat that shows a folder its agent never works in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_whose_agent_stays_in_its_folder_does_not_move() {
+    let yard = foreign(false).await;
+    assert!(
+        yard.refused("s1")
+            .await
+            .contains("Fake stays in the folder")
+    );
 }

@@ -2967,9 +2967,12 @@ it from its next call on, and so does every later one.
 
 ```json
 { "folder": "/work/shop.fix-login", "branch": "fix-login",
-  "left_behind": ["src/login.rs"], "left_behind_count": 1 }
+  "after_this_turn": false, "left_behind": ["src/login.rs"], "left_behind_count": 1 }
 ```
 
+- In another harness's chat, `after_this_turn` is `true`: its agent stays in the
+  old folder until the turn ends, and the next message starts in the new one. Only
+  where the harness declares `follows_folder`.
 - Changes that are not committed stay in the old folder, and so do files git
   ignores. `left_behind` names the first 20 of the changed ones.
 - The chat is always the calling one, and the call names no folder.

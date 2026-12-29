@@ -320,6 +320,7 @@ impl ExtTurnRecord {
             instructions: false,
             limits: false,
             limits_detail: None,
+            follows_folder: false,
         }
     }
 }
