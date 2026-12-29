@@ -21,6 +21,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  openItems: 'settings-general-open-items',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -153,6 +154,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'open-items',
+    label: 'Open pull requests and issues here',
+    trail: ['Chat'],
+    description: 'Beside the chat, instead of on the website.',
+    keywords: ['pr', 'link', 'website', 'browser', 'tab'],
+    anchor: A.openItems,
   },
 ]
 

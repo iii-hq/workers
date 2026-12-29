@@ -1,5 +1,5 @@
 import { cloneElement, isValidElement, type ReactNode, useMemo } from 'react'
-import { drawTree, markdownTree } from '@/lib/markdown'
+import { drawTree, markdownTree, OpensItems } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 import type { ItemText } from '../types'
 import { adfTree } from './adf'
@@ -94,10 +94,12 @@ export function SaidText({
       )}
     >
       {drawn ? (
-        onBase(drawn, {
-          base: base_url || answer.item.url,
-          uploads: uploads_url,
-        })
+        <OpensItems value={false}>
+          {onBase(drawn, {
+            base: base_url || answer.item.url,
+            uploads: uploads_url,
+          })}
+        </OpensItems>
       ) : (
         <p className="text-sm whitespace-pre-wrap">
           {markup === 'adf' ? adfText(value) : value}

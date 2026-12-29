@@ -159,6 +159,11 @@ export interface Source {
   sorts: string[]
   /** The filters somebody has saved at the service itself. */
   views?: { id: string; name: string }[] | null
+  /**
+   * What the address of one looks like on its host: `/{scope}/changes/{key}`,
+   * or `/issue/{key}` where the scope is in the key (`SHOP-7`).
+   */
+  paths?: Partial<Record<ItemKind, string[]>> | null
   problem?: Problem | null
 }
 

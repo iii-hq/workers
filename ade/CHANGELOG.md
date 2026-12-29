@@ -113,6 +113,9 @@
 - **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
   search, one with a word in the title and another in its branch or author comes before what was only
   found in the text.
+- **Pull requests and issues open beside the chat**, from a link in a reply and from the side panel,
+  where a connected service has them. Cmd or Ctrl and a click opens the website; "Open pull requests
+  and issues here" in Settings turns it off.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses

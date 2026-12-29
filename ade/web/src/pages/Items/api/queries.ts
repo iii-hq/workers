@@ -107,6 +107,8 @@ export function useItemSources(
   kind: ItemKind,
   workers: readonly string[],
   visible: boolean,
+  // Not for one that only wants to know whether an account is there.
+  looksAgain = true,
 ) {
   const queries = useQueryClient()
   return useQueries({
@@ -126,12 +128,13 @@ export function useItemSources(
           }
         }
       },
-      staleTime: 5 * 60_000,
-      // Somebody signs in elsewhere and comes back: the page has to notice.
+      // Somebody signs in elsewhere and comes back: that has to be noticed.
+      staleTime: ({ state }: Query<SourcesAnswer>) =>
+        hasProblem(state) ? 10_000 : 5 * 60_000,
       refetchOnWindowFocus: ({ state }: Query<SourcesAnswer>) =>
-        hasProblem(state) ? 'always' : true,
+        looksAgain && hasProblem(state) ? 'always' : true,
       refetchInterval: ({ state }: Query<SourcesAnswer>) =>
-        visible && hasProblem(state) ? 60_000 : false,
+        looksAgain && visible && hasProblem(state) ? 60_000 : false,
       enabled: visible,
     })),
     combine: (results) => ({
