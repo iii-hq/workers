@@ -259,9 +259,10 @@ describe('the chat list’s row forms', () => {
     expect(mark('Hooks')).toBe('letters')
     expect(mark('Elsewhere')).toBeUndefined()
     // The folder's mark, and nothing else, has this box.
-    expect(
-      row('Elsewhere').querySelector('[viewBox="0 0 20 20"]'),
-    ).not.toBeNull()
+    const boxes = [...row('Elsewhere').querySelectorAll('svg')].map((svg) =>
+      svg.getAttribute('viewBox'),
+    )
+    expect(boxes).toContain('0 0 20 20')
     const icon = { kind: 'emoji', emoji: '🦊' } as const
     render(
       { grouping: 'recent' },
@@ -329,7 +330,7 @@ describe('the chat list’s row forms', () => {
     const draft = () =>
       host.querySelector('[data-unsent-chat="new"]') as HTMLElement
     render({ grouping: 'recent' }, { conversations })
-    expect(draft().textContent).toBe('acme-webFix the build')
+    expect(draft().textContent).toBe('AWacme-webFix the build')
     expect(draft().getAttribute('data-row-variant')).toBe('card')
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,

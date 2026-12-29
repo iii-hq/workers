@@ -263,11 +263,17 @@ describe('conversationRowView', () => {
     expect(view({ projectId: 'prj_acme' }).project).toEqual({
       name: 'acme-web',
       color: 'teal',
+      chatProject: acme,
     })
     // The folder too, for the hover card: it may be a worktree of its own.
     expect(
       view({ projectId: 'prj_acme', workingDir: '/home/u/acme-2/' }).project,
-    ).toEqual({ name: 'acme-web', color: 'teal', path: '/home/u/acme-2' })
+    ).toEqual({
+      name: 'acme-web',
+      color: 'teal',
+      path: '/home/u/acme-2',
+      chatProject: acme,
+    })
     expect(view({ workingDir: '/home/u/scratch/' }).project).toEqual({
       name: 'scratch',
       path: '/home/u/scratch',
