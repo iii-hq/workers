@@ -73,6 +73,7 @@ describe('a schedule whose agent runs in another harness', () => {
       { harness: 'claude-code' },
       { harness: 'claude-code', model: 'm-9' },
       { harness: 'claude-code', each_run: 'new_chat', quiet: true },
+      { harness: 'claude-code', each_run: 'fresh_session' },
     ]) {
       const target = { agent: { ...as, session_id: null } }
       host = await app(cron({ over: { digest: { target } } }))
@@ -80,7 +81,11 @@ describe('a schedule whose agent runs in another harness', () => {
       await host.tick(250)
       expect(host.findAll('runs-as')).toEqual([])
       expect(host.prop('prompt', 'hint')).toBe(
-        'each_run' in as ? 'In a new chat for each run.' : 'In a chat of its own, that each run goes on with.',
+        as.each_run === 'fresh_session'
+          ? 'In the same chat, with a fresh session each run.'
+          : as.each_run === 'new_chat'
+            ? 'In a new chat for each run.'
+            : 'In a chat of its own, that each run goes on with.',
       )
       await host.type('prompt', 'Summarise open and stale PRs')
       await host.press('save')

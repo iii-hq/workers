@@ -19,6 +19,7 @@ function functions(answer: unknown): Choice[] {
     const row = asRecord(item)
     if (typeof row?.function_id !== 'string' || !row.function_id) continue
     if (/(?:^|::)cron::schedules::(?:create|update|resume|run)$/.test(row.function_id)) continue
+    if (/(?:^|::)harness::schedules::start_fresh$/.test(row.function_id)) continue
     const choice = { functionId: row.function_id, namespace: typeof row.namespace === 'string' ? row.namespace : '' }
     found.set(keyOf(choice), choice)
   }

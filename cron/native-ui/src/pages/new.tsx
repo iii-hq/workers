@@ -748,6 +748,8 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
 
 const agentHint = (target: Target | null) => {
   if (target?.kind === 'agent' && target.sessionId) return 'In the chat it already has.'
+  if (target?.kind === 'agent' && target.eachRun === 'fresh_session')
+    return 'In the same chat, with a fresh session each run.'
   if (target?.kind === 'agent' && target.eachRun === 'new_chat') return 'In a new chat for each run.'
   return 'In a chat of its own, that each run goes on with.'
 }

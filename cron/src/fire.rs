@@ -12,6 +12,8 @@ use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork,
 use crate::log::{Log, Reason};
 use crate::quiet;
 
+mod fresh;
+
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
 pub const HARNESS_RELEASE_FN: &str = "harness::schedules::release";
 const HARNESS_SEND_FN: &str = "harness::send";
@@ -457,7 +459,7 @@ impl Firing<'_> {
             // Only the chat that every run goes on in is the schedule's own. One
             // made for a single run names the schedule under another key.
             let mark = match agent.each_run {
-                EachRun::SameChat => "cron_schedule",
+                EachRun::SameChat | EachRun::FreshSession => "cron_schedule",
                 EachRun::NewChat => "cron_schedule_run",
             };
             request["session"] = json!({
@@ -488,6 +490,12 @@ impl Firing<'_> {
             {
                 request["options"]["agent"] = json!(profile);
             }
+        }
+        // Only the send is retried if someone gets in between the reset and the prompt.
+        if agent.each_run == EachRun::FreshSession
+            && let Err(outcome) = fresh::start(bus, &session_id, agent, self, time.up).await
+        {
+            return outcome;
         }
         let mut waiting_for_answer = None;
         let (sent, asked_at, prompt, before) = loop {
@@ -1123,6 +1131,8 @@ async fn disconnected(bus: &dyn Bus) {
 
 #[cfg(test)]
 mod tests {
+    mod fresh_sessions;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -1137,6 +1147,11 @@ mod tests {
     struct Harness {
         check: Result<Value, &'static str>,
         check_delay: Duration,
+        info: Option<Value>,
+        clear: Result<Value, &'static str>,
+        clear_busy: Mutex<usize>,
+        offline: bool,
+        before: Vec<Value>,
         sends: Result<Value, &'static str>,
         busy: Mutex<VecDeque<usize>>,
         statuses: Mutex<VecDeque<Value>>,
@@ -1185,6 +1200,13 @@ mod tests {
             Self {
                 check: Ok(Value::Null),
                 check_delay: Duration::ZERO,
+                info: Some(json!({
+                    "function_id": fresh::START, "namespace": "jobs",
+                })),
+                clear: Ok(json!({ "cleared": true })),
+                clear_busy: Mutex::default(),
+                offline: false,
+                before: Vec::new(),
                 sends: Ok(json!({ "accepted": true })),
                 busy: Mutex::default(),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
@@ -1250,14 +1272,18 @@ mod tests {
                 .iter()
                 .filter(|call| call.function_id == HARNESS_SEND_FN)
                 .collect();
-            assert_eq!(sent.len(), 1, "one message a run");
+            assert_eq!(sent.len(), 1, "one prompt a run");
             sent[0].payload.clone()
         }
     }
 
     impl Bus for Harness {
+        fn namespace(&self) -> String {
+            "jobs".into()
+        }
+
         fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
-            let answer = if call.function_id == CHECK {
+            if call.function_id == CHECK {
                 let delay = self.check_delay;
                 let answer = self.check.clone().map_err(|code| Error::Remote {
                     code: code.into(),
@@ -1269,6 +1295,11 @@ mod tests {
                     tokio::time::sleep(delay).await;
                     answer
                 });
+            }
+            let answer = if self.offline {
+                Err(Error::NotConnected)
+            } else if call.function_id == FUNCTION_INFO_FN {
+                self.info.clone().ok_or(Error::Timeout)
             } else if call.function_id == HARNESS_STATUS_FN {
                 let mut statuses = self.statuses.lock().unwrap();
                 let next = statuses.front().cloned().unwrap_or(Value::Null);
@@ -1283,7 +1314,8 @@ mod tests {
                 let state = if there { "ready" } else { "install" };
                 Ok(json!({ "harnesses": [
                     { "id": "iii", "state": "ready" },
-                    { "id": "claude-code", "state": state },
+                    { "id": "claude-code", "state": state, "capabilities": { "clear": true } },
+                    { "id": "acp-codex", "state": "ready", "capabilities": { "clear": false } },
                 ] }))
             } else if call.function_id == PENDING_FN {
                 Ok(json!({ "pending": self.pending }))
@@ -1311,7 +1343,8 @@ mod tests {
                 } }))
             } else if call.function_id == MESSAGES_FN {
                 let sent = self.last_send()["message"].clone();
-                let mut messages = vec![says("user", sent.as_str().unwrap())];
+                let mut messages = self.before.clone();
+                messages.push(says("user", sent.as_str().unwrap()));
                 messages.extend(self.after.iter().cloned());
                 if self.wrote
                     && self
@@ -1353,7 +1386,18 @@ mod tests {
                     stacktrace: None,
                 })
             } else {
-                self.sends.clone().map_err(|message| Error::Remote {
+                let send = if call.function_id == fresh::START {
+                    let mut busy = self.clear_busy.lock().unwrap();
+                    if *busy > 0 {
+                        *busy -= 1;
+                        Ok(json!({ "cleared": false, "busy": true }))
+                    } else {
+                        self.clear.clone()
+                    }
+                } else {
+                    self.sends.clone()
+                };
+                send.map_err(|message| Error::Remote {
                     code: "INVALID_REQUEST".to_string(),
                     message: message.to_string(),
                     stacktrace: None,

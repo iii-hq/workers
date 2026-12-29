@@ -1181,6 +1181,30 @@ async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() 
     keeper.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_start_fresh_fails_the_run_without_sending() {
+    let world = World::new();
+    let keeper = start(&world).await;
+    let agent = json!({ "prompt": "Look", "model": "acme/small", "each_run": "fresh_session" });
+    let agents = Wanted {
+        target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+        ..wanted(HOURLY)
+    };
+    let id = create(&keeper, agents).await;
+    keeper.run_now(&id, None).await.unwrap();
+    until("it failed", || log(&keeper, &id).totals.failed == 1).await;
+    let run = &log(&keeper, &id).runs[0];
+    assert_eq!(run.session_id, Some(format!("cron-{id}")));
+    assert!(
+        run.error
+            .as_deref()
+            .unwrap()
+            .contains("start a fresh session")
+    );
+    assert!(world.calls_of("harness::send").is_empty());
+    keeper.shutdown();
+}
+
 /// Prevents: a client that tells a person of a run that found nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {

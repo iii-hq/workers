@@ -20,13 +20,13 @@ const MAX_NAME: usize = 120;
 /// State writes every schedule each time one changes.
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The functions that decide what a schedule calls. None of them is a target:
-/// what a fire calls is what was checked, when it was saved and as it fires.
-const NOT_TARGETS: [&str; 4] = [
+/// A schedule cannot change what runs or reset a chat as its target.
+const NOT_TARGETS: [&str; 5] = [
     "cron::schedules::create",
     "cron::schedules::update",
     "cron::schedules::resume",
     "cron::schedules::run",
+    "harness::schedules::start_fresh",
 ];
 
 pub mod codes {
@@ -169,6 +169,8 @@ pub enum EachRun {
     /// On in the schedule's own chat: its agent knows what it said before.
     #[default]
     SameChat,
+    /// In the same chat, with no conversation from the runs before.
+    FreshSession,
     /// In a new chat: its agent knows nothing of the runs before.
     NewChat,
 }
@@ -648,6 +650,20 @@ impl Definition {
                         );
                     }
                 }
+                if agent.each_run == EachRun::FreshSession {
+                    if agent.session_id.is_some() {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "fresh_session needs the schedule's own chat. Leave out target.agent.session_id or choose same_chat.",
+                        );
+                    }
+                    if agent.prompt.trim_start().starts_with('/') {
+                        return refuse(
+                            codes::INVALID_TARGET,
+                            "fresh_session needs a prompt. Say what the agent should do instead of a slash command.",
+                        );
+                    }
+                }
                 if agent.session_id.is_some() && agent.each_run == EachRun::NewChat {
                     return refuse(
                         codes::INVALID_TARGET,
@@ -873,9 +889,14 @@ mod tests {
                 ..wanted()
             })
         };
-        for name in ["create", "update", "resume", "run"] {
-            let id = format!("cron::schedules::{name}");
-            assert_eq!(code(calling(id.clone())), "INVALID_TARGET");
+        for id in [
+            "cron::schedules::create",
+            "cron::schedules::update",
+            "cron::schedules::resume",
+            "cron::schedules::run",
+            "harness::schedules::start_fresh",
+        ] {
+            assert_eq!(code(calling(id.into())), "INVALID_TARGET");
             assert_eq!(code(calling(format!("laptop::{id}"))), "INVALID_TARGET");
             assert!(
                 calling(format!("my{id}")).is_ok(),
@@ -907,6 +928,7 @@ mod tests {
             " acme::pending",
             "cron::schedules::create",
             "other::cron::schedules::run",
+            "other::harness::schedules::start_fresh",
         ] {
             assert_eq!(code(with(id, None)), "INVALID_TARGET");
         }
@@ -1010,6 +1032,9 @@ mod tests {
             json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
             json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
             json!({ "prompt": "Look", "each_run": "new_chat", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "each_run": "fresh_session", "session_id": "chat-7" }),
+            json!({ "prompt": " /Clear ", "each_run": "fresh_session", "model": "m" }),
+            json!({ "prompt": "/run this", "each_run": "fresh_session", "model": "m" }),
             json!({ "prompt": "Look", "quiet": true, "session_id": "chat-7" }),
             json!({ "prompt": " /compact", "quiet": true, "model": "m" }),
         ] {

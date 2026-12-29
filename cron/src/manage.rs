@@ -40,7 +40,7 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, once or at the times of a cron expression: \
      { id?, name, expression | at, timezone?, target: { function_id, namespace?, input? } | { agent: { prompt, \
-     model?, profile?, harness?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet?, \
+     model?, profile?, harness?, session_id?, each_run?: 'same_chat' | 'fresh_session' | 'new_chat', quiet?, \
      only_if?: { function_id, namespace?, input? } } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
@@ -52,6 +52,9 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      labelled with the check function, before any quiet request. Slash commands stay unchanged. \
      A scheduled message waits until its chat is free, including while a question or approval is open. This counts toward timeout_ms. \
      With overlap queue, a newer run replaces one waiting for an answer. \
+     fresh_session keeps the schedule's own chat and starts each run without its earlier conversation. \
+     Omit session_id. Replies continue the latest run. Use a prompt without a slash command. The harness must support harness::schedules::start_fresh. \
+     A schedule cannot call that function as its target. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). For something that happens once give at instead, such as \
@@ -66,7 +69,7 @@ pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { 
      the limit away. at with an offset needs timezone, and missed and overlap stay as they are: \
      send 'run_once' and 'queue' with it for a time that must not be lost. An agent target that omits only_if keeps its check. Use only_if: null to \
      remove it. Switching to a function target also drops the check. With revision, \
-     it fails with REVISION_CONFLICT when the schedule changed since it was read. A message still waiting for a free chat is not sent.";
+     it fails with REVISION_CONFLICT when the schedule changed since it was read. A message still waiting for a free chat is not sent. Set target.agent.each_run to fresh_session to start fresh each time in the schedule's own chat.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
      progress goes on, but one waiting for its model or a free chat ends.";
