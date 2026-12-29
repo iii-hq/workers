@@ -5,7 +5,7 @@ import { KindCard } from './kinds'
 import type { Kind, Project } from './live'
 import { PLACE_KINDS, type Place, type PlaceKind, placeOf, scopeFor, scopeOf } from './places'
 import { AS_USUAL } from './rules'
-import { asObject, at, errorAt, type JsonObject, put, textAt } from './value'
+import { asObject, at, errorAt, put, textAt } from './value'
 
 const SCOPES = 'scopes'
 
@@ -152,48 +152,48 @@ function PlaceCard({
 }: Draft & { kinds: Kind[]; place: Place; isPicked: boolean; onRemove(): void }) {
   const base = [SCOPES, place.scope]
   const card = useRef<HTMLDivElement>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a picked card is a new one, see its key
+  // A picked card is a new one, see its key.
   useEffect(() => {
     if (isPicked) card.current?.querySelector('button')?.focus()
-  }, [])
+  }, [isPicked])
   return (
     <div ref={card}>
-    <Fold
-      title={place.name}
-      note={place.what ?? undefined}
-      startOpen={isPicked}
-      wrong={errorAt(draft.errors, base) !== undefined}
-    >
-      {() => (
-        <>
-          <SettingsList className="writing-ui-inner">
-            <ModelFields {...draft} base={base} empty={{ model: AS_USUAL, thinking: { label: AS_USUAL } }} />
-            <TextField
-              {...draft}
-              label="Your style"
-              path={[...base, 'style']}
-              description="Replaces your usual style here."
-              whenEmpty={textAt(draft.value, ['style'])}
-            />
-          </SettingsList>
-          <div className="writing-ui-nested">
-            {kinds.map((kind) => (
-              <KindCard key={kind.id} {...draft} kind={kind} base={base} />
-            ))}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="writing-ui-remove"
-              aria-label={`Remove what is different in ${place.name}`}
-              onClick={onRemove}
-            >
-              Remove what is different here
-            </Button>
-          </div>
-        </>
-      )}
-    </Fold>
+      <Fold
+        title={place.name}
+        note={place.what ?? undefined}
+        startOpen={isPicked}
+        wrong={errorAt(draft.errors, base) !== undefined}
+      >
+        {() => (
+          <>
+            <SettingsList className="writing-ui-inner">
+              <ModelFields {...draft} base={base} empty={{ model: AS_USUAL, thinking: { label: AS_USUAL } }} />
+              <TextField
+                {...draft}
+                label="Your style"
+                path={[...base, 'style']}
+                description="Replaces your usual style here."
+                whenEmpty={textAt(draft.value, ['style'])}
+              />
+            </SettingsList>
+            <div className="writing-ui-nested">
+              {kinds.map((kind) => (
+                <KindCard key={kind.id} {...draft} kind={kind} base={base} />
+              ))}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="writing-ui-remove"
+                aria-label={`Remove what is different in ${place.name}`}
+                onClick={onRemove}
+              >
+                Remove what is different here
+              </Button>
+            </div>
+          </>
+        )}
+      </Fold>
     </div>
   )
 }

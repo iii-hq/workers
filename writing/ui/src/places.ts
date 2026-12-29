@@ -42,6 +42,7 @@ export function placeOf(scope: string, projects: readonly Project[] = []): Place
   const project = projects.find((one) => scopeOf(one) === scope)
   if (project) return { scope, name: project.name, what: null }
   const known = PLACE_KINDS.find(({ value }) => scope.startsWith(`${value}:`))
-  if (!known) return { scope, name: scope, what: scope.startsWith('project:') ? 'A project that is gone' : 'Another place' }
+  if (!known)
+    return { scope, name: scope, what: scope.startsWith('project:') ? 'A project that is gone' : 'Another place' }
   return { scope, name: scope.slice(known.value.length + 1), what: known.label }
 }
