@@ -205,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_woken_page_is_told_only_what_its_engine_can_follow() {
+    fn a_page_is_told_only_what_its_engine_can_follow() {
         for engine in [BrowserEngine::Lightpanda, BrowserEngine::Obscura] {
             assert!(!wants_telling(Appearance::Dark, engine));
         }
