@@ -29,6 +29,7 @@ import {
   defineWidget,
   EmptyState,
   Gauge,
+  HeatGrid,
   HtmlView,
   type Hue,
   Icon,
@@ -43,14 +44,19 @@ import {
   Markdown,
   Meter,
   Page,
+  type Part,
   Pin,
   Progress,
   RemoteScreen,
+  Ring,
+  Road,
   Row,
   Scroll,
   Segmented,
+  Sentence,
   Sheet,
   Spacer,
+  Spine,
   Spinner,
   Stat,
   StatusDot,
@@ -59,6 +65,8 @@ import {
   Switch,
   Text,
   TextField,
+  Tiles,
+  Timeline,
   Timestamp,
   Waveform,
   Widget,
@@ -808,6 +816,161 @@ const HtmlViewThumb = () => (
   </Thumb>
 )
 
+// ── What is made of parts, and when it lands (catalogue 8) ──────────────────
+
+const DAY = 24 * 60 * MIN
+const parts = (done: number, review: number, doing: number, todo: number): Part[] => [
+  { state: 'done', value: done },
+  { state: 'review', value: review },
+  { state: 'doing', value: doing },
+  { state: 'todo', value: todo },
+]
+
+const RingThumb = () => (
+  <Thumb name="Ring" align="center">
+    <Ring
+      label="24 of 44 done"
+      size={136}
+      hue="blue"
+      parts={parts(24, 3, 4, 13)}
+      arcs={[parts(14, 0, 0, 0), parts(7, 1, 3, 1), parts(3, 1, 1, 4), parts(0, 1, 0, 8)].map((p, i) => ({
+        id: String(i),
+        label: `Milestone ${i + 1}`,
+        parts: p,
+      }))}
+      text="55"
+      unit="%"
+      detail="24 of 44"
+    />
+  </Thumb>
+)
+
+const RoadThumb = () => (
+  <Thumb name="Road" gap={14}>
+    <Row justify="spaceBetween">
+      <Text role="strong">Signed payloads</Text>
+      <Text role="small" tone="attention">
+        2 days late
+      </Text>
+    </Row>
+    <Road
+      label="Due in 5 days, lands 2 days late"
+      hue="blue"
+      from={CLOCK - 14 * DAY}
+      due={CLOCK + 5 * DAY}
+      lands={CLOCK + 7 * DAY}
+      words={{ now: 'Today', due: 'Due', lands: 'Lands' }}
+    />
+  </Thumb>
+)
+
+const TilesThumb = () => (
+  <Thumb name="Tiles">
+    <Tiles
+      gap={6}
+      ids={['a', 'b', 'c', 'd', 'e']}
+      layouts={[
+        {
+          rows: [
+            { cells: [{ w: 2, tiles: ['a'] }, { tiles: ['b'] }], height: 70 },
+            { each: ['c', 'd', 'e'], min: 60 },
+          ],
+        },
+      ]}
+    >
+      <Block label="For you" />
+      <Block label="Week" />
+      <Block label="One" />
+      <Block label="Two" />
+      <Block label="Three" />
+    </Tiles>
+  </Thumb>
+)
+
+const SpineThumb = () => (
+  <Thumb name="Spine">
+    <Spine
+      gap={8}
+      items={[
+        { mark: 'now', label: 'Today' },
+        { mark: 'due', label: 'Friday', detail: '3 days' },
+        { mark: 'due', label: 'Monday', detail: '6 days' },
+      ]}
+    >
+      <Text role="small">7 agents are working</Text>
+      <Block label="Signed payloads" />
+      <Block label="Last details" />
+    </Spine>
+  </Thumb>
+)
+
+const TimelineThumb = () => (
+  <Thumb name="Timeline">
+    <Timeline
+      from={CLOCK - 20 * DAY}
+      to={CLOCK + 16 * DAY}
+      zone="UTC"
+      now
+      nowLabel="Today"
+      tracks={[
+        {
+          id: 'webhooks',
+          label: 'Webhooks v2',
+          hue: 'blue',
+          spans: [
+            { id: 'retry', from: CLOCK - 20 * DAY, to: CLOCK - 15 * DAY, parts: parts(1, 0, 0, 0) },
+            {
+              id: 'signed',
+              from: CLOCK - 14 * DAY,
+              to: CLOCK + 5 * DAY,
+              due: CLOCK + 5 * DAY,
+              lands: CLOCK + 10 * DAY,
+              parts: parts(7, 1, 3, 1),
+              label: 'Signed',
+            },
+          ],
+        },
+      ]}
+    />
+  </Thumb>
+)
+
+const HeatGridThumb = () => (
+  <Thumb name="HeatGrid" align="center">
+    <HeatGrid
+      width={250}
+      a11yLabel="Tickets done each day"
+      rows={['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']}
+      columns={Array.from({ length: 13 }, (_, i) => `week ${i + 1}`)}
+      cells={Array.from({ length: 91 }, (_, i) => ({
+        r: i % 7,
+        c: Math.floor(i / 7),
+        level: i % 7 > 4 ? 0 : ((i * 5) % 8) / 8,
+      }))}
+      cell={14}
+      hue="green"
+    />
+  </Thumb>
+)
+
+const SentenceThumb = () => (
+  <Thumb name="Sentence">
+    <Sentence
+      parts={[
+        'With',
+        { id: 'agents', text: '4 agents', step: true },
+        'it lands on',
+        { id: 'day', text: 'Jan 9' },
+        ',',
+        { text: '4 days late', tone: 'attention' },
+        '.',
+      ]}
+      onChange={() => {}}
+      onSelect={() => {}}
+    />
+  </Thumb>
+)
+
 // ── What the web port doesn't draw ──────────────────────────────────────────
 
 /** A static card (its icon, what it does, and who draws it) in place of a scene, made of pieces the web port draws. */
@@ -826,12 +989,9 @@ function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: s
 const NATIVE_ONLY: [number, string, KnownIcon, Hue, string][] = [
   [5, 'Slider', 'sliders-horizontal', 'blue', 'A number on a track, with steps and marks'],
   [5, 'TimePicker', 'calendar-clock', 'teal', "The platform's time and date picker, in place"],
-  [5, 'Sentence', 'text-cursor-input', 'purple', 'A schedule in words, with gaps to tap'],
   [5, 'DataGrid', 'table-2', 'blue', 'A table of many rows that sorts and filters'],
   [5, 'Countdown', 'timer', 'amber', "The time left, counted by the host's clock"],
-  [5, 'Timeline', 'rows-3', 'teal', 'Lanes of runs over the hours, and now'],
   [5, 'Dial', 'clock', 'purple', 'A day on a 24-hour face, with a hand to turn'],
-  [5, 'HeatGrid', 'layout-grid', 'green', 'What starts when: rows by columns of colour'],
   [5, 'ValueView', 'braces', 'blue', 'Any JSON value as a form, edited in place'],
   [5, 'Diff', 'file-diff', 'rose', 'What changed between two values'],
   [5, 'Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
@@ -882,6 +1042,13 @@ const INLINE = {
   Compare: CompareThumb,
   Blocks: BlocksThumb,
   Pin: PinThumb,
+  Ring: RingThumb,
+  Road: RoadThumb,
+  Tiles: TilesThumb,
+  Spine: SpineThumb,
+  Timeline: TimelineThumb,
+  HeatGrid: HeatGridThumb,
+  Sentence: SentenceThumb,
   HtmlView: HtmlViewThumb,
   ...Object.fromEntries(
     NATIVE_ONLY.map(([catalog, name, icon, hue, caption]) => [
@@ -895,7 +1062,7 @@ const INLINE = {
 const PAGES = { Page: PageThumb, ListDetail: ListDetailThumb, Sheet: SheetThumb }
 
 defineApp({
-  catalog: 7,
+  catalog: 8,
   // Declared so the thumbnails may draw a Widget.
   widgets: {
     machine: defineWidget({ title: 'Machine', icon: 'cpu', sizes: ['S', 'M', 'L'], view: WidgetScene }),
