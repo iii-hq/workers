@@ -79,21 +79,24 @@ export function ValueEditor({
   const draftRef = useRef(draft)
   draftRef.current = draft
   const [fresh, setFresh] = useState(false)
-  const request = useRef(0)
+  const pending = useRef<{ again: boolean; beforeSave: boolean } | null>(null)
   useEffect(() => {
     if (!savedFlash) return
     const timer = window.setTimeout(() => setSavedFlash(false), 2400)
     return () => window.clearTimeout(timer)
   }, [savedFlash])
 
-  const load = useCallback(() => {
-    const current = ++request.current
-    setFresh(false)
-    setLoadError(null)
+  const load = useCallback(function read() {
+    if (pending.current) {
+      pending.current.again = true
+      return
+    }
+    const current = { again: false, beforeSave: false }
+    pending.current = current
     host.iii
       .call<unknown>('state::get', { scope, key: itemKey })
       .then((value) => {
-        if (current !== request.current) return
+        if (current !== pending.current || current.beforeSave) return
         setFresh(true)
         setLoadError(null)
         const previous = storedRef.current
@@ -103,19 +106,27 @@ export function ValueEditor({
           setServerNotice({ value })
         } else {
           if (changed) setLiveAt(Date.now())
-          if (draftRef.current === text) setDraft(null)
           setStored({ loaded: true, value })
           setServerNotice(null)
         }
       })
       .catch((err: unknown) => {
-        if (current === request.current) setLoadError(errorMessage(err))
+        if (current !== pending.current || current.beforeSave) return
+        setFresh(false)
+        setLoadError(errorMessage(err))
+      })
+      .finally(() => {
+        if (current !== pending.current) return
+        pending.current = null
+        if (current.again || current.beforeSave) read()
       })
   }, [host, scope, itemKey])
   useEffect(() => {
+    setFresh(false)
+    setLoadError(null)
     load()
     return () => {
-      request.current++
+      pending.current = null
     }
   }, [load])
   const canWrite = writable && fresh && !loadError
@@ -124,7 +135,12 @@ export function ValueEditor({
     ? JSON.stringify(stored.value ?? null, null, 2)
     : ''
   const text = draft ?? storedText
-  const dirty = draft !== null && draft !== storedText
+  // GET returns null for both a missing key and a stored JSON null.
+  const matches = draft === storedText && (draft !== 'null' || (writable && !missing))
+  const dirty = draft !== null && !matches
+  useEffect(() => {
+    if (fresh && matches) setDraft(null)
+  }, [fresh, matches])
 
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
@@ -171,6 +187,7 @@ export function ValueEditor({
         key: itemKey,
         value: parsed,
       })
+      if (pending.current) pending.current.beforeSave = true
       setStored({ loaded: true, value: parsed })
       setDraft((current) => (current === text ? null : current))
       setServerNotice(null)

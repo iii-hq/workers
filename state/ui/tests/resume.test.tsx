@@ -3,7 +3,9 @@ import type { Host } from '@iii-dev/console-ui'
 import { Activity, act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import type { StateEvent, Subscribe } from '../src/lib/events'
 import { StateManagerPage } from '../src/page'
+import { ValueEditor } from '../src/page/ValueEditor'
 
 vi.mock('@iii-dev/console-ui', () => {
   const Box = ({ children }: { children: ReactNode }) => <div>{children}</div>
@@ -20,7 +22,10 @@ vi.mock('@iii-dev/console-ui', () => {
       <button type="button" onClick={onClick}>{label}</button>
     ),
     CodeEditor: ({ value, onChange }: { value: string; onChange(value: string): void }) => (
-      <button type="button" onClick={() => onChange('42')}>{value}</button>
+      <>
+        <button type="button" onClick={() => onChange('42')}>{value}</button>
+        <button type="button" onClick={() => onChange('null')}>Enter null</button>
+      </>
     ),
   }
 })
@@ -114,5 +119,106 @@ it('keeps the selected key and draft while the scope and value are checked again
   } finally {
     await act(() => root.unmount())
     vi.unstubAllGlobals()
+  }
+})
+
+function editor(call: (id: string) => Promise<unknown>) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const node = document.createElement('div')
+  const root = createRoot(node)
+  const host = { iii: { call } } as unknown as Host
+  const dirty = vi.fn()
+  let listener: ((event: StateEvent) => void) | undefined
+  const subscribe: Subscribe = (next) => {
+    listener = next
+    return () => { listener = undefined }
+  }
+  return {
+    node,
+    dirty,
+    button: (name: string) => Array.from(node.querySelectorAll('button')).find((b) => b.textContent === name)!,
+    show: (mode: 'visible' | 'hidden', writable = true, missing = false) => act(() => root.render(
+      <Activity mode={mode}>
+        <ValueEditor
+          host={host} scope="orders" itemKey="total" subscribe={subscribe} narrow={false}
+          writable={writable} missing={missing} listError={null} retryLists={vi.fn()}
+          onBack={vi.fn()} onDirtyChange={dirty}
+        />
+      </Activity>,
+    )),
+    notify(order: number) {
+      const event = {
+        type: 'state', event_type: 'state:updated', scope: 'orders', key: 'total',
+        old_value: order - 1, new_value: order, order,
+      } as const
+      listener?.(event)
+    },
+    async close() {
+      await act(() => root.unmount())
+      vi.unstubAllGlobals()
+    },
+  }
+}
+
+it.each([true, false])('checks membership before accepting a null draft (missing: %s)', async (missing) => {
+  const call = vi.fn<() => Promise<number | null>>().mockResolvedValueOnce(1).mockResolvedValue(null)
+  const view = editor(call)
+  try {
+    await view.show('visible')
+    await act(() => view.button('Enter null').click())
+    await view.show('hidden')
+    await view.show('visible', false)
+    expect(view.dirty).toHaveBeenLastCalledWith(true)
+    expect(view.button('save').disabled).toBe(true)
+    await view.show('visible', true, missing)
+    expect(view.dirty).toHaveBeenLastCalledWith(missing)
+    expect(view.button('save').disabled).toBe(!missing)
+    if (missing) {
+      expect(view.node.textContent).toContain('saving recreates it')
+      await act(() => view.button('save').click())
+      expect(call).toHaveBeenCalledWith('state::set', { scope: 'orders', key: 'total', value: null })
+    }
+  } finally {
+    await view.close()
+  }
+})
+
+it('settles each read and follows a burst of writes with one more read', async () => {
+  let finish!: (value: number) => void
+  const call = vi.fn((id: string) => id === 'state::set'
+    ? Promise.resolve()
+    : new Promise<number>((resolve) => { finish = resolve }))
+  const view = editor(call)
+  try {
+    await view.show('visible')
+    await act(() => {
+      view.notify(2)
+      view.notify(3)
+    })
+    expect(call).toHaveBeenCalledTimes(1)
+    await act(() => finish(1))
+    expect(call).toHaveBeenCalledTimes(2)
+    await act(() => view.button('1').click())
+    expect(view.button('save').disabled).toBe(false)
+    await act(() => {
+      view.notify(4)
+      view.notify(5)
+    })
+    await act(() => finish(3))
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(view.button('42')).toBeDefined()
+    expect(view.button('save').disabled).toBe(false)
+    await act(() => finish(5))
+    expect(call).toHaveBeenCalledTimes(3)
+    await act(() => view.button('load latest (discards your draft)').click())
+    await act(() => view.button('5').click())
+    await act(() => view.notify(6))
+    await act(() => view.button('save').click())
+    await act(() => finish(6))
+    expect(view.button('42')).toBeDefined()
+    await act(() => finish(42))
+    expect(view.button('save').disabled).toBe(true)
+  } finally {
+    await view.close()
   }
 })
