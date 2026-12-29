@@ -6,46 +6,63 @@ describe('foldersOfCall', () => {
   it.each<[unknown, string[]]>([
     [{ command: 'cd /repo && ls' }, ['/repo']],
     [{ command: 'cd "/my repo"' }, ['/my repo']],
+    [{ command: 'cd /my\\ repo # cd /other' }, ['/my repo']],
     [{ command: ['bash', '-lc', 'cd /repo\nmake'] }, ['/repo']],
+    [{ command: 'bash', args: ['-lc', 'cd "/my repo" && ls'] }, ['/my repo']],
     [{ command: 'sh -c "cd /repo && ls"' }, ['/repo']],
     [{ command: 'git -c a=b -C /repo status' }, ['/repo']],
     [{ command: 'git', args: ['-C', '/repo', 'log'] }, ['/repo']],
-    [{ function: 'shell::exec', payload: { cwd: '/repo/' } }, ['/repo']],
-    // Where it ends up counts, not what it came through.
-    [{ command: 'cd /b; make', cwd: '/a' }, ['/b']],
-    [{ command: 'cd /repo && cd ./api/src' }, ['/repo/api/src']],
-    [
-      { command: 'cd api; git -C /web log', cwd: '/repo' },
-      ['/web', '/repo/api'],
-    ],
     [{ command: 'if cd /repo; then (A=1 make); fi' }, ['/repo']],
-    [{ command: 'cd /my\\ repo # cd /other' }, ['/my repo']],
     [
-      { command: 'bash', args: ['-lc', 'cd "/my repo" && ls'], cwd: '/a' },
-      ['/a', '/my repo'],
+      { command: 'cd /repo>/dev/null 2>&1; cd 2>/dev/null /b' },
+      ['/repo', '/b'],
     ],
-    // Up from there leads elsewhere when a symlink is on the way.
-    [{ command: 'cd ../other', cwd: '/repo/link' }, []],
-    // Only the shell knows what these stand for, or where they start.
-    [{ command: 'cd /repo && cd $X' }, []],
-    [{ command: 'cd /a/*; cd src' }, []],
-    [{ command: 'cd -' }, []],
-    [{ command: 'cd ~/repo' }, []],
-    // No change of folder on this machine.
+    [{ function: 'shell::exec', payload: { cwd: '/repo/' } }, ['/repo']],
+    // Whatever it goes through counts.
+    [{ command: 'cd /b; make', cwd: '/a' }, ['/a', '/b']],
+    [{ command: 'cd /b || cd /c' }, ['/b', '/c']],
+    [{ command: 'cd /repo && cd ./api && ls' }, ['/repo', '/repo/api']],
+    [
+      { command: 'H=$(cd /b && pwd); cd src', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [{ command: '(cd /b) && cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
+    // Below the chat's own folder, or one that counts already.
+    [{ command: 'cd api && ls; cd -' }, []],
+    // Words that are only words.
     [{ command: 'ssh host "cd /srv && ls"' }, []],
-    [{ command: 'cd /b && docker run x sh -c "cd /srv"', cwd: '/a' }, ['/b']],
-    [{ command: 'cd /srv/docker/app && make', cwd: '/a' }, ['/srv/docker/app']],
+    [{ command: 'cd /b && docker run x sh -c "cd /srv"' }, ['/b']],
     [{ command: 'git commit -m "x; cd /y"', cwd: '/a' }, ['/a']],
+    [{ command: `bash -lc 'printf "x; cd /y"'`, cwd: '/a' }, ['/a']],
+    [{ command: 'echo', args: ['x; cd /y'], cwd: '/a' }, ['/a']],
+    [{ command: 'echo cd /y; gcd /y; grep -C /y' }, []],
+    // Another disk.
     [{ sandbox_id: 's', cmd: 'bash', args: ['-lc', 'cd /tmp'] }, []],
     [{ command: 'ls', cwd: '/x', target: { sandbox_id: 's' } }, []],
     [{ command: 'ls', cwd: '/x', target: { kind: 'host' } }, ['/x']],
-    [{ command: `bash -lc 'printf "hello; cd /other"'`, cwd: '/a' }, ['/a']],
-    [{ command: 'echo', args: ['hello; cd /other'], cwd: '/a' }, ['/a']],
-    [{ command: 'cat > x <<EOF\ncd /other\nEOF', cwd: '/a' }, ['/a']],
-    [{ command: 'echo cd /repo; gcd /repo; grep -C /repo' }, []],
     [undefined, []],
   ])('reads %j', (input, folders) => {
-    expect([...new Set(foldersOfCall(input))]).toEqual(folders)
+    expect(foldersOfCall(input)).toEqual({ folders, complete: true })
+  })
+
+  it.each<[unknown, string[]]>([
+    [{ command: 'cd /repo && cd $X && ls' }, ['/repo']],
+    [{ command: 'cd /a/*' }, []],
+    [{ command: 'cd ~/repo' }, []],
+    [{ command: 'cd' }, []],
+    [{ command: 'git -C "$WT" log', cwd: '/a' }, ['/a']],
+    // A symlink on the way leads up to somewhere else.
+    [{ command: 'cd ../other', cwd: '/repo/link' }, ['/repo/link']],
+    [{ command: 'cat > "$F"<<\'EOF\'\ncd /y\nEOF\ncd /b', cwd: '/a' }, ['/a']],
+  ])('says that it cannot read all of %j', (input, folders) => {
+    expect(foldersOfCall(input)).toEqual({ folders, complete: false })
+  })
+
+  it('takes no time over a long or broken script', () => {
+    const start = performance.now()
+    for (const piece of ['"', "'", '\\', '#', '(', '<', 'cd /a;', 'a"b'])
+      foldersOfCall({ command: piece.repeat(20_000) })
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 })
 

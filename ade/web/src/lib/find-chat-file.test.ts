@@ -201,6 +201,16 @@ describe('findChatFile', () => {
     },
   )
 
+  it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {
+    const chat = (files: string[]) =>
+      findChatFile('a.ts', '/repo/web', worker(files), all('/repo'))
+    const files = ['/repo/.git', '/repo/ide/a.ts']
+    expect(await chat(files)).toBe('/repo/ide/a.ts')
+    expect(await chat([...files, '/repo/web/src/a.ts'])).toBe(
+      '/repo/web/src/a.ts',
+    )
+  })
+
   it('counts a file of another checkout beside one in the chat’s folder', async () => {
     const files = ['/repo/src/a.ts', '/other/.git', '/other/api/a.ts']
     await expect(find('a.ts', files, '/other')).rejects.toThrow(

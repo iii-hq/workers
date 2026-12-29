@@ -120,9 +120,13 @@ export async function findChatFile(
     }
     const looked = await Promise.all(folders.map(lookWhereItWorked))
     const inFolder = await search(root)
-    // Another checkout is worth a walk; `/tmp` or a home folder isn't.
+    // Another checkout is worth a walk; `/tmp` or a home folder isn't, nor the
+    // rest of the chat's own while its folder has one.
     const outside = looked.filter(
-      ({ where, checkout }) => checkout && !`${where}/`.startsWith(`${root}/`),
+      ({ where, checkout }) =>
+        checkout &&
+        !`${where}/`.startsWith(`${root}/`) &&
+        (inFolder.length === 0 || !`${root}/`.startsWith(`${where}/`)),
     )
     const others = await Promise.all(
       outside.map((at) => search(at.where).catch(() => null)),
