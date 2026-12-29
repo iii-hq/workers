@@ -9,6 +9,7 @@ import {
   type Ref,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -33,6 +34,7 @@ import {
 } from '../../lib/secret-ask'
 import { useAskWatch, useSettlement } from '../use-settlement'
 import { commandSize, commandWords, quoted, unusualWords } from './command-text'
+import { onKeptKeys, tellChat } from './kept-keys'
 import {
   chatOf,
   type FileTaker,
@@ -344,6 +346,8 @@ function PendingSecretRequestForm(props: {
   const [submitting, setSubmitting] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [fileRefused, setFileRefused] = useState(false)
+  /** The fields the chat filled in, by name, until the person changes one. */
+  const [filledIn, setFilledIn] = useState<readonly string[]>([])
   // New fields for each try: hidden again, and with nothing to undo.
   const [round, setRound] = useState(0)
   // Enter and click can both submit before a render.
@@ -384,9 +388,11 @@ function PendingSecretRequestForm(props: {
   const describedBy = [askerId, reasonId, commandId, goesToId, ...(alert === null ? [] : [errorId])].join(' ')
   const canSave = connected && blocked === null && answer !== null && !tooLong
 
+  const typedHere = () => Object.entries(values).some(([name, value]) => value !== '' && !filledIn.includes(name))
   const change = (next: Readonly<Record<string, string>>) => {
     setError(null)
     setFileRefused(false)
+    setFilledIn([])
     setValues(next)
     // Not after a try whose reply was lost: that one may still have counted.
     if (!triedBefore.current) props.onTyped(Object.values(next).some((value) => value !== ''))
@@ -401,6 +407,39 @@ function PendingSecretRequestForm(props: {
     focusInput(index)
     return true
   }
+  // A key the person kept out of the message goes in by itself. Saving it for
+  // the command on the card stays theirs.
+  const hidden = inputs.filter((input) => input.secret)
+  const names = hidden.map((input) => input.key)
+  /** What the chat gave before: a field the person changed or emptied since stays as it is. */
+  const given = useRef(new Map<string, string>())
+  const askChat = useEffectEvent(() =>
+    tellChat(formRef.current, {
+      sessionId,
+      names,
+      state: 'open',
+      fill: (kept) => {
+        const fills = names.filter((name) => {
+          const value = secretRequestValue(kept, name)
+          const before = given.current.get(name)
+          const now = secretRequestValue(values, name)
+          return value !== '' && value !== before && (now === '' || now === before)
+        })
+        if (fills.length === 0 || inFlight.current) return
+        for (const name of fills) given.current.set(name, secretRequestValue(kept, name))
+        change({ ...values, ...Object.fromEntries(fills.map((name) => [name, secretRequestValue(kept, name)])) })
+        setFilledIn([...new Set([...filledIn, ...fills])])
+        // "What you typed" is only what the person typed here.
+        if (!triedBefore.current) props.onTyped(typedHere())
+      },
+    }),
+  )
+  const takesValues = blocked === null
+  useEffect(() => {
+    if (!takesValues) return
+    askChat()
+    return onKeptKeys(formRef.current, () => askChat())
+  }, [takesValues])
   useSecretRequestPasteTarget(formRef, (value) =>
     fill(
       inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim()),
@@ -430,7 +469,9 @@ function PendingSecretRequestForm(props: {
     // A password field that leaves the page with text in it can prompt to save a login,
     // so the card is emptied before it closes; a failed answer puts the values back.
     const typed = values
+    const filled = filledIn
     setFileRefused(false)
+    setFilledIn([])
     // The field goes with its text. The caret stays in the card meanwhile: what
     // the person types on must not reach the message box.
     const form = formRef.current
@@ -447,6 +488,7 @@ function PendingSecretRequestForm(props: {
     flushSync(() => {
       setSubmitting('')
       setValues(typed)
+      setFilledIn(filled)
       setError(result.text)
     })
     // The caret comes back too, unless the person went on elsewhere meanwhile.
@@ -458,6 +500,7 @@ function PendingSecretRequestForm(props: {
     if (!canSave || answer === null || target === null) return
     void attempt('Saving…', async () => {
       // From here on it may have arrived, whatever this page hears of it.
+      const typed = typedHere()
       props.onTyped(false)
       const result = await saveForOnce(iii, target, answer, {
         open: () => alive.current,
@@ -466,10 +509,11 @@ function PendingSecretRequestForm(props: {
       })
       if (result.kind !== 'saved') {
         if (result.unsure) triedBefore.current = true
-        if (!triedBefore.current) props.onTyped(true)
+        if (!triedBefore.current) props.onTyped(typed)
       }
       switch (result.kind) {
         case 'saved':
+          tellChat(formRef.current, { sessionId, names, state: 'saved' })
           props.onSaved(result.note)
           return { done: true }
         case 'over':
@@ -544,6 +588,14 @@ function PendingSecretRequestForm(props: {
           command runs, and this command, or another one it runs meanwhile, can show it the value.
         </p>
         {blocked === null ? <div className="harness-ui-secret-inputs">{inputs.map(field)}</div> : null}
+        {filledIn.length === 0 ? null : (
+          <p role="status" className="harness-ui-secret-note">
+            {multiple
+              ? `${hidden.flatMap(({ key, label }) => (filledIn.includes(key) ? [label] : [])).join(', ')}: filled`
+              : 'Filled'}{' '}
+            in with what you kept out of this chat. Only Save hands it over.
+          </p>
+        )}
         {alert === null ? null : <SecretRequestAlert id={errorId}>{alert}</SecretRequestAlert>}
         {fileRefused ? <SecretRequestAlert id={fileId}>{noFile(blocked === null && !busy)}</SecretRequestAlert> : null}
         <div className="harness-ui-secret-foot">

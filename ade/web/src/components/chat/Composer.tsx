@@ -1,4 +1,5 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -7,7 +8,9 @@ import {
   $getSelection,
   $isElementNode,
   $isNodeSelection,
+  $isParagraphNode,
   $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -98,6 +101,7 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -423,6 +427,10 @@ interface ComposerProps {
   /** The session the draft's chips are stored under (their `attachmentId`):
       a copy names it so the chips can be fetched again in another tab. */
   attachmentSessionId?: string
+  /** The agent here can ask for a secret by name, so a key pasted into the
+      draft becomes a chip beside it instead of text. `null` while that isn't
+      known yet. */
+  keepsKeysOut?: boolean | null
   /** Shown at the top of the card, above attachments: a side chat's quote. */
   header?: ReactNode
   /**
@@ -647,6 +655,7 @@ export function Composer({
   composerId: composerIdProp,
   sessionId,
   attachmentSessionId,
+  keepsKeysOut = false,
   header,
   compact = false,
   initialContent,
@@ -890,6 +899,54 @@ export function Composer({
     [setAttachments, onAttachmentsChange],
   )
 
+  const shell = useRef<HTMLDivElement>(null)
+  const appendToDraft = (text: string) => {
+    const editor = lexicalEditorRef.current
+    editor?.update(() => {
+      const root = $getRoot()
+      // Not into a code block or a list the draft ends with.
+      if (!$isParagraphNode(root.getLastChild())) {
+        root.append($createParagraphNode())
+      }
+      const words = root.getLastChild()?.getTextContent() ?? ''
+      const gap = words === '' || /\s$/.test(words) ? '' : ' '
+      root.selectEnd().insertRawText(`${gap}${text} `)
+    })
+    editor?.focus()
+  }
+  const pastedKeys = usePastedKeysInDraft({
+    shell,
+    sessionId,
+    enabled: keepsKeysOut,
+    draft: () => textRef.current,
+    append: appendToDraft,
+    insert: (text) => {
+      const editor = lexicalEditorRef.current
+      let written = false
+      editor?.update(
+        () => {
+          const caret = $getSelection()
+          if (!$isRangeSelection(caret) || !caret.isCollapsed()) return
+          const { anchor } = caret
+          const node = anchor.getNode()
+          // Not into a code block.
+          if ($isCodeNode(node.getTopLevelElement())) return
+          const words = $isTextNode(node) ? node.getTextContent() : ''
+          const before = words.slice(0, anchor.offset)
+          const after = words.slice(anchor.offset)
+          const gap = before === '' || /\s$/.test(before) ? '' : ' '
+          caret.insertRawText(`${gap}${text}${/^\s/.test(after) ? '' : ' '}`)
+          written = true
+        },
+        { discrete: true },
+      )
+      if (written) editor?.focus()
+      else appendToDraft(text)
+    },
+  })
+  const holdsSendRef = useRef(pastedKeys.holdsSend)
+  holdsSendRef.current = pastedKeys.holdsSend
+
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
   // Turn options are frozen on the running turn; changing them mid-stream
@@ -897,6 +954,7 @@ export function Composer({
   const optionsDisabled = isStreaming || blocked
 
   const handleSubmit = useCallback(() => {
+    if (holdsSendRef.current()) return
     if (submitDisabled) {
       // A chat that has just opened is still reading its transcript: the
       // send is held and goes the moment it can (the pending-send effect
@@ -1300,12 +1358,11 @@ export function Composer({
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
 
+  // The typeahead menus take the card's width and hang above it.
+  const card = useRef<HTMLDivElement>(null)
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
-  const shell = useRef<HTMLDivElement>(null)
-  // The typeahead menus take the card's width and hang above it.
-  const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
@@ -1469,6 +1526,7 @@ export function Composer({
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
         slashHarness={harness}
+        onAddSecret={pastedKeys.addSecret}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}
@@ -1499,6 +1557,7 @@ export function Composer({
       data-composer-compact={compactRow ? 'true' : undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
+      {...pastedKeys.capture}
       data-composer-welcome={showSuggestions || undefined}
     >
       {/* The tray above the card: where the message runs — the folder and
@@ -1574,6 +1633,8 @@ export function Composer({
           ) : null}
 
           {header}
+
+          {pastedKeys.strip}
 
           {/* The attachments are chips in the draft itself (see
               `lexical/AttachmentNode`): there is no strip above it. */}

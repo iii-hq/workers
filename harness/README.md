@@ -1344,6 +1344,25 @@ takes no `secret_env`: then nothing can be saved, but the client can still ask
 be observed. It is refused to iii's own agents and to `code-runner`'s guests.
 iii's own agents are refused `secrets::once::*` too.
 
+The console may hold a key the person kept out of the message. The card and the
+message box meet in the page, over two DOM events:
+
+- `iii:secret-card`, from the card up to its chat: `{ sessionId, names, state:
+  "open", fill }` while it can take values, `{ sessionId, names, state: "saved" }`
+  once they are saved. `names` are its hidden fields. `fill(values)` puts a value
+  into a field the person hasn't touched, also in the place of one it put there
+  before. Nothing leaves the card before Save.
+- `iii:kept-keys`, on the chat's pane: the message box may hold a key it didn't
+  before, and an open card asks again.
+
+The message box answers only a card of its own chat (`sessionId`) that stands in
+what the harness worker draws (`[data-iii-ui="harness"]`). That keeps a mix-up
+out, not another worker's script: the scripts of all workers share the page. A
+side that doesn't know an event leaves the fields empty.
+
+`ui/src/ask/secret/kept-keys.json` is what both sides are tested against. It has
+the events, what they carry, and an example of every kind of key both know.
+
 **Opened by the person.** An agent may stop at a failed command instead of asking.
 `harness::ask::secret-for { session_id, function_call_id }` opens the card for a
 `shell::exec` call of the chat that failed because a credential isn't set. The

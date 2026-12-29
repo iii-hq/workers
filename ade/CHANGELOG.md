@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **A pasted API key stays out of the message.** A key pasted into the draft, alone or as
+  `NAME=value`, one per line, becomes a chip above it. "Keep out of the chat" puts only its name into
+  the message. When the agent asks for that secret with `harness::ask::secret`, the card shows the
+  command and has the key filled in; Save stays the person's. The key is only in the memory of that
+  browser tab: a chip until you decide, a kept key for up to an hour. A reload forgets both, and the
+  card then asks for it. "Paste as is" and ⌘⇧V / Ctrl+Shift+V put the key into the draft as before. For chats with iii's own agent,
+  where the harness has `harness::ask::secret` and `secrets` has `secrets::once::set`.
+- **Add a secret to a message on purpose.** `/secret` in the message box opens a dialog for a value of
+  any kind and its name. It goes the way of a pasted key: only the name is in the message, and the
+  card of `harness::ask::secret` has the value filled in.
+
 ### Changed
 
 - Switching a conversation to a model the router no longer lists is refused while

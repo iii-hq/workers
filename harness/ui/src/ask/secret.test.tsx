@@ -24,6 +24,9 @@ vi.mock('@iii-dev/console-ui', () => ({
 }))
 
 import { createAskRenderer } from '.'
+import { KEPT_KEYS_EVENT, SECRET_CARD_EVENT } from './secret/kept-keys'
+import AGREED from './secret/kept-keys.json'
+import { detectPastedSecret } from './secret/secretRequest'
 
 const NOW = Date.parse('2027-01-05T09:00:00Z')
 /** Made up, and in no fixture: wherever it turns up, the card put it there. */
@@ -1217,4 +1220,127 @@ describe('where the value must never be', () => {
     expect(writeText).not.toHaveBeenCalled()
     expect(execCommand).not.toHaveBeenCalled()
   })
+})
+
+describe('a key the person kept out of the message', () => {
+  /** The console's half: answers a card of this chat with what it holds. */
+  function holds(card: { section: HTMLElement }, kept: Record<string, string>) {
+    const heard: Payload[] = []
+    card.section.addEventListener(SECRET_CARD_EVENT, (event) => {
+      const { fill, ...detail } = (event as CustomEvent).detail
+      heard.push(fill ? { ...detail, fill: typeof fill } : detail)
+      fill?.(kept)
+    })
+    return heard
+  }
+  /** The card waits for its command until the chat listens. */
+  async function openLate(at: World, kept: Record<string, string>) {
+    let say = () => {}
+    at.on['harness::ask::secret-card'] = (_, next) => new Promise((done) => (say = () => done(next())))
+    const card = await open(at)
+    const heard = holds(card, kept)
+    await act(async () => say())
+    await wait(0)
+    return { card, heard }
+  }
+
+  it('is filled in, says so, and goes nowhere before Save', async () => {
+    const at = world()
+    const { card, heard } = await openLate(at, { NPM_TOKEN: MARKER })
+    expect(card.field().value).toBe(MARKER)
+    expect(card.field().type).toBe('password')
+    expect(card.text()).toContain('Filled in with what you kept out of this chat. Only Save hands it over.')
+    expect(at.sent('secrets::once::set')).toEqual([])
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields[0].value).toBe(MARKER)
+    // The message box is tested against the same file.
+    expect(heard).toEqual(AGREED.taken)
+    expect([SECRET_CARD_EVENT, KEPT_KEYS_EVENT]).toEqual([AGREED.events.card, AGREED.events.kept])
+  })
+
+  it('fills hidden fields only, and nothing it was not asked for', async () => {
+    const at = world({ label: 'Shop login', fields: LOGIN })
+    const { card, heard } = await openLate(at, { SHOP_USER: 'sam', SHOP_PASSWORD: MARKER, ELSE: 'x' })
+    expect(heard[0].names).toEqual(['SHOP_PASSWORD', 'SHOP_CODE'])
+    expect(card.field('User name').value).toBe('')
+    expect(card.field('Password').value).toBe(MARKER)
+    expect(card.text()).toContain('Password: filled in with what you kept')
+  })
+
+  it('takes a key that is kept while it is already open', async () => {
+    const at = world()
+    const card = await open(at)
+    holds(card, { NPM_TOKEN: MARKER })
+    expect(card.field().value).toBe('')
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.field().value).toBe(MARKER)
+  })
+
+  it('does not call it something the person typed', async () => {
+    const at = world({ label: 'Shop login', fields: LOGIN })
+    const kept: Record<string, string> = { SHOP_PASSWORD: MARKER }
+    const { card } = await openLate(at, kept)
+    kept.SHOP_CODE = KEY
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.text()).toContain('Password, Backup code (optional): filled in')
+    at.entry.state = 'expired'
+    await at.announce()
+    await wait(0)
+    expect(card.text()).toBe('Shop login · not answered in time')
+  })
+
+  it('takes a corrected value for what it was given, not for what the person typed', async () => {
+    const kept: Record<string, string> = { NPM_TOKEN: 'mistyped' }
+    const { card } = await openLate(world(), kept)
+    const corrected = async (value: string) => {
+      kept.NPM_TOKEN = value
+      await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    }
+    await corrected(MARKER)
+    expect(card.field().value).toBe(MARKER)
+    expect(card.text()).toContain('Filled in with what you kept')
+    await card.type('mine')
+    await corrected(KEY)
+    expect(card.field().value).toBe('mine')
+  })
+
+  it('leaves a field empty that the person emptied', async () => {
+    const { card } = await openLate(world(), { NPM_TOKEN: MARKER })
+    await card.type('')
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.field().value).toBe('')
+  })
+
+  it('no longer says it is that key once the person changed it, and tells nobody about a "Not now"', async () => {
+    const { card, heard } = await openLate(world(), { NPM_TOKEN: KEY })
+    await card.type('mine')
+    expect(card.text()).not.toContain('Filled in with')
+    await card.press('Not now')
+    expect(heard).toHaveLength(1)
+  })
+})
+
+it('leaves a key pasted as text to the message box', async () => {
+  const card = await open(world())
+  const keys = { code: 'KeyV', key: 'V', shiftKey: true, ctrlKey: true, bubbles: true }
+  await act(async () => void card.composer.dispatchEvent(new KeyboardEvent('keydown', keys)))
+  const event = await paste(card.composer, KEY)
+  expect(event.defaultPrevented).toBe(false)
+  expect(card.field().value).toBe('')
+  await act(async () => void card.composer.dispatchEvent(new KeyboardEvent('keydown', { ...keys, shiftKey: false })))
+  await paste(card.composer, KEY)
+  expect(card.field().value).toBe(KEY)
+})
+
+/** `{alnum:36}` and the like, made up. */
+const MADE: Record<string, string> = {
+  alnum: 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd',
+  letters: 'aBdEFgHjKmNpQrStUvWxYzAbCdGhJkLnPqRs',
+  digits: '1234567890',
+  hex: '0123456789abcdef',
+}
+const made = (text: string) =>
+  text.replace(/\{(\w+):(\d+)\}/g, (_, kind, count) => (MADE[kind] ?? '').repeat(16).slice(0, Number(count)))
+it.each(AGREED.keys.map(([text, name]) => [made(text ?? ''), name]))('knows a key by its shape: %s', (text, name) => {
+  expect(detectPastedSecret(text ?? '')?.name ?? null).toBe(name)
 })
