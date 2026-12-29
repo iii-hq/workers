@@ -1,7 +1,8 @@
 //! The caller's half of the `secrets` worker's manager token.
 //!
-//! `secrets::set`, `access`, `import` and `delete` change any secret only for
-//! a call that carries `manager_token`. A worker that makes such a call for
+//! `secrets::set`, `access`, `import` and `delete` change any secret, and
+//! `secrets::once::set` saves a one-use value, only for a call that carries
+//! `manager_token`. A worker that makes such a call for
 //! the person reads the token where `secrets::status` says it is and puts it
 //! in the payload:
 //!
@@ -32,7 +33,11 @@ const MAX_LEN: u64 = 4096;
 pub fn takes_token(function_id: &str) -> bool {
     matches!(
         function_id,
-        "secrets::set" | "secrets::access" | "secrets::import" | "secrets::delete"
+        "secrets::set"
+            | "secrets::access"
+            | "secrets::import"
+            | "secrets::delete"
+            | "secrets::once::set"
     )
 }
 
@@ -133,11 +138,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_changes_take_the_token() {
-        for id in ["set", "access", "import", "delete"] {
+    fn only_changes_made_for_the_person_take_the_token() {
+        for id in ["set", "access", "import", "delete", "once::set"] {
             assert!(takes_token(&format!("secrets::{id}")), "{id}");
         }
-        for id in ["get", "list", "status", "resolve", "compare-and-set"] {
+        for id in [
+            "get",
+            "list",
+            "status",
+            "resolve",
+            "compare-and-set",
+            "once::status",
+            "once::forget",
+        ] {
             assert!(!takes_token(&format!("secrets::{id}")), "{id}");
         }
     }

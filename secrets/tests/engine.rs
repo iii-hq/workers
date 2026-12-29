@@ -195,6 +195,45 @@ async fn console_stores_router_resolves_others_are_refused() {
         assert_eq!(remote_code(refused), "NOT_OBSERVABLE", "{id}");
     }
 
+    // A one-use value: saved for the person, read by the worker it is for,
+    // with what it is for, once.
+    let request = json!({
+        "request_id":"engine-request-0001", "reader":"llm-router",
+        "fields":[{"name":"token","value":VALUE,"for":{"command":"npm"}}]
+    });
+    let refused = invoke(&router, ids::ONCE_SET, request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let saved = manage(&console, ids::ONCE_SET, request).await.unwrap();
+    let reference = saved["refs"]["token"].clone();
+    for (iii, purpose) in [
+        (&intruder, json!({"command":"npm"})),
+        (&router, json!({"command":"npx"})),
+        (&router, Value::Null),
+    ] {
+        let refused = invoke(iii, ids::RESOLVE, json!({"ref":reference,"for":purpose}))
+            .await
+            .unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    }
+    let read = json!({"ref":reference,"for":{"command":"npm"}});
+    let resolved = invoke(&router, ids::RESOLVE, read.clone()).await.unwrap();
+    assert_eq!(resolved["value"], VALUE);
+    assert_eq!(resolved["once"], true);
+    let used = invoke(&router, ids::RESOLVE, read).await.unwrap_err();
+    assert_eq!(remote_code(used), "SECRET_USED");
+    let request = json!({"request_id":"engine-request-0001"});
+    let status = invoke(&console, ids::ONCE_STATUS, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "used");
+    let forgotten = invoke(&intruder, ids::ONCE_FORGET, request).await.unwrap();
+    assert_eq!(forgotten, json!({"forgotten":false}));
+    // Nothing of it is in the vault's list.
+    let listed = invoke(&console, ids::LIST, json!({})).await.unwrap();
+    assert_eq!(listed["secrets"].as_array().unwrap().len(), 1);
+
     // Rotation reaches the observer and the next resolve.
     manage(
         &console,
