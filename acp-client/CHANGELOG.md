@@ -11,10 +11,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
   a request to run one that calls iii goes to the harness, which allows it, refuses
-  it or has the person asked, `auto_allow` allows nothing, and no card has an
-  "always" of the agent's own. A turn whose commands would not know their engine, or
-  whose message is a command no person wrote, fails and says why. The description of
-  that built-in declares `limits`; no other agent's does. While a rule of the
+  it or has the person asked, `auto_allow` allows nothing, and no card has an "always"
+  of the agent's own. A yes holds for one command, so a request for access for a whole
+  turn is refused. A turn whose commands would not know their engine, or whose message
+  is a command no person wrote, fails and says why. The description of that built-in
+  declares `limits`; no other agent's does. While a rule of the
   person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words

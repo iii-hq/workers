@@ -2053,7 +2053,11 @@ impl Turn {
                 let refusal = reject.as_deref().map(permission::selected);
                 let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
                 let what = permission::title(&params).unwrap_or("a command");
-                let message = format!("{name} may not run “{what}” here. {why}");
+                let verb = match limits::asks_for_access(&params) {
+                    true => "have",
+                    false => "run",
+                };
+                let message = format!("{name} may not {verb} “{what}” here. {why}");
                 let data =
                     json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
                 let writes = self.mapper.notice(&format!("refused_{n}"), data);
