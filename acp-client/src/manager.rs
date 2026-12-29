@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
+use crate::codex::route::Route;
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
@@ -100,8 +101,9 @@ pub struct ManagerOptions {
     pub detect_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// A found file as a detection saw it: canonical path, length and modified time.
-type FileStamp = [(Option<PathBuf>, Option<(u64, SystemTime)>); 2];
+/// A built-in's files as a detection saw them: the one it runs, or needs, and
+/// its app server's.
+type FileStamps = [crate::builtin::FileStamp; 2];
 
 struct Inner {
     settings: Settings,
@@ -110,12 +112,12 @@ struct Inner {
     shell: ShellRead,
     /// The file of each row the latest detection that returned found, by
     /// key: the one a recheck watches (`codex` for Codex through `npx`).
-    found_files: HashMap<String, FileStamp>,
+    found_files: HashMap<String, FileStamps>,
     /// For a built-in whose last probe failed: its file as the detection
     /// before that probe saw it. A recheck probes it again only once its
     /// file changed, so a program that only shares a row's name is not
     /// started on every recheck.
-    failed_files: HashMap<String, FileStamp>,
+    failed_files: HashMap<String, FileStamps>,
     /// How many whole results each agent's cache took: a probe's, or what a
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.

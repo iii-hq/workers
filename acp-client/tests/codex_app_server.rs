@@ -49,6 +49,19 @@ const FROM_NPM: &[Builtin] = &[Builtin {
     ..TABLE[0]
 }];
 
+/// The same with an adapter that npm would bring.
+const FROM_NPM: &[Builtin] = &[Builtin {
+    fallback: Some(Fallback {
+        needs: "fake-codex",
+        package: "fake-adapter@1.0.0",
+        earlier: &[],
+        env: "FAKE_ADAPTER_PATH",
+        missing: "Install the adapter.",
+        runs_needs: false,
+    }),
+    ..TABLE[0]
+}];
+
 /// An adapter that says `adapter` and can open an old session.
 fn adapter() -> Value {
     let says = json!({"sessionUpdate": "agent_message_chunk",
