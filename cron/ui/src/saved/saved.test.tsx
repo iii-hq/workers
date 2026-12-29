@@ -369,6 +369,59 @@ describe('the editor', () => {
     expect(sent('cron::schedules::update').at(-1)).toEqual({ id, revision: 8, name: 'Before' })
   })
 
+  it('shows what was typed back to how it was first, when somebody else changed it too', async () => {
+    const id = await lost()
+    refuse['cron::schedules::update'] = { message: 'no answer' }
+    await type('Name', 'After')
+    await press('Save')
+    delete refuse['cron::schedules::update']
+    schedules = [{ ...schedules[0], revision: 9, name: 'After', enabled: false }]
+    await type('Name', 'Before')
+    await press('Save')
+    expect(view.textContent).toContain('changed somewhere else')
+    expect([field('Name').value, field('Enabled').checked]).toEqual(['Before', false])
+    await press('Save')
+    expect(sent('cron::schedules::update').at(-1)).toEqual({ id, revision: 9, name: 'Before' })
+  })
+
+  it('takes over what somebody else changed when only the type of the times was', async () => {
+    await lost({ revision: 9, enabled: false })
+    await press('Every interval')
+    await press('Save')
+    expect(view.textContent).toContain('changed somewhere else')
+    expect([Boolean(field('Every')), field('Enabled').checked]).toEqual([true, false])
+  })
+
+  it('asks about an expression that was not asked about when it was tried', async () => {
+    await render({ first: { from: { name: 'A', prompt: 'Do it', expression: '0 0 9 30 12 * 2027' } } })
+    refuse['cron::schedules::create'] = { message: 'no answer' }
+    await press('Save')
+    delete refuse['cron::schedules::create']
+    cadence = 'once'
+    await press('Expression')
+    await press('Save')
+    expect(sent('cron::schedules::create').at(-1)).toMatchObject({
+      expression: '0 0 9 30 12 * 2027',
+      missed: 'run_once',
+    })
+  })
+
+  it('tries again to save an expression whose time has come meanwhile', async () => {
+    cadence = 'once'
+    await render({
+      first: { from: { name: 'A', prompt: 'Do it', mode: 'expression', expression: '0 0 9 30 12 * 2027' } },
+    })
+    refuse['cron::schedules::create'] = { message: 'no answer' }
+    await press('Save')
+    delete refuse['cron::schedules::create']
+    refuse['cron::schedules::preview'] = { code: 'NO_FUTURE_FIRE', message: 'nothing is left to run' }
+    await press('Save')
+    const [first, second] = sent('cron::schedules::create')
+    expect(second).toEqual(first)
+    expect(second?.missed).toBe('run_once')
+    expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
   it('is loading for who asked for it, not for each run that is told', async () => {
     let told = () => {}
     const on = (_id: string, handler: () => void) => {
@@ -556,6 +609,15 @@ describe('the editor', () => {
     await press('Save')
     expect(sent('cron::schedules::update')).toHaveLength(1)
     expect(view.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('says so too when the model was chosen again after a lost save', async () => {
+    await lost({ revision: 9, target: { agent: { harness: 'claude-code', model: 'opus' } } })
+    await type('Runs as', 'model:m')
+    await type('Runs as', 'model:n')
+    await press('Save')
+    expect(view.querySelector('[role="alert"]')?.textContent).toContain('moved to another harness')
+    expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Its agent is claude-code, on opus.')
   })
 
   it('can start a new chat for each run and stay quiet', async () => {
