@@ -11,7 +11,8 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { changeSummary, entryPaths } from './commit-tree'
 import { type GitComparisonEntry, type GitState, gitUncommittedFrom } from './git'
-import { gitCommitChanges, gitDiscard, gitIgnore, gitLocalPatch, gitPush, gitStage, gitStashPush } from './git-actions'
+import { gitCommitChanges, gitDiscard, gitIgnore, gitLocalPatch, gitStage, gitStashPush } from './git-actions'
+import { gitPush } from './push'
 
 export type SourceControlPhase = 'idle' | 'loading' | 'ready' | 'not-a-repo' | 'error'
 
@@ -266,12 +267,12 @@ export function useSourceControl(
         const done = `${options.amend ? 'amended' : 'committed'} ${sha}${what ? ` · ${what}` : ''}`
         if (!options.push) return done
         try {
-          await gitPush(host, root ?? '')
+          const to = await gitPush(host, root ?? '')
+          return `${done} · pushed${to === null ? '' : ` to ${to}`}`
         } catch (err: unknown) {
           // The commit stands; only the push needs another go.
           throw new Error(`${done}, but the push failed: ${errorMessage(err)}`)
         }
-        return `${done} · pushed`
       }),
     [host, root, included, perform],
   )

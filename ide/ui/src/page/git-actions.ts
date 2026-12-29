@@ -47,7 +47,8 @@ export function isIndexLocked(stderr: string): boolean {
   return /index\.lock|could not write index/i.test(stderr)
 }
 
-function failure(out: ExecResponse, operation: string): string | null {
+/** Why a git that ended failed; null when it didn't. */
+export function failure(out: ExecResponse, operation: string): string | null {
   if (out.timed_out) return `${operation} timed out`
   if (out.exit_code === null) return `${operation} terminated without an exit code`
   if (out.exit_code !== 0) {
@@ -267,18 +268,6 @@ export async function gitCommitChanges(host: Host, root: string, request: Commit
   }
   const out = await run(host, root, ['rev-parse', '--short', 'HEAD'], 'git rev-parse')
   return out.stdout.trim()
-}
-
-/** Push the current branch; a branch with no upstream yet gets one on `origin`. */
-export async function gitPush(host: Host, root: string): Promise<void> {
-  const out = await git(host, root, ['push'], 120_000)
-  if (out.exit_code === 0) return
-  if (/has no upstream branch|no upstream configured/i.test(out.stderr)) {
-    await run(host, root, ['push', '--set-upstream', 'origin', 'HEAD'], 'git push', 120_000)
-    return
-  }
-  const message = failure(out, 'git push')
-  if (message !== null) throw new Error(message)
 }
 
 /** A new commit that undoes `sha`. */

@@ -395,6 +395,15 @@
   another editor, a terminal in the same repository) is waited out: the
   command runs again after 150 ms, 300 ms, 600 ms and 1.5 s, and a stash
   only when no new stash entry was stored.
+- **Push sends a branch to one of its own name.** A new branch made from
+  `origin/main` tracks it, and Push in the branch menu and in the Git window
+  sent its commits straight into the remote's `main`. They now go to
+  `origin/<branch>`, as git's own rule is, unless `push.default` is `upstream`.
+  Commit and Push does the same where it failed before, and says where it
+  went. `branch.<name>.pushRemote` and `remote.pushDefault` count, and with
+  several remotes of which none is `origin` or set, it says how to name one
+  instead of taking the first. A pull request checked out from somebody's fork
+  goes back to its own branch, where Push sent it to `origin`.
 
 - **A turn waited ~50s on the snapshot of a VM disk image.** The turn
   history photographs the session root before each turn with `git add -A`,

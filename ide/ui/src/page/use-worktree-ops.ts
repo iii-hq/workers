@@ -28,6 +28,7 @@ import {
 } from './branch-actions'
 import { gitApplyCommitChanges, gitRestoreFrom } from './git-actions'
 import { basename } from './paths'
+import type { PushTarget } from './push'
 import {
   branchMergeMessage,
   branchOf,
@@ -43,7 +44,6 @@ import {
   mergeBranch,
   mergeMessage,
   mergeWorktree,
-  type PushTarget,
   pruneWorktrees,
   pushBranch,
   pushTarget,

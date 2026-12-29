@@ -274,10 +274,20 @@ describe('branch verbs', () => {
   })
 
   it('describes a push before it runs', () => {
-    const target = { remote: 'origin', ref: 'refs/heads/feat/x', name: 'origin/feat/x', setUpstream: false, ahead: 3 }
+    const target = {
+      remote: 'origin',
+      ref: 'refs/heads/feat/x',
+      name: 'origin/feat/x',
+      setUpstream: false,
+      ahead: 3,
+      tracks: null,
+    }
     expect(pushDescription({ branch: 'feat/x', target })).toBe('3 commits to push.')
     expect(pushDescription({ branch: 'feat/x', target: { ...target, setUpstream: true, ahead: null } })).toMatch(
       /becomes it/,
+    )
+    expect(pushDescription({ branch: 'feat/x', target: { ...target, tracks: 'origin/main' } })).toBe(
+      'feat/x tracks origin/main, which stays as it is.',
     )
     expect(pushDescription(null)).toBeUndefined()
   })
