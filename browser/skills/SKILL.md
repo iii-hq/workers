@@ -108,7 +108,7 @@ on navigation; re-snapshot before acting after any page change.
   the video and the person decides about it; give one (absolute, in a folder
   that exists) only when the file has to be somewhere. `stop` returns the
   `recording` with its id, path and length, and fails when the video is not
-  whole. Needs ffmpeg: `browser::doctor` says in `recording_available`.
+  whole (the error says what was kept of it). Needs ffmpeg: `browser::doctor` says in `recording_available`.
 - `browser::recording::keep` — put a recording in Storage; show the person the
   `uri` it returns (`iii://storage/...`), which opens in the iii apps.
 - `browser::recording::list` / `get` / `read` / `delete` — the recordings the

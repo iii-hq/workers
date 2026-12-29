@@ -571,8 +571,11 @@ busy machine loses repeated pictures, never seconds. There is no sound.
   beforehand: `recording_available`, and an entry of `issues` with what to
   install when it is false. No restart is needed after installing it.
 - **When it goes wrong.** `stop` answers `ok: true` only for a whole video.
-  Otherwise it is an error with ffmpeg's own last words. What can still be
-  played is kept, marked `state: "recovered"` with a `note`.
+  Otherwise it is an error with ffmpeg's own last words, and what can still be
+  played is kept. `state: "recovered"` with a `note` is a video cut short or
+  not at the path asked for. `state: "unfinished"` is a film no video could be
+  made of yet, as on a full disk: `path` is the film itself, and the worker
+  tries again when a recording is added or deleted and when it starts.
 
 Without a `path`, a recording stays in the worker, under
 `<data_dir>/recordings`, until somebody decides about it:
@@ -598,11 +601,13 @@ recording is never deleted for its size, and one being recorded never at all.
 `browser::clear-browser-data` leaves recordings alone.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
-the recording stops, and a file that was there is replaced only then. The
-worker lists it, never deletes it, and serves it as long as it is still the
-file it wrote.
+the recording stops. A file that was there is replaced only then, and only by
+a whole video; two recordings cannot go to one path at a time. The worker
+lists it, never deletes it, and serves it as long as it is still the file it
+wrote.
 
-A tab that closes or goes to sleep finishes its recording like a stop. A
+A tab that closes or goes to sleep finishes its recording like a stop, and
+the first `browser::recording::stop` after that still returns it. A
 recording cut by a crash of the worker is finished at the next start from what
 was on disk (all but the last seconds), or removed when there is nothing to
 play; it is not listed before that.
