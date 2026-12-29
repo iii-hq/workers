@@ -47,6 +47,29 @@ fn repository(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "one"]);
 }
 
+/// Nobody can give a link an older time. So one from before the turn has to be there for
+/// longer than the clock of a disk can be behind.
+pub(super) async fn links_settle(dir: &Path) {
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_symlink() {
+                return tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+            }
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+}
+
+/// An agent's first step comes later than the clock that stamps files is behind.
+pub(super) async fn step_later() {
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+}
+
 impl Turn {
     /// A turn in the folder that `prepare` makes, with `min_free` bytes needed on the
     /// disk for a snapshot.
@@ -56,6 +79,7 @@ impl Turn {
         std::fs::create_dir_all(&root).unwrap();
         let root = std::fs::canonicalize(&root).unwrap();
         prepare(&root);
+        links_settle(dir.path()).await;
         let store = TurnStore::new(dir.path().join("turns"), 1024 * 1024)
             .with_snapshot_min_free_bytes(min_free)
             .with_snapshot_max_file_bytes(CAP);
@@ -67,6 +91,7 @@ impl Turn {
             log,
         };
         turn.log.on_pre_turn(turn.hook(None)).await;
+        step_later().await;
         turn
     }
 
@@ -144,10 +169,27 @@ impl Turn {
 
 /// Written an hour ago, like most files somebody would miss.
 fn an_hour_old(file: &Path) {
-    let hour = std::time::Duration::from_secs(3600);
+    is_old(file, 3_600_000);
+}
+
+/// Written `ms` ago.
+fn is_old(file: &Path, ms: u64) {
     let file = std::fs::File::options().write(true).open(file).unwrap();
-    let then = std::time::SystemTime::now() - hour;
+    let then = std::time::SystemTime::now() - std::time::Duration::from_millis(ms);
     file.set_modified(then).unwrap();
+}
+
+/// How long before the turn somebody saved a file, ms: within what the clock of a disk
+/// can be behind, and before that.
+const SAVED: [u64; 3] = [10, 1_000, 2_500];
+
+/// A turn, and beside its folder a file somebody saved `ms` before it.
+async fn beside(ms: u64) -> Turn {
+    Turn::starts(0, |root| {
+        std::fs::write(root.join("../precious.txt"), "precious\n").unwrap();
+        is_old(&root.join("../precious.txt"), ms);
+    })
+    .await
 }
 
 /// `rel` holds `old\n` before a turn in the folder that `prepare` makes. Changed by a
@@ -759,4 +801,87 @@ fn only_a_file_that_is_known_to_be_new_is_removed() {
     let missing: PreImage = serde_json::from_value(json!({ "missing": true })).unwrap();
     turn.files[0].before = Some(missing);
     assert_eq!(revert_step(&turn.files[0]), RevertStep::Remove);
+}
+
+// Prevents: a file that somebody saved shortly before the turn removed as the turn's,
+// because a command moved it to where a tool had made one.
+#[tokio::test]
+async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        turn.tool("made.txt", "made\n").await;
+        let precious = turn.root.join("../precious.txt");
+        std::fs::rename(precious, turn.root.join("made.txt")).unwrap();
+        turn.seen("made.txt", "modified").await;
+        assert_eq!(turn.undo("made.txt").await, "unavailable", "{ms} ms");
+        let text = turn.read("made.txt");
+        assert_eq!(text.as_deref(), Some("precious\n"), "{ms} ms");
+    }
+}
+
+// Prevents: the same when the command also wrote into it: only its birth is old then.
+#[tokio::test]
+async fn a_file_from_before_the_turn_that_was_moved_here_and_added_to_stays() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        turn.tool("made.txt", "made\n").await;
+        let precious = turn.root.join("../precious.txt");
+        let knows_birth = std::fs::metadata(&precious).unwrap().created().is_ok();
+        if !knows_birth {
+            eprintln!("no birth is known here; skipping");
+            return;
+        }
+        std::fs::rename(precious, turn.root.join("made.txt")).unwrap();
+        let mut file = std::fs::File::options()
+            .append(true)
+            .open(turn.root.join("made.txt"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"more\n").unwrap();
+        drop(file);
+        turn.seen("made.txt", "modified").await;
+        assert_eq!(turn.undo("made.txt").await, "unavailable", "{ms} ms");
+        let text = turn.read("made.txt");
+        assert_eq!(text.as_deref(), Some("precious\nmore\n"), "{ms} ms");
+    }
+}
+
+// Prevents: the watch's word that such a file came, while it could still be told, lost
+// once it is replaced.
+#[tokio::test]
+async fn a_file_from_shortly_before_the_turn_that_was_seen_and_replaced_stays() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        let precious = turn.root.join("../precious.txt");
+        std::fs::rename(precious, turn.root.join("here.txt")).unwrap();
+        turn.seen("here.txt", "created").await;
+        turn.replace("here.txt", "new\n");
+        turn.seen("here.txt", "modified").await;
+        assert_eq!(turn.undo("here.txt").await, "unavailable", "{ms} ms");
+        assert_eq!(turn.read("here.txt").as_deref(), Some("new\n"), "{ms} ms");
+    }
+}
+
+// Prevents: what a tool's look found of such a file forgotten, and the file removed; or
+// taken for the text from before the turn when the time doesn't prove that.
+#[tokio::test]
+async fn a_tools_look_at_a_file_from_shortly_before_the_turn_counts() {
+    for ms in SAVED {
+        let turn = beside(ms).await;
+        turn.command("here.txt", "created", "a command's\n").await;
+        turn.seen("here.txt", "created").await;
+        let precious = turn.root.join("../precious.txt");
+        std::fs::rename(precious, turn.root.join("here.txt")).unwrap();
+        turn.tool("here.txt", "a tool's\n").await;
+        let done = turn.undo("here.txt").await;
+        let text = turn.read("here.txt");
+        let expected = match ms > 2_000 {
+            true => ("restored", "precious\n"),
+            false => ("unavailable", "a tool's\n"),
+        };
+        assert_eq!(
+            (done.as_str(), text.as_deref().unwrap()),
+            expected,
+            "{ms} ms"
+        );
+    }
 }

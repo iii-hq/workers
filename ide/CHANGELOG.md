@@ -303,7 +303,8 @@
   a file a command moved is there under its old name only, and with less than 2 GiB
   free there is no snapshot. Undo now removes a file only when a file function saw
   that there was none, or when it was seen to be created, wasn't in the snapshot,
-  nothing had left it out there, and it is no older than the turn. It puts back the
+  nothing had left it out there, and it is certainly from after the turn began: one
+  from about that moment stays, and the answer says so. It puts back the
   text a file function had kept, and leaves the rest as it is and names it. A file
   that a command only renamed goes back to its old name, and what it moved here from
   elsewhere stays. So can a file the turn did make, for example one that a command

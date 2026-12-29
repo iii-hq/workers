@@ -6,7 +6,7 @@
 //! looks at once ([`super::TurnLog::fold_observed`], [`super::read_pre_image`]):
 //! at the end of the turn it can be too late.
 
-use super::{PreImage, TurnRecord, recent_enough, system_time_ms};
+use super::{PreImage, TurnRecord, system_time_ms};
 
 /// A file may have been there before the turn, and what was in it isn't known.
 pub(super) const UNKNOWN: PreImage = PreImage {
@@ -35,13 +35,33 @@ pub(super) struct Times {
     written: Option<u64>,
 }
 
-/// By how much the clock that stamps files can be behind, ms.
-const TICK: u64 = 20;
+/// Whose something is, by its time. The order counts: of two answers the more careful
+/// one is the smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Age {
+    /// From before the turn.
+    Before,
+    /// The time can't tell. It is treated as from before, but never as proof of it.
+    Unsure,
+    /// From the turn. Only that may be removed.
+    Turn,
+}
 
-/// Whether `at` is known and not from before `since`. No more is allowed for than the
-/// clock: a file somebody saved a second before the turn is theirs.
-fn is_from(at: Option<u64>, since: u64) -> bool {
-    at.is_some_and(|at| at.saturating_add(TICK) >= since)
+/// By how much the time on a disk can be behind, ms: some know only every other second.
+const BEHIND: u64 = 2_000;
+
+impl Age {
+    /// Of what has the time `at`, in a turn that began at `since`. What is stamped as
+    /// from shortly before can be the turn's, or be what somebody just saved.
+    pub(super) fn of(at: u64, since: u64) -> Self {
+        if at > since {
+            Self::Turn
+        } else if at.saturating_add(BEHIND) >= since {
+            Self::Unsure
+        } else {
+            Self::Before
+        }
+    }
 }
 
 /// When a tool looked at a file, unix ms, and the times of what was there.
@@ -57,21 +77,21 @@ impl Times {
         })
     }
 
-    /// Whether it holds what it held before `since`.
-    pub(super) fn is_as_before(self, since: u64) -> bool {
-        self.written
-            .is_some_and(|at| !recent_enough(Some(at), since))
+    /// Whose text it holds.
+    pub(super) fn text(self, since: u64) -> Age {
+        self.written.map_or(Age::Unsure, |at| Age::of(at, since))
     }
 
-    /// Whether it was there before `since`.
-    pub(super) fn was_there(self, since: u64) -> bool {
-        let born_before = self.born.is_some_and(|at| !recent_enough(Some(at), since));
-        born_before || self.is_as_before(since)
+    /// Whose file it is: one that was moved here and then written into is older than its
+    /// text. Where no birth is known, the text alone says it.
+    pub(super) fn file(self, since: u64) -> Age {
+        let text = self.text(since);
+        self.born.map_or(text, |at| text.min(Age::of(at, since)))
     }
 
-    /// Whether it is known to be from after `since`.
+    /// Whether it is known to be the turn's.
     pub(super) fn is_new(self, since: u64) -> bool {
-        is_from(self.born, since) && is_from(self.written, since)
+        self.born.is_some() && self.file(since) == Age::Turn
     }
 }
 
@@ -90,4 +110,39 @@ impl TurnRecord {
 /// Whether nothing of `image` can be put back.
 pub(super) fn has_no_text(image: Option<&PreImage>) -> bool {
     image.is_none_or(|image| !image.stored && !image.missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: an allowance for the clock that makes a file the turn's.
+    #[test]
+    fn close_to_the_start_a_time_tells_nothing() {
+        let since = 10_000;
+        for (at, age) in [
+            (since + 1, Age::Turn),
+            (since, Age::Unsure),
+            (since - 10, Age::Unsure),
+            (since - BEHIND, Age::Unsure),
+            (since - BEHIND - 1, Age::Before),
+        ] {
+            assert_eq!(Age::of(at, since), age, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_as_old_as_the_older_of_its_times() {
+        let since = 10_000;
+        let of = |born, written| Times { born, written };
+        let (old, close, new) = (Some(1), Some(since - 10), Some(since + 1));
+        assert_eq!(of(old, new).file(since), Age::Before);
+        assert_eq!(of(close, new).file(since), Age::Unsure);
+        assert_eq!(of(new, old).file(since), Age::Before);
+        assert_eq!(of(new, None).file(since), Age::Unsure);
+        assert!(of(new, new).is_new(since));
+        for times in [of(close, new), of(new, close), of(None, new)] {
+            assert!(!times.is_new(since), "{times:?}");
+        }
+    }
 }

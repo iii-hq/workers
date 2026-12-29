@@ -46,7 +46,7 @@ mod maintenance;
 #[cfg(test)]
 mod undo_tests;
 
-use evidence::{Look, MISSING, Times, UNKNOWN, has_no_text};
+use evidence::{Age, Look, MISSING, Times, UNKNOWN, has_no_text};
 
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
 const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
@@ -1733,7 +1733,7 @@ impl TurnLog {
                 for (path, kind, times) in changes {
                     record_observed(turn, path.clone(), root, kind, at, agent.clone());
                     // Now it can be seen, later it may have been replaced.
-                    if times.is_some_and(|times| times.was_there(since))
+                    if times.is_some_and(|times| times.file(since) < Age::Turn)
                         && let Some(file) = turn.files.iter_mut().find(|file| file.path == path)
                     {
                         file.before.get_or_insert(UNKNOWN);
@@ -1947,12 +1947,14 @@ impl TurnLog {
                         // Something of the turn was at the file before the look: what the
                         // look found is only how it was before the turn when nobody had
                         // written into it.
-                        let first = looked_at <= known.first_seen;
-                        if first || times.is_some_and(|times| times.is_as_before(since)) {
+                        let first = looked_at < known.first_seen;
+                        let text = times.map(|times| times.text(since));
+                        if first || text == Some(Age::Before) {
                             known.before = change.before.take().or(known.before.take());
                         } else {
-                            let was_there = times.is_some_and(|times| times.was_there(since));
-                            change.before = was_there.then_some(UNKNOWN);
+                            let file = times.map(|times| times.file(since));
+                            let may_be_older = file.is_some_and(|age| age < Age::Turn);
+                            change.before = may_be_older.then_some(UNKNOWN);
                         }
                     }
                     record_file(turn, change);
@@ -2525,7 +2527,7 @@ impl Before {
             }
             let link = Path::new(&self.root).join(above);
             let as_it_was = match disk::link_made_at(&link).await {
-                Some(made) => made < self.started_at,
+                Some(made) => Age::of(made, self.started_at) == Age::Before,
                 // A folder in its place holds what the turn put there.
                 None => tokio::fs::symlink_metadata(&link).await.is_ok(),
             };
@@ -2540,19 +2542,21 @@ impl Before {
     /// holds it as the same, it leads where it led, or no tree has it, as an ignored one,
     /// and it is older than the turn. One that leads where it led since the turn ended was
     /// brought back, by an undo before this one: it says nothing of what it leads to.
-    async fn is_old_link(&self, path: &str, step: &RevertStep) -> bool {
-        let made_before = async |at: u64| {
-            let made = disk::link_made_at(Path::new(path)).await;
-            made.is_some_and(|made| made < at)
-        };
+    /// What is no such link is [`Age::Turn`].
+    async fn link(&self, path: &str, step: &RevertStep) -> Age {
+        let made = disk::link_made_at(Path::new(path)).await;
         match (self.modes.get(path), step) {
-            (None, _) => made_before(self.started_at).await,
-            (Some(&LINK), _) if self.same.contains_key(path) => true,
+            (None, _) => made.map_or(Age::Turn, |made| Age::of(made, self.started_at)),
+            (Some(&LINK), _) if self.same.contains_key(path) => Age::Before,
             (Some(&LINK), RevertStep::Restore { revision }) => {
-                disk::held(path).await == Some((true, revision.clone()))
-                    && made_before(self.ended_at.unwrap_or(self.started_at)).await
+                let ended_at = self.ended_at.unwrap_or(self.started_at);
+                let is_back = disk::held(path).await == Some((true, revision.clone()));
+                match made {
+                    Some(made) if is_back && made < ended_at => Age::Before,
+                    _ => Age::Turn,
+                }
             }
-            _ => false,
+            _ => Age::Turn,
         }
     }
 
@@ -2567,7 +2571,7 @@ impl Before {
                 continue;
             };
             let inside = above != Path::new(&self.root) && above.starts_with(&self.root);
-            if (was_plain && inside) || made >= self.started_at {
+            if (was_plain && inside) || Age::of(made, self.started_at) > Age::Before {
                 return Some(above.to_string_lossy().into_owned());
             }
         }
@@ -2623,11 +2627,19 @@ impl TurnLog {
         }
         // What a command moved here comes last: it goes once it is back at its old name.
         // Where git holds the same before and after, nothing was moved.
+        let age = |file: &FileRecord| {
+            let times = Times::of(&file.path)?;
+            // Of a file that gets its text back only that counts: it is older itself.
+            Some(match revert_step(file) {
+                RevertStep::Remove => times.file(since),
+                _ => times.text(since),
+            })
+        };
         let is_moved = |file: &FileRecord| {
-            let is_old = || Times::of(&file.path).is_some_and(|times| times.is_as_before(since));
+            let may_be_older = || age(file).is_some_and(|age| age < Age::Turn);
             file.from.is_none()
                 && !before.same.contains_key(&file.path)
-                && (before.new_names.contains(&file.path) || is_old())
+                && (before.new_names.contains(&file.path) || may_be_older())
         };
         // Of one moment, what goes makes room for what comes back.
         files.sort_by_cached_key(|(turn, file)| {
@@ -2674,14 +2686,29 @@ impl TurnLog {
                 if is_safe && before.new_names.contains(&file.path) {
                     step = RevertStep::Remove;
                 } else if !is_safe && ends_it && Times::of(&file.path).is_some() {
-                    step = RevertStep::Unavailable(
-                        "a file from before the turn was moved here, and this may be the only \
-                         one, so it stays",
-                    );
+                    step = RevertStep::Unavailable(match age(&file) {
+                        Some(Age::Unsure) => {
+                            "it is from about when the turn began and may have been there before, \
+                             so it stays"
+                        }
+                        _ => {
+                            "a file from before the turn was moved here, and this may be the only \
+                             one, so it stays"
+                        }
+                    });
                 }
             }
             let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
-            if ends_it && before.is_old_link(&file.path, &step).await {
+            let link = match ends_it {
+                true => before.link(&file.path, &step).await,
+                false => Age::Turn,
+            };
+            if link == Age::Unsure {
+                step = RevertStep::Unavailable(
+                    "it is a link from about when the turn began and may have been there before, \
+                     so it stays",
+                );
+            } else if link == Age::Before {
                 // It is as it was. What it leads to can be a file of the turn itself.
                 let to = tokio::fs::canonicalize(&file.path).await.ok();
                 let to = to.map(|to| to.to_string_lossy().into_owned());

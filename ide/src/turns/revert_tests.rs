@@ -64,10 +64,16 @@ impl Work {
     }
 
     async fn begin(&self, turn: &str) {
+        undo_tests::links_settle(self.dir.path()).await;
+        self.begin_at_once(turn).await;
+    }
+
+    async fn begin_at_once(&self, turn: &str) {
         self.log.on_turn_started("s", turn).await.unwrap();
         self.log
             .on_pre_turn(turn_hook("s", turn, &self.root()))
             .await;
+        undo_tests::step_later().await;
     }
 
     async fn end(&self, turn: &str) {
@@ -283,8 +289,6 @@ async fn an_undo_without_trees_never_writes_through_a_new_link() {
         let alias = work.dir.path().join("alias");
         symlink(&work.root, &alias).unwrap();
         let root = alias.to_string_lossy().into_owned();
-        // A link is from before when its time says so.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         work.log.on_turn_started("s", "t").await.unwrap();
         if trees {
             work.log.on_pre_turn(turn_hook("s", "t", &root)).await;
@@ -330,8 +334,6 @@ async fn a_file_behind_an_old_link_comes_back() {
         let work = Work::new().await;
         fs::write(work.outside("shared.txt"), "old\n").unwrap();
         symlink(work.outside(""), work.at("shared")).unwrap();
-        // A link is from before when its time says so.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         work.begin("t").await;
         let file = work.at("shared/shared.txt");
         let edit = || fs::write(&file, "new\n").unwrap();
@@ -379,8 +381,6 @@ async fn an_undo_never_writes_where_a_link_led_before() {
             work.write("v2/config.txt", "two\n");
         }
         symlink("v1", work.at("current")).unwrap();
-        // A link is from before when its time says so.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         work.begin("t").await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let (root, nothing) = (work.root(), Path::new(""));
@@ -504,10 +504,9 @@ async fn an_edit_through_a_link_no_tree_has_is_said_not_undone() {
         work.write(".gitignore", ".env\n");
         fs::write(work.outside("secret"), "old\n").unwrap();
         symlink(work.outside("secret"), work.at(".env")).unwrap();
-        // A link is from before when its time says so.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        undo_tests::links_settle(work.dir.path()).await;
         match photos {
-            true => work.begin("t").await,
+            true => work.begin_at_once("t").await,
             false => work.log.on_turn_started("s", "t").await.unwrap(),
         }
         let link = work.at(".env");
@@ -1035,4 +1034,27 @@ async fn an_undo_says_when_the_turn_changed_more_files_than_its_list_holds() {
         work.undo(None).await.unlisted.as_deref(),
         Some(LIST_IS_FULL)
     );
+}
+
+// Prevents: files written or removed behind a link of which the time doesn't tell whether
+// the turn made it.
+#[tokio::test]
+async fn behind_a_link_from_about_the_start_nothing_is_touched() {
+    let work = Work::new().await;
+    fs::write(work.outside("theirs.txt"), "theirs\n").unwrap();
+    symlink(work.outside(""), work.at("shared")).unwrap();
+    work.begin_at_once("t").await;
+    let through = work.at("shared/theirs.txt");
+    let write = || fs::write(work.outside("theirs.txt"), "changed\n").unwrap();
+    let function = "coder::update-file";
+    work.call("s", &work.root(), function, &through, write)
+        .await;
+    work.end("t").await;
+
+    let undone = work.undo(None).await;
+    assert_eq!(undone.failed, 1, "{undone:?}");
+    let why = undone.results[0].error.as_deref().unwrap();
+    assert!(why.contains("shared is a link now"), "{why}");
+    let text = fs::read_to_string(work.outside("theirs.txt")).unwrap();
+    assert_eq!(text, "changed\n");
 }
