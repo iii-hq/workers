@@ -3529,6 +3529,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        session.leave_document().await;
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3595,6 +3596,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                session.leave_document().await;
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))

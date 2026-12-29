@@ -183,14 +183,20 @@ pub enum HostEvent {
 pub enum CallError {
     /// The host is not there: its page closed, or hangs. Another one may do.
     Gone(String),
+    /// The browser holds the tab for a capture that is gone, and refuses
+    /// every other (`HELD` in host.js), until the extension loads again.
+    Held(String),
     /// The host is there, and could not.
     Failed(String),
 }
 
+/// How host.js begins that error.
+const HELD: &str = "the tab is held: ";
+
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gone(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Gone(reason) | Self::Held(reason) | Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -315,7 +321,12 @@ impl LiveHost {
                 .as_ref()
                 .and_then(|e| e.description.clone())
                 .unwrap_or_else(|| exception.text.clone());
-            return Err(CallError::Failed(first_line(&message).to_string()));
+            let message = first_line(&message).to_string();
+            return Err(if message.contains(HELD) {
+                CallError::Held(message)
+            } else {
+                CallError::Failed(message)
+            });
         }
         Ok(evaluated.result.result.value.clone().unwrap_or(Value::Null))
     }

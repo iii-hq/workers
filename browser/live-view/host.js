@@ -19,6 +19,8 @@
 const streams = new Map()
 /** One capture per tab, shared by every stream of that tab (cloned tracks). */
 const captures = new Map()
+/** The captures on their way, by tab. */
+const capturing = new Map()
 /** One debugger attachment per tab, shared by every stream of that tab. */
 const debuggees = new Map()
 
@@ -180,20 +182,36 @@ function namedTrack(track) {
   return { track: generator, again }
 }
 
+/** Chromium refuses another capture of the tab ("an active stream") though
+ * none is ours. One that failed half way (its page reloaded just then) holds
+ * the tab for as long as the extension is loaded. `live.rs` knows the error
+ * by this beginning. */
+const HELD = 'the tab is held: '
+
 /**
  * Chromium captures a tab once at a time, and lets go of a capture a moment
  * after its end (its track stopped, its host's page gone), longer on a busy
- * machine: until then it refuses another ("an active stream").
+ * machine: until then it refuses another. After one of ours that failed half
+ * way, a second refusal says that it will go on.
  */
 async function captureTab(tabId, ceiling, fps) {
-  for (const wait of [50, 150, 400, 800]) {
+  let first = null
+  let refusals = 0
+  for (const wait of [50, 150, 400, 800, 0]) {
     try {
       return await captureOnce(tabId, ceiling, fps)
-    } catch {
+    } catch ({ message }) {
+      first ??= message
+      const refused = /active stream/.test(message)
+      if (refused) refusals++
+      const failedBefore = !/active stream/.test(first)
+      if (!wait || (failedBefore && refusals === 2)) {
+        const why = message === first ? first : `${message} (at first: ${first})`
+        throw new Error(refused ? HELD + why : why)
+      }
       await new Promise((resolve) => setTimeout(resolve, wait))
     }
   }
-  return captureOnce(tabId, ceiling, fps)
 }
 
 async function captureOnce(tabId, ceiling, fps) {
@@ -235,10 +253,21 @@ async function captureOnce(tabId, ceiling, fps) {
  */
 async function acquireCapture(tabId, size, fps, ceiling = size) {
   let capture = captures.get(tabId)
-  if (capture && capture.track.readyState === 'live') {
-    capture.refs++
-    return capture
+  if (capture?.track.readyState !== 'live') {
+    // One is on its way when the job that asked for it ran out of time. Two
+    // at once would refuse each other, and can leave the tab held (`HELD`).
+    let coming = capturing.get(tabId)
+    if (!coming) {
+      coming = openCapture(tabId, size, fps, ceiling).finally(() => capturing.delete(tabId))
+      capturing.set(tabId, coming)
+    }
+    capture = await coming
   }
+  capture.refs++
+  return capture
+}
+
+async function openCapture(tabId, size, fps, ceiling) {
   ceiling = {
     width: Math.max(size.width, ceiling.width),
     height: Math.max(size.height, ceiling.height),
@@ -248,7 +277,7 @@ async function acquireCapture(tabId, size, fps, ceiling = size) {
   await track.applyConstraints(exactSize(size)).catch(() => {})
   // What the streams send: the capture itself, or the same under its true name.
   const sent = MISNAMED ? namedTrack(track) : { track }
-  capture = { tabId, track, sent, refs: 1, size, ceiling, fps }
+  const capture = { tabId, track, sent, refs: 0, size, ceiling, fps }
   captures.set(tabId, capture)
   track.addEventListener('ended', () => {
     // The tab closed (or Chromium took the capture away): every stream of
@@ -298,8 +327,8 @@ async function regrowCapture(tabId, size) {
   // A viewer can stop while the new capture is acquired: only the streams
   // still open hold it, and with none left it goes straight away.
   const live = mine.filter((stream) => streams.has(stream.id))
-  fresh.refs = live.length
-  if (live.length === 0) {
+  fresh.refs += live.length - 1
+  if (fresh.refs <= 0) {
     captures.delete(tabId)
     fresh.track.stop()
     return

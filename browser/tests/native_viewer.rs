@@ -1705,7 +1705,7 @@ async fn whoever_comes_back_never_gets_the_picture_of_before() {
 
 /// The other end of a live view's video, as a page: takes the offer (with one
 /// codec only, when given), keeps the `input` channel as `ch`, counts the
-/// frames it shows and notes the size of the first.
+/// frames it shows and notes the size of the first and the width of the last.
 const VIEWER: &str = r#"(async (sdp, codec) => {
     const pc = (window.pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle' }))
     window.said = []
@@ -1717,6 +1717,7 @@ const VIEWER: &str = r#"(async (sdp, codec) => {
         document.body.append(video)
         const count = (_, shown) => {
             window.first ??= [shown.width, shown.height]
+            window.wide = shown.width
             window.frames++
             video.requestVideoFrameCallback(count)
         }
@@ -2153,6 +2154,218 @@ async fn a_video_has_the_colours_of_its_page() {
             let off = colour.iter().zip(&shown).map(|(a, b)| (a - b).abs()).max();
             assert!(off <= Some(8), "{codec}: {colour:?} is shown as {shown:?}");
         }
+    }
+    client.shutdown_async().await;
+}
+
+/// The live view's host pages, by id: another one means that the extension
+/// was loaded again, or its host replaced.
+async fn live_hosts(h: &Harness) -> Vec<Value> {
+    let pages = open_pages(h).await;
+    let hosts = pages.iter().filter(|page| is_live_host(page));
+    hosts.map(|page| page["id"].clone()).collect()
+}
+
+/// A page that is loaded again as a stream starts (a phone's first look: its
+/// size changes the page's mode, and it reloads) keeps its capture: one that
+/// began as the old document went away was lost, and Chromium refused the tab
+/// every other from there on.
+#[tokio::test]
+async fn a_stream_starts_while_its_page_is_loaded_again() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    // The browser would close with its last tab.
+    open(&client, &serve_html(STATIC_PAGE)).await;
+    let mut hosts = Vec::new();
+    for round in 0..16 {
+        let id = open(&client, &serve_html(STATIC_PAGE)).await;
+        let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 1 });
+        let reload = json!({ "session_id": id, "action": "reload" });
+        tokio::join!(call(&client, "browser::history", reload), async {
+            sleep(Duration::from_millis(round * 3)).await;
+            call(&client, "browser::stream::start", viewer).await;
+        },);
+        if hosts.is_empty() {
+            hosts = live_hosts(&h).await;
+        }
+        assert_eq!(
+            live_hosts(&h).await,
+            hosts,
+            "round {round} lost its capture"
+        );
+        call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": id }),
+        )
+        .await;
+    }
+    client.shutdown_async().await;
+}
+
+/// A tab that Chromium holds for a capture that was lost is freed: the
+/// extension loads again, and the stream starts. The viewers of its other
+/// tabs hear that theirs ended.
+#[tokio::test]
+async fn a_tab_held_by_a_lost_capture_is_freed() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let other = open(&client, &serve_html(STATIC_PAGE)).await;
+    let elsewhere = json!({ "session_id": other, "viewer_id": "elsewhere", "scale": 1 });
+    call(&client, "browser::stream::start", elsewhere.clone()).await;
+    let url = evaluate(&client, &id, "location.href").await;
+    // The permit of a capture that another one overtook.
+    let lose = format!(
+        "(async () => {{
+            const {{ tabId }} = (await getTargets()).find((target) => target.url === {url})
+            const permit = await chrome.tabCapture.getMediaStreamId({{
+                targetTabId: tabId,
+                consumerTabId: (await chrome.tabs.getCurrent()).id,
+            }})
+            const media = await captureOnce(tabId, {{ width: 400, height: 400 }}, 30)
+            media.getTracks().forEach((track) => track.stop())
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            const mandatory = {{ chromeMediaSource: 'tab', chromeMediaSourceId: permit }}
+            const lost = navigator.mediaDevices.getUserMedia({{ audio: false, video: {{ mandatory }} }})
+            await lost.then(() => Promise.reject(new Error('it was granted')), () => {{}})
+            const again = await captureOnce(tabId, {{ width: 400, height: 400 }}, 30).then(
+                () => 'captured',
+                (error) => error.message,
+            )
+            if (!again.includes('active stream')) throw new Error(again)
+        }})()"
+    );
+    in_host(&h, &lose).await;
+    let hosts = live_hosts(&h).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "held", "scale": 1 });
+    let offer = call(&client, "browser::stream::start", viewer.clone()).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
+    let fresh = live_hosts(&h).await;
+    assert!(fresh.len() == 1 && fresh != hosts, "{hosts:?} {fresh:?}");
+    let renewed = call(&client, "browser::stream::renew", viewer).await;
+    assert_eq!(renewed["alive"], true);
+    let renewed = call(&client, "browser::stream::renew", elsewhere).await;
+    assert_eq!(renewed["alive"], false);
+    client.shutdown_async().await;
+}
+
+/// A capture that Chromium grants after its start gave up is the next
+/// start's, and nobody's once that one stops: it does not stay with the tab.
+#[tokio::test]
+async fn a_capture_granted_late_is_shared_and_then_let_go() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let other = open(&client, &serve_html(STATIC_PAGE)).await;
+    let warm = json!({ "session_id": other, "viewer_id": "warm", "scale": 1 });
+    call(&client, "browser::stream::start", warm.clone()).await;
+    call(&client, "browser::stream::stop", warm).await;
+    in_host(
+        &h,
+        "(() => {
+            const media = navigator.mediaDevices
+            const grant = media.getUserMedia.bind(media)
+            window.grants = 0
+            media.getUserMedia = async (wish) => {
+                if (!grants++) await new Promise((resolve) => setTimeout(resolve, 4000))
+                return grant(wish)
+            }
+        })()",
+    )
+    .await;
+    let viewer = |name: &str| json!({ "session_id": id, "viewer_id": name, "scale": 1 });
+    let late = try_call(&client, "browser::stream::start", viewer("first")).await;
+    let late = late.expect_err("granted in time");
+    assert!(late.contains("in time"), "{late}");
+    let offer = call(&client, "browser::stream::start", viewer("second")).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
+    let state = |captures: u32| {
+        format!(
+            "if (grants !== 1 || captures.size !== {captures} || capturing.size)\
+             throw new Error([grants, captures.size, capturing.size].join())"
+        )
+    };
+    in_host(&h, &state(1)).await;
+    call(&client, "browser::stream::stop", viewer("second")).await;
+    sleep(Duration::from_millis(200)).await;
+    in_host(&h, &state(0)).await;
+    let offer = call(&client, "browser::stream::start", viewer("third")).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
+    client.shutdown_async().await;
+}
+
+/// A page watched on the phone and on the computer: both have video, of one
+/// capture, whenever the second comes (at the same moment, or as the capture
+/// is changed for a larger one) and however often it leaves and comes back.
+/// The page has the size that was asked for last, and a change of it brings
+/// both the density of the sharper one.
+#[tokio::test]
+async fn two_viewers_of_a_tab_both_have_video() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let phone = open(&client, &serve_html(STATIC_PAGE)).await;
+    let computer = open(&client, &serve_html(STATIC_PAGE)).await;
+    let on_phone = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+    let on_computer = json!({ "session_id": id, "viewer_id": "computer", "scale": 1 });
+    let size = async |width: u32, height: u32, mobile: bool| {
+        let size = json!({
+            "session_id": id, "width": width, "height": height, "mobile": mobile, "fit": true
+        });
+        call(&client, "browser::resize", size).await
+    };
+    let moves = async |watcher: &str| {
+        evaluate(&client, watcher, "window.frames = 0; true").await;
+        wait_for(&client, watcher, "window.frames > 3").await;
+    };
+    size(412, 760, true).await;
+
+    // At the same moment.
+    tokio::join!(
+        watch(&client, &phone, &on_phone),
+        watch(&client, &computer, &on_computer),
+    );
+    tokio::join!(moves(&phone), moves(&computer));
+
+    // One stops and starts again at once, while the other goes on.
+    for wait in [0, 20, 45] {
+        call(&client, "browser::stream::stop", on_computer.clone()).await;
+        sleep(Duration::from_millis(wait)).await;
+        evaluate(&client, &computer, "pc.close(); window.frames = 0; true").await;
+        watch(&client, &computer, &on_computer).await;
+        moves(&phone).await;
+    }
+
+    // One starts while the capture is changed for one that has the other's
+    // new size.
+    call(&client, "browser::stream::stop", on_computer.clone()).await;
+    evaluate(&client, &computer, "pc.close(); window.frames = 0; true").await;
+    tokio::join!(
+        size(1500, 1100, false),
+        watch(&client, &computer, &on_computer),
+    );
+    tokio::join!(moves(&phone), moves(&computer));
+    for watcher in [&phone, &computer] {
+        wait_for(&client, watcher, "window.wide === 3000").await;
+    }
+
+    // The phone is used again: the page is its size, for both.
+    size(412, 760, true).await;
+    for watcher in [&phone, &computer] {
+        wait_for(&client, watcher, "window.wide === 824").await;
     }
     client.shutdown_async().await;
 }

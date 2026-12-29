@@ -1457,8 +1457,12 @@ A stream holds a lease like a named screencast viewer (renew inside
 `lease_ms`; a lapsed one is closed by the same reaper), counts as watching
 the tab (it does not sleep), and follows `browser::resize` and the viewer's
 `scale` (up to `frame_density`) without reconnecting. Several viewers of one
-tab share one capture. A dropped connection reconnects on its own and keeps
-the last frame on screen until the new one plays. The viewer falls back to
+tab share one capture: a page can be watched on the phone and on the computer
+at once. It has one size and one mode, those of the last `browser::resize`,
+whoever sent it: the viewer that changed size, or was used, last wins (each
+sends its own size again when the person comes back to it), and the others show
+that page in the space they have. A dropped connection reconnects on its own
+and keeps the last frame on screen until the new one plays. The viewer falls back to
 the screencast whenever a stream cannot start (the error says `live view
 unavailable`): incognito tabs (Chromium
 cannot capture another browser context), attached browsers, the Lightpanda
@@ -1531,6 +1535,17 @@ keep the video path close to a local window:
   1.7 s after it wakes a tab. A page busy with its own script holds none of
   it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
+- **One capture of a tab, never lost.** Chromium captures a tab once at a
+  time, so all its viewers share one, also one still on its way, and each
+  starts and stops without touching the others. A capture that begins while
+  the page is being loaded again (a phone's first `browser::resize` changes
+  the mode, and the app reloads and starts its stream at once) is lost with
+  the old document, and Chromium then refuses the tab any other. So a stream
+  waits for the document a navigation of the worker's brings, up to 1.5 s,
+  and a navigation for a capture on its way. A page that reloads itself just
+  then can still lose one: the worker loads the extension again, which frees
+  the tab, and the stream starts about a second later (the browser's other
+  streams say `alive: false` and start again).
 - **No lock-in after a long scroll.** Once a region has repainted steadily
   for about a second (a held scroll), Chromium's tab capture keeps only
   frames that repaint that region, and for 250 ms after it stops drops every

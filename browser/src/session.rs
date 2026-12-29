@@ -820,9 +820,19 @@ pub struct SharedBrowser {
     /// Without it every stream start is refused and viewers keep the
     /// screencast.
     pub live_loaded: AtomicBool,
+    /// Where that extension is, to load it again (`live_host`).
+    live_dir: std::sync::OnceLock<PathBuf>,
     /// The extension's host page, opened once per browser: by the first
     /// stream, or on a Mac right after launch (`load_live_extension`).
     live_host: tokio::sync::Mutex<Option<Arc<crate::live::LiveHost>>>,
+}
+
+fn load_live_params(
+    dir: &std::path::Path,
+) -> chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams {
+    chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams::new(
+        dir.to_string_lossy().to_string(),
+    )
 }
 
 impl SharedBrowser {
@@ -843,6 +853,7 @@ impl SharedBrowser {
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
             live_loaded: AtomicBool::new(false),
+            live_dir: std::sync::OnceLock::new(),
             live_host: tokio::sync::Mutex::new(None),
         })
     }
@@ -1110,6 +1121,10 @@ enum Backing {
     Own(Box<tokio::sync::Mutex<Browser>>),
 }
 
+/// How long a capture waits for the document a navigation brings, and a
+/// navigation for a capture that began before it.
+const SWAP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// A tab's `page_navigation`, held.
 type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
 
@@ -1161,6 +1176,14 @@ pub struct Session {
     /// 1->0, so stopping a recording never cuts off a UI viewer (and vice
     /// versa). A watched tab is never put to sleep.
     pub screencast_consumers: std::sync::atomic::AtomicUsize,
+    /// When a navigation left the tab's document behind, until the next one
+    /// is there; see `leave_document`.
+    leaving: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    /// Held while the live view opens a capture of the tab.
+    capturing: tokio::sync::Mutex<()>,
+    /// A stream found the tab held by a capture that was gone, and the
+    /// extension was loaded again for it.
+    live_held: AtomicBool,
     /// Console panes watching (screencast consumers minus previews and
     /// recordings): a pane auto-fit is arbitrated on this count only.
     pub pane_viewers: std::sync::atomic::AtomicUsize,
@@ -1319,6 +1342,30 @@ impl Session {
         self.page_navigation.clone().lock_owned().await
     }
 
+    /// Before the worker sends the tab to another document, or to the same
+    /// one again. A capture that begins as a document goes away is lost with
+    /// it, and Chromium then holds the tab for it (`CallError::Held`): one on
+    /// its way goes first, and the next waits for the new document
+    /// (`document_settled`). A phone's first look at a page is that case: its
+    /// `resize` changes the mode, and it reloads the page and starts its
+    /// stream at once.
+    pub async fn leave_document(&self) {
+        let _first = tokio::time::timeout(SWAP_PATIENCE, self.capturing.lock()).await;
+        self.leaving.send_replace(Some(tokio::time::Instant::now()));
+    }
+
+    /// Back when no navigation of the worker's is between two documents, or
+    /// after `SWAP_PATIENCE`: a server can take its time, and what turns out
+    /// to be a download or a fragment brings no document.
+    async fn document_settled(&self) {
+        let mut leaving = self.leaving.subscribe();
+        let since = *leaving.borrow();
+        if let Some(since) = since {
+            let arrived = leaving.wait_for(Option::is_none);
+            let _ = tokio::time::timeout_at(since + SWAP_PATIENCE, arrived).await;
+        }
+    }
+
     /// `Page.navigate`, handed to chromiumoxide only once it has let go of
     /// the tab's previous one. chromiumoxide runs one navigation per tab and
     /// lets go of it only when it loads or at its own fixed 30 s deadline;
@@ -1336,6 +1383,7 @@ impl Session {
         url: &str,
         held: NavigationTurn,
     ) -> Result<Option<String>, CdpError> {
+        self.leave_document().await;
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -1452,6 +1500,7 @@ impl Session {
     /// the page the tab stayed on gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
+        self.leave_document().await;
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
@@ -1957,6 +2006,7 @@ impl Session {
             .clear();
         *self.snapshot_keys.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.leaving.send_replace(None);
     }
 
     pub fn push_console(&self, entry: ConsoleEntry) {
@@ -2639,6 +2689,9 @@ impl Sessions {
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
+            leaving: tokio::sync::watch::Sender::new(None),
+            capturing: tokio::sync::Mutex::new(()),
+            live_held: AtomicBool::new(false),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
@@ -3144,6 +3197,9 @@ impl Sessions {
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
+            leaving: tokio::sync::watch::Sender::new(None),
+            capturing: tokio::sync::Mutex::new(()),
+            live_held: AtomicBool::new(false),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
@@ -3924,12 +3980,15 @@ impl Sessions {
         shared: &Arc<SharedBrowser>,
         dir: &std::path::Path,
     ) {
-        let params = chromiumoxide::cdp::browser_protocol::extensions::LoadUnpackedParams::new(
-            dir.to_string_lossy().to_string(),
-        );
-        let loaded = shared.browser.lock().await.execute(params).await;
+        let loaded = shared
+            .browser
+            .lock()
+            .await
+            .execute(load_live_params(dir))
+            .await;
         match loaded {
             Ok(response) if response.result.id == crate::live::EXTENSION_ID => {
+                let _ = shared.live_dir.set(dir.to_path_buf());
                 shared.live_loaded.store(true, Ordering::Relaxed);
                 tracing::info!("webrtc live view ready (extension loaded)");
                 if !cfg!(target_os = "macos") {
@@ -3953,11 +4012,12 @@ impl Sessions {
     }
 
     /// The browser's live-view host, opened on first use, or another one in
-    /// place of `gone`: the page can close while Chromium stays up, or hang.
+    /// place of `gone`: the page can close while Chromium stays up, or hang,
+    /// or the extension with it be loaded again (`CallError::Held`).
     async fn live_host(
         self: &Arc<Self>,
         shared: &Arc<SharedBrowser>,
-        gone: Option<&Arc<crate::live::LiveHost>>,
+        gone: Option<(&Arc<crate::live::LiveHost>, &CallError)>,
     ) -> Result<Arc<crate::live::LiveHost>, String> {
         if !shared.live_loaded.load(Ordering::Relaxed) {
             return Err("the webrtc live view is not loaded in this browser".to_string());
@@ -3965,12 +4025,21 @@ impl Sessions {
         let mut slot = shared.live_host.lock().await;
         if let Some(host) = slot.as_ref() {
             // Another viewer may have found out before this one.
-            if !gone.is_some_and(|gone| Arc::ptr_eq(gone, host)) {
+            let Some((_, why)) = gone.filter(|(gone, _)| Arc::ptr_eq(gone, host)) else {
                 return Ok(host.clone());
-            }
-            tracing::warn!("webrtc live view host stopped answering; opening a new one");
+            };
+            tracing::warn!(%why, "webrtc live view: opening a new host");
             if let Some(dead) = slot.take() {
                 dead.close(&*shared.browser.lock().await).await;
+            }
+            if let (CallError::Held(_), Some(dir)) = (why, shared.live_dir.get()) {
+                let again = shared
+                    .browser
+                    .lock()
+                    .await
+                    .execute(load_live_params(dir))
+                    .await;
+                again.map_err(|e| format!("the live view did not load again: {e}"))?;
             }
         }
         let software = crate::live::composites_in_software(&*shared.browser.lock().await).await;
@@ -4106,6 +4175,8 @@ impl Sessions {
                 serde_json::json!({ "width": width, "height": height })
             }),
         });
+        let _capturing = session.capturing.lock().await;
+        session.document_settled().await;
         let open = async |host: &crate::live::LiveHost| {
             if let Some(previous) = &previous {
                 host.call("close", previous.clone()).await?;
@@ -4113,9 +4184,18 @@ impl Sessions {
             host.call("open", args.clone()).await
         };
         let mut offer = open(&host).await;
-        // Once more, with a new host in place of one that hangs.
-        if matches!(offer, Err(CallError::Gone(_))) {
-            offer = match self.live_host(&shared, Some(&host)).await {
+        // Once more, with a new host in place of one that hangs or cannot
+        // have the tab. (Once a tab for the latter: every stream of the
+        // browser starts over.)
+        let again = match &offer {
+            Err(why @ CallError::Gone(_)) => Some(why),
+            Err(why @ CallError::Held(_)) => {
+                (!session.live_held.swap(true, Ordering::Relaxed)).then_some(why)
+            }
+            _ => None,
+        };
+        if let Some(why) = again {
+            offer = match self.live_host(&shared, Some((&host, why))).await {
                 Ok(fresh) => {
                     host = fresh;
                     open(&host).await
@@ -4126,6 +4206,7 @@ impl Sessions {
         let offer = match offer {
             Ok(offer) => offer,
             Err(error) => {
+                tracing::warn!(session_id = %session.id, viewer_id = %request.viewer_id, %error, "live-view stream refused");
                 session
                     .stream_viewers
                     .store(streams.len(), Ordering::Relaxed);
