@@ -33,6 +33,7 @@ const EVENT_ARGS = {
     Slider: 'value: number',
     TimePicker: 'value: string',
     Dial: 'minute: number',
+    Sentence: 'slot: string, by: number',
   },
   press: { Image: 'x: number, y: number', Canvas: 'board: string | null, x: number, y: number' },
   submit: { '*': 'text: string' },
@@ -41,12 +42,15 @@ const EVENT_ARGS = {
     Waveform: 'fraction: number',
     Sentence: 'slot: string',
     DataGrid: 'key: string | number',
-    Timeline: 'track: string, mark: string | null',
+    // The item only from a track with spans (catalogue 8).
+    Timeline: 'track: string, mark: string | null, item?: string | null',
     Dial: 'mark: string',
     HeatGrid: 'row: number, column: number',
     Treemap: 'id: string',
     Flow: 'id: string',
     Canvas: 'id: string',
+    Ring: 'arc: string | null',
+    Blocks: 'id: string',
     '*': 'index: number',
   },
   focus: { '*': 'focused: boolean' },
@@ -77,8 +81,8 @@ const EVENT_ARGS = {
   time: { '*': 'seconds: number, playing: boolean' },
 }
 
-/** Enums only an event names. */
-const EVENT_ENUMS = ['holdPhase']
+/** Enums that only an event or a prop typed by hand names. */
+const OTHER_ENUMS = ['blockState', 'holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -197,6 +201,31 @@ const ADDED = {
     'HtmlView.onFrame',
     'HtmlView.onEnd',
   ],
+  8: [
+    'Ring',
+    'Road',
+    'Tiles',
+    'Spine',
+    'Blocks.hue',
+    'Blocks.selected',
+    'Blocks.side',
+    'Blocks.onSelect',
+    'Meter.states',
+    'Timeline.months',
+    'Chart.cone',
+    'Chart.marks',
+    'Chart.endLabels',
+    'Chart.yLabels',
+    'Chart.ticks',
+    'Chart.highlight',
+    'Chart.values',
+    'HeatGrid.cell',
+    'HeatGrid.ink',
+    'Lanes.marks',
+    'Lanes.folded',
+    'Pin.size',
+    'Sentence.onChange',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -212,12 +241,17 @@ const HAND_TYPED = {
     tones: 'Prop<ChartTones>',
     live: 'Prop<ChartLive>',
     ahead: 'Prop<ChartSeries>',
+    cone: 'Prop<ChartCone>',
+    marks: 'Prop<readonly ChartMark[]>',
+    endLabels: 'Prop<readonly (string | null)[]>',
+    ticks: 'Prop<readonly ChartTick[]>',
   },
   Gauge: { thresholds: 'Prop<readonly number[]>' },
   Meter: {
     values: 'Prop<readonly number[]>',
     hues: 'Prop<readonly Hue[]>',
     tones: 'Prop<readonly (Tone | null)[]>',
+    states: 'Prop<readonly (BlockState | null)[]>',
   },
   Steps: { items: 'Prop<readonly StepItem[]>' },
   Waveform: { peaks: 'Prop<readonly number[]>', markers: 'Prop<readonly number[]>' },
@@ -230,7 +264,7 @@ const HAND_TYPED = {
     checked: 'Prop<readonly (string | number)[]>',
   },
   Timeline: {
-    tracks: 'Prop<readonly TimelineTrack[]>',
+    tracks: 'Prop<readonly (TimelineTrack | TimelineSpanTrack)[]>',
     highlights: 'Prop<readonly TimelineHighlight[]>',
   },
   Dial: { marks: 'Prop<readonly DialMark[]>' },
@@ -266,6 +300,11 @@ const HAND_TYPED = {
     region: 'Prop<PictureRegion>',
   },
   Blocks: { items: 'Prop<readonly Block[]>' },
+  Lanes: { marks: 'Prop<readonly (LaneMark | null)[]>', folded: 'Prop<readonly boolean[]>' },
+  Ring: { parts: 'Prop<readonly Part[]>', arcs: 'Prop<readonly RingArc[]>' },
+  Road: { words: 'Prop<RoadWords>' },
+  Tiles: { layouts: 'Prop<readonly TilesLayout[]>' },
+  Spine: { items: 'Prop<readonly SpineItem[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
 }
 
@@ -279,9 +318,12 @@ const HAND_IMPORTS = [
   'CanvasPin',
   'CanvasPlaying',
   'CanvasView',
+  'ChartCone',
   'ChartLive',
+  'ChartMark',
   'ChartSeries',
   'ChartThreshold',
+  'ChartTick',
   'ChartTones',
   'ComparePin',
   'DialMark',
@@ -290,16 +332,23 @@ const HAND_IMPORTS = [
   'GridSort',
   'HeatCell',
   'HostFile',
+  'LaneMark',
   'LineMarks',
   'MarkdownImages',
   'PageResize',
   'PageShortcut',
   'PageSize',
+  'Part',
   'PicturePoint',
   'PictureRegion',
+  'RingArc',
+  'RoadWords',
   'SentencePart',
+  'SpineItem',
   'StepItem',
+  'TilesLayout',
   'TimelineHighlight',
+  'TimelineSpanTrack',
   'TimelineTrack',
   'TreemapItem',
   'ValueHint',
@@ -527,7 +576,7 @@ function genProps(catalog) {
   const used = new Set(
     [...catalog.commonProps, ...catalog.types.flatMap((t) => t.props)].map((p) => p.enum).filter(Boolean),
   )
-  for (const name of EVENT_ENUMS) used.add(name)
+  for (const name of OTHER_ENUMS) used.add(name)
   const enums = Object.keys(catalog.enums)
     .filter((name) => used.has(name))
     .map(pascal)

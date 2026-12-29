@@ -56,7 +56,8 @@ type ModelInput = {
 
 Resolution order for limits: inline `limits` -> `router::models::get(provider, id)` ->
 conservative fallback (`context_window: 8192`, `max_output_tokens: 1024`). When a fallback is used,
-the response sets `model_resolved: "fallback"` so callers can detect it.
+the response sets `model_resolved: "fallback"` so callers can detect it. While the router has no
+answer for a model it answered for before, the limits it gave then are used: `"remembered"`.
 
 ## Token budget model
 
@@ -179,6 +180,7 @@ type AssembleRequest = {
     reserved_tokens?: number;      // override the default reserve
     request_overhead_tokens?: number; // response format/provider fields not represented above
     tail_turns?: number;           // user+assistant pairs always kept verbatim (default 2)
+    notice_indices?: number[];     // user messages that nobody sent (indices into `messages`): no turn begins at one
     allow_compaction?: boolean;    // default true
     allow_prune?: boolean;         // default true
     max_result_tokens?: number;    // per-call cap override; null = config default (20000), 0 disables the cap pass
@@ -199,7 +201,7 @@ type AssembleResponse = {
   messages: AgentMessage[];        // budgeted, ready to send to llm-router
   token_count: number;             // messages + prompt + tools + request overhead
   usable: number;                  // the budget it was fit into
-  model_resolved: "inline" | "router" | "fallback";
+  model_resolved: "inline" | "router" | "remembered" | "fallback";
   applied: {
     pruned: boolean;
     pruned_tokens: number;
@@ -284,6 +286,7 @@ type CompactRequest = {
   model: ModelInput;
   options?: {
     tail_turns?: number;             // default 2
+    notice_indices?: number[];       // user messages that nobody sent (indices into `messages`): no turn begins at one
     previous_summary?: string;       // anchor so summaries converge instead of growing
     preserve_recent_tokens?: number; // override adaptive tail budget
     lease_key?: string;              // mutual-exclusion key; default: hash of the message set

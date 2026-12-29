@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,21 +22,12 @@
 
 ### Added
 
-- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
-  used last there. The filter "Projects" shows them alone.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
 - **⌘K and a new chat's list of projects find the ways to add one.** "git", "clone" or "browse"
   shows the matching sources of "Add project"; Enter opens the page there.
-- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
-  the engine's computer, a Git address, or a repository of yours at a connected service. The
-  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
-  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
-  folders and accounts. While a repository is being cloned, a banner above its chat's composer
-  shows the progress, also after a reload. What you write there stays, and you can send it once the
-  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
-  project" takes the project out of the list. "Local folder" works with every harness that has
-  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
-  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
-  worker's `shell::repository::clone`.
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
 - **"Add project" always shows every source.** GitHub and GitLab are listed without their worker
   too, and before anybody has signed in: `owner/name` (on GitLab also `group/subgroup/name`) is then
   cloned from github.com or gitlab.com with the computer's own Git sign-in. "Connect" opens the
@@ -42,6 +35,10 @@
   here. What an older harness or IDE worker can't do is shown, disabled, with what it needs. Another
   part of the console can open the page at one source:
   `requestPaletteOpen({ page: 'add-project', source: 'github' })`.
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
@@ -54,12 +51,6 @@
   The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
   arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
   Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -70,6 +61,17 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -104,9 +106,9 @@
 
 ### Fixed
 
-- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
-  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
-  opening a chat does.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -135,6 +137,9 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was

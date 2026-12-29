@@ -42,7 +42,7 @@ import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot, useWords, whoOn } from '../store'
 import { Act, KeptBack, LateLine, Read, Trouble, useHere } from '../ui'
 import { Peek, quick } from './peek'
-import { matches } from './repos'
+import { matches } from './sections'
 
 interface ThingRow {
   key: string
@@ -309,6 +309,7 @@ export function RepoPage(props: { params: JsonObject }) {
               (r) => (
                 <ListRow
                   title={r.title}
+                  titleLines={2}
                   subtitle={r.detail}
                   subtitleTone={r.under}
                   leading={<Icon name={r.icon} size={18} tone={r.tone} />}

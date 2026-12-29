@@ -144,6 +144,10 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "limited": {
+        "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
+        "type": "boolean"
+      },
       "metadata": {
         "description": "The turn's `options.metadata`."
       },
@@ -155,7 +159,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "resume_after": {
@@ -245,6 +249,10 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "limited": {
+        "description": "The session has limits of its own (a policy that asks the person): the harness judges the call by them after these hooks.",
+        "type": "boolean"
+      },
       "metadata": {
         "description": "The turn's `options.metadata`."
       },
@@ -256,7 +264,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "resume_after": {

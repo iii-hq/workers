@@ -87,7 +87,7 @@ pub async fn resolve(
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
                 function_id,
-                content: delivered.content,
+                content: crate::side_chat::consult::mask::result(&record, &delivered.content),
                 details: delivered.details,
                 is_error: delivered.is_error,
                 timestamp: AgentMessage::now_ms(),
@@ -128,6 +128,9 @@ pub async fn resolve(
             let Some(held_by) = checkpoint.held_by.clone() else {
                 return Ok(not_resolved());
             };
+            if held_by == crate::limits::HOLDER && !req.by_card {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -192,20 +195,20 @@ pub async fn resolve(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
-            let (arguments, pre_annotations) = match deps
-                .hooks
-                .run_pre_call(
-                    &record,
-                    record.step,
-                    &req.function_call_id,
-                    &function_id,
-                    &namespace,
-                    &arguments,
-                    description.as_deref(),
-                    Some(&held_by),
-                )
-                .await
-            {
+            // What came to be refused since the hold does not run, whatever
+            // the person answered.
+            let released = crate::limits::release(
+                deps,
+                &record,
+                &held_by,
+                &req.function_call_id,
+                &function_id,
+                &namespace,
+                arguments,
+                description.as_deref(),
+            )
+            .await;
+            let (arguments, pre_annotations) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
@@ -336,7 +339,7 @@ pub async fn resolve(
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
                     function_id,
-                    content: data.content,
+                    content: crate::side_chat::consult::mask::result(&record, &data.content),
                     details: data.details,
                     is_error: data.is_error,
                     timestamp: AgentMessage::now_ms(),
@@ -708,6 +711,7 @@ pub async fn resolve_parent(
         content: Some(content),
         is_error: Some(is_error),
         details: Some(details),
+        by_card: false,
     };
     // Boxed: every child finalize awaits this inline, and a debug build reserves
     // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
@@ -781,6 +785,7 @@ pub async fn sweep_expired(
             )]),
             is_error: Some(true),
             details: Some(json!({ "error": "pending_timeout" })),
+            by_card: false,
         };
         match resolve(deps, req).await {
             Ok(r) if r.resolved => resolved += 1,
