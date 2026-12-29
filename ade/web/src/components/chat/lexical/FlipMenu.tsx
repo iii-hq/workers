@@ -96,6 +96,7 @@ export function FlipMenu<T extends MenuOption>({
   getOptionSection,
 }: FlipMenuProps<T>) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
   /* Re-run on options.length so the menu repositions when the option count
@@ -181,11 +182,13 @@ export function FlipMenu<T extends MenuOption>({
  dragging in semantic <ul>/<li> structure that Biome's a11y rules
           (correctly) treat as non-interactive. */}
       <div
+        ref={listRef}
         role="listbox"
         aria-labelledby={title ? titleId : undefined}
         className={cn('min-h-0 overflow-y-auto', options.length > 0 && 'py-1')}
       >
         <MenuRows
+          scroller={listRef}
           count={options.length}
           rowHeight={rowSize === 'md' ? 32 : 28}
           active={selectedIndex ?? -1}

@@ -7,6 +7,7 @@ import {
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
@@ -155,6 +156,7 @@ export function ComposerMenu({
   const { items, title, count, note } = menu
 
   const listId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
   const [active, moveTo] = useHighlight(menu, place, trigger?.query === '')
   const pick = (item: MenuItem) => {
     if (item.disabled) return
@@ -228,12 +230,14 @@ export function ComposerMenu({
         </div>
       ) : null}
       <div
+        ref={listRef}
         role="listbox"
         id={listId}
         aria-label={title}
         className={cn('min-h-0 overflow-y-auto', items.length > 0 && 'py-1')}
       >
         <MenuRows
+          scroller={listRef}
           count={items.length}
           rowHeight={32}
           active={active}

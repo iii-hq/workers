@@ -2,7 +2,13 @@
 // Changed for ADE.
 
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { Fragment, type ReactNode, useLayoutEffect, useRef } from 'react'
+import {
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+} from 'react'
 import { observeNonEmptyRect } from '../transcript-window'
 
 /** Drawing every row only gets slow well past this; below it, plain rows cost
@@ -10,8 +16,12 @@ import { observeNonEmptyRect } from '../transcript-window'
 const MAX_PLAIN_ROWS = 50
 /** The menus' greatest height, until the real one is measured. */
 const MENU_HEIGHT = 352
+/** The listbox's own `py-1`, above the first row. */
+const LIST_PADDING = 4
 
 interface MenuRowsProps {
+  /** The listbox, which scrolls. */
+  scroller: RefObject<HTMLElement | null>
   count: number
   rowHeight: number
   /** The highlighted row, -1 for none. */
@@ -22,7 +32,7 @@ interface MenuRowsProps {
   children: (index: number, of?: number) => ReactNode
 }
 
-/** The rows of a composer menu, right in the box that scrolls. */
+/** The rows of a composer menu, right in its listbox. */
 export function MenuRows(props: MenuRowsProps) {
   const { count, keyOf, children } = props
   if (count > MAX_PLAIN_ROWS) return <LongRows {...props} />
@@ -36,16 +46,20 @@ export function MenuRows(props: MenuRowsProps) {
  * is: the editor names it to a screen reader.
  */
 function LongRows({
+  scroller,
   count,
   rowHeight,
   active,
   keyOf,
   children,
 }: MenuRowsProps) {
-  const ref = useRef<HTMLDivElement>(null)
   const list = useVirtualizer<HTMLElement, HTMLDivElement>({
     count,
-    getScrollElement: () => ref.current?.parentElement ?? null,
+    getScrollElement: () => scroller.current,
+    // A list that grows past the limit stays where it was.
+    initialOffset: () => scroller.current?.scrollTop ?? 0,
+    scrollMargin: LIST_PADDING,
+    scrollPaddingEnd: LIST_PADDING,
     estimateSize: () => rowHeight,
     getItemKey: keyOf,
     initialRect: { width: 0, height: MENU_HEIGHT },
@@ -61,18 +75,25 @@ function LongRows({
         : [...near, active].sort((a, b) => a - b)
     },
   })
-  // A key can move to a row far away, which was not drawn until now.
+  const rows = list.getVirtualItems()
+  // The menus bring the highlighted row into view themselves, but can't when it
+  // was not drawn before: up from the first row, or a key after the wheel.
+  const last = useRef({ active, drawn: new Set<number>() })
   useLayoutEffect(() => {
-    if (active >= 0) list.scrollToIndex(active, { align: 'auto' })
-  }, [active, list])
+    if (active >= 0 && active !== last.current.active) {
+      if (!last.current.drawn.has(active)) {
+        list.scrollToIndex(active, { align: 'auto' })
+      }
+    }
+    last.current = { active, drawn: new Set(rows.map(({ index }) => index)) }
+  })
   return (
     <div
-      ref={ref}
       role="presentation"
       className="relative"
       style={{ height: list.getTotalSize() }}
     >
-      {list.getVirtualItems().map(({ index, key, start }) => (
+      {rows.map(({ index, key, start }) => (
         <div
           key={key}
           role="presentation"
@@ -80,7 +101,7 @@ function LongRows({
           // A heading makes a row taller.
           ref={list.measureElement}
           className="absolute inset-x-0 top-0 flow-root"
-          style={{ transform: `translateY(${start}px)` }}
+          style={{ transform: `translateY(${start - LIST_PADDING}px)` }}
         >
           {children(index, count)}
         </div>

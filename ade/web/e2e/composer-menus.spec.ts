@@ -294,10 +294,37 @@ test('hundreds of skills leave no gap, wherever the list is scrolled to', async 
     }, part)
     await expect.poll(holes).toBe(0)
   }
+  // The wheel moves the list under a mouse that points at a row, and stays.
+  const box = await list.boundingBox()
+  if (!box) throw new Error('no list')
+  await page.mouse.move(box.x + 60, box.y + 40)
+  await page.mouse.move(box.x + 62, box.y + 41)
+  const at = () => list.evaluate((node) => Math.round(node.scrollTop))
+  const from = await at()
+  await page.mouse.wheel(0, 900)
+  await expect.poll(at).toBe(from + 900)
+  await page.waitForTimeout(300)
+  expect(await at()).toBe(from + 900)
+  await page.mouse.move(2, 2)
+  // Every row a key goes to is in view as a whole, also far from the last one.
+  const cut = () =>
+    menu(page)
+      .locator('[aria-selected="true"]')
+      .evaluate((node) => {
+        const row = node.getBoundingClientRect()
+        const list = node.closest('[role="listbox"]')?.getBoundingClientRect()
+        if (!list) return Number.NaN
+        return Math.max(0, list.top - row.top, row.bottom - list.bottom)
+      })
+  for (let i = 0; i < 14; i++) {
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(cut).toBeLessThan(1)
+  }
   // Up from the first row goes to the last one, which comes into view.
-  await list.evaluate((box) => {
-    box.scrollTop = 0
-  })
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('/')
+  await expect(row(page, 'many-1000')).toBeVisible()
   await page.keyboard.press('ArrowUp')
   const last = menu(page).locator('[aria-selected="true"]')
   await expect(last).toHaveText(/many-1299/)
