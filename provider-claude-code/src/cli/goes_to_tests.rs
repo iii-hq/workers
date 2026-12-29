@@ -7,8 +7,8 @@ use crate::cli::worker::tests_support::{notices, record_calls, worker};
 
 const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
 
-#[test]
-fn a_turn_names_the_folder() {
+#[tokio::test]
+async fn a_turn_names_the_folder() {
     let mut s = Sess::new("c1", "/w/shop");
     let mut named = |cwd: Value, delegated: bool| {
         s.delegated = delegated;
@@ -29,8 +29,8 @@ fn a_turn_names_the_folder() {
 
 // Prevents: a folder that another chat's agent named, which an older harness
 // hands on as it came.
-#[test]
-fn it_stays_where_the_harness_does_not_say_that_the_folder_is_its_own() {
+#[tokio::test]
+async fn it_stays_where_the_harness_does_not_say_that_the_folder_is_its_own() {
     let mut s = Sess::new("c1", "/w/shop");
     for says in [json!({}), json!({ "follow_folder": false })] {
         let mut turn = json!({ "cwd": "/w/elsewhere" });
