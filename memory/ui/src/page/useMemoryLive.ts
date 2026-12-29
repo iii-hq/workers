@@ -94,15 +94,12 @@ export function useMemoryLive(host: Host, panel: string): MemoryLive {
   }, [banks, overview.fresh, selected])
 
   const query = JSON.stringify([selected, panel, offset, MEMORIES_PAGE_SIZE, includeSuperseded, tag])
-  const remember = panel === 'memories' && selected !== null
   const detail = useWorkerLive<MemorySnapshot>({
     iii: host.iii,
     sources: selected
       ? MEMORY_CHANGE_FUNCTIONS.map((function_id) => ({ function_id, filters: { 'input.bank': { $eq: selected } } }))
       : [],
     handlerId: 'iii::memory-ui::bank',
-    // Only remember the visible list. Rules are files and preview has its own inputs.
-    remember: remember ? ['memory::list', 'memory::tags', query] : undefined,
     fetch: async () => {
       if (!selected) return { ...EMPTY, query }
       if (panel === 'rules') return { ...EMPTY, query, rules: await listRules(host, selected) }
@@ -117,13 +114,12 @@ export function useMemoryLive(host: Host, panel: string): MemoryLive {
       return applyEdit(data, event, selected)
     },
   })
-  // A change between two unremembered reads has no hook key to change.
-  const last = useRef({ query, remember })
+  const last = useRef(query)
   const reload = detail.refresh
   useEffect(() => {
-    if (!remember && !last.current.remember && last.current.query !== query) reload()
-    last.current = { query, remember }
-  }, [query, remember, reload])
+    if (last.current !== query) reload()
+    last.current = query
+  }, [query, reload])
   const data = detail.data?.query === query ? detail.data : null
   const refresh = useCallback(() => {
     overview.refresh()
@@ -156,7 +152,7 @@ export function useMemoryLive(host: Host, panel: string): MemoryLive {
     setIncludeSuperseded: setIncludeSupersededReset,
     tag,
     setTag: setTagReset,
-    fresh: overview.fresh && (!selected || (detail.fresh && !!data)),
+    fresh: overview.fresh && !overview.error && (!selected || (detail.fresh && !!data && !detail.error)),
     loading: overview.loading || detail.loading,
     error: overview.error ?? detail.error,
     live: overview.live && (!selected || detail.live),

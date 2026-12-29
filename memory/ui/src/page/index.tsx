@@ -264,6 +264,19 @@ export function MemoryPage({
         onClose={onRequestClose}
       />
       <ProviderNotice host={host} />
+      {error ? (
+        <StatusPanel
+          variant="alert"
+          className="mem-ui-error-panel"
+          headline="memory could not be loaded."
+          detail={error}
+          action={
+            <Button variant="ghost" size="sm" onClick={refresh}>
+              retry
+            </Button>
+          }
+        />
+      ) : null}
 
       <div
         className={`mem-ui-body${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
@@ -302,19 +315,6 @@ export function MemoryPage({
 
         {showDoc ? (
           <section className="mem-ui-doc" aria-label="bank workspace">
-            {error ? (
-              <StatusPanel
-                variant="alert"
-                className="mem-ui-error-panel"
-                headline="memory could not be loaded."
-                detail={error}
-                action={
-                  <Button variant="ghost" size="sm" onClick={refresh}>
-                    retry
-                  </Button>
-                }
-              />
-            ) : null}
             {selected === null ? (
               loading || error || !fresh || banks.length ? null : (
                 <EmptyState
@@ -395,7 +395,7 @@ export function MemoryPage({
                         )
                       }
                       onEdit={(memory, text) =>
-                        act(() => updateMemory(host, selected, memory.id, text))
+                        act(() => updateMemory(host, selected, memory, text))
                       }
                       onDelete={(memory) =>
                         void act(() => deleteMemory(host, selected, memory.id))

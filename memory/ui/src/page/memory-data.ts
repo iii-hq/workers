@@ -196,10 +196,10 @@ export async function saveMemory(
 export async function updateMemory(
   host: Host,
   bank: string,
-  id: string,
+  { id, revision }: MemoryItem,
   text: string,
 ): Promise<void> {
-  await host.iii.call('memory::update', { bank, id, text })
+  await host.iii.call('memory::update', { bank, id, text, expected_memory: { revision } })
 }
 
 /** What the pin control does, said on the control itself. */
