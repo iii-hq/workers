@@ -27,6 +27,7 @@ const SKELETON_LINES = [0, 1, 2]
 /** The engine's answer for one function id: its contract, or why it could not be read. */
 interface Contract {
   functionId: string
+  server: Server | null
   info: FunctionInfo | null
   error: string | null
 }
@@ -66,12 +67,14 @@ export function FunctionDetail({
   server,
   row,
   commands,
+  fresh,
 }: {
   api: Api
   server: Server
   row: FunctionRow
   host: Host
   commands: PageRenderProps['commands']
+  fresh: boolean
 }) {
   const { functionId } = row
   const access = serverAccess(server).find((fn) => fn.functionId === functionId)
@@ -82,20 +85,30 @@ export function FunctionDetail({
   // `server` is a new object on every live read of the page: the list carries no schema, so a tool the
   // server changed is read again then. A reply to an earlier request is dropped.
   useEffect(() => {
+    if (!fresh) {
+      setContract((prev) => (prev ? { ...prev, server: null } : null))
+      return
+    }
     const mine = ++seq.current
     api.functionInfo(functionId).then(
       (info) => {
-        if (mine === seq.current) setContract({ functionId, info, error: null })
+        if (mine === seq.current) setContract({ functionId, server, info, error: null })
       },
       (err) => {
         // A failed re-read (a reconnect) keeps the contract already held: the Test panel and its run stay.
         if (mine !== seq.current) return
-        setContract((prev) =>
-          prev?.functionId === functionId && prev.info ? prev : { functionId, info: null, error: errorMessage(err) },
-        )
+        setContract((prev) => ({
+          functionId,
+          server: null,
+          info: prev?.functionId === functionId ? prev.info : null,
+          error: errorMessage(err),
+        }))
       },
     )
-  }, [api, functionId, server, attempt])
+    return () => {
+      seq.current += 1
+    }
+  }, [api, functionId, server, attempt, fresh])
 
   // What is held for another function never shows, not even for the first frame after a switch.
   const held = contract?.functionId === functionId ? contract : null
@@ -132,7 +145,10 @@ export function FunctionDetail({
             </Button>
           }
         />
-      ) : (
+      ) : held?.info && held.server !== server ? (
+        <small>Updating…</small>
+      ) : null}
+      {!held?.error || held.info ? (
         <Tabs defaultValue="test" className="mcp-ui-tabs">
           <TabsList variant="line">
             <TabsTrigger value="test" icon={false}>
@@ -155,6 +171,7 @@ export function FunctionDetail({
                 schema={held.info.request_schema}
                 access={access}
                 commands={commands}
+                fresh={fresh && held.server === server}
                 runLabel={reads ? 'Read resource' : access.kind === 'prompt' ? 'Get prompt' : undefined}
                 input={
                   reads
@@ -181,7 +198,7 @@ export function FunctionDetail({
             )}
           </TabsContent>
         </Tabs>
-      )}
+      ) : null}
     </div>
   )
 }

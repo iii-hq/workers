@@ -721,7 +721,7 @@ jobs:
           workspaces: iii-directory -> target
 
       - name: Stub the embedded console UI
-        run: mkdir -p ui/dist && touch ui/dist/page.js ui/dist/styles.css
+        run: mkdir -p ui/dist && touch ui/dist/page.js ui/dist/page-body.js ui/dist/styles.css
 
       - name: Build and prove the dense lane compiled in
         env:

@@ -7,6 +7,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: PAGE_ID,
     title: 'Stories',
+    resumable: true,
     configurationId: CONFIGURATION_ID,
     render: (props) => <StoriesPage {...props} host={host} />,
   })

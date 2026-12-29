@@ -87,8 +87,15 @@ export function MemoryPage({
   panelContext,
   commands,
 }: { host: Host } & Partial<PageRenderProps>) {
+  const storageKey = `memory-ui:${tabId || 'page'}`
+  const [storedPanel, setPanelState] = usePaneState<string>(
+    `${storageKey}:panel`,
+    'rules',
+  )
+  const panel: Panel = isPanel(storedPanel) ? storedPanel : 'rules'
   const {
     banks,
+    fresh,
     selected,
     setSelected,
     memories,
@@ -106,14 +113,8 @@ export function MemoryPage({
     error,
     live,
     refresh,
-  } = useMemoryLive(host)
+  } = useMemoryLive(host, panel)
 
-  const storageKey = `memory-ui:${tabId || 'page'}`
-  const [storedPanel, setPanelState] = usePaneState<string>(
-    `${storageKey}:panel`,
-    'rules',
-  )
-  const panel: Panel = isPanel(storedPanel) ? storedPanel : 'rules'
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -174,8 +175,10 @@ export function MemoryPage({
   // click still re-applies.
   const appliedContextRef = useRef(0)
   const shellRef = useRef<HTMLDivElement>(null)
+  const focusFrame = useRef(0)
+  useEffect(() => () => window.cancelAnimationFrame(focusFrame.current), [])
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
+    if (!fresh || !panelContext || panelContext.id === appliedContextRef.current) return
     appliedContextRef.current = panelContext.id
     const context = panelContext.context as {
       type?: string
@@ -184,7 +187,7 @@ export function MemoryPage({
     if (!context || typeof context.bank !== 'string') return
     openBank(context.bank)
     if (context.type === 'memory') setPanel('memories')
-  }, [panelContext, openBank, setPanel])
+  }, [fresh, panelContext, openBank, setPanel])
 
   // The page's primary verbs, for the palette and for the keyboard while
   // this pane has the focus.
@@ -195,7 +198,7 @@ export function MemoryPage({
           id: 'reload',
           title: 'Reload from disk',
           detail: 'Re-read every bank — picks up hand-edited files',
-          enabled: () => !loading && !busy,
+          enabled: () => fresh && !loading && !busy,
           run: () => void act(() => reloadStore(host)),
         },
         {
@@ -204,7 +207,8 @@ export function MemoryPage({
           detail: 'Create a named memory scope',
           run: () => {
             if (narrow && drilled) backToBanks()
-            window.requestAnimationFrame(() => {
+            window.cancelAnimationFrame(focusFrame.current)
+            focusFrame.current = window.requestAnimationFrame(() => {
               shellRef.current
                 ?.querySelector<HTMLElement>('[data-mem-new-bank-input]')
                 ?.focus()
@@ -212,7 +216,7 @@ export function MemoryPage({
           },
         },
       ]),
-    [commands, host, act, loading, busy, narrow, drilled, backToBanks],
+    [commands, host, act, fresh, loading, busy, narrow, drilled, backToBanks],
   )
 
   const bankInfo = selected
@@ -232,6 +236,7 @@ export function MemoryPage({
         description="Banks of rules and memories, injected per turn"
         actions={
           <>
+            {!fresh && banks.length > 0 ? <small>{loading ? 'Updating…' : 'Could not refresh.'}</small> : null}
             <LiveBadge
               live={live}
               title={
@@ -244,7 +249,7 @@ export function MemoryPage({
               variant="ghost"
               size="sm"
               onClick={() => void act(() => reloadStore(host))}
-              disabled={loading || busy}
+              disabled={!fresh || loading || busy}
               title="re-read every bank from disk — picks up hand-edited rules/memories files (live events already keep this page current otherwise)"
             >
               <RefreshCw
@@ -259,6 +264,19 @@ export function MemoryPage({
         onClose={onRequestClose}
       />
       <ProviderNotice host={host} />
+      {error ? (
+        <StatusPanel
+          variant="alert"
+          className="mem-ui-error-panel"
+          headline="memory could not be loaded."
+          detail={error}
+          action={
+            <Button variant="ghost" size="sm" onClick={refresh}>
+              retry
+            </Button>
+          }
+        />
+      ) : null}
 
       <div
         className={`mem-ui-body${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
@@ -289,32 +307,22 @@ export function MemoryPage({
               loading={loading}
               onSelect={openBank}
               onCreate={(name) => act(() => createBank(host, name))}
-              creating={busy}
-              autofocusFirst={selected === null}
+              creating={busy || !fresh}
+              autofocusFirst={fresh && selected === null}
             />
           </PageSidebar>
         ) : null}
 
         {showDoc ? (
           <section className="mem-ui-doc" aria-label="bank workspace">
-            {error ? (
-              <StatusPanel
-                variant="alert"
-                className="mem-ui-error-panel"
-                headline="memory could not be loaded."
-                detail={error}
-                action={
-                  <Button variant="ghost" size="sm" onClick={refresh}>
-                    retry
-                  </Button>
-                }
-              />
-            ) : selected === null ? (
-              <EmptyState
-                icon={Brain}
-                title="No banks yet"
-                description="create one on the left, or just chat: the default bank materializes when the first memory is saved."
-              />
+            {selected === null ? (
+              loading || error || !fresh || banks.length ? null : (
+                <EmptyState
+                  icon={Brain}
+                  title="No banks yet"
+                  description="create one on the left, or just chat: the default bank materializes when the first memory is saved."
+                />
+              )
             ) : (
               <>
                 <header className="mem-ui-doc-head">
@@ -387,12 +395,12 @@ export function MemoryPage({
                         )
                       }
                       onEdit={(memory, text) =>
-                        act(() => updateMemory(host, selected, memory.id, text))
+                        act(() => updateMemory(host, selected, memory, text))
                       }
                       onDelete={(memory) =>
                         void act(() => deleteMemory(host, selected, memory.id))
                       }
-                      busy={busy}
+                      busy={busy || !fresh}
                       reportDirty={reportDirty}
                     />
                   ) : panel === 'graph' ? (
@@ -408,10 +416,11 @@ export function MemoryPage({
                       onDelete={(memory) =>
                         void act(() => deleteMemory(host, selected, memory.id))
                       }
-                      busy={busy}
+                      busy={busy || !fresh}
                     />
                   ) : panel === 'rules' ? (
                     <RulesPanel
+                      key={selected}
                       rules={rules}
                       onSet={async (name, content, expected) => {
                         let saved = ''
@@ -426,7 +435,7 @@ export function MemoryPage({
                         })
                         return ok ? saved : null
                       }}
-                      busy={busy}
+                      busy={busy || !fresh}
                       reportDirty={reportDirty}
                     />
                   ) : (

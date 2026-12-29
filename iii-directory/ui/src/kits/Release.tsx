@@ -8,13 +8,14 @@ import { errorText, kitsApi } from './api'
 import { BackButton } from './parts'
 import type { RegistryInfo } from './registry'
 
-export function Release({ host, id, version, installed, pending, busy, error, clearError, backLabel, back, review }: {
+export function Release({ host, id, version, installed, pending, busy, updating, error, clearError, backLabel, back, review }: {
   host: Host
   id: string
   version?: string
   installed?: string
   pending: (version: string) => boolean
   busy: boolean
+  updating: boolean
   error: string | null
   clearError: () => void
   backLabel: string
@@ -25,11 +26,20 @@ export function Release({ host, id, version, installed, pending, busy, error, cl
   const [info, setInfo] = useState<RegistryInfo>()
   const [failure, setFailure] = useState<string>()
   const title = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { title.current?.focus() }, [request])
+  const focused = useRef<typeof request | null>(null)
+  useEffect(() => {
+    if (focused.current === request) return
+    focused.current = request
+    title.current?.focus()
+  }, [request])
   useEffect(() => {
     let current = true
     kitsApi(host).release(id, request.version).then(
-      result => { if (current) setInfo(result) },
+      result => {
+        if (!current) return
+        setInfo(result)
+        setFailure(undefined)
+      },
       reason => { if (current) setFailure(errorText(reason)) },
     )
     return () => { current = false }
@@ -87,7 +97,7 @@ export function Release({ host, id, version, installed, pending, busy, error, cl
         {error ? <span role="alert" className="dir-field-error">{error}</span> : null}
         <span className="dir-ui-kit-foot-gap" />
         {installed ? <Button variant="ghost" onClick={back}>Back to results</Button> : (
-          <Button variant="primary" disabled={busy} onClick={() => review(kit.version)}>
+          <Button variant="primary" disabled={busy || updating} onClick={() => review(kit.version)}>
             {busy ? 'Planning…' : pending(kit.version) ? 'Continue review' : 'Review install'}
           </Button>
         )}

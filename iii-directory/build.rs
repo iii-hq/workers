@@ -26,5 +26,5 @@ fn main() {
         println!("cargo:rustc-cfg=minilm");
     }
 
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
 }

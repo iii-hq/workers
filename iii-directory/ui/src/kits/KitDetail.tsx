@@ -18,12 +18,13 @@ import {
   TabsList,
   TabsTrigger,
 } from '@iii-dev/console-ui'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ArrowUpCircle, Cpu, FileText } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ago } from '../lib/format'
-import { TokenIcon } from '../page/agent-fields'
-import { errorText, kitsApi, useKitsChange } from './api'
+import { TokenIcon } from '../page/token-icon'
+import { errorText, KITS_ON_CHANGE, kitsApi } from './api'
 import { ContentRow } from './InstallReview'
 import {
   BackButton,
@@ -34,7 +35,7 @@ import {
   ProfilePreview,
   SkillPreview,
 } from './parts'
-import type { InstalledFile, KitInfo } from './types'
+import type { InstalledFile, KitInfo, KitsChange } from './types'
 
 type Tab = 'overview' | 'profiles' | 'skills' | 'workers' | 'files'
 
@@ -49,6 +50,7 @@ export function KitDetail({
   onRemove,
   onOpenEntry,
   busy,
+  updating,
 }: {
   host: Host
   kit: string
@@ -58,35 +60,33 @@ export function KitDetail({
   onRemove: (kit: string) => void
   onOpenEntry: (collection: 'agents' | 'skills', key: string) => void
   busy?: string | null
+  updating: boolean
 }) {
-  const [info, setInfo] = useState<KitInfo | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [tab, setTab] = useState<Tab>('overview')
-  const load = useCallback(() => {
-    kitsApi(host)
-      .get(kit)
-      .then((next) => {
-        setInfo(next)
-        setError(null)
-      })
-      .catch((e) => setError(errorText(e)))
-  }, [host, kit])
-  useEffect(load, [load])
-  const heading = useRef<HTMLHeadingElement>(null)
-  const loaded = !!info
-  useEffect(() => {
-    if (backLabel && loaded) heading.current?.focus()
-  }, [backLabel, loaded])
-  useKitsChange(host, `detail-${kit}`, (change) => {
-    if (!change.kit || change.kit === kit || change.op === 'updates') load()
+  const { data: info, error, fresh } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::iii-directory-ui::kits-on-change::detail-${kit}`,
+    sources: [KITS_ON_CHANGE],
+    fetch: () => kitsApi(host).get(kit),
+    onEvent: (data, event) => {
+      const change = event as KitsChange | null
+      return change?.kit && change.kit !== kit && change.op !== 'updates' ? data : undefined
+    },
   })
+  const [tab, setTab] = useState<Tab>('overview')
+  const heading = useRef<HTMLHeadingElement>(null)
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!backLabel || !fresh || focused.current) return
+    focused.current = true
+    heading.current?.focus()
+  }, [backLabel, fresh])
 
   if (error) {
     return (
       <div className="dir-ui-kit-screen">
         <div className="dir-ui-kit-scroll">
           <BackButton onClick={onBack} label={backLabel} />
-          <StatusPanel variant="alert" headline={`${kit} could not be loaded.`} detail={error} />
+          <StatusPanel variant="alert" headline={`${kit} could not be loaded.`} detail={errorText(error)} />
         </div>
       </div>
     )
@@ -118,7 +118,7 @@ export function KitDetail({
             {info.kit} <span className="dir-ui-kit-version">{info.version}</span>
           </h2>
           {update ? (
-            <Button variant="primary" size="sm" onClick={() => onReviewUpdate(info.kit)} disabled={busy === info.kit}>
+            <Button variant="primary" size="sm" onClick={() => onReviewUpdate(info.kit)} disabled={updating || !fresh || busy === info.kit}>
               <ArrowUpCircle aria-hidden />
               {busy === info.kit ? 'Planning…' : `Review update ${update.available}`}
             </Button>
@@ -127,6 +127,7 @@ export function KitDetail({
             <KitMark />
           </span>
         </div>
+        {!fresh ? <small>Updating…</small> : null}
         <div className="dir-ui-kit-meta">
           {detail?.author ? <span>by {detail.author.name || detail.author.handle}</span> : null}
           {detail?.license ? <span>{detail.license}</span> : null}
@@ -207,7 +208,7 @@ export function KitDetail({
           size="sm"
           className="dir-ui-kit-danger-ghost"
           onClick={() => onRemove(info.kit)}
-          disabled={busy === info.kit}
+          disabled={updating || !fresh || busy === info.kit}
         >
           Remove kit
         </Button>
@@ -254,7 +255,13 @@ function FileBrowser({
         : host.iii
             .call<{ raw?: string; body?: string }>('directory::skills::get', { id: file.id, raw: true })
             .then((o) => o.raw ?? o.body ?? '')
-    load.then(setContent).catch(() => setContent(''))
+    let current = true
+    load.then((text) => {
+      if (current) setContent(text)
+    }).catch(() => {
+      if (current) setContent('')
+    })
+    return () => { current = false }
   }, [host, file])
   if (files.length === 0) return <p className="dir-ui-kit-fine dir-ui-kit-pad">Nothing here.</p>
   const agentEntry = detail.detail?.agents?.find((a) => `agents/${a.id}.md` === file?.path)

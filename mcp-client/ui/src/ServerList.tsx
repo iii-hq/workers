@@ -98,6 +98,7 @@ export function ServerList({
                   variant="secondary"
                   size="sm"
                   aria-label={`Remove rules for ${orphan.server}`}
+                  disabled={!data.fresh}
                   onClick={() => onRemoveOrphan(orphan.server)}
                 >
                   Remove rules
@@ -115,7 +116,9 @@ export function ServerList({
             ) : null}
           </Fragment>
         ))}
-        {state === 'loading'
+        {!data.list && data.overview && !data.fresh
+          ? [...data.overview].sort(byName).map((name) => row(name, 'ghost'))
+          : state === 'loading'
           ? SKELETON_ROWS.map((n) => (
               <ListItem
                 key={n}
@@ -154,6 +157,7 @@ export function ServerList({
                         size="sm"
                         className="mcp-ui-fix"
                         aria-label={`${action.label} ${server.name}`}
+                        disabled={!data.fresh}
                         onClick={() => onAction(server.name, action.id)}
                       >
                         {action.label}

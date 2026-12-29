@@ -10,7 +10,7 @@ import { Button, Eyebrow, type Host } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Cpu, FileText, TriangleAlert } from '@iii-workers/icons'
 import { useMemo, useState } from 'react'
-import { TokenIcon } from '../page/agent-fields'
+import { TokenIcon } from '../page/token-icon'
 import type { PlanRecord } from './api'
 import {
   type Choices,
@@ -41,6 +41,7 @@ import type { Plan, PlanFile, SkillTarget } from './types'
 export interface ReviewProps {
   host: Host
   record: PlanRecord
+  updating?: boolean
   onBack: () => void
   onLater?: () => void
   backLabel?: string
@@ -66,6 +67,7 @@ function readers(plan: Plan, target: SkillTarget | undefined): string {
 export function InstallReview({
   host,
   record,
+  updating,
   onBack,
   onLater = onBack,
   backLabel,
@@ -101,7 +103,7 @@ export function InstallReview({
       <div className="dir-ui-kit-screen">
         <PlanHeader title={title} plan={plan} />
         <div className="dir-ui-kit-scroll">
-          <RunProgress plan={plan} phase={phase} onRetry={apply} onBack={reset} />
+          <RunProgress plan={plan} phase={phase} updating={updating} onRetry={apply} onBack={reset} />
         </div>
       </div>
     )
@@ -245,7 +247,7 @@ export function InstallReview({
         </section>
       </div>
       <footer className="dir-ui-kit-foot">
-        <Button variant="ghost" size="sm" onClick={onDiscard}>
+        <Button variant="ghost" size="sm" disabled={updating} onClick={onDiscard}>
           Discard plan
         </Button>
         <span className="dir-ui-kit-foot-gap" />
@@ -257,7 +259,7 @@ export function InstallReview({
           <Button
             variant="primary"
             size="sm"
-            disabled={pending.length > 0}
+            disabled={updating || pending.length > 0}
             onClick={apply}
             title={pending.length > 0 ? `Choose for: ${pending.map((f) => f.path).join(', ')}` : undefined}
           >
