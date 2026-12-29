@@ -37,6 +37,7 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { opensFull } from '@/lib/full-pane'
@@ -199,6 +200,7 @@ export function PaletteHost({
     presentProviders,
   } = useConversationsCtx()
   const live = backend.id === 'real'
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -341,7 +343,9 @@ export function PaletteHost({
     const offered = (id: WorkspaceActionId): boolean => {
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
-      if (id === 'panel.full') return panes > 1 || opensFull(shown)
+      // A phone shows one panel at a time anyway.
+      if (id === 'panel.full')
+        return !phone && (panes > 1 || opensFull(shown))
       if (id === 'panel.next' || id === 'panel.previous') return panes > 1
       return several
     }
@@ -546,6 +550,7 @@ export function PaletteHost({
 
     return [...actions, ...commands, ...workspaces, ...pages, ...chats]
   }, [
+    phone,
     screenOptions,
     extPageTitles,
     workspace,

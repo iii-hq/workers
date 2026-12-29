@@ -496,10 +496,16 @@ export function App({
     toggleFullPane(
       activeTab,
       used.find((id) => !!id && ids.includes(id)) ?? undefined,
-      (screen) =>
-        screen ? openWorkspaceScreen(screen) : splitWorkspacePanel('right'),
+      (screen) => {
+        // Beside this chat, whatever other workspace tab shows the page, too.
+        if (screen) requestPaneFocus(screen)
+        const beside = { paneId: ids[0], screen }
+        const commands = panelCommandsRef.current
+        if (commands) commands.split('right', beside)
+        else workspaceRef.current.addColumn(activeTab.id, 'right', beside)
+      },
     )
-  }, [openWorkspaceScreen, splitWorkspacePanel])
+  }, [])
   useEffect(
     () =>
       subscribePanelOpen((event) => {
@@ -1677,11 +1683,11 @@ export function WorkspacePanes({
           // last column detaches its screen instead (back to the attach
           // affordance) — a tab never loses its final pane.
           const closePane = () =>
-            onRequestClosePanes(activeTab.id, [paneId], () =>
-              columns > 1
-                ? requestPanelRemoval(column)
-                : workspace.detachScreen(activeTab.id, column),
-            )
+            onRequestClosePanes(activeTab.id, [paneId], () => {
+              if (columns > 1) return requestPanelRemoval(column)
+              noteClosing(activeTab, paneId)
+              workspace.detachScreen(activeTab.id, column)
+            })
           const pane = (
             <section
               key="panel"
