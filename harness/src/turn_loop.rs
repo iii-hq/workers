@@ -740,26 +740,23 @@ async fn generate_step(
     // at once (harness.md § Concurrency & steering).
     let mut drained = Vec::new();
     let rows = readable_queue(deps, &record.session_id).await?;
-    // A step that runs again writes its reply where the first try began it, above what
-    // is appended now: the answer would stand over its question. The next step or the
-    // end of the turn takes them.
-    let own_reply = ids::assistant_entry_id(&record.turn_id, payload.step);
-    let runs_again =
-        !rows.is_empty() && session.revision(&record.session_id, &own_reply).await? > 0;
-    let drain = if runs_again {
-        Ok(())
+    // The step at the cap answers nothing: the end of the turn takes them, for a turn of
+    // their own.
+    let rows = if record.turn_count >= record.options.max_turns {
+        Vec::new()
     } else {
-        drain_these(
-            deps,
-            &session,
-            &record.session_id,
-            &record.turn_id,
-            None,
-            rows,
-            &mut drained,
-        )
-        .await
+        rows_for_step(&session, &record, payload.step, rows).await?
     };
+    let drain = drain_these(
+        deps,
+        &session,
+        &record.session_id,
+        &record.turn_id,
+        None,
+        rows,
+        &mut drained,
+    )
+    .await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
     // rows again (its delete failed); the append and the notes are idempotent.
@@ -3780,6 +3777,30 @@ async fn readable_queue(
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     Ok(crate::stands_alone::readable(rows))
+}
+
+/// Those of the queued `rows` that this step reads. One that runs again (a restart in the
+/// middle of its reply) writes where the first try began, above what is appended now: the
+/// answer would stand over its question. So it takes only what is in the chat already, its
+/// removal from the queue lost with the restart; the next step or the end of the turn
+/// takes the rest.
+async fn rows_for_step(
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+    rows: Vec<crate::state::QueuedMessage>,
+) -> Result<Vec<crate::state::QueuedMessage>, HarnessError> {
+    let own_reply = ids::assistant_entry_id(&record.turn_id, step);
+    if rows.is_empty() || session.revision(&record.session_id, &own_reply).await? == 0 {
+        return Ok(rows);
+    }
+    let mut there = Vec::new();
+    for row in rows {
+        if session.revision(&record.session_id, &row.entry_id).await? > 0 {
+            there.push(row);
+        }
+    }
+    Ok(there)
 }
 
 /// How often a row that was edited since it was read is read again before the drain
