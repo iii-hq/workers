@@ -87,7 +87,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             .expect(request())
             .respond(Response::text(REPLY, 12, 6)),
     )
-    .scenario_timeout_ms(90_000)
+    // Woken while its last step still ends, it looks again a minute later.
+    .scenario_timeout_ms(150_000)
     .expect_traces(2)
     .verify(verify)
     .build()
