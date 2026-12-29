@@ -25,6 +25,7 @@ pub mod process;
 pub mod reconcile;
 pub mod report;
 pub mod rpc;
+pub mod rules;
 pub mod runtime;
 pub mod sessions;
 pub mod sign_in;

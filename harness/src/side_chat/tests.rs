@@ -1539,6 +1539,61 @@ async fn words_said_aloud_mark_the_turn_of_a_side_chat_and_no_other() {
     assert_eq!(mark(&turn), Value::Null);
 }
 
+/// Home's chat is spoken without a side chat: what can be given back is, and
+/// nothing else of `voice` counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_in_an_ordinary_conversation_come_back_too() {
+    use crate::needs_you::approvals::{CREATED_FN, RESOLVED_FN};
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut first = aloud("k-0", "Refund it.");
+    first["model"] = json!("gpt-5");
+    first["provider"] = json!("openai");
+    fake.send("s_home", first).await.unwrap();
+    let mut turn = fake.turn("s_home").await.unwrap();
+    turn.status = TurnStatus::Running;
+    fake.put_turn(&turn).await;
+    fake.send("s_home", aloud("k-1", "Yes, go ahead."))
+        .await
+        .unwrap();
+    gate(&fake, CREATED_FN, "s_home").await;
+    let told = fake.told(RETURNED).await;
+    assert_eq!(told["entry_id"], "e_idem_k-1", "{told}");
+    let error = fake.send("s_home", aloud("k-2", "Yes, yes.")).await;
+    assert_eq!(
+        code(&error.unwrap_err()).as_deref(),
+        Some("waits_for_person")
+    );
+    gate(&fake, RESOLVED_FN, "s_home").await;
+
+    let mut settles = aloud("k-3", "Why not?");
+    settles["options"]["voice"]["settles"] = json!(true);
+    settles["options"]["voice"]["heard"] = json!("The wait");
+    fake.send("s_home", settles).await.unwrap();
+    crate::turn_loop::drain_queued(&fake.deps, &fake.deps.session().await, "s_home")
+        .await
+        .unwrap();
+    let entries = fake.data.lock().unwrap().entries["s_home"].clone();
+    let has = |id: &str| entries.iter().any(|entry| entry["entry_id"] == id);
+    assert!(has("e_idem_k-3") && !has("e_idem_k-1") && !has("e_idem_k-2"));
+
+    turn.status = TurnStatus::Completed;
+    fake.put_turn(&turn).await;
+    let mut settles = aloud("k-4", "Do it.");
+    settles["options"]["voice"]["settles"] = json!(true);
+    fake.send("s_home", settles).await.unwrap();
+    let turn = fake.turn("s_home").await.unwrap();
+    assert_eq!(
+        turn.options.metadata.unwrap()[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-4" }),
+        "nobody would settle it"
+    );
+}
+
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
@@ -1974,6 +2029,17 @@ fn the_lock_fills_what_a_send_leaves_out_only_where_the_last_turn_differs() {
     let mut req = request(json!({}));
     fill_from_lock(&lock, Some(&other), &mut req);
     assert!(req.options.unwrap().skills.is_none());
+}
+
+#[test]
+fn a_side_chat_is_titled_with_the_names_of_its_files() {
+    let message: MessageInput = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+    .unwrap();
+    let title = message_text(&message).and_then(|text| derive_title(&text));
+    assert_eq!(title.as_deref(), Some("read plan.md first"));
 }
 
 #[test]

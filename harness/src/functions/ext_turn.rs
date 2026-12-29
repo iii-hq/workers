@@ -140,14 +140,17 @@ impl TurnOpts {
     /// As the worker gets them.
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
-        let limited = own.limits.take().is_some();
-        own.person &= limited;
+        let limits = own.limits.take();
+        own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
         };
-        if limited {
+        if let Some(limits) = limits {
             wire.insert("limited".into(), json!(true));
+            if limits.unheld {
+                wire.insert("unheld".into(), json!(true));
+            }
         }
         wire
     }
@@ -207,6 +210,9 @@ pub struct ExtTurnRecord {
     /// runs is offered to `<namespace>::harness::steer` (chat-harnesses H24).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
+    /// The harness declared `said` when the turn started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub said: bool,
     /// The account the turn runs on, or the pinned one that is gone
     /// (chat-harnesses H22): Claude Code's, or its family's (`family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,6 +310,7 @@ impl ExtTurnRecord {
             // `/compact` was settled when it was accepted.
             compact: false,
             steer: self.steer,
+            said: self.said,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
             effort: false,
@@ -312,6 +319,7 @@ impl ExtTurnRecord {
             side_chats: false,
             instructions: false,
             limits: false,
+            limits_detail: None,
         }
     }
 }
@@ -441,6 +449,22 @@ fn may_run(target: &ForeignTarget, limits: Option<&FunctionPolicy>) -> bool {
     target.limits || limits.is_none_or(|limits| limits.unheld)
 }
 
+/// `target` as it describes itself, read again where it held nobody when the
+/// registry last changed: the person may have taken away the rule that let it
+/// past their limits.
+async fn as_it_is(deps: &Deps, target: &ForeignTarget) -> Result<ForeignTarget, HarnessError> {
+    use super::harnesses::{Route, resolve_route};
+    let mut now = resolve_route(deps, Some(&target.harness), None).await?.0;
+    if !matches!(&now, Route::Foreign(now) if now.limits) {
+        deps.routes.forget();
+        now = resolve_route(deps, Some(&target.harness), None).await?.0;
+    }
+    match now {
+        Route::Foreign(now) => Ok(now),
+        Route::Iii => Ok(target.clone()),
+    }
+}
+
 /// Why `target` got no message, for the person who wrote it.
 async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
     let mut can = vec!["iii".to_string()];
@@ -450,11 +474,17 @@ async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
         true => last,
         false => format!("{} and {last}", can.join(", ")),
     };
-    format!(
-        "{} can't hold this conversation to its limits: it would do what has to wait for your yes. \
-         So it didn't get the message. {can} can.",
-        target.name
-    )
+    let name = &target.name;
+    match &target.limits_detail {
+        Some(why) => format!(
+            "Nothing would hold {name} to this conversation's limits, so it didn't get the message. \
+             {why} {can} can hold it to them."
+        ),
+        None => format!(
+            "{name} can't hold this conversation to its limits: it would do what has to wait for your yes. \
+             So it didn't get the message. {can} can."
+        ),
+    }
 }
 
 /// Refuses what would start a turn, or join one, that nothing holds to
@@ -464,6 +494,10 @@ async fn refuse_unheld(
     target: &ForeignTarget,
     limits: Option<&FunctionPolicy>,
 ) -> Result<(), HarnessError> {
+    if may_run(target, limits) {
+        return Ok(());
+    }
+    let target = &as_it_is(deps, target).await?;
     if may_run(target, limits) {
         return Ok(());
     }
@@ -488,20 +522,15 @@ async fn unheld_end(
     if may_run(target, limits) {
         return None;
     }
-    let now = super::harnesses::resolve_route(deps, Some(&target.harness), None).await;
-    match now {
-        Ok((super::harnesses::Route::Foreign(now), _)) if now.limits => None,
-        Ok(_) => {
+    match as_it_is(deps, target).await {
+        Ok(now) if now.limits => None,
+        Ok(now) => {
             let failure = TurnFailure {
                 code: LIMITS_NOT_HELD.into(),
                 retryable: true,
                 details: None,
             };
-            Some(TurnEnd::refused(
-                not_held(deps, target).await,
-                failure,
-                None,
-            ))
+            Some(TurnEnd::refused(not_held(deps, &now).await, failure, None))
         }
         Err(error) => Some(not_started(target, error.to_string())),
     }
@@ -648,6 +677,11 @@ pub async fn send(
         let mut response = accepted(first.session_id, first.turn_id);
         response.deduplicated = Some(true);
         return Ok(response);
+    }
+    let voice = options.voice.as_ref();
+    let voice = voice.and_then(|voice| voice.outside_side_chats());
+    if let Some(id) = req.session_id.as_deref() {
+        crate::side_chat::voice::refuse_waiting(deps, id, voice.as_ref())?;
     }
     let message = super::send::normalize_message(req.message)?;
     let root = |scope: Option<&Value>| {
@@ -853,13 +887,19 @@ pub async fn send(
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
-                voice: None,
+                voice,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
+            // It began to wait while the row was written, as in an iii turn.
+            if crate::side_chat::voice::refuse_waiting(deps, &session_id, row.voice.as_ref())
+                .is_err()
+            {
+                crate::side_chat::voice::give_back(deps, &session_id).await;
+            }
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.queued = Some(true);
             (response, row.entry_id)
@@ -1238,9 +1278,9 @@ async fn steer_locked(
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "harness": record.harness,
-        "message": message,
         "user_entry_id": entry_id,
     });
+    let said = crate::said::put(deps, &record.session_id, message, record.said, &mut payload).await;
     if person && record.limits.is_some() {
         payload["person"] = json!(true);
     }
@@ -1267,6 +1307,9 @@ async fn steer_locked(
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
     append_user(deps, &record.session_id, message, entry_id, None).await?;
+    if said {
+        crate::said::told(deps, &record.session_id).await;
+    }
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
     Ok(true)
 }
@@ -1371,6 +1414,7 @@ async fn launch(
             .map(str::to_string),
         retry: target.retry,
         steer: target.steer,
+        said: target.said,
         account: account.clone(),
         skip_permissions,
         failure: None,
@@ -1422,6 +1466,7 @@ async fn launch(
             None,
             None,
             preview.as_deref(),
+            message.map(|(_, entry_id)| entry_id),
             0,
             account.as_ref(),
         )
@@ -1435,9 +1480,10 @@ async fn launch(
         "turn_id": turn_id,
         "harness": target.harness,
     });
+    let mut said = false;
     match message {
         Some((message, entry_id)) => {
-            payload["message"] = json!(message);
+            said = crate::said::put(deps, session_id, message, target.said, &mut payload).await;
             payload["user_entry_id"] = json!(entry_id);
         }
         None => payload["retry"] = json!(true),
@@ -1458,6 +1504,9 @@ async fn launch(
         .await
         .err()
         .map(|error| not_started(target, error));
+    if said && failed.is_none() {
+        crate::said::told(deps, session_id).await;
+    }
     Ok((turn_id, failed))
 }
 

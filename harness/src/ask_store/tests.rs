@@ -2169,12 +2169,14 @@ async fn a_failed_relay_names_the_agent_when_known() {
         retry: false,
         compact: false,
         steer: false,
+        said: false,
         effort: false,
         permissions: false,
         delegation: false,
         side_chats: false,
         instructions: false,
         limits: false,
+        limits_detail: None,
     };
     deps.routes.remember(
         &deps.functions().await,
@@ -4160,4 +4162,17 @@ async fn a_failing_legacy_settle_stops_after_its_attempts() {
     assert!(!deps.ask_timers.is_armed("ask-legacy:s/q"));
     assert_eq!(state_of(&db, "s", "q"), "open");
     server.abort();
+}
+
+#[test]
+fn an_answer_in_words_names_its_files() {
+    let entry = serde_json::from_value(json!({ "entry_id": "e_1", "message": { "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] } }))
+    .unwrap();
+    assert_eq!(
+        message_after(&entry, 0),
+        Some(("read plan.md first".to_string(), 1))
+    );
 }

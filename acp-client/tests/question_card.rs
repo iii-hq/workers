@@ -108,7 +108,7 @@ async fn a_permission_request_opens_a_card_and_writes_its_rows() {
 
     let request = json!({
         "questions": [{"header": "Permission", "question": "Run ls",
-                       "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                       "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
         "about": {"class": "security"},
     });
     assert_eq!(

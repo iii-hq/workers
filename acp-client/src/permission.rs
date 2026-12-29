@@ -150,8 +150,11 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
             None => json!({"label": label}),
         })
         .collect();
+    // The agent knows only its options: a text typed beside them would reject.
     let mut request = json!({
-        "questions": [{"header": "Permission", "question": question, "options": options}],
+        "questions": [{
+            "header": "Permission", "question": question, "options": options, "free_text": false,
+        }],
         "about": {"class": "security"},
     });
     let why = params[wire::V2_DESCRIPTION]
@@ -328,7 +331,7 @@ mod tests {
             card.request,
             json!({
                 "questions": [{"header": "Permission", "question": "Run ls",
-                               "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                               "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
                 "about": {"class": "security"},
             })
         );
@@ -360,7 +363,7 @@ mod tests {
             card.request,
             json!({
                 "questions": [{"header": "Permission", "question": "Run command? ls -la",
-                               "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                               "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
                 "about": {"class": "security", "why": "It lists the files."},
             })
         );

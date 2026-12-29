@@ -3,12 +3,13 @@
 
 use serde_json::{Value, json};
 
+use crate::chat;
 use crate::functions::{
     APPLY_FN, GET_FN, HERE_FN, IMPORT_FN, LOOK_FN, ON_CHANGED_FN, ON_SHOW_FN, SHOW_FN, UNDO_FN,
     WIDGETS_FN,
 };
 
-const TITLES: [(&str, &str); 10] = [
+const TITLES: [(&str, &str); 16] = [
     (GET_FN, "Read Home"),
     (LOOK_FN, "Look at Home"),
     (WIDGETS_FN, "Find widgets for Home"),
@@ -19,6 +20,12 @@ const TITLES: [(&str, &str); 10] = [
     (HERE_FN, "Say which device shows Home"),
     (ON_CHANGED_FN, "Home changed"),
     (ON_SHOW_FN, "Something on Home was pointed at"),
+    (chat::GET_FN, "Read who runs Home's chat"),
+    (chat::SET_FN, "Choose who runs Home's chat"),
+    (chat::FRESH_FN, "Start a new chat on Home"),
+    (chat::HARNESSES_FN, "See who can run Home's chat"),
+    (chat::TALK_FN, "Get ready to talk with Home's chat"),
+    (chat::ON_CHANGED_FN, "Home's chat changed"),
 ];
 
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one

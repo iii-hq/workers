@@ -383,6 +383,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
         )));
     }
+    // What was said is in the transcript, which the next harness is given.
+    crate::said::told(deps, id).await;
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
         let detail = match &error {

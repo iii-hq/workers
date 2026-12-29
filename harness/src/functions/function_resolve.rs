@@ -37,11 +37,17 @@ pub struct FunctionResolveRequest {
     pub is_error: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// The person answered the call's own card. Never from the wire: whoever
+    /// else asks to run a call that waits for one says yes in their place.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub by_card: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionResolveResponse {
-    /// False when the call is unknown, already done, or (execute) not held.
+    /// False when the call is unknown, already done, or (execute) not held or
+    /// held for the person's own card.
     pub resolved: bool,
     /// True when this resolve re-enqueued the turn.
     pub turn_resumed: bool,

@@ -24,7 +24,7 @@ use crate::refusal::{Refusal, bad_op};
 const STAMP: &str = "__harness_session";
 /// How the names of the person's apps begin: the iii app on Android, on
 /// iPhone, iPad and Mac, the one for desktops, and a page in a browser, which
-/// the ADE is.
+/// the ADE is. The voice worker knows them by the same (`voice/src/screens.rs`).
 const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"];
 /// The workers that run an agent's code, and the iii CLI. What they run may
 /// have a name of its own after a colon: `sandbox-code-runner:run`,
@@ -133,7 +133,8 @@ impl Callers {
     /// The name of a connection that had none when it called: the first call of
     /// a program can overtake its name, and the Rust SDK sends it before. The
     /// engine lists the connections that say their process id, which a phone's
-    /// does not.
+    /// does not. One that stays without a name is nobody known here; the voice
+    /// worker, whose question is whether a person's screen asks, takes it for one.
     async fn name_of(&self, connection: &str) -> Option<String> {
         for look in 0..LOOKS {
             if look > 0 {
@@ -188,7 +189,7 @@ impl Callers {
 
 /// The harness of a chat, as `session-manager` reads it. `None`: there is no
 /// such chat.
-fn harness_of(meta: &Value) -> Option<String> {
+pub fn harness_of(meta: &Value) -> Option<String> {
     let meta = meta.as_object()?;
     let text = |value: Option<&Value>| {
         let text = value?.as_str()?;

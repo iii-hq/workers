@@ -15,7 +15,9 @@
 //!   stopped that task from the Chat, the worker answers with
 //!   `additionalContext` saying so: the notification itself reads as a
 //!   failure ("failed with exit code 144", the stop's SIGTERM). The note
-//!   reaches the model only, never the screen.
+//!   reaches the model only, never the screen. So does what was said aloud in
+//!   the conversation and Claude Code has not read (`turns.rs` `keep_said`),
+//!   with the person's next message.
 //!
 //! The same file carries the stream proxy and the engine's address
 //! (`III_URL`, for the `iii` tool) in its `env` block. A background
