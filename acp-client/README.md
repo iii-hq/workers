@@ -161,7 +161,7 @@ The agent CLIs the worker knows:
 | `kimi` | Kimi Code | `kimi acp` | ACP registry |
 | `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
 | `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
-| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found. With `pi_rpc` on, `pi --mode rpc` | ACP registry |
+| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry |
 | `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
 | `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
