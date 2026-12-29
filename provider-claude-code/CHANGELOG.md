@@ -4,11 +4,36 @@
 
 ### Added
 
+- **A conversation with limits** (chat-harnesses Part 9). Where the harness says
+  a conversation asks the person first (`limited`), Claude Code runs in the mode
+  `default`, and the gate asks the harness about every `Bash` and `Monitor`
+  command: an `iii call` runs, waits for a card, or is refused, whatever the
+  person's own allow rules say. Its card offers "Always allow this here" in place
+  of Claude Code's own. A message no person wrote is never a command of Claude
+  Code's there, nor the answer to a card, and a Claude Code that nothing would hold
+  (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
+- **What a client says of a conversation** (`instructions` of a turn) follows the
+  note sessions get about iii. The description declares `instructions`.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
+  Claude Code through its prompt hook, beside the message, which is typed as the person
+  wrote it. The description declares `said`, while the hooks are on.
+- **What a conversation may do, for its side chat** (chat-harnesses H38).
+  `claude-code::permissions::check { session_id, tool, input, allow? }`,
+  internal and read-only, says `allow`, `deny` or `ask` of a call nobody made
+  yet, in Claude Code's order: deny, ask, allow, mode. It allows only what the
+  rules, the mode and the command's own words prove, and a file that may not be
+  read is refused to every command that would show it. `runs` in the answer is
+  the command with what a file could make it run turned off: that one runs. The
+  harness's description declares `side_chats`.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **Claude Code links the chats it names.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click. A conversation that already runs keeps the note it began
+  with.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
@@ -132,6 +157,42 @@
 
 ### Fixed
 
+- **The first message on a new computer gets its reply.** Where Claude Code was
+  signed in from the app and nobody had opened it yet, the yes on the folder card
+  led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
+  theme, its security notes) in place of the question, and after 40 s the turn
+  failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
+  skipping those screens. The person still sees them the first time they open it in
+  a terminal: nothing is chosen for them.
+- **A turn that fails for a reason of the worker's own says so in the Chat.** A
+  folder Claude Code does not trust, a session that did not start or that exited:
+  the turn stopped with no word in the conversation. The reason is now an error row
+  of the turn, and the report carries it as `result_error` too. For a folder, it
+  quotes what Claude Code said and what its terminal showed, which the log has as
+  well.
+- **What a `!` command printed is in the Chat.** Only Claude's reply was, so the
+  person read about an output they had not seen. It now stands before the reply,
+  in a block of code: what the command printed, errors too, or "The command
+  printed nothing." A very long output is its start and the path of the whole.
+  It is not a tool call: the person ran the command, not Claude. A command run in
+  the terminal's shell mode is named above its output.
+- **The message after a stopped one is read alone.** Claude Code puts a message
+  that was stopped before Claude answered back in its prompt, and a `!` command
+  that was not over, still for the shell. The next message was typed behind it:
+  Claude read the two as one, or the shell ran them. The worker now erases what
+  was put back, when nothing of the person's stands beside it, and such a Stop
+  ends the turn at once, not after 8 s.
+- **A `/command` with a long text runs.** One of four lines or more, or of more
+  than some 800 characters, reached Claude Code as text: it read the command's
+  name as a word of the message, and the command did not run.
+- **A `!` command sent with a file.** The shell runs every line of such a message,
+  and the list of its files was among them: the command ended with an error that
+  was not its own, and the shell read the names of the files that could not be
+  delivered. The message now has the paths of its files, and how many are missing,
+  in a comment. The notice in the Chat still names those.
+- **A `/command` sent with a file runs.** The list of its files made the message
+  one that Claude Code reads as text, so the command did not run. The files are
+  now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
@@ -287,6 +348,30 @@
 
 ### Changed
 
+- **Attachments of up to 200 MiB.** An attachment comes from session-manager in
+  pieces of 8 MiB, straight to its file, and is checked against its size and
+  SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
+  piece that fails is asked for twice more, and one file mentioned twice in a
+  message is fetched once. When the disk is full, the notice in the Chat says so
+  and no part of the file stays. An empty file is delivered too.
+- **Claude Code reads a file's name where the message has it.** The app shows
+  an attachment as its name in the sentence, and Claude Code got the token
+  behind it (`@attachment(id="…")`). Now it reads `compare report.pdf with
+  login.png`, in the terminal too, and the list below says which path each name
+  is. A picture sent with its file is saved and listed once, and a file from
+  earlier in the conversation is fetched when a message names it. The prompt of
+  a message without such a file is the same as before.
+- **Old copies of attachments are removed.** They stayed for good, in `/tmp`
+  or in the state folder. A message with attachments now has those of more than
+  7 days removed, and the oldest past 1 GiB in all, never one of the last 24
+  hours, one that was changed, or one of a conversation that works or waits for
+  the person. The originals stay in session-manager, and copies saved by an
+  earlier version stay where they are.
+- **A Stop ends the download of a message's attachments.** It went on through
+  every file, and could still say in the Chat to send them again. A message sent
+  into a running turn whose files were still coming is dropped, and the Chat says
+  so. A session-manager that does not answer holds a message up for a minute in
+  all, not for every file.
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:
   the short name of a plugin's command (`/greet` for `/demo:greet`) or of one

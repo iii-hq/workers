@@ -5,7 +5,7 @@
  */
 
 import type { TestHost } from '@iii-dev/native-ui/testing'
-import { describe, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { app, type Json, sent, WIDE, type World, world } from './fake'
 import { look, type Step } from './work'
 
@@ -127,7 +127,17 @@ const press = (tag: string): Step => [tag, (host) => host.press(tag)]
 describe('a crowded GitHub', () => {
   it('the first page', () =>
     see('repos', 'root', {}, {}, [press('find'), ['type', (host) => host.type('query', 'warehouse 21')]]))
-  it('the desk', () => see('desk', 'root', {}, WIDE, [['all open', (host) => host.select('which', 1)]]))
+  it('the first page over what the device kept, and what it keeps', async () => {
+    const first = await app(crowd())
+    await first.mount('root')
+    await first.settle()
+    await first.tick(1000)
+    const storage = Object.fromEntries(first.storage)
+    first.dispose()
+    expect(storage.waits).toBeTruthy()
+    await see('kept', 'root', {}, { storage }, [['keep', (host) => host.tick(1000)]])
+  })
+  it('the desk', () => see('desk', 'root', {}, WIDE, [['all open', (host) => host.press('step-open')]]))
   it('one at a time', () => see('next', 'next', {}, {}))
   it('a repository', () =>
     see('repo', 'repo', { repo: REPO }, {}, [

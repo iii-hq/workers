@@ -17,7 +17,7 @@ use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
-use crate::types::content::ContentBlock;
+use crate::types::attachment_names::words;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -148,6 +148,10 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// Only in a side chat of another harness's conversation: the person's
+    /// yes to the provider whose model consults that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult: Option<crate::side_chat::consult::ConsultOptions>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -420,7 +424,7 @@ pub(crate) async fn send_and_settle(
 /// dropped), `harness-tui` (a person's terminal client) and
 /// `provider-claude-code` (prompts typed in a Claude Code terminal, into its
 /// own sessions, which hold no card of the iii model).
-pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
+pub(crate) const AUTOMATED_SENDERS: [&str; 12] = [
     // A surface action, as a custom row (never text).
     "a2ui",
     // Another agent's task (`<ns>::task`).
@@ -437,6 +441,8 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "iii-cloud",
     // A board card's dispatch.
     "kanban",
+    // What a message in a queue calls: it doesn't say who queued it, and guest code can.
+    "queue",
     "security-scan",
     // Investigations.
     "sentinel",
@@ -444,23 +450,23 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     "workflow",
 ];
 
-/// Whether a send is a person's own message to an existing session. A
-/// person's client always sends with an
+/// Whether a send is a person's own message to an existing session
+/// ([`written_by_a_person`]): not `/compact`.
+fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    written_by_a_person(ctx, req) && req.session_id.is_some() && command_of(req).is_none()
+}
+
+/// Whether a person wrote a send's message. A person's client always sends with an
 /// `idempotency_key` (the apps, the ADE, the terminal client), so a send
 /// without one is no person's: the iii CLI or a script an agent runs, or a
 /// worker it triggers (a nested call carries no session stamp). Nor is an
 /// observer's activation, a call an agent made (its harness stamps the
 /// session it calls for: a send to another session, a child's report, a
-/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
-/// or a custom row.
-fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, or a
+/// custom row.
+fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
     let automated = ctx.is_some_and(|ctx| {
-        ctx.activation.is_some()
-            || ctx
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-                .is_some()
+        for_a_session(ctx)
             || ctx
                 .caller
                 .as_ref()
@@ -471,11 +477,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated
-        && written
-        && req.session_id.is_some()
-        && req.idempotency_key.is_some()
-        && command_of(req).is_none()
+    !automated && written && req.idempotency_key.is_some()
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -555,6 +557,14 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    if asks_the_person(&req) && made_by_an_agent(channel) {
+        return Err(HarnessError::rejected(
+            "limits_not_yours",
+            "What a conversation asks the person about is set by the person, not by an agent: \
+             send without `functions.ask` and `functions.ask_each`.",
+            Value::Null,
+        ));
+    }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
@@ -580,7 +590,11 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        // Said aloud it answers no card there either.
+        let person = channel == DeliveryChannel::Direct
+            && !spoken(&req)
+            && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
+        return super::ext_turn::send(deps, req, target, stored, person).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -605,6 +619,30 @@ async fn handle_with_delivery_lock(
     })
 }
 
+/// The send brings a policy that asks, which replaces the one its session has.
+fn asks_the_person(req: &SendRequest) -> bool {
+    let functions = req.options.as_ref().and_then(|o| o.functions.as_ref());
+    functions.is_some_and(FunctionPolicy::asks)
+}
+
+/// An agent's call, or an observer's: the harness says which session either
+/// is for.
+fn made_by_an_agent(channel: DeliveryChannel) -> bool {
+    channel != DeliveryChannel::Direct
+        || iii_sdk::current_invocation().is_some_and(|ctx| for_a_session(&ctx))
+}
+
+/// The call was made for a session: an observer's activation, or stamped by
+/// the harness that made it for an agent.
+fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
+    ctx.activation.is_some()
+        || ctx
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+            .is_some()
+}
+
 fn is_ask_idempotency_key(key: &str) -> bool {
     key.starts_with("ask:") || key.starts_with("ask-expiry:")
 }
@@ -614,7 +652,7 @@ fn message_text(message: &MessageInput) -> String {
     match message {
         MessageInput::Text(text) => text.trim().to_string(),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => ContentBlock::join_text(&user.content).trim().to_string(),
+            AgentMessage::User(user) => words(&user.content).trim().to_string(),
             _ => String::new(),
         },
     }
@@ -911,8 +949,16 @@ async fn start_with_delivery_lock(
     let voice = req
         .options
         .as_ref()
-        .and_then(|o| o.voice.clone())
-        .filter(|_| side_chat.is_some());
+        .and_then(|o| o.voice.as_ref())
+        .and_then(|voice| match &side_chat {
+            Some(_) => Some(voice.clone()),
+            None => voice.outside_side_chats(),
+        });
+    if voice.as_ref().is_some_and(|voice| voice.settles) && req.idempotency_key.is_none() {
+        return Err(HarnessError::InvalidRequest(
+            "options.voice.settles needs an idempotency_key: settling names the message".into(),
+        ));
+    }
     if let Some(session_id) = req.session_id.as_deref() {
         crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
     }
@@ -954,37 +1000,22 @@ async fn start_with_delivery_lock(
             && (explicit_functions || previous.options.functions != functions)
         {
             // A queued send normally keeps the running policy. Tighten it
-            // under the turn's writer lock when the marker or ceiling changed.
-            with_delivery_guard(
-                &deps.locks,
+            // when the marker or ceiling changed.
+            let narrow = |running: Option<FunctionPolicy>| {
+                let mut narrowed = if explicit_functions {
+                    functions.clone()
+                } else {
+                    running
+                };
+                cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
+                narrowed
+            };
+            Box::pin(change_running_policy(
+                deps,
                 &previous.session_id,
                 caller_holds_target_session_lock,
-                || async {
-                    if let Some(mut active) = crate::state::get_turn_unhydrated(
-                        &deps.iii,
-                        &previous.session_id,
-                        cfg.session_timeout_ms,
-                    )
-                    .await?
-                        && !active.status.is_terminal()
-                    {
-                        let mut narrowed = if explicit_functions {
-                            functions.clone()
-                        } else {
-                            active.options.functions.clone()
-                        };
-                        cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
-                        if active.options.functions != narrowed {
-                            active.options.functions = narrowed;
-                            active.functions_acknowledged = None;
-                            active.updated_at = AgentMessage::now_ms();
-                            crate::state::put_turn(&deps.iii, &active, cfg.session_timeout_ms)
-                                .await?;
-                        }
-                    }
-                    Ok::<(), HarnessError>(())
-                },
-            )
+                narrow,
+            ))
             .await?;
         }
     }
@@ -1042,6 +1073,26 @@ async fn start_with_delivery_lock(
         && let Some(hold) = hold_of_a_copy(deps, &cfg, session_id).await?
     {
         check_folder(&hold, &options)?;
+    }
+    // A policy that asks holds from the message that brings it on, also for
+    // the turn it joins and the turns the queue starts after that one.
+    if options.functions.as_ref().is_some_and(FunctionPolicy::asks)
+        && let Some(prev) = prev.as_ref().filter(|turn| !turn.status.is_terminal())
+        && prev.options.functions != options.functions
+    {
+        let mut next = options.clone();
+        next.stay_held_as(&prev.options);
+        // Boxed: a send's future is deep, and few of them get here.
+        Box::pin(change_running_policy(
+            deps,
+            &prev.session_id,
+            caller_holds_target_session_lock,
+            |running| {
+                next.keep_asking_as(running.as_ref());
+                next.functions
+            },
+        ))
+        .await?;
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
@@ -1956,7 +2007,14 @@ async fn seed_or_merge_queued(
 ) -> Result<StartOutcome, HarnessError> {
     let mut outcome =
         with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-            seed_or_merge(deps, cfg, session_id, options.clone(), d, true)
+            Box::pin(seed_or_merge(
+                deps,
+                cfg,
+                session_id,
+                options.clone(),
+                d,
+                true,
+            ))
         })
         .await?;
     outcome.queued = true;
@@ -2179,7 +2237,8 @@ pub(crate) async fn deliver(
                 // As in ordinary delivery: topology guards liveness and the
                 // append, not the seed's enqueue retries.
                 drop(topology);
-                let outcome = seed_or_merge(deps, cfg, session_id, options, &d, false).await?;
+                let outcome =
+                    Box::pin(seed_or_merge(deps, cfg, session_id, options, &d, false)).await?;
                 Ok((outcome, appended))
             },
         )
@@ -2197,7 +2256,9 @@ pub(crate) async fn deliver(
     // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        seed_or_merge(deps, cfg, session_id, options, &d, false)
+        // Boxed, as the others: a turn's records are large, and every send
+        // carries this future.
+        Box::pin(seed_or_merge(deps, cfg, session_id, options, &d, false))
     })
     .await?;
     Ok((outcome, appended))
@@ -2231,7 +2292,7 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    let text = crate::types::content::ContentBlock::join_text(&user.content);
+    let text = words(&user.content);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     (!preview.is_empty()).then_some(preview)
@@ -2561,7 +2622,9 @@ fn resolve_response_language(
 /// preloaded contracts freeze against. An explicit `options.functions` (even
 /// `{ allow: [] }`, the deliberate strip) wins. A steer otherwise keeps the
 /// prior turn's policy whole: `functions` is fail-closed, so `None` on a fresh
-/// steer record would silently DISARM a live run. A profile send with neither
+/// steer record would silently DISARM a live run. A prior policy that asks the
+/// person stays too, unless the send brings another that asks
+/// ([`TurnOptions::keep_asking_as`]). A profile send with neither
 /// gets the configured default instead of deny-all — an identity picked to DO
 /// something must be able to dispatch. A plain new send stays `None`.
 /// `prev` and `options.agent` are mutually exclusive (`agent_send_id`).
@@ -2571,14 +2634,40 @@ fn send_functions<'a>(
     prev_functions: Option<&'a FunctionPolicy>,
 ) -> Option<&'a FunctionPolicy> {
     let options = req.options.as_ref();
-    options
-        .and_then(|o| o.functions.as_ref())
+    let sent = options.and_then(|o| o.functions.as_ref());
+    prev_functions
+        .filter(|prev| prev.asks() && !sent.is_some_and(|sent| sent.replaces(prev)))
+        .or(sent)
         .or(prev_functions)
         .or_else(|| {
             options
                 .and_then(|o| o.agent.as_ref())
                 .and(cfg.default_functions.as_ref())
         })
+}
+
+/// Give the session's running turn, if it has one, the policy `change` makes
+/// of its own, under the turn's writer lock.
+async fn change_running_policy(
+    deps: &Deps,
+    session_id: &str,
+    caller_holds_session_lock: bool,
+    change: impl FnOnce(Option<FunctionPolicy>) -> Option<FunctionPolicy>,
+) -> Result<(), HarnessError> {
+    let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let running = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    let Some(mut active) = running.filter(|turn| !turn.status.is_terminal()) else {
+        return Ok(());
+    };
+    let changed = change(active.options.functions.clone());
+    if active.options.functions == changed {
+        return Ok(());
+    }
+    active.options.functions = changed;
+    active.functions_acknowledged = None;
+    active.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, &active, timeout).await
 }
 
 /// A later send that keeps the frozen identity (names no prompt field) stays
@@ -2604,12 +2693,9 @@ fn cap_side_chat_functions(functions: &mut Option<FunctionPolicy>, ceiling: &[St
     let Some(functions) = functions else {
         return false;
     };
-    let allow = policy::CompiledPolicy::from(Some(functions)).restrict_allow(ceiling);
-    if functions.allow == allow {
-        return false;
-    }
-    functions.allow = allow;
-    true
+    let before = functions.clone();
+    policy::CompiledPolicy::from(Some(functions)).restrict(functions, ceiling);
+    *functions != before
 }
 
 /// Refusal for a `skills` change on a session that has no skill context: a
@@ -3284,6 +3370,7 @@ pub(crate) async fn seed_new(
     if let Some(prior) = prior {
         check_hold(prior, &options)?;
         inherit_prior_filesystem_root(&mut options, &prior.options);
+        options.keep_asking_as(prior.options.functions.as_ref());
         options.stay_held_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever
         // path seeds the next one.
@@ -3492,6 +3579,8 @@ mod tests {
             let automated = ctx(None, false, Some(worker));
             assert_eq!(person_text(Some(&automated), &text), None, "{worker}");
         }
+        let queued = ctx(None, false, Some("queue"));
+        assert_eq!(person_text(Some(&queued), &text), None);
         for other in [
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
@@ -4250,6 +4339,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_goes_by_its_name_in_the_preview_and_the_persons_words() {
+        let input: MessageInput = serde_json::from_value(serde_json::json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+        .unwrap();
+        assert_eq!(message_text(&input), "read plan.md first");
+        let message = normalize_message(input).unwrap();
+        assert_eq!(
+            message_preview(&message).as_deref(),
+            Some("read plan.md first")
+        );
+    }
+
+    #[test]
     fn unqueue_matches_the_client_visible_entry_id_not_the_row_id() {
         // The subtlety `unqueue` encodes: the queue is keyed by an internal
         // `q_*` row id, but clients only see `entry_id` (via harness::status).
@@ -4547,6 +4651,7 @@ mod tests {
             allow: vec!["harness::observe".into(), "state::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }));
         for display_only in [false, true] {
             let mut prior = terminal_record_with_skill_state(1, true);
@@ -4787,6 +4892,7 @@ mod tests {
             allow: vec!["*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
 
         let cfg = WorkerConfig::default();
@@ -4818,6 +4924,7 @@ mod tests {
             allow: vec!["laptop/session::*".into()],
             deny: vec!["session::messages-tail".into()],
             expose: Default::default(),
+            ..Default::default()
         });
         assert!(cap_side_chat_functions(&mut functions, &ceiling));
         let policy = policy::CompiledPolicy::from(functions.as_ref());
@@ -5093,6 +5200,7 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec![],
                     expose: Default::default(),
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),
@@ -5795,6 +5903,7 @@ mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }),
             ..Default::default()
         });
@@ -5915,6 +6024,7 @@ mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec!["shell::*".into()],
                 expose: Default::default(),
+                ..Default::default()
             }),
         });
         let wide = || {
@@ -5922,6 +6032,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: Vec::new(),
                 expose: Default::default(),
+                ..Default::default()
             })
         };
         let clamped = |options: SendOptions, prev: Option<&TurnRecord>| {

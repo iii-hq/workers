@@ -334,6 +334,7 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::background::list",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -358,6 +359,11 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::background::list",
+            "shell::background::read",
+            "shell::background::stop",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.
@@ -368,6 +374,30 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
                 );
             }
         }
+    }
+}
+
+/// The person's background commands: a command line can hold a secret, and a
+/// stop reaches any session's process (chat-harnesses H26).
+#[test]
+fn background_commands_are_denied_to_agents() {
+    let permissions = repository_permissions();
+    for id in [
+        "iii::background::list",
+        "iii::background::read",
+        "iii::background::stop",
+        "iii::background::on-changed",
+        "harness::background::on-job-changed",
+        "shell::background::list",
+        "claude-code::background::list",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
     }
 }
 
@@ -580,6 +610,19 @@ fn coder_scaffold_worker_needs_approval() {
     ));
 }
 
+#[test]
+fn worktree_reads_ask_first() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in ["worktree::list", "worktree::get", "worktree::status"] {
+        assert_eq!(check(id), Decision::NeedsApproval, "{id}");
+    }
+    assert!(matches!(
+        check("worktree::validate"),
+        Decision::Allow { .. }
+    ));
+}
+
 /// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn kanban_ticket_links_is_allowed() {
@@ -594,20 +637,28 @@ fn kanban_ticket_links_is_allowed() {
 }
 
 /// The kanban reads and the ticket working loop are allowed, including the
-/// project and release lists agents use to file a ticket.
+/// project, milestone and release lists agents use to file a ticket, and the
+/// plan, the proofs and the milestones they write.
 #[test]
 fn kanban_reads_and_the_ticket_loop_are_allowed() {
     let permissions = repository_permissions();
     for id in [
         "kanban::config::info",
         "kanban::board::get",
+        "kanban::overview::get",
         "kanban::ticket::list",
         "kanban::ticket::get",
         "kanban::ticket::links",
         "kanban::ticket::create",
         "kanban::ticket::update",
         "kanban::ticket::move",
+        "kanban::ticket::criterion",
+        "kanban::ticket::plan",
         "kanban::project::list",
+        "kanban::milestone::list",
+        "kanban::milestone::get",
+        "kanban::milestone::create",
+        "kanban::milestone::update",
         "kanban::release::list",
         "kanban::comment::create",
         "kanban::comment::list",
@@ -654,9 +705,11 @@ fn only_a_kit_run_project_create_is_allowed() {
     }
 }
 
-/// Planning (projects, releases, label conversion) and ticket deletion are the
-/// human's call from the console; agents are denied, as in kanban's own policy.
-/// Project creation is the one scoped exception (above).
+/// Planning (projects and how many agents one has, releases, the end of a
+/// milestone, label conversion) and ticket deletion are the human's call from
+/// the console; agents are denied, as in kanban's own policy. Project creation
+/// is the one scoped exception (above). Nor do they call what only the console,
+/// the app or the engine does.
 #[test]
 fn kanban_planning_and_ticket_deletion_are_denied() {
     let permissions = repository_permissions();
@@ -666,12 +719,24 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
         "kanban::project::update",
         "kanban::project::archive",
         "kanban::project::restore",
+        "kanban::project::agents",
+        "kanban::milestone::complete",
+        "kanban::milestone::reopen",
+        "kanban::milestone::delete",
         "kanban::release::create",
         "kanban::release::update",
         "kanban::release::ship",
         "kanban::release::reopen",
         "kanban::release::delete",
         "kanban::label::convert",
+        "kanban::mention::search",
+        "kanban::mention::get",
+        "kanban::mention::project::search",
+        "kanban::mention::project::get",
+        "kanban::mention::milestone::search",
+        "kanban::mention::milestone::get",
+        "kanban::working::on-status-changed",
+        "kanban::working::on-turn-completed",
     ] {
         assert!(
             matches!(
