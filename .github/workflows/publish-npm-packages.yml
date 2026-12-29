@@ -78,6 +78,8 @@ jobs:
       contents: write
       # npm provenance.
       id-token: write
+      # Ask for the approval of a stage that has waited for a day.
+      issues: write
     strategy:
       fail-fast: false
       # One at a time: each job may push a version commit to main, and the
@@ -138,6 +140,7 @@ jobs:
             # version that is already staged.
             echo "::warning::npm stage list $name failed; assuming nothing is staged"
             echo '[]' > "$staged"
+            echo "STAGES_UNKNOWN=true" >> "$GITHUB_ENV"
           fi
           echo "STAGED_JSON=$staged" >> "$GITHUB_ENV"
 
@@ -181,6 +184,28 @@ jobs:
             git tag "$tag" "$(python3 .github/scripts/npm_package_release.py baseline --package-dir "$PACKAGE_DIR")"
             git push origin "refs/tags/$tag"
           fi
+
+      # npm tells nobody that a stage waits, and nothing newer is staged until it is approved or rejected.
+      - name: Ask for an approval a day late
+        if: env.DRY_RUN != 'true' && env.STAGES_UNKNOWN != 'true' && steps.plan.outputs.name != ''
+        # An issue that can't be written stops no release.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.plan.outputs.name }}
+          OVERDUE: ${{ steps.plan.outputs.overdue }}
+          STAGE_ID: ${{ steps.plan.outputs.overdue_id }}
+          APPROVER: sergiofilhowz
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --state open --author app/github-actions --limit 200 --json number,title)
+          title=${OVERDUE:+"npm: approve $NAME@$OVERDUE"}
+          if [ -n "$title" ] && ! jq -e --arg t "$title" 'any(.[]; .title == $t)' <<< "$open" >/dev/null; then
+            gh issue create --title "$title" --assignee "$APPROVER" --body "\`$NAME@$OVERDUE\` has waited on npm for more than a day, and no newer version is staged until it is approved or rejected: \`npm stage approve $STAGE_ID\` or \`npm stage reject $STAGE_ID\` (2FA). This issue closes by itself."
+          fi
+          jq -r --arg p "npm: approve $NAME@" --arg t "$title" \
+            '.[] | select((.title | startswith($p)) and .title != $t) | .number' <<< "$open" |
+            while read -r n; do gh issue close "$n" --comment 'Approved or rejected.'; done
 
       - name: Check
         if: steps.plan.outputs.action == 'stage'

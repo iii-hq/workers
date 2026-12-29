@@ -22,6 +22,8 @@ Subcommands:
                     never published, or a fixed bump was asked for
           awaiting  a staged version still waits for approval or rejection
           none      nothing to ship
+        `overdue` and `overdue_id` name a stage that has waited for more than
+        a day, else they are empty.
         F for --staged-json is `npm stage list <name> --json`.
     set-version --package-dir D --version V
         Rewrite package.json's version in place, keeping its formatting, and
@@ -48,6 +50,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REGISTRY = "https://registry.npmjs.org"
@@ -66,6 +69,8 @@ FEAT_SUBJECT_RE = re.compile(r"^feat(\([^)]*\))?:")
 # dependency ranges (a hand `npm publish` shipped them as literal `catalog:`),
 # and the git head npm may stamp.
 IGNORED_MANIFEST_FIELDS = ("version", "devDependencies", "gitHead")
+# How long a stage waits before an issue asks for its approval.
+OVERDUE = timedelta(days=1)
 # Stage statuses after which a staged version will never be published. An
 # approved stage is published, so it drops out by its version instead; any
 # other status (whatever the registry calls "waiting") counts as pending.
@@ -127,6 +132,23 @@ def pending_stages(items: list[dict], name: str, published: set[str]) -> list[st
         ),
         key=parse_version,
     )
+
+
+def overdue_stage(items: list[dict], name: str, published: set[str], now: datetime) -> dict | None:
+    """The oldest stage of `name` that has waited for its approval longer than OVERDUE."""
+    pending = set(pending_stages(items, name, published))
+    waiting = []
+    for item in items:
+        if item.get("packageName") != name or item.get("version") not in pending:
+            continue
+        try:
+            since = datetime.fromisoformat(str(item.get("createdAt")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+        if now - since > OVERDUE:
+            waiting.append((since, item))
+    return min(waiting, key=lambda w: w[0])[1] if waiting else None
 
 
 def read_manifest(package_dir: Path) -> dict:
@@ -316,6 +338,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "sync": plan.sync,
         "reason": plan.reason,
     }
+    overdue = overdue_stage(staged, name, versions, datetime.now(timezone.utc)) or {}
+    outputs["overdue"] = str(overdue.get("version", ""))
+    outputs["overdue_id"] = str(overdue.get("id", ""))
     for key, value in outputs.items():
         print(f"{key}={value}")
     if args.github_output:

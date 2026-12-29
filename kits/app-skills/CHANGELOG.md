@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+- **`iii-native-ui`** takes the SDK from npm. It copied it from one commit of `iii-hq/workers` written in the skill,
+  which had catalogues 1 and 2 while the skill taught up to 5: the components from 3 on weren't there. The worker's
+  workspace also exempts the SDK from pnpm's minimum release age, which takes an older version without a word, and the
+  build block says when npm has a newer one. `git` is no longer needed. A worker that holds a copy keeps it until the
+  user says otherwise.
+
 ## 0.3.2
 
 - **`iii-backend`** follows `iii/base` 0.1.3: one worker per domain, in the language of the domain's ready library. It
