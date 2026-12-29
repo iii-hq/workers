@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatSettings } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { engineReturned } from '@/lib/engine-return'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -208,4 +209,15 @@ describe('setSkipPermissions (claude-code-skip-permissions §1)', () => {
     expect(api.claudeCode).toEqual({ skipPermissions: false })
     expect(engine.gets).toBe(1)
   })
+})
+
+it('keeps a change that comes in while it reads again after a break', async () => {
+  let answer: (value: unknown) => void = () => {}
+  engine.server = new Promise((resolve) => (answer = resolve))
+  act(() => engineReturned())
+  act(() => engine.onChanged.at(-1)?.({ settings: settings(true) }))
+  expect(api.claudeCode).toEqual({ skipPermissions: true })
+  answer({ settings: settings(false) })
+  await flush()
+  expect(api.claudeCode).toEqual({ skipPermissions: true })
 })

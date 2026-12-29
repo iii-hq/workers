@@ -75,3 +75,10 @@ it('takes no earlier turn for its own while the send is unanswered', async () =>
   await back()
   expect(over).toBe(false)
 })
+
+it('goes on with a session that observes: it is notified later', async () => {
+  await accept()
+  status = { turn_id: 't-1', status: 'completed', observing: true }
+  await back()
+  expect(over).toBe(false)
+})

@@ -133,6 +133,19 @@ describe('followOperation', () => {
     expect(handlers.size).toBe(0)
   })
 
+  it('takes the end it finds on return while the final read still waits', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = async (id: string) => accepted(id)
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    read.mockReturnValueOnce(new Promise(() => {}))
+    emit({ operation_id: 'compose:a', sequence: 9, terminal: true })
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    engineReturned()
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+  })
+
   it('follows an operation whose start was answered to the lost connection', async () => {
     const { iii, emit } = bus()
     const read = vi.fn(async (id: string) => snapshot(id))

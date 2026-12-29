@@ -51,6 +51,7 @@ import {
   type HarnessSendRequest,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
+  isObserving,
   isTurnActive,
   predictedUserEntryId,
   sendTurn,
@@ -430,7 +431,8 @@ function realWatchApprovals(
           records.forEach(emitPending)
           const still = new Set(records.map(pendingApprovalKey))
           for (const [key, record] of before) {
-            if (still.has(key) || !waiting.has(key)) continue
+            // Asked for anew during the read, it is another one.
+            if (still.has(key) || waiting.get(key) !== record) continue
             // Answered elsewhere while this page was away. What came of it
             // is in the transcript.
             settled(key)
@@ -544,6 +546,8 @@ async function* realStream(
         if (!status?.turn_id || isTurnActive(status.status)) return
         // Ours may still be waiting its turn.
         if (status.queued?.length) return
+        // A turn that observes goes on when it is notified.
+        if (isObserving(status)) return
         push({
           kind: 'turn-completed',
           event: {

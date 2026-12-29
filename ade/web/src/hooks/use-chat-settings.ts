@@ -38,14 +38,20 @@ let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
+/** Counts every change, so that a read knows when it is overtaken. */
+let revision = 0
+
 function set(settings: ChatSettings | null): void {
+  revision++
   state = { settings }
   for (const listener of listeners) listener()
 }
 
 async function read(): Promise<void> {
+  const before = revision
   try {
-    set(await getChatSettings())
+    const settings = await getChatSettings()
+    if (before === revision) set(settings)
   } catch {
     // keep the last answer
   }

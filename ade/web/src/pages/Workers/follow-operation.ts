@@ -137,7 +137,8 @@ export function followOperation({
     // state is read once more, also when the start's own answer was lost.
     const look = () =>
       read(id).then((snapshot) => {
-        if (settled || ending || snapshot.status === 'running') return
+        // Also while the final read is still under way: this says the same.
+        if (settled || snapshot.status === 'running') return
         ending = true
         settle(snapshot)
       })

@@ -62,6 +62,33 @@ describe('approval cards after a break in the connection', () => {
     stop()
   })
 
+  it('reads every page before it takes a card away', async () => {
+    call.mockImplementation(async (_id, { cursor }: { cursor?: string }) =>
+      cursor
+        ? { pending: [waits('b')] }
+        : { pending: [waits('a')], next_cursor: 'more' },
+    )
+    engineReturned()
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual([])
+    stop()
+  })
+
+  it('keeps one that is asked for anew while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    handlers.get('iii::console::approval_pending_created')?.({
+      ...waits('a'),
+      pending_at: 2,
+    })
+    answer({ pending: [waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).not.toContain('fcall-approval-cleared a')
+    stop()
+  })
+
   it('keeps its cards when the read fails', async () => {
     call.mockRejectedValue(new Error('away'))
     engineReturned()
