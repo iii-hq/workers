@@ -120,7 +120,7 @@ The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Ant
 
 ## Configuration
 
-Open **Settings › Writing** in the ADE. From top to bottom: the model and your style for all texts, each kind of text, what is different in one of your chat projects, and the order models are tried in. An empty field shows what is used instead, and saves nothing. The part on projects needs `harness`. Settings of other scopes, such as a repository, can only be removed there.
+Open **Settings › Writing** in the ADE. From top to bottom: the model and your style for all texts, each kind of text, what is different in one of your chat projects, what is different in a repository, a channel or an account, and the order models are tried in. An empty field shows what is used instead, and saves nothing. The part on projects needs `harness`. The page saves a repository as `repo:owner/name`, a channel as `channel:<name>` and an account as `account:<name>`; a caller that sends the same name in `scope` gets its settings.
 
 The settings are the worker's entry in the `configuration` worker, so `configuration::set` and the entry's YAML file under `./config` work too. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
 

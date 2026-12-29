@@ -136,3 +136,15 @@
   display: block;
   height: 48px;
 }
+
+/* On a narrow page the name gets a line of its own. */
+[data-iii-ui='writing'] .writing-ui-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-iii-ui='writing'] .writing-ui-add > :nth-child(2) {
+  min-width: 180px;
+  flex: 1;
+}

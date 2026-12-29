@@ -216,21 +216,41 @@ it('keeps a project open while its only setting is emptied, and saves nothing fo
   expect(document.activeElement).toBe(page.querySelector('[data-field=scopes]'))
 })
 
-it('only removes what is no project of the person', async () => {
-  const { page, click, saved } = await show({
-    scopes: { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' } },
-  })
-  expect(page.querySelector('[id^="scopes.repo"]')).toBeNull()
-  await click('Remove repo:o/n')
-  expect(saved()).toEqual({ scopes: { 'project:p1': { style: 'Formal' } } })
+it('adds a repository from its address and changes it', async () => {
+  const { page, click, type, saved } = await show({})
+  const field = page.querySelector<HTMLInputElement>('input[placeholder="owner/name"]')?.id ?? ''
+  await type(field, 'app')
+  await click('Add')
+  expect(page.textContent).toContain('Type its name, such as owner/name.')
+  await type(field, 'https://ada:made-up@github.com/ada/app.git')
+  await click('Add')
+  // Nothing is saved before something is different there.
+  expect(saved()).toEqual({})
+  await type('scopes.repo:ada/app.style', 'Short')
+  expect(saved()).toEqual({ scopes: { 'repo:ada/app': { style: 'Short' } } })
 })
 
-it('has no projects part without a harness', async () => {
+it('changes and removes a place that is no project of the person', async () => {
+  const { page, click, type, saved } = await show({
+    scopes: { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' }, 'team:blue': { style: 'Loud' } },
+  })
+  expect(page.textContent).toContain('team:blueAnother place')
+  await click('o/nRepository')
+  await type('scopes.repo:o/n.style', 'Shorter')
+  expect(saved()).toMatchObject({ scopes: { 'repo:o/n': { style: 'Shorter' } } })
+  await click('Remove what is different in o/n')
+  expect(saved()).toEqual({ scopes: { 'project:p1': { style: 'Formal' }, 'team:blue': { style: 'Loud' } } })
+})
+
+it('has no projects part without a harness, and takes no project for another place', async () => {
   const { 'harness::projects::list': _, ...answers } = ANSWERS
-  const { page, saved } = await show({ scopes: { 'repo:o/n': { style: 'Short' } } }, answers)
+  const scopes = { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' } }
+  const { page, saved } = await show({ scopes }, answers)
   expect(page.textContent).not.toContain('Different in a project')
+  expect(page.textContent).toContain('o/nRepository')
+  expect(page.textContent).not.toContain('project:p1')
   expect(page.querySelector('[role=alert]')).toBeNull()
-  expect(saved()).toEqual({ scopes: { 'repo:o/n': { style: 'Short' } } })
+  expect(saved()).toEqual({ scopes })
 })
 
 it('changes the order, and goes back to the standard one', async () => {

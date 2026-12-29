@@ -13,7 +13,7 @@ import { KindCard } from './kinds'
 import { useLive } from './live'
 import { allKinds, automaticLabel } from './names'
 import { ModelOrder } from './order'
-import { Projects } from './projects'
+import { Places } from './other-places'
 import { defaultOf } from './value'
 
 export function WritingForm({
@@ -91,9 +91,14 @@ export function WritingForm({
           ? null
           : kinds.map((kind) => <KindCard key={kind.id} {...draft} kind={kind} base={[]} linked={linked} />)}
       </SettingsSection>
-      {live.projects && !live.projects.error ? (
-        <Projects {...draft} kinds={live.kinds.error ? [] : kinds} projects={live.projects.list} />
-      ) : null}
+      {/* Before the first answer a project's settings would look like another place's. */}
+      {live.loading ? null : (
+        <Places
+          {...draft}
+          kinds={live.kinds.error ? [] : kinds}
+          projects={live.projects && !live.projects.error ? live.projects.list : null}
+        />
+      )}
       <ModelOrder {...draft} standard={defaultOf(schema, 'fallback_models')} linked={linked} />
     </div>
   )
