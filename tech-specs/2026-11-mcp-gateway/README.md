@@ -247,6 +247,12 @@ Rules shared by all tools:
 - An unknown tool name is a tool error ("unknown tool"); function-style
   names (`myworker__echo`) are **not** forwarded.
 
+The project and chat tools are tools and not functions on purpose. What they
+read is there as functions already: `session::list`, `session::messages-tail`,
+`harness::status`, `harness::needs-you::list` and the two observers. These four
+are a view of those for one connected client. What that client may see depends
+on its connection, and `mcp-server` is the one that has it.
+
 `initialize.instructions` open with the first call every agent makes:
 `iii_get_agent { activate: true }` with no id, which reads iii-directory's built-in
 `default-mcp` profile (`directory::agents::get {"id": "default-mcp"}`, added
