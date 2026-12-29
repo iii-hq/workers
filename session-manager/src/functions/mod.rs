@@ -327,12 +327,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         false,
         |d, r| async move { export::handle(&d, r).await },
     );
-    register(
+    // What goes in is a whole chat, and it's a call and not an event.
+    register_with_metadata(
         iii,
         state,
         "session::import",
         "Make a new session from the lines of session::export, part by part, on this engine or another. The session exists once the last part is in; calls session::on-created then. The same import_id never makes a second session.",
-        true,
+        json!({ "internal": true, "trace_hidden": true }),
+        false,
         |d, r| async move { import::handle(&d, r).await },
     );
     register(

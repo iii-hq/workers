@@ -234,3 +234,13 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
       """
     Then the engine call succeeds
     And the engine response field "observable" is false
+
+  # What goes in is a whole chat, and it's a call and not an event.
+  Scenario: an import is a call and not an event
+    Given the iii engine is reachable
+    When over the engine I call "engine::functions::info" with:
+      """
+      { "function_id": "session::import" }
+      """
+    Then the engine call succeeds
+    And the engine response field "observable" is false
