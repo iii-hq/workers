@@ -205,15 +205,25 @@ pub async fn create(
         let cfg = cfg.clone();
         tokio::spawn(async move { cache.remember(&folder, &cfg).await });
     }
-    let (base, commit, base_note) = match start {
+    let mut notes: Vec<String> = Vec::new();
+    let (base, commit) = match start {
         Some(start) => {
+            notes.extend(start.note);
             // A branch given by name can have moved on until git read it.
-            let head = base::commit_of(at(&folder), "HEAD").await?;
-            (Some(start.name), head.or(Some(start.commit)), start.note)
+            let commit = match base::commit_of(at(&folder), "HEAD").await {
+                Ok(head) => head.or(Some(start.commit)),
+                // The worktree is there all the same: a hook can break the
+                // repository's settings after git wrote every file.
+                Err(_) => {
+                    notes.push("Git could not say afterwards which commit it is on.".into());
+                    None
+                }
+            };
+            (Some(start.name), commit)
         }
-        None => (None, None, None),
+        None => (None, None),
     };
-    let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
+    notes.extend(hook_note);
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
         folder: same_subfolder(&worktrees, &cwd, &folder),
@@ -322,7 +332,16 @@ async fn add(
     if let Some(start) = start
         && !branch_taken
     {
-        drop_branch(repo, branch, &start.commit).await?;
+        // A start given by name can have moved on until git read it.
+        let moved = match start.rev == start.commit {
+            true => None,
+            false => base::commit_of(repo, &start.rev).await?,
+        };
+        if !drop_branch(repo, branch, &start.commit).await?
+            && let Some(moved) = moved
+        {
+            drop_branch(repo, branch, &moved).await?;
+        }
     }
     let detail = out.stderr.trim();
     Err(FsError::new(
