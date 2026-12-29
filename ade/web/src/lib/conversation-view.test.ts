@@ -46,7 +46,7 @@ describe('parseConversationListView', () => {
       grouping: 'recent',
       sort: 'activity',
       rows: 'detailed',
-      workingSection: false,
+      workingSection: true,
     })
   })
 
@@ -67,7 +67,7 @@ describe('parseConversationListView', () => {
     expect(parseConversationListView(old)).toEqual({
       ...old,
       rows: 'detailed',
-      workingSection: false,
+      workingSection: true,
     })
     expect(parseConversationListView({ ...old, rows: 'compact' }).rows).toBe(
       'compact',
@@ -130,9 +130,9 @@ describe('defaults and toggling', () => {
         grouping: 'project',
         sort: 'title',
         rows: 'compact',
-        workingSection: true,
+        workingSection: false,
       }),
-    ).toBe('E2E · Project · Title · Compact rows · Working section')
+    ).toBe('E2E · Project · Title · Compact rows · No Working section')
   })
 })
 

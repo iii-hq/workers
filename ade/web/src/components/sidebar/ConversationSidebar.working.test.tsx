@@ -244,16 +244,16 @@ describe('its switch', () => {
       ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
     ].find((item) => item.textContent?.startsWith('Working section'))
 
-  it('is off at first, and is remembered', () => {
+  it('is on at first, and stays off once it was turned off', () => {
     localStorage.clear()
     render([works('a'), chat('b')])
-    expect(ids()).toEqual(['a', 'b'])
-    menu()
-    expect(choice()?.getAttribute('aria-checked')).toBe('false')
-    act(() => choice()?.click())
     expect(ids()).toEqual(['b'])
+    menu()
+    expect(choice()?.getAttribute('aria-checked')).toBe('true')
+    act(() => choice()?.click())
+    expect(ids()).toEqual(['a', 'b'])
     expect(localStorage.getItem('iii-chat-list-view')).toContain(
-      '"workingSection":true',
+      '"workingSection":false',
     )
   })
 
@@ -271,6 +271,7 @@ describe('its switch', () => {
       host
         .querySelector('[aria-label="Chat view options"]')
         ?.hasAttribute('data-filtering')
+    setView({ workingSection: false })
     render([chat('b')])
     expect(isSet()).toBe(true)
     act(() => setChatCapabilitiesForTests({ needsYou: false }))

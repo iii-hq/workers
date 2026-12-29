@@ -197,8 +197,10 @@ export function ConversationFilterMenu({
   harnesses = false,
   working = false,
 }: ConversationFilterMenuProps) {
-  /* A saved working section counts only where the menu offers it. */
-  const inForce = working ? view : { ...view, workingSection: false }
+  /* The working section counts only where the menu offers it. */
+  const inForce = working
+    ? view
+    : { ...view, workingSection: defaults.workingSection }
   const filtering = !isDefaultConversationListView(inForce, defaults)
   const grouping = CONVERSATION_GROUPING_OPTIONS.find(
     (option) => option.value === view.grouping,

@@ -97,11 +97,11 @@
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.
-- **A Working section, if you want one.** "Working section" in the list's view options moves the chats
-  at work into a folded section below the others, the one you wrote to last on top. A chat comes back
+- **A Working section.** It gathers the chats at work: a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you
   or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
-  is not at work. Off at first; needs a harness with the Needs-you index.
+  is not at work. "Working section" in the list's view options turns it off; needs a harness with the
+  Needs-you index.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
