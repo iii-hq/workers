@@ -43,13 +43,13 @@ export const TREE_UNSAFE_CSS = `
     --trees-font-family-override: var(--font-sans);
     --trees-font-size-override: 13px;
     --trees-focus-ring-color-override: var(--color-rule-focus);
-    --trees-git-added-color-override: var(--color-ok);
-    --trees-git-deleted-color-override: var(--color-alert);
+    --trees-git-added-color-override: var(--diff-addition, var(--color-ok));
+    --trees-git-deleted-color-override: var(--diff-deletion, var(--color-alert));
     --trees-git-ignored-color-override: var(--color-ink-ghost);
     --trees-git-lane-width-override: 16px;
     --trees-git-modified-color-override: var(--color-warn);
-    --trees-git-renamed-color-override: var(--color-ok);
-    --trees-git-untracked-color-override: var(--color-ok);
+    --trees-git-renamed-color-override: var(--diff-addition, var(--color-ok));
+    --trees-git-untracked-color-override: var(--diff-addition, var(--color-ok));
     --trees-indent-guide-bg-override: color-mix(in srgb, var(--color-ink) 14%, transparent);
     --trees-item-margin-x-override: 0px;
     --trees-item-padding-x-override: 12px;

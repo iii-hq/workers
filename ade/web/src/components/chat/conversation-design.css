@@ -655,11 +655,11 @@
 }
 
 .chat-reply-chip__stat[data-sign="plus"] {
-  color: var(--color-ok);
+  color: var(--diff-addition, var(--color-ok));
 }
 
 .chat-reply-chip__stat[data-sign="minus"] {
-  color: var(--color-alert);
+  color: var(--diff-deletion, var(--color-alert));
 }
 
 .chat-message .chat-message-action {

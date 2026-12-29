@@ -108,6 +108,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { useChangesAfterTurn } from '@/lib/changes-after-turn'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -639,6 +640,7 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
+  const [sideChatVisible, setSideChatVisible] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its chip,
@@ -1158,6 +1160,17 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  useChangesAfterTurn({
+    chatId: conversation.id,
+    cwd: conversation.workingDir ?? null,
+    running: streamingIndicator,
+    completed:
+      conversation.status === 'done' &&
+      !conversation.statusReason &&
+      !stopRequested,
+    sideChatOpen: sideChatVisible,
+    off: side !== undefined,
+  })
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -5514,7 +5527,10 @@ export function ChatView({
               engineSideChats={engineSideChats}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
-              onVisibleChange={setAsideVisible}
+              onVisibleChange={(visible, sideChat) => {
+                setAsideVisible(visible)
+                setSideChatVisible(sideChat)
+              }}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.

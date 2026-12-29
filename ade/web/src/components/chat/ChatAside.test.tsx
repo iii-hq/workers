@@ -583,11 +583,11 @@ describe('ChatAside context', () => {
     render()
     await settle()
     expect(aside().hasAttribute('data-collapsed')).toBe(true)
-    expect(visible).toHaveBeenLastCalledWith(false)
+    expect(visible).toHaveBeenLastCalledWith(false, false)
     render({ seq: 1, tab: 'context' })
     await settle()
     expect(aside().hasAttribute('data-collapsed')).toBe(false)
-    expect(visible).toHaveBeenLastCalledWith(true)
+    expect(visible).toHaveBeenLastCalledWith(true, false)
   })
 
   it('closes the drawer beside a narrow chat on a hide request', async () => {
@@ -607,13 +607,13 @@ describe('ChatAside context', () => {
       render({ seq: 1, tab: 'context' })
       await settle()
       expect(aside().getAttribute('data-drawer')).toBe('open')
-      expect(visible).toHaveBeenLastCalledWith(true)
+      expect(visible).toHaveBeenLastCalledWith(true, false)
       extra = { hideRequest: 1, onVisibleChange: visible }
       render({ seq: 1, tab: 'context' })
       await settle()
       expect(aside().getAttribute('data-drawer')).toBe('closed')
       expect(aside().hasAttribute('data-collapsed')).toBe(true)
-      expect(visible).toHaveBeenLastCalledWith(false)
+      expect(visible).toHaveBeenLastCalledWith(false, false)
       // And opens again on the next show.
       render({ seq: 2, tab: 'context' })
       await settle()

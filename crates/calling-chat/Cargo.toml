@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "iii-calling-chat"
+version = "0.1.0"
+edition = "2024"
+description = "Which chat a function call came from, for what a worker shows"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

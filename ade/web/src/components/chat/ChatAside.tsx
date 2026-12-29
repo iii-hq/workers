@@ -226,7 +226,7 @@ interface ChatAsideProps {
     messageId?: string
   }) => void
   /** The pane or drawer came into sight or left it (the header's button). */
-  onVisibleChange?: (visible: boolean) => void
+  onVisibleChange?: (visible: boolean, sideChat: boolean) => void
   /**
    * The engine has side chats (`harness::side-chat::open`): several per
    * conversation, listed in the Context pane, opened in a side-chat view
@@ -322,9 +322,6 @@ export function ChatAside({
     },
     [],
   )
-  useEffect(() => {
-    onVisibleChangeRef.current?.(visible)
-  }, [visible])
 
   // ── the side chat ──
   const [forkId, setForkId] = useState<string | null>(null)
@@ -938,6 +935,10 @@ export function ChatAside({
 
   // The engine side chat on screen (or opening): the pane's side-chat view.
   const sideOpen = engine && (openId !== null || opening)
+  const showsSideChat = engine ? sideOpen : tab === 'side-chat'
+  useEffect(() => {
+    onVisibleChangeRef.current?.(visible, visible && showsSideChat)
+  }, [visible, showsSideChat])
   const sectionIds = useContextSections().map((section) => section.id)
   const allFolded = allGroupsFolded(useFoldedGroups(), sectionIds)
   const foldAll = (engine ? !sideOpen : tab === 'context') ? (
