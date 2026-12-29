@@ -28,6 +28,7 @@ interface FakeBackend {
   setGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
   press: ReturnType<typeof vi.fn>
+  commit: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
   reset: ReturnType<typeof vi.fn>
@@ -49,6 +50,7 @@ vi.mock('./xterm-fallback', () => ({
       setGrid: vi.fn(),
       focus: vi.fn(),
       press: vi.fn(),
+      commit: vi.fn(),
       setTheme: vi.fn(),
       setFont: vi.fn(),
       reset: vi.fn(),
@@ -73,6 +75,7 @@ interface FakeSurface {
   setSharedGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
   pressKey: ReturnType<typeof vi.fn>
+  commitComposition: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
@@ -110,6 +113,7 @@ beforeEach(() => {
         setSharedGrid: vi.fn(),
         focus: vi.fn(),
         pressKey: vi.fn(),
+        commitComposition: vi.fn(),
         dispose: vi.fn(),
         setTheme: vi.fn(),
         setFont: vi.fn(async () => {}),
@@ -684,6 +688,7 @@ describe('the keys beside a phone\'s keyboard', () => {
     press('Control')
     press('Left')
     press('Interrupt')
+    press('Slash')
     const keys = surfaces[0].pressKey.mock.calls.map(([event]) => [
       event.key,
       event.ctrlKey,
@@ -692,7 +697,21 @@ describe('the keys beside a phone\'s keyboard', () => {
       ['ArrowUp', false],
       ['ArrowLeft', true],
       ['c', true],
+      ['/', false],
     ])
+  })
+
+  it('come after the word the keyboard still holds back', async () => {
+    await open(true)
+    act(() => field.focus())
+    const { commitComposition, pressKey } = surfaces[0]
+    press('Slash')
+    expect(commitComposition).toHaveBeenCalledOnce()
+    expect(commitComposition.mock.invocationCallOrder[0]).toBeLessThan(
+      pressKey.mock.invocationCallOrder[0],
+    )
+    press('Control')
+    expect(commitComposition).toHaveBeenCalledTimes(2)
   })
 
   it('Ctrl and Alt are for the next character only', async () => {
@@ -708,8 +727,27 @@ describe('the keys beside a phone\'s keyboard', () => {
     press('Control')
     press('Control')
     type('d')
-    press('Pipe')
-    expect(sent).toEqual(['\x03', 'c', '\x1bb', 'd', '|'])
+    expect(sent).toEqual(['\x03', 'c', '\x1bb', 'd'])
+  })
+
+  it('Ctrl goes into the key where the keyboard reports real ones', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Control')
+    const { beforeKey } = surfaces[0].options
+    const event = new KeyboardEvent('keydown', {
+      key: 'C',
+      code: 'KeyC',
+      cancelable: true,
+    })
+    act(() => expect(beforeKey(event)).toBe(false))
+    expect(event.defaultPrevented).toBe(true)
+    expect(surfaces[0].pressKey.mock.calls[0][0]).toMatchObject({
+      key: 'c',
+      code: 'KeyC',
+      ctrlKey: true,
+    })
+    act(() => expect(beforeKey(event)).toBe(true))
   })
 
   it('a word stays a word, also with Ctrl', async () => {
@@ -717,7 +755,17 @@ describe('the keys beside a phone\'s keyboard', () => {
     act(() => field.focus())
     press('Control')
     type('clear ')
-    expect(sent).toEqual(['clear '])
+    type('d')
+    expect(sent).toEqual(['clear ', 'd'])
+  })
+
+  it('Ctrl is off again once the row has gone', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Control')
+    act(() => field.blur())
+    act(() => field.focus())
+    expect(key('Control')?.getAttribute('aria-pressed')).toBe('false')
   })
 
   it('keeps free what the keyboard covers', async () => {
@@ -730,10 +778,15 @@ describe('the keys beside a phone\'s keyboard', () => {
     await open(true)
     const terminal = container.querySelector<HTMLElement>('[data-terminal]')
     if (!terminal) throw new Error('no terminal')
-    terminal.getBoundingClientRect = () => ({ bottom: 700 }) as DOMRect
+    terminal.getBoundingClientRect = () => ({ top: 50, bottom: 700 }) as DOMRect
     act(() => field.focus())
     expect(terminal.style.paddingBottom).toBe('300px')
     act(() => field.blur())
+    expect(terminal.style.paddingBottom).toBe('')
+    // Covered nearly whole: no room is made.
+    terminal.getBoundingClientRect = () =>
+      ({ top: 350, bottom: 700 }) as DOMRect
+    act(() => field.focus())
     expect(terminal.style.paddingBottom).toBe('')
   })
 })

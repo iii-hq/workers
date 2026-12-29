@@ -1226,8 +1226,17 @@ export class GhosttyTerminalSurface {
   /** Sends a key that no keyboard event brought, as the program wants it now. */
   pressKey(event: KeyboardEvent): void {
     if (this.disposed || !this.visible) return;
-    const data = this.core.encodeKey(event);
+    const data = this.core.encodeKey(event) + this.core.encodeKey(event, "release");
     if (data.length > 0) this.options.onData(data);
+  }
+
+  /** The word an on-screen keyboard still holds back goes out now, ahead of what follows. */
+  commitComposition(): void {
+    if (this.disposed || !this.composing) return;
+    // Leaving the field ends a composition: `compositionend` comes from within.
+    this.input.blur();
+    if (this.composing) this.endComposition("");
+    this.focus();
   }
 
   /** Claims before reading; later shortcut or native pastes supersede the pending read. */
@@ -1784,11 +1793,16 @@ export class GhosttyTerminalSurface {
   }
 
   private readonly onCompositionEnd = (event: CompositionEvent) => {
+    // One that comes late has been sent by `commitComposition`.
+    if (this.composing) this.endComposition(event.data);
+  };
+
+  private endComposition(committed: string): void {
     this.composing = false;
     this.input.style.opacity = "0";
     this.input.style.width = "1px";
     this.input.style.transform = "";
-    const data = this.input.value || event.data;
+    const data = this.input.value || committed;
     if (data.length > 0) this.options.onData(data);
     this.input.value = "";
     this.compositionInputToSuppress = data;
@@ -1796,7 +1810,7 @@ export class GhosttyTerminalSurface {
       this.compositionInputToSuppress = null;
       this.compositionSuppressionTimer = null;
     }, 100);
-  };
+  }
 
   private readonly onInput = (event: Event) => {
     const inputEvent = event as InputEvent;

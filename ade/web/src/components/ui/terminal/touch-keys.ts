@@ -1,5 +1,5 @@
 /**
- * The keys a phone's keyboard doesn't have. The list and the one-shot Ctrl and
+ * The keys a phone's keyboard lacks or hides. The list and the one-shot Ctrl and
  * Alt are T3 Code's (`apps/mobile/src/features/terminal`), without its Paste,
  * since the terminal never reads the clipboard, and without its Clear.
  */
@@ -9,7 +9,6 @@ export type TouchModifier = 'ctrl' | 'alt'
 export type TouchKey =
   | { id: string; label: string; name: string; modifier: TouchModifier }
   | { id: string; label: string; name: string; press: TerminalKey }
-  | { id: string; label: string; name: string; text: string }
 
 /** A key as a hardware keyboard would report it. */
 export interface TerminalKey {
@@ -36,17 +35,24 @@ export const TOUCH_KEYS: readonly TouchKey[] = [
   key('down', '↓', 'Down', 'ArrowDown'),
   key('left', '←', 'Left', 'ArrowLeft'),
   key('right', '→', 'Right', 'ArrowRight'),
-  { id: 'tilde', label: '~', name: 'Tilde', text: '~' },
-  { id: 'pipe', label: '|', name: 'Pipe', text: '|' },
-  { id: 'slash', label: '/', name: 'Slash', text: '/' },
-  { id: 'dash', label: '-', name: 'Dash', text: '-' },
+  character('tilde', '~', 'Tilde'),
+  character('pipe', '|', 'Pipe'),
+  character('slash', '/', 'Slash'),
+  character('dash', '-', 'Dash'),
 ]
 
 function key(id: string, label: string, name: string, code: string): TouchKey {
   return { id, label, name, press: { key: code, code } }
 }
 
+/** Without a code: where it sits on a keyboard differs. */
+function character(id: string, label: string, name: string): TouchKey {
+  return { id, label, name, press: { key: label, code: '' } }
+}
+
 const CTRL_PUNCTUATION: Record<string, string> = {
+  ' ': '\x00',
+  '/': '\x1f',
   '@': '\x00',
   '[': '\x1b',
   '\\': '\x1c',
@@ -57,11 +63,11 @@ const CTRL_PUNCTUATION: Record<string, string> = {
 }
 
 /**
- * What one typed character is with the modifier. A word, which a keyboard's
- * suggestion or a paste brings, stays as it is.
+ * What one typed character is with the modifier; Enter and Backspace count for
+ * Alt. A word, which a keyboard's suggestion brings, stays as it is.
  */
 export function withModifier(data: string, modifier: TouchModifier): string {
-  if ([...data].length !== 1 || data < ' ') return data
+  if ([...data].length !== 1) return data
   if (modifier === 'alt') return `\x1b${data}`
   const letter = data.toLowerCase()
   if (letter >= 'a' && letter <= 'z') {

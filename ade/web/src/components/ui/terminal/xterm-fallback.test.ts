@@ -111,6 +111,20 @@ describe('createXtermFallback', () => {
     backend.dispose()
   })
 
+  it('sends the keys beside a phone\'s keyboard as the program wants them', async () => {
+    const opts = options()
+    const backend = createXtermFallback(host, opts)
+    backend.press({ key: 'ArrowUp', code: 'ArrowUp' })
+    backend.write('\x1b[?1h')
+    await drain()
+    backend.press({ key: 'ArrowUp', code: 'ArrowUp' })
+    expect(opts.onData.mock.calls.map(([data]) => data)).toEqual([
+      '\x1b[A',
+      '\x1bOA',
+    ])
+    backend.dispose()
+  })
+
   it('stops reporting after dispose', () => {
     const opts = options()
     const backend = createXtermFallback(host, opts)

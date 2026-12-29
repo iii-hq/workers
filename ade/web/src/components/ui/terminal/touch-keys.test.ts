@@ -19,13 +19,15 @@ describe('withModifier', () => {
     expect(withModifier('b', 'alt')).toBe('\x1bb')
   })
 
-  it('leaves alone what is not one plain character', () => {
-    for (const data of ['', 'clear', '\r', '\x1b[200~x\x1b[201~']) {
+  it('leaves a word alone, and what has no such form', () => {
+    for (const data of ['', 'clear', '\x1b[200~x\x1b[201~']) {
       expect(withModifier(data, 'ctrl')).toBe(data)
       expect(withModifier(data, 'alt')).toBe(data)
     }
-    // Alt and Backspace: a shell deletes the word.
+    // Enter for a new line, and Backspace for a word.
+    expect(withModifier('\r', 'alt')).toBe('\x1b\r')
     expect(withModifier('\x7f', 'alt')).toBe('\x1b\x7f')
+    expect(withModifier('\r', 'ctrl')).toBe('\r')
     expect(withModifier('1', 'ctrl')).toBe('1')
   })
 })
@@ -33,7 +35,7 @@ describe('withModifier', () => {
 describe('the keys in the xterm fallback', () => {
   const sent = (id: string, held = {}, applicationKeys = false) => {
     const key = TOUCH_KEYS.find((one) => one.id === id)
-    if (!key || !('press' in key)) throw new Error(`no key ${id}`)
+    if (!key || 'modifier' in key) throw new Error(`no key ${id}`)
     return xtermKey({ ...key.press, ...held }, applicationKeys)
   }
 
@@ -47,7 +49,7 @@ describe('the keys in the xterm fallback', () => {
     expect(sent('left', { altKey: true })).toBe('\x1b[1;3D')
   })
 
-  it('and the engine sends the same', async () => {
+  it('and the engine sends the same, also for an arrow with Ctrl or Alt', async () => {
     const colour = { r: 0, g: 0, b: 0 }
     const core = await GhosttyTerminalCore.create(
       12,
@@ -64,10 +66,15 @@ describe('the keys in the xterm fallback', () => {
     for (const mode of ['', '\x1b[?1h']) {
       core.write(mode)
       for (const key of TOUCH_KEYS) {
-        if (!('press' in key)) continue
+        if ('modifier' in key) continue
         for (const held of [{}, { ctrlKey: true }, { altKey: true }]) {
-          // Ctrl with Escape or Tab: each has its own way, no program waits for it.
-          if ('ctrlKey' in held && !key.press.key.startsWith('Arrow')) continue
+          // Beside the arrows no program waits for one of these with Ctrl or
+          // Alt, and the two engines each have their own way.
+          if (
+            Object.keys(held).length > 0 &&
+            !key.press.key.startsWith('Arrow')
+          )
+            continue
           const press = { ...key.press, ...held }
           expect(
             core.encodeKey(new KeyboardEvent('keydown', press)),

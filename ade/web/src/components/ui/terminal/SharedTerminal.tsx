@@ -80,6 +80,18 @@ function observeResize(element: Element, callback: () => void): () => void {
   return () => observer.disconnect()
 }
 
+const held = (modifier: TouchModifier) =>
+  modifier === 'ctrl' ? { ctrlKey: true } : { altKey: true }
+
+/** A key that types one character, not one of a composition. */
+const isCharacterKey = (event: KeyboardEvent) =>
+  [...event.key].length === 1 &&
+  !event.isComposing &&
+  event.keyCode !== 229 &&
+  !event.ctrlKey &&
+  !event.altKey &&
+  !event.metaKey
+
 /** The Ghostty surface, as the backend the component drives. */
 function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
   const finder = createFinder(surface)
@@ -90,6 +102,7 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     setGrid: (grid) => surface.setSharedGrid(grid),
     focus: () => surface.focus(),
     press: (key) => surface.pressKey(new KeyboardEvent('keydown', key)),
+    commit: () => surface.commitComposition(),
     setTheme: (theme) => surface.setTheme(theme),
     setFont: (font) => {
       void surface.setFont(font)
@@ -212,7 +225,6 @@ export function SharedTerminal({
   const listenersRef = useRef(new Set<(data: Uint8Array) => void>())
   const scrollListenersRef = useRef(new Set<() => void>())
   const selectionListenersRef = useRef(new Set<() => void>())
-  // What was asked for before a backend was there.
   // Ctrl or Alt from the keys beside a phone's keyboard, for what comes next.
   const [modifier, setModifier] = useState<TouchModifier | null>(null)
   const modifierRef = useRef(modifier)
@@ -220,7 +232,7 @@ export function SharedTerminal({
     modifierRef.current = next
     setModifier(next)
   }, [])
-  const typeRef = useRef<((text: string) => void) | null>(null)
+  // What was asked for before a backend was there.
   const pendingRef = useRef({
     output: [] as string[],
     grid: null as { cols: number; rows: number } | null,
@@ -343,7 +355,7 @@ export function SharedTerminal({
     if (!mount || disposedRef.current) return
     // Its own element per run: a start that was overtaken clears only its own.
     const host = document.createElement('div')
-    host.className = 'relative min-h-0 w-full flex-1'
+    host.className = 'relative min-h-0 w-full flex-1 overflow-hidden'
     mount.append(host)
     let ended = false
 
@@ -409,17 +421,18 @@ export function SharedTerminal({
     }
     giveUpRef.current = giveUp
 
-    // Typing or pasting shows what was typed, as in xterm. What the terminal says
-    // on its own moves nothing: its answers to a program (`onReply`), and that it
-    // got or lost the focus, which a click to mark old output causes too.
-    // One character takes the armed Ctrl or Alt with it; anything longer, a word
-    // from the keyboard's suggestions or a paste, is what it is.
+    // The armed Ctrl or Alt is for one typed character, and gone with whatever is
+    // typed next.
     const modified = (data: string) => {
       const modifier = modifierRef.current
-      if (!modifier || [...data].length !== 1) return data
+      if (!modifier) return data
       arm(null)
       return withModifier(data, modifier)
     }
+
+    // Typing or pasting shows what was typed, as in xterm. What the terminal says
+    // on its own moves nothing: its answers to a program (`onReply`), and that it
+    // got or lost the focus, which a click to mark old output causes too.
     const sendInput = (data: string) => {
       const backend = backendRef.current
       const typed = data !== '\x1b[I' && data !== '\x1b[O'
@@ -429,9 +442,8 @@ export function SharedTerminal({
         giveUp(error)
         return
       }
-      sendText(modified(data))
+      sendText(typed ? modified(data) : data)
     }
-    typeRef.current = sendInput
     const isPageShortcut = (event: KeyboardEvent) => {
       const platform = shortcutPlatform()
       if (isConsoleShortcut(event, platform)) return true
@@ -470,7 +482,26 @@ export function SharedTerminal({
       },
       onScroll: fireScroll,
       onSelectionChange: fireSelection,
-      beforeKey: (event) => !isPageShortcut(event),
+      beforeKey: (event) => {
+        if (isPageShortcut(event)) {
+          arm(null)
+          return false
+        }
+        // Where an on-screen keyboard reports real keys, the engine encodes them
+        // together with the armed one, as the program asked for.
+        const modifier = modifierRef.current
+        if (!modifier || !isCharacterKey(event)) return true
+        event.preventDefault()
+        arm(null)
+        surface?.pressKey(
+          new KeyboardEvent('keydown', {
+            key: event.key.toLowerCase(),
+            code: event.code,
+            ...held(modifier),
+          }),
+        )
+        return false
+      },
       // The surface calls `onLinkActivate` only when a click or tap ends on the
       // link it began on; hovering and output never do. Both are checked, so
       // that a link that may not open does not look like one either.
@@ -516,7 +547,10 @@ export function SharedTerminal({
                 family: getComputedStyle(mount).fontFamily,
                 size: latestRef.current.fontSize,
               },
-              onData: (data) => sendText(modified(data)),
+              // The program's answers come this way too, and are longer than one
+              // character: they leave Ctrl armed.
+              onData: (data) =>
+                sendText([...data].length === 1 ? modified(data) : data),
               onBinary: sendBinary,
               onResize: (cols, rows) => {
                 if (!ended) latestRef.current.onResize?.(cols, rows)
@@ -537,20 +571,17 @@ export function SharedTerminal({
   }, [arm])
 
   const pressTouchKey = (key: TouchKey) => {
+    const backend = backendRef.current
+    // First what was typed before it: some keyboards hold back a whole word.
+    backend?.commit()
     if ('modifier' in key) {
       arm(modifier === key.modifier ? null : key.modifier)
-    } else if ('text' in key) {
-      typeRef.current?.(key.text)
-    } else {
-      // In the key itself, so that Ctrl and an arrow are one key.
-      arm(null)
-      backendRef.current?.press({
-        ...key.press,
-        ...(modifier === 'ctrl' && { ctrlKey: true }),
-        ...(modifier === 'alt' && { altKey: true }),
-      })
+      return
     }
+    arm(null)
+    backend?.press({ ...key.press, ...(modifier && held(modifier)) })
   }
+  const disarm = useCallback(() => arm(null), [arm])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the class decides the colours read from the element; the observer catches theme changes.
   useEffect(() => {
@@ -594,6 +625,7 @@ export function SharedTerminal({
         terminal={mountRef}
         modifier={modifier}
         onKey={pressTouchKey}
+        onHide={disarm}
       />
     </div>
   )

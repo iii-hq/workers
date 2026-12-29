@@ -40,10 +40,11 @@ the scrollback. The rest goes to the program.
 
 While the terminal has the focus on a touch screen, `TouchKeys.tsx` shows the keys
 its keyboard lacks. The list is in `touch-keys.ts`. A key goes to the backend
-(`press`), which knows how the program wants it, for example an arrow in vim. Ctrl
-and Alt also count for one typed character. A word, which some keyboards hand over
-whole, stays a word, so ^C has a key of its own. There is no Paste among them,
-because the clipboard is never read. The browser's own paste works.
+(`press`), which knows how the program wants it, for example an arrow in vim.
+Some keyboards hold a word back until it is finished: `commit` sends it first, or a
+key would overtake it. Ctrl and Alt are for the next key, or the next typed
+character. A word stays a word, so ^C has a key of its own. There is no Paste among
+them, because the clipboard is never read. The browser's own paste works.
 
 ## What a program in the terminal cannot do
 

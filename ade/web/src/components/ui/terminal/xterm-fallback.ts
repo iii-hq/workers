@@ -134,6 +134,15 @@ export function createXtermFallback(
   const scrolled = terminal.onScroll(() => options.onScroll())
   const selected = terminal.onSelectionChange(options.onSelectionChange)
 
+  let composing = false
+  let committing = false
+  terminal.textarea?.addEventListener('compositionstart', () => {
+    composing = true
+  })
+  terminal.textarea?.addEventListener('compositionend', () => {
+    composing = false
+  })
+
   let grid: { cols: number; rows: number } | null = null
   const apply = () => {
     if (grid) {
@@ -169,8 +178,23 @@ export function createXtermFallback(
     },
     press: (key) => {
       if (disposed) return
-      const { applicationCursorKeysMode } = terminal.modes
-      options.onData(xtermKey(key, applicationCursorKeysMode))
+      const send = () => {
+        if (disposed) return
+        const { applicationCursorKeysMode } = terminal.modes
+        terminal.input(xtermKey(key, applicationCursorKeysMode))
+      }
+      // xterm sends a finished composition a moment after its end.
+      if (committing) setTimeout(send, 0)
+      else send()
+    },
+    commit: () => {
+      if (disposed || !composing) return
+      committing = true
+      setTimeout(() => {
+        committing = false
+      }, 0)
+      terminal.blur()
+      terminal.focus()
     },
     reset: () => {
       if (!disposed) terminal.reset()

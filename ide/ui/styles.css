@@ -4259,6 +4259,8 @@
     box-shadow: var(--shadow-raised);
     cursor: pointer;
   }
+  /* Above the keys for a phone, which stand under the shared terminal. */
+  :has([data-terminal-keys]) > .shui-terminal-jump { bottom: 64px; }
   .shui-terminal-action {
     flex: none;
     width: 28px;

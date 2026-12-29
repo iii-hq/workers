@@ -16,6 +16,9 @@ export interface TerminalBackend {
   focus(): void
   /** Sends a key as the program wants it now (an arrow depends on its mode). */
   press(key: TerminalKey): void
+  /** Sends the word an on-screen keyboard still holds back. To be called before
+      `press`, or the key would overtake what was typed before it. */
+  commit(): void
   setTheme(theme: GhosttyTheme): void
   setFont(font: GhosttyTerminalFont): void
   /** Clears the screen and scrollback: a replay that starts over. */

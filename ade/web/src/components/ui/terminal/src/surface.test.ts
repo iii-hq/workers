@@ -498,6 +498,28 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["日本"]);
   });
 
+  it("sends a word an on-screen keyboard holds back before a key beside it, and once", async () => {
+    vi.stubGlobal("navigator", { platform: "iPhone" });
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.focus();
+    // A browser that ends the composition only later.
+    const input = Object.assign(surface.input, { blur() {} }) as unknown as { value: string };
+    surface.input.dispatchEvent(new Event("compositionstart"));
+    input.value = "build";
+    surface.input.dispatchEvent(new Event("input"));
+
+    surface.commitComposition();
+    surface.pressKey({
+      key: "/",
+      code: "",
+      getModifierState: () => false,
+    } as unknown as KeyboardEvent);
+    surface.input.dispatchEvent(Object.assign(new Event("compositionend"), { data: "build" }));
+    surface.commitComposition();
+    expect(harness.onData.mock.calls.map(([data]) => data).join("")).toBe("build/");
+  });
+
   it("copies on Ctrl+Shift+C when a non-Latin layout reports another letter on KeyC", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();
