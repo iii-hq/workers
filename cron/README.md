@@ -426,13 +426,17 @@ sub-agent is not seen: that run says that the agent was still working.
 ### A late run
 
 Every run says at the end of its prompt which day and time it is, on the
-schedule's clock: nothing else tells iii's own agent which day "today" is. One
-that starts in another minute than it was planned for says that too. From five
-minutes on (it makes up for a missed one, or waited behind another) it says that
-it is late: the agent of "remind me at 16:00" then knows that 16:00 was two days
-ago. A prompt that starts with `/` is sent as it is: words after a command are
-part of it. How long a prompt then waits in the queue of a busy chat is not known
-when it is sent, and not said. A run that waited for
+schedule's clock: an agent may not know which day "today" is. One that starts in
+another minute than it was planned for says that too. From five minutes on (it
+makes up for a missed one, or waited behind another) it says that it is late: the
+agent of "remind me at 16:00" then knows that 16:00 was two days ago. A prompt
+that starts with `/` is sent as it is: words after a command are part of it. How
+long a prompt then waits in the queue of a busy chat is not known when it is sent,
+and not said. The schedule's `timezone` goes to the harness too, as
+`options.time_zone`, by which it may tell iii's own agent the day: also in a run
+whose prompt starts with `/`. That holds for a run that starts a turn of its own.
+In a turn that already runs, the zone of the chat counts.
+A run that waited for
 [its model](#a-model-that-cannot-work) says what time it is and nothing else.
 
 ### A model that cannot work
