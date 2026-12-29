@@ -2068,6 +2068,12 @@ pub async fn edit_queued(
         }
     }
     let timeout = deps.cfg().await.session_timeout_ms;
+    // The agent may have it as it is: other words are another message, or they would show as
+    // what it has read. Whoever wrote them keeps them, and this one waits on.
+    let id = std::slice::from_ref(&req.entry_id);
+    if !(crate::steered::given(deps, &req.session_id, id).await?).is_empty() {
+        return Ok(EditQueuedResponse { updated: false });
+    }
     // Tried again when it only moved: `false` says that it left the queue.
     let Some((mut row, guard)) =
         super::send_queued::claim(deps, &req.session_id, &req.entry_id, false).await?

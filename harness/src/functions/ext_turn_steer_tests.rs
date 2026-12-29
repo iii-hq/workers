@@ -201,51 +201,32 @@ async fn a_message_the_agent_may_have_waits_for_the_person() {
     }
 }
 
-// Prevents: words the person wrote into such a message shown as read by an agent that never got
-// them, and the message out again although the news that it was read came in time.
+// Prevents: the message out again although the news that it was read came in time, and words
+// the person wrote into it shown as read by an agent that never got them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_became_of_such_a_message_meanwhile_is_not_what_the_agent_read() {
-    for how in ["edited", "let go"] {
-        let stack = steering_harness().await;
-        let turn = send_from_the_console(&stack, "read the files", "k1")
-            .await
-            .turn_id;
-        stack.data.lock().unwrap().steer = json!("error");
-        send_from_the_console(&stack, "end with BANANA", "k2").await;
-        let session = json!({ "session_id": "s1" });
-        if how == "edited" {
-            let edit = json!({ "session_id": "s1", "entry_id": "e_idem_k2",
-                "message": "end with KIWI" });
-            let edit = serde_json::from_value(edit).unwrap();
-            let edited = crate::functions::send::edit_queued(&stack.deps, edit).await;
-            assert!(edited.unwrap().updated);
-        } else {
-            let resume = serde_json::from_value(session).unwrap();
-            let resumed = crate::held_queue::resume(&stack.deps, resume).await;
-            assert_eq!(resumed.unwrap().resumed, 1);
-        }
+async fn one_that_was_let_go_is_taken_back_once_the_agent_has_read_it() {
+    let stack = steering_harness().await;
+    let turn = send_from_the_console(&stack, "read the files", "k1")
+        .await
+        .turn_id;
+    stack.data.lock().unwrap().steer = json!("error");
+    send_from_the_console(&stack, "end with BANANA", "k2").await;
+    let edit = json!({ "session_id": "s1", "entry_id": "e_idem_k2", "message": "end with KIWI" });
+    let edit = serde_json::from_value(edit).unwrap();
+    let edited = crate::functions::send::edit_queued(&stack.deps, edit).await;
+    assert!(!edited.unwrap().updated);
+    let resume = serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
+    let resumed = crate::held_queue::resume(&stack.deps, resume).await;
+    assert_eq!(resumed.unwrap().resumed, 1);
 
-        reports(&stack, &turn, json!({ "read": ["e_idem_k2"] })).await;
+    reports(&stack, &turn, json!({ "read": ["e_idem_k2"] })).await;
 
-        let chat = stack.appended("s1");
-        assert_eq!(chat.len(), 2, "{how}");
-        assert!(chat[1].to_string().contains("BANANA"), "{how}: {}", chat[1]);
-        let rows = queued(&stack).await;
-        let texts: Vec<_> = rows
-            .iter()
-            .map(|row| json!(row.message).to_string())
-            .collect();
-        match how {
-            "edited" => {
-                assert!(texts.len() == 1 && texts[0].contains("KIWI"), "{texts:?}");
-                assert_ne!(rows[0].entry_id, "e_idem_k2");
-                assert!(rows[0].held);
-            }
-            _ => assert!(texts.is_empty(), "{texts:?}"),
-        }
-        reports(&stack, &turn, json!({ "kind": "completed" })).await;
-        assert_eq!(stack.calls(TURN).len(), 1, "{how}");
-    }
+    assert!(queued(&stack).await.is_empty());
+    let chat = stack.appended("s1");
+    assert_eq!(chat.len(), 2);
+    assert!(chat[1].to_string().contains("BANANA"), "{}", chat[1]);
+    reports(&stack, &turn, json!({ "kind": "completed" })).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
 }
 
 // Prevents: a send handed to a function a harness never registered.

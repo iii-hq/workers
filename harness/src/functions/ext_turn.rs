@@ -2278,9 +2278,8 @@ pub async fn report(
 }
 
 /// The agent has read these. One nobody knew that of ([`crate::steered::may_have`]) is in the
-/// chat now, as the agent got it, and does not wait in the queue any more, held or let go. What
-/// the person made of it meanwhile is another message, and waits on. The caller holds the
-/// session lock.
+/// chat now, as the agent got it, and does not wait in the queue any more, held or let go. It
+/// cannot be edited meanwhile. The caller holds the session lock.
 async fn confirmed(
     deps: &Deps,
     session_id: &str,
@@ -2289,46 +2288,18 @@ async fn confirmed(
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     for (entry_id, given) in crate::steered::given(deps, session_id, read).await? {
+        // Written first: cut off in between, the worker says it again, and the queue drops
+        // what the chat has.
         let origin = given.origin.as_ref();
         append_user(deps, session_id, &given.message, &entry_id, origin).await?;
-        let mut left = false;
-        for _ in 0..CONFIRM_TRIES {
-            let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
-            let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
-                left = true;
-                break;
-            };
-            // Edited or moved just now: look again.
-            let Some(_claimed) = crate::state::claim_queued(&deps.iii, &row, timeout).await? else {
-                continue;
-            };
-            if row.message != given.message {
-                let id = ids::new_queued_id();
-                let changed = QueuedMessage {
-                    entry_id: ids::queued_entry_id(&id),
-                    id,
-                    held_for: row.held.then_some(HeldFor::Stop),
-                    ..row.clone()
-                };
-                crate::state::enqueue_message(&deps.iii, &changed, timeout).await?;
-            }
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+        if let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) {
             crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-            left = true;
-            break;
-        }
-        if !left {
-            // The worker says it again.
-            return Err(HarnessError::State(format!(
-                "the queued message {entry_id} of session {session_id} kept changing"
-            )));
         }
         crate::steered::taken(deps, session_id, turn_id, &entry_id, true).await;
     }
     Ok(())
 }
-
-/// How often [`confirmed`] looks at a queued message that changes under it.
-const CONFIRM_TRIES: usize = 3;
 
 /// A worker's restart cut the turn: what the person queued was written for that moment,
 /// so it waits for them, as when the harness itself starts again. The caller holds the
