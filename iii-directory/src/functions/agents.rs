@@ -48,13 +48,16 @@ use serde_json::json;
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::events;
 use crate::fs_source::{self, FsAgent, FsSkill};
-use crate::functions::error::{NextAction, invalid_input_message, not_found_message};
+use crate::functions::error::{
+    NextAction, conflict_message, invalid_input_message, not_found_message,
+};
 use crate::functions::prompts::validate_name;
 use crate::functions::skills::{
     RegisteredWorkersCache, SKILL_BODY_MAX_BYTES, find_fs_skill_in, resolve_visible_skills,
 };
+use crate::kits::lock::sha256_hex;
 use crate::kits::origin::{AgentSource, OriginIndex, SourceKind};
-use crate::sources::{mark_self_write, write_file_atomic};
+use crate::sources::{lock_agent_writes, mark_self_write, write_file_atomic};
 
 /// Recovery pointer attached to a `directory::agents::get` / write miss.
 const AGENT_NOT_FOUND_NEXT: &[NextAction] = &[NextAction::new(
@@ -70,6 +73,13 @@ const AGENT_FUNCTIONS_NEXT: &[NextAction] = &[
     ),
     NextAction::new("directory::agents::list", "browse agent profile ids"),
 ];
+
+/// Recovery pointer attached to an update of a profile that changed since
+/// the caller read it.
+const AGENT_CHANGED_NEXT: &[NextAction] = &[NextAction::new(
+    "directory::agents::get",
+    "read it again (raw: true) and put your change in what is there now",
+)];
 
 const AGENT_CREATE_CONFLICT_NEXT: &[NextAction] = &[
     NextAction::new(
@@ -241,6 +251,10 @@ pub struct AgentGetOutput {
     /// excluded). Present only when the request set `raw: true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// SHA-256 (lowercase hex) of the text `raw` returns. Pass it to
+    /// `directory::agents::update` as `expected_sha256` to write only over
+    /// what you read.
+    pub sha256: String,
     /// Where the file came from (see `list`).
     pub source: AgentSource,
     /// File mtime as RFC 3339; empty for a bundled profile.
@@ -264,6 +278,12 @@ pub struct AgentUpdateInput {
     /// FULL new file content, frontmatter block included — the string
     /// `directory::agents::get { raw: true }` returns, edited.
     pub content: String,
+    /// The `sha256` that `directory::agents::get` (or your last write)
+    /// returned. When the profile is another by now, nothing is written and
+    /// the call fails with `D417`, which carries the current sum. Omitted:
+    /// whatever is there is replaced.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -275,6 +295,9 @@ pub struct AgentWriteOutput {
     pub logo: Option<String>,
     /// Bytes written.
     pub bytes: usize,
+    /// SHA-256 (lowercase hex) of the content written: the
+    /// `expected_sha256` of a next update.
+    pub sha256: String,
     /// File mtime after the write, RFC 3339.
     pub modified_at: String,
 }
@@ -304,6 +327,8 @@ pub struct AgentFunctionsOutput {
     pub unchanged: bool,
     /// Bytes on disk after the call.
     pub bytes: usize,
+    /// SHA-256 (lowercase hex) of the file after the call.
+    pub sha256: String,
     /// File mtime after the call, RFC 3339.
     pub modified_at: String,
 }
@@ -382,7 +407,8 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              start without the skills index), the profile's own `options` (composer run \
              settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
-             edit with directory::agents::update.",
+             edit with directory::agents::update, and pass its `sha256` back there as \
+             expected_sha256.",
         ),
     );
 }
@@ -433,6 +459,8 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::Cha
             "Overwrite one existing agent profile with full-file markdown \
              (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` \
              and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). \
+             With expected_sha256 (the `sha256` of the get you edited) nothing is written when \
+             the profile changed since (D417). \
              Updating a bundled profile creates a local file that shadows it. To change \
              only the preloaded functions, prefer directory::agents::functions::add / remove.",
         )
@@ -813,11 +841,9 @@ pub fn get_agent(
     let (chain, inheritance_error) = resolve_chain(&catalog, agent);
     let inherited = inherit(&chain);
     let system_prompt = compose_prompt(&chain)?;
-    let raw = if req.raw.unwrap_or(false) {
-        Some(read_agent_raw(agent)?)
-    } else {
-        None
-    };
+    let text = read_agent_raw(agent)?;
+    let sha256 = sha256_hex(text.as_bytes());
+    let raw = req.raw.unwrap_or(false).then_some(text);
     // `find_fs_skill_in` resolves the `<ns>` ↔ `<ns>/index` overview
     // alias, so both id forms an author might write count as known.
     let unknown_skills = inherited
@@ -852,6 +878,7 @@ pub fn get_agent(
         builtin: agent.builtin,
         inheritance_error,
         raw,
+        sha256,
         source: agent_source(cfg, &origin_index(cfg), agent),
     })
 }
@@ -861,6 +888,7 @@ pub fn create_agent(
     req: &AgentCreateInput,
 ) -> Result<AgentWriteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     // Only a FILE collides: creating a bundled id writes the local shadow,
     // exactly like creating a bundled system prompt.
@@ -887,7 +915,7 @@ pub fn create_agent(
     }
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
     write_file_atomic(&dest, req.content.as_bytes())?;
-    Ok(write_output(&agent, req.content.len()))
+    Ok(write_output(&agent, &req.content))
 }
 
 pub fn update_agent(
@@ -895,10 +923,25 @@ pub fn update_agent(
     req: &AgentUpdateInput,
 ) -> Result<AgentWriteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(existing) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
     };
+    if let Some(expected) = req.expected_sha256.as_deref() {
+        let current = sha256_hex(read_agent_raw(existing)?.as_bytes());
+        if !current.eq_ignore_ascii_case(expected.trim()) {
+            return Err(conflict_message(
+                "D417",
+                &format!(
+                    "agent profile {:?} changed since you read it: its sha256 is now {current}. \
+                     Nothing was written.",
+                    req.id
+                ),
+                AGENT_CHANGED_NEXT,
+            ));
+        }
+    }
     let dest = if existing.builtin {
         // A bundled profile has no file until first edited: updating it
         // copy-on-writes the local file, which shadows the bundled copy from
@@ -913,7 +956,7 @@ pub fn update_agent(
     };
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
     write_file_atomic(&dest, req.content.as_bytes())?;
-    Ok(write_output(&agent, req.content.len()))
+    Ok(write_output(&agent, &req.content))
 }
 
 pub fn delete_agent(
@@ -921,6 +964,7 @@ pub fn delete_agent(
     req: &AgentDeleteInput,
 ) -> Result<AgentDeleteOutput, String> {
     validate_name(&req.id)?;
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(agent) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
@@ -988,6 +1032,7 @@ fn edit_agent_functions(
             AGENT_FUNCTIONS_NEXT,
         ));
     }
+    let _writes = lock_agent_writes();
     let catalog = catalog(cfg);
     let Some(existing) = catalog.iter().find(|a| a.name == req.id) else {
         return Err(agent_not_found(&catalog, &req.id));
@@ -1026,6 +1071,7 @@ fn edit_agent_functions(
             removed,
             unchanged: true,
             bytes: raw.len(),
+            sha256: sha256_hex(raw.as_bytes()),
             modified_at: fs_modified_at(&existing.abs_path),
         });
     }
@@ -1048,6 +1094,7 @@ fn edit_agent_functions(
         removed,
         unchanged: false,
         bytes: content.len(),
+        sha256: sha256_hex(content.as_bytes()),
         modified_at: fs_modified_at(&agent.abs_path),
     })
 }
@@ -1058,8 +1105,9 @@ fn edit_agent_functions(
 /// enforces: size cap on the raw file and required valid frontmatter
 /// ([`fs_source::parse_agent_frontmatter`]). The body — the system
 /// prompt — may be empty. Returns the row the next scan will serve for
-/// `dest` (the write receipt reads from it).
-fn validate_agent_content(
+/// `dest` (the write receipt reads from it). A merged text of a kit's plan
+/// passes it too (`kits::apply`).
+pub(crate) fn validate_agent_content(
     id: &str,
     content: &str,
     dest: &std::path::Path,
@@ -1114,14 +1162,15 @@ fn agent_not_found(agents: &[FsAgent], missed: &str) -> String {
     )
 }
 
-fn write_output(agent: &FsAgent, bytes: usize) -> AgentWriteOutput {
+fn write_output(agent: &FsAgent, content: &str) -> AgentWriteOutput {
     AgentWriteOutput {
         modified_at: fs_modified_at(&agent.abs_path),
         id: agent.name.clone(),
         name: agent.display_name.clone(),
         description: agent.description.clone(),
         logo: agent.logo.clone(),
-        bytes,
+        bytes: content.len(),
+        sha256: sha256_hex(content.as_bytes()),
     }
 }
 
@@ -1290,6 +1339,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "helper".into(),
                 content: edited,
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1706,6 +1756,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: "---\nname: Captain v2\ndescription: New.\n---\nNew prompt.\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1730,6 +1781,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: CAPTAIN.into(),
+                expected_sha256: None,
             },
         )
         .unwrap_err();
@@ -1737,6 +1789,126 @@ mod tests {
             err.starts_with("D410 not_found: agent profile"),
             "got: {err}"
         );
+    }
+
+    fn save(
+        cfg: &SkillsConfig,
+        id: &str,
+        content: &str,
+        expected: Option<&str>,
+    ) -> Result<AgentWriteOutput, String> {
+        update_agent(
+            cfg,
+            &AgentUpdateInput {
+                id: id.into(),
+                content: content.into(),
+                expected_sha256: expected.map(str::to_string),
+            },
+        )
+    }
+
+    /// `expected_sha256` is the `sha256` of a read or of a write; any other
+    /// version there now refuses the update and is named by its sum.
+    #[test]
+    fn update_with_an_expected_sum_writes_only_over_what_was_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        let file = tmp.path().join("agents/captain.md");
+        let created = create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "captain".into(),
+                content: CAPTAIN.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.sha256, sha256_hex(CAPTAIN.as_bytes()));
+        // With or without `raw`, and for a file of another tool's line ends.
+        assert_eq!(get(&cfg, "captain", false).unwrap().sha256, created.sha256);
+        let theirs = "---\r\nname: Captain\r\n---\r\nTheirs.\r\n";
+        std::fs::write(&file, theirs).unwrap();
+        let read = get(&cfg, "captain", true).unwrap();
+        assert_eq!(read.sha256, sha256_hex(theirs.as_bytes()));
+
+        let mine = "---\nname: Captain\n---\nMine.\n";
+        for stale in [created.sha256.as_str(), "", "not a sum"] {
+            let err = save(&cfg, "captain", mine, Some(stale)).unwrap_err();
+            assert!(
+                err.starts_with("D417 conflict: agent profile \"captain\""),
+                "{err}"
+            );
+            assert!(err.contains(&read.sha256), "{err}");
+            assert!(err.contains("Next: call directory::agents::get"), "{err}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        }
+        let out = save(&cfg, "captain", mine, Some(&read.sha256.to_uppercase())).unwrap();
+        assert_eq!(out.sha256, sha256_hex(mine.as_bytes()));
+        // A write's own sum is the next one's; no sum replaces what is there.
+        let out = save(&cfg, "captain", CAPTAIN, Some(&out.sha256)).unwrap();
+        save(&cfg, "captain", mine, None).unwrap();
+        assert!(save(&cfg, "captain", CAPTAIN, Some(&out.sha256)).is_err());
+
+        let out = add_agent_functions(&cfg, &functions_req("captain", &["coder::tree"])).unwrap();
+        let on_disk = std::fs::read(&file).unwrap();
+        assert_eq!(out.sha256, sha256_hex(&on_disk));
+        let same = add_agent_functions(&cfg, &functions_req("captain", &["coder::tree"])).unwrap();
+        assert!(same.unchanged);
+        assert_eq!(same.sha256, out.sha256);
+
+        // The content is checked as ever, and a profile that is gone is gone.
+        let err = save(&cfg, "captain", "no frontmatter\n", Some(&out.sha256)).unwrap_err();
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        std::fs::remove_file(&file).unwrap();
+        let err = save(&cfg, "captain", mine, Some(&out.sha256)).unwrap_err();
+        assert!(err.starts_with("D410"), "{err}");
+    }
+
+    /// A bundled profile's sum is its own text's: the first edit goes through,
+    /// a second one made on the same text does not.
+    #[test]
+    fn update_with_an_expected_sum_covers_a_bundled_profiles_first_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        let read = get(&cfg, "iii", true).unwrap();
+        assert!(read.builtin);
+        assert_eq!(read.sha256, sha256_hex(read.raw.unwrap().as_bytes()));
+        let mine = "---\nname: iii\n---\nMine.\n";
+        save(&cfg, "iii", mine, Some(&read.sha256)).unwrap();
+        let err = save(&cfg, "iii", CAPTAIN, Some(&read.sha256)).unwrap_err();
+        assert!(err.starts_with("D417 conflict:"), "{err}");
+        assert_eq!(get(&cfg, "iii", true).unwrap().raw.as_deref(), Some(mine));
+    }
+
+    /// Many savers of the same version at once: one passes, and the file is
+    /// that one's.
+    #[test]
+    fn of_two_updates_at_once_only_one_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(tmp.path(), "agents/captain.md", CAPTAIN);
+        for _ in 0..20 {
+            let sum = get(&cfg, "captain", false).unwrap().sha256;
+            let start = std::sync::Barrier::new(8);
+            let passed: Vec<String> = std::thread::scope(|s| {
+                let savers: Vec<_> = (0..8)
+                    .map(|n| {
+                        let (cfg, sum, start) = (&cfg, &sum, &start);
+                        s.spawn(move || {
+                            let text = format!("---\nname: Captain {n}\n---\n{sum}\n");
+                            start.wait();
+                            save(cfg, "captain", &text, Some(sum))
+                                .ok()
+                                .map(|o| o.sha256)
+                        })
+                    })
+                    .collect();
+                savers
+                    .into_iter()
+                    .filter_map(|t| t.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(passed, vec![get(&cfg, "captain", false).unwrap().sha256]);
+        }
     }
 
     #[test]
@@ -1814,6 +1986,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "hollow".into(),
                 content: "---\nname: Hollow\nextends: base\n---\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1912,6 +2085,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "captain".into(),
                 content: updated.clone(),
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -1994,6 +2168,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "flow".into(),
                 content: edited,
+                expected_sha256: None,
             },
         )
         .unwrap();
@@ -2298,6 +2473,7 @@ mod tests {
             &AgentUpdateInput {
                 id: "iii".into(),
                 content: "---\nname: iii\ndescription: Mine.\n---\nMy own base.\n".into(),
+                expected_sha256: None,
             },
         )
         .unwrap();
