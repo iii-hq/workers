@@ -207,6 +207,19 @@ async fn calls_are_kept_over_a_stop_of_the_worker_and_of_the_engine() {
     assert_eq!(pings(&report), 14);
     assert_eq!(report["calls"]["days"][0]["complete"], false);
 
+    let refused = |answer: Result<Value, Error>| match answer {
+        Err(Error::Remote { code, .. }) => code,
+        other => panic!("not refused: {other:?}"),
+    };
+    // Without a harness there is nothing to hand over. The engine adds who
+    // calls to what an internal function is asked, and that is no wrong field.
+    for (asked, code) in [
+        (json!({ "weeks": 4 }), "USAGE_UNAVAILABLE"),
+        (json!({ "week": 4 }), "USAGE_BAD_REQUEST"),
+    ] {
+        assert_eq!(refused(call(&iii, "usage::export", asked).await), code);
+    }
+
     let all = call(&iii, "usage::forget", json!({ "all": true })).await;
     assert_eq!(all.unwrap()["days"], 1);
     assert_eq!(pings(&world.report(&iii).await), 0);

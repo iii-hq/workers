@@ -771,8 +771,10 @@ fn forbidden_unprefixed_step(
                 | "tmux::usage::claude_outside"
                 // What the person picked leads the next palette they open.
                 | "palette::picked"
-                // What was counted is the person's to throw away.
+                // What was counted is the person's to throw away and to hand
+                // over.
                 | "usage::forget"
+                | "usage::export"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.

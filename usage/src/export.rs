@@ -15,7 +15,7 @@ use crate::days::{day_of, label, parse};
 use crate::engine::Engine;
 use crate::models::{DayModels, Used, models};
 use crate::public::{model, provider};
-use crate::report::bad_request;
+use crate::report::{Other, bad_request, only};
 
 const FORMAT: &str = "iii-usage/1";
 /// Weeks in an export that names none.
@@ -43,6 +43,9 @@ pub struct ExportRequest {
     /// worked.
     #[serde(default)]
     pub by_day: bool,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub other: Other,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -150,6 +153,7 @@ fn weeks(count: Option<u32>, today: i64) -> Result<(i64, i64), Error> {
 }
 
 pub async fn export(engine: &dyn Engine, asked: &ExportRequest, now: i64) -> Result<Export, Error> {
+    only("`weeks` and `by_day`", &asked.other)?;
     let (from, to) = weeks(asked.weeks, day_of(now))?;
     let used = models(engine, from, to, now, true).await;
     let days = used.map_err(unavailable)?.days;

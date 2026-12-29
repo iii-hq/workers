@@ -420,6 +420,8 @@ async fn a_field_that_does_not_exist_is_refused() {
         code(report(&wire, &usage.keeper, &slip, NOON).await),
         "USAGE_BAD_REQUEST"
     );
+    let slip = serde_json::from_value(json!({ "week": 12 })).unwrap();
+    assert_eq!(code(export(&wire, &slip, NOON).await), "USAGE_BAD_REQUEST");
     // The engine says who calls.
     let engines = json!({ "all": true, "_caller_worker_id": "w" });
     let engines = serde_json::from_value(engines).unwrap();
@@ -576,6 +578,7 @@ async fn an_export_has_weeks_and_names_from_our_lists() {
         let asked = ExportRequest {
             weeks: Some(2),
             by_day,
+            ..ExportRequest::default()
         };
         export(&Wire(usage.world.clone()), &asked, NOON).await
     };
