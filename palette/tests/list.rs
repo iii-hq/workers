@@ -217,4 +217,12 @@ fn chats_found_by_what_was_said_move_nothing() {
     let chats = &after.groups[0].rows;
     assert!(chats.iter().all(|chat| chat.snippet.is_some()));
     assert_eq!(chats[0].title_ranges, [[11, 16]], "lit in its title still");
+
+    // The only row there was is not a best match for having company.
+    let (query, one) = (Query::read("new ticket", None), "New ticket");
+    let rows = || vec![row(Kind::Command, one)];
+    let before = list(&query, rows(), vec![], &[], 50);
+    assert_eq!(shows(&before), ["Commands: New ticket"]);
+    let after = list(&query, rows(), vec![said("An old one")], &[], 50);
+    assert_eq!(shows(&after), ["Chats: An old one", "Commands: New ticket"]);
 }

@@ -122,6 +122,9 @@ pub fn list(
         .collect();
     // Stable: of two that match as well, the one that came first.
     matched.sort_by(|(a, one), (b, other)| one.kind.cmp(&other.kind).then(b.total_cmp(a)));
+    // Before the chats found by what was said: a row does not leave its group
+    // when they come.
+    let best = best(&matched, query);
     add_said(&mut matched, said);
 
     let mut counts = BTreeMap::new();
@@ -135,10 +138,10 @@ pub fn list(
         groups.extend(some(GroupId::Recent, picked));
     } else {
         matched.retain(|(_, row)| query.takes(row.kind));
-        if limit > 0 {
-            let best = take_best(&mut matched);
-            groups.extend(some(GroupId::Best, best));
-        }
+        let best = best.filter(|_| limit > 0);
+        let at = best.and_then(|id| matched.iter().position(|(_, row)| row.id == id));
+        let best = at.map(|at| matched.remove(at).1);
+        groups.extend(some(GroupId::Best, best.into_iter().collect()));
     }
     for kind in Kind::ORDER.into_iter().filter(|kind| query.takes(*kind)) {
         let room = query.room(kind, limit);
@@ -185,18 +188,16 @@ fn take_recent(matched: &mut Vec<(f32, Row)>, recent: &[String], limit: usize) -
     picked
 }
 
-/// Takes out the row that matched best, unless it leads the first group
-/// already.
-fn take_best(matched: &mut Vec<(f32, Row)>) -> Vec<Row> {
-    let mut best = 0;
-    for (at, (score, _)) in matched.iter().enumerate() {
+/// The row that matched best, unless it leads the first group already.
+fn best(matched: &[(f32, Row)], query: &Query) -> Option<String> {
+    let mut rows = matched.iter().filter(|(_, row)| query.takes(row.kind));
+    let first = rows.next()?;
+    let mut best = first;
+    for row in rows {
         // Of two that match as well, the one in the first group.
-        if *score > matched[best].0 {
-            best = at;
+        if row.0 > best.0 {
+            best = row;
         }
     }
-    match best {
-        0 => Vec::new(),
-        at => vec![matched.remove(at).1],
-    }
+    (best.1.id != first.1.id).then(|| best.1.id.clone())
 }

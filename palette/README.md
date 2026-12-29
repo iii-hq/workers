@@ -78,7 +78,7 @@ somewhere, and the row is worth the weakest. Of two rows worth the same, the one
 
 `messages: true` adds the chats where the words were said, each with the line (`snippet`). It searches every message, which
 may take seconds on an engine with many chats, so ask without it at each key, and again with it once typing pauses. The
-second answer only adds: no row of the first one moves. One such search runs at a time, however many palettes ask, and only
+second answer only adds: every row of the first one stays in its group, in the same order. One such search runs at a time, however many palettes ask, and only
 the last one asked for waits for its turn: the others are answered without it.
 
 `missing` names what did not answer in time (`chats`, `workers`, `functions`, `messages`). The rest is listed all the same,

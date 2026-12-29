@@ -423,6 +423,31 @@ async fn the_last_text_has_the_next_turn() {
     assert_eq!(asked, ["qu", "queue"]);
 }
 
+/// "q" is in every message and is not looked for: "queue" is of no use all the
+/// same.
+#[tokio::test(start_paused = true)]
+async fn a_text_too_short_ends_the_wait_of_the_one_before() {
+    let fake = engine();
+    let long = Duration::from_secs(3);
+    fake.on(
+        "session::search",
+        Does::After(long, json!({ "results": [] })),
+    );
+    let palette = palette(&fake);
+    let ask = |after: u64, query: &'static str| {
+        let palette = &palette;
+        async move {
+            tokio::time::sleep(Duration::from_millis(after)).await;
+            search(palette, json!({ "query": query, "messages": true })).await
+        }
+    };
+    tokio::join!(ask(0, "retry"), ask(300, "queue"), ask(600, "q"));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let asked = fake.calls("session::search");
+    let asked: Vec<_> = asked.iter().map(|ask| &ask["query"]).collect();
+    assert_eq!(asked, ["retry"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_long_text_is_searched_by_its_first_words() {
     let fake = engine();

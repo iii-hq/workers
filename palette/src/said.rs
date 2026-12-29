@@ -59,6 +59,12 @@ impl Said {
 
     /// The chats where `text` was said, the best first.
     pub async fn find(&self, text: &str) -> Result<Vec<Row>, Late> {
+        // A text that is not looked for ends the wait of the one before too.
+        let mut mine = 0;
+        self.asked.send_modify(|asked| {
+            *asked += 1;
+            mine = *asked;
+        });
         let long = text.chars().count();
         if !(SHORTEST..=LONGEST).contains(&long) {
             return Ok(Vec::new());
@@ -71,7 +77,7 @@ impl Said {
             "roots": true,
             "archived": "exclude",
         });
-        let found = async { tokio::join!(self.search(ask), self.homes()) };
+        let found = async { tokio::join!(self.search(ask, mine), self.homes()) };
         match tokio::time::timeout(WAIT, found).await {
             Ok((Some(Ok(answer)), homes)) => {
                 let hits = answer["results"].as_array().into_iter().flatten();
@@ -90,13 +96,9 @@ impl Said {
         }
     }
 
-    /// `None`: another one was asked for before this one had its turn.
-    async fn search(&self, ask: Value) -> Option<Result<Value, Error>> {
-        let mut mine = 0;
-        self.asked.send_modify(|asked| {
-            *asked += 1;
-            mine = *asked;
-        });
+    /// `None`: another one was asked for before this one, the `mine`th, had
+    /// its turn.
+    async fn search(&self, ask: Value, mine: u64) -> Option<Result<Value, Error>> {
         let mut asked = self.asked.subscribe();
         let turn = tokio::select! {
             biased;

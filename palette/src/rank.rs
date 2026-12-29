@@ -151,21 +151,51 @@ fn tier(text: &str, needle: &str) -> Option<f32> {
     if text.starts_with(needle) {
         return Some(START);
     }
-    let mut places = places(text, needle).peekable();
-    places.peek()?;
-    let starts_word = places.any(|at| starts_word(text, at));
+    let places = places(text, needle);
+    places.first()?;
+    let starts_word = places.iter().any(|at| starts_word(text, *at));
     Some(if starts_word { WORD_START } else { ANYWHERE })
 }
 
 /// Every place of `needle` in `text`, those that overlap too: "test-test" is
 /// twice in "contest-test-test", and starts a word the second time.
-fn places<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + Clone + 'a {
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        let at = from + text.get(from..)?.find(needle)?;
-        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
-        Some(at)
-    })
+///
+/// In one pass (Knuth, Morris and Pratt): to look again after each place takes
+/// seconds when both are long and repeat themselves.
+fn places(text: &str, needle: &str) -> Vec<usize> {
+    let mut places = Vec::new();
+    // Most texts have none.
+    let Some(first) = text.find(needle).filter(|_| !needle.is_empty()) else {
+        return places;
+    };
+    // Bytes will do: what is whole in UTF-8 is only found at a character.
+    let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    // For each start of the needle, how much of it is also its end: what still
+    // stands when the byte after it is another.
+    let mut stands = vec![0; needle.len()];
+    let mut had = 0;
+    for at in 1..needle.len() {
+        had = one_more(needle, &stands, had, needle[at]);
+        stands[at] = had;
+    }
+    had = 0;
+    for (at, byte) in text.iter().enumerate().skip(first) {
+        had = one_more(needle, &stands, had, *byte);
+        if had == needle.len() {
+            places.push(at + 1 - had);
+            had = stands[had - 1];
+        }
+    }
+    places
+}
+
+/// How much of the needle's start there is with `byte` after the `had` there
+/// were.
+fn one_more(needle: &[u8], stands: &[usize], mut had: usize, byte: u8) -> usize {
+    while had > 0 && needle[had] != byte {
+        had = stands[had - 1];
+    }
+    had + usize::from(needle[had] == byte)
 }
 
 fn starts_word(text: &str, at: usize) -> bool {
@@ -219,13 +249,9 @@ impl Lowered {
 
     /// The first word that `word` starts, else the first place it is at.
     fn place(&self, word: &str) -> Option<usize> {
-        let mut places = places(&self.lower, word);
-        let first = places.clone().next()?;
-        Some(
-            places
-                .find(|at| starts_word(&self.lower, *at))
-                .unwrap_or(first),
-        )
+        let places = places(&self.lower, word);
+        let starts = |at: &&usize| starts_word(&self.lower, **at);
+        places.iter().find(starts).or(places.first()).copied()
     }
 
     /// The bytes `start..end` of `lower`, which is not empty, in the text.
@@ -270,7 +296,17 @@ mod tests {
         let title = "contest-test-test";
         assert_eq!(score(&action(title), "test-test"), 60.0);
         assert_eq!(lit(title, "test-test"), [[8, 17]]);
-        assert_eq!(places("ééé", "éé").collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(places("ééé", "éé"), [0, 2]);
+        assert_eq!(places("aabaabaaab", "aabaa"), [0, 3]);
+        assert_eq!(places("abc", ""), [0; 0]);
+    }
+
+    /// Minutes, were it looked for again after each place.
+    #[test]
+    fn long_texts_that_repeat_themselves_take_one_pass() {
+        let (title, text) = (format!("x{}", "a".repeat(64_000)), "a".repeat(32_000));
+        assert_eq!(score(&action(&title), &text), 40.0);
+        assert_eq!(lit(&title, &text), [[1, 32_001]]);
     }
 
     #[test]
