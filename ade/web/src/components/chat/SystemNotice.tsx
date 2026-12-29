@@ -30,7 +30,14 @@ import {
 } from '@/components/ui/CollapsibleCard'
 import { Fact, FactList } from '@/components/ui/FactCard'
 import { Card, CardHighlight } from '@/components/ui/Surface'
-import { LockedAccountContext } from '@/lib/limit-card'
+import {
+  CAN_GO_ON,
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+  TRIED_SINCE,
+} from '@/lib/limit-card'
+import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
 import {
@@ -177,6 +184,14 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   iii: 'danger',
 }
 
+/** A usage limit nobody has to act on: what its card says instead of the steps. */
+const CALM_LIMIT: Record<LimitStands, string | null> = {
+  holds: null,
+  waits: CARRIES_ON_LATER,
+  back: CAN_GO_ON,
+  past: TRIED_SINCE,
+}
+
 function TurnFailureCard({ message }: { message: SystemMessage }) {
   const titleId = useId()
   const details = message.technicalDetails
@@ -193,6 +208,11 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         undefined)
       : undefined,
   })
+  const last = useContext(LastFailureContext)
+  const calm =
+    last && presentation.category === 'usage-limit'
+      ? CALM_LIMIT[last.id === message.id ? last.stands : 'past']
+      : null
   const failure = message.failure
   const Icon = CATEGORY_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
@@ -255,7 +275,11 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               aria-hidden
               className={cn(
                 'mt-0.5 size-4 shrink-0',
-                severity === 'warn' ? 'text-warn' : 'text-alert',
+                calm
+                  ? 'text-ink-faint'
+                  : severity === 'warn'
+                    ? 'text-warn'
+                    : 'text-alert',
               )}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -279,16 +303,18 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
                 </div>
               ) : null}
             </div>
-            <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
-              {presentation.ownerLabel}
-            </Chip>
+            {calm ? null : (
+              <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
+                {presentation.ownerLabel}
+              </Chip>
+            )}
           </header>
 
           <p
             data-failure-ownership
             className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
           >
-            {presentation.ownership}
+            {calm ?? presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
@@ -309,10 +335,12 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             </ul>
           ) : null}
 
-          <FailureSteps
-            actions={presentation.actions}
-            note={presentation.providerNote}
-          />
+          {calm ? null : (
+            <FailureSteps
+              actions={presentation.actions}
+              note={presentation.providerNote}
+            />
+          )}
         </div>
 
         {rows.length > 0 ? <FailureDetails rows={rows} /> : null}

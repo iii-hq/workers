@@ -686,7 +686,7 @@ test.describe('transcript window', () => {
     await expect(page.locator('[data-approval-actions]')).toHaveCount(1)
     expect((await metrics(page)).rows).toBeLessThan(MAX_MOUNTED_ROWS)
     await scrollTo(page, Math.floor((await metrics(page)).scrollHeight / 2))
-    await page.getByRole('button', { name: 'jump to action required' }).click()
+    await page.getByRole('button', { name: 'waits for you' }).click()
     await settle(page)
     await expect(page.locator('[data-approval-actions]')).toBeInViewport()
     // Its first enabled action, or the card itself when none is enabled.

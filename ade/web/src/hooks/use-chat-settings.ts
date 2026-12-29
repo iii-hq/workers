@@ -21,6 +21,7 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import { parseCarryOnSetting } from '@/lib/limit-waits'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -178,6 +179,12 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /**
+   * Chats carry on by themselves after a usage limit (`limits.carry_on`): null
+   * until the settings are read, and on a harness without it.
+   */
+  carryOn: boolean | null
+  setCarryOn: (on: boolean) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -223,6 +230,20 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      carryOn: parseCarryOnSetting(current.settings),
+      setCarryOn: async (on: boolean) => {
+        const before = current.settings
+        if (before) {
+          const limits = { ...(before.limits as object), carry_on: on }
+          set({ ...before, limits })
+        }
+        try {
+          set(await setChatSettings({ limits: { carry_on: on } }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
     }),
     [available, current],
   )
