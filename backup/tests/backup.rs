@@ -714,6 +714,7 @@ fn keys_and_tokens_are_skipped_and_a_false_database_fails_the_run() {
 
 #[test]
 fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
+    use std::os::unix::fs::symlink;
     let (dir, host) = fixture();
     let shared = dir.path().join("shared.db");
     Connection::open(&shared)
@@ -729,7 +730,11 @@ fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
         "session-manager/attachments/s_1",
         "chat-server/files/one",
         "chat-client/team/files",
+        "canvas/plan/assets/img",
+        "canvas/plan/objects/ab",
         "stories/shop/files",
+        "shell/turns/objects/ab",
+        "iii-cloud/runs/one/left/tests",
         "tailscale/files",
         "browser/downloads",
     ];
@@ -738,7 +743,12 @@ fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
         fs::write(data.join(folder).join("whole"), &whole).unwrap();
         fs::write(data.join(folder).join("0"), piece).unwrap();
         fs::write(data.join(folder).join("notes.db"), "no database").unwrap();
+        fs::write(data.join(folder).join("theirs.key"), "a key").unwrap();
     }
+    // A build of `stories` links its checkout to the live one.
+    let checkout = data.join("stories/shop/worktrees/abc");
+    fs::create_dir_all(&checkout).unwrap();
+    symlink(dir.path(), checkout.join("node_modules")).unwrap();
     // The worker's own database beside them is still one.
     let own = Connection::open(data.join("chat-client/team/chat.db")).unwrap();
     own.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (7)")
@@ -753,6 +763,7 @@ fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
         assert!(read("whole") == whole, "{folder}");
         assert!(read("0") == piece, "{folder}");
         assert_eq!(read("notes.db"), b"no database", "{folder}");
+        assert_eq!(read("theirs.key"), b"a key", "{folder}");
     }
     assert!(!copy.join("chat-client/team/chat.db-wal").exists());
     let rows = Connection::open(copy.join("chat-client/team/chat.db"))
@@ -760,9 +771,12 @@ fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
         .query_row("SELECT n FROM t", [], |r| r.get::<_, i64>(0));
     assert_eq!(rows.unwrap(), 7);
 
+    assert!(!copy.join("stories/shop/worktrees").exists());
+
     // Anywhere else such a piece is a damaged database.
     fs::write(data.join("chat-server/0"), piece).unwrap();
-    assert!(snapshot::stage(&host).is_err());
+    let error = format!("{:#}", snapshot::stage(&host).unwrap_err());
+    assert!(error.contains("chat-server/0"), "{error}");
 }
 
 /// Write version `n` of an object as the storage worker does.

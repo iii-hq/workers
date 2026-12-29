@@ -60,32 +60,41 @@ pub(super) fn below(root: &Path, path: &Path) -> String {
 /// Where the `storage` worker keeps local buckets, below `data`.
 pub(super) const OBJECTS: &str = "storage/buckets";
 
-/// Where it keeps small copies of pictures, which it makes again when they are
-/// gone. They would bring back pictures of a bucket that is left out, and of
-/// buckets elsewhere.
-const THUMBNAILS: &str = "storage/thumbnails";
+/// Folders below `data` that their workers fill again; `*` is any name. The
+/// thumbnails would bring back pictures of a bucket that is left out. The
+/// checkouts of a build are full of links to the live one.
+const MADE_AGAIN: [&str; 3] = ["storage/thumbnails", "stories/*/worktrees", "stories/*/tmp"];
 
-/// Where workers keep files that people gave them, below `data`; `*` is any
-/// name. Such a file is copied byte for byte, whatever it holds: a piece of an
+/// Where workers keep files that people gave them, below `data`. Such a file is
+/// copied byte for byte, whatever its name and whatever it holds: a piece of an
 /// SQLite database is none, and a copy made by SQLite has other bytes.
-const FILES: [&str; 7] = [
+const FILES: [&str; 11] = [
     "storage",
     "session-manager/attachments",
     "chat-server/files",
     "chat-client/*/files",
+    "canvas/*/assets",
+    "canvas/*/objects",
     "stories/*/files",
+    "shell/turns/objects",
+    "iii-cloud/runs/*/left",
     "tailscale/files",
     "browser/downloads",
 ];
 
-/// Whether `relative`, a path below `data`, is in one of [`FILES`].
-pub(super) fn opaque(relative: &Path) -> bool {
-    FILES.iter().any(|folder| {
+fn is_in(relative: &Path, folders: &[&str]) -> bool {
+    folders.iter().any(|folder| {
         let mut path = relative.iter();
         folder
             .split('/')
             .all(|name| path.next().is_some_and(|part| name == "*" || part == name))
     })
+}
+
+/// Whether `relative`, a path below `data`, is a file that people gave to a
+/// worker.
+pub(super) fn opaque(relative: &Path) -> bool {
+    is_in(relative, &FILES)
 }
 
 pub(super) fn is_sqlite(path: &Path) -> Result<bool> {
@@ -102,7 +111,7 @@ fn skip(relative: &Path, live: Option<&Host>) -> bool {
         if relative.starts_with("storage") && host.omits("storage") {
             return true;
         }
-        if relative.starts_with(THUMBNAILS) {
+        if is_in(relative, &MADE_AGAIN) {
             return true;
         }
         if let Ok(bucket) = relative.strip_prefix(OBJECTS) {
@@ -111,8 +120,8 @@ fn skip(relative: &Path, live: Option<&Host>) -> bool {
                 .iter()
                 .any(|name| bucket.starts_with(name));
         }
-        // Kept objects are opaque. Even a file named *.tmp or *.key is user data.
-        if relative.starts_with("storage") {
+        // Even one named *.tmp or *.key is theirs.
+        if opaque(relative) {
             return false;
         }
     }
@@ -245,7 +254,7 @@ pub(super) fn copy_tree(from: &Path, to: &Path, source: Source) -> Result<Vec<St
                 return false;
             }
             let locked = source.live.is_some()
-                && !relative.starts_with("storage")
+                && !opaque(relative)
                 && e.file_type().is_dir()
                 && profile_locked(e.path());
             if locked {
