@@ -139,6 +139,8 @@ async fn a_refusal_in_a_stopped_conversation_gets_the_record_only() {
 async fn an_observer_whose_function_nobody_has_yet_stays_until_its_deadline() {
     /// Move the clock of this test, not the SDK's, which has its own thread.
     async fn pass(minutes: u64) {
+        // A timer reads the clock when its task first runs: that comes first.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(minutes * 60)).await;
         tokio::time::resume();

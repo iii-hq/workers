@@ -213,7 +213,15 @@ async fn an_unreadable_session_changes_nothing() {
     assert_eq!(stopped.unwrap().gate.as_deref(), Some("unreadable"));
     let all = vec![active.clone(), paused.clone()];
     assert_eq!(settle(&stack.deps, all).await, vec![active.clone()]);
-    assert_eq!(read(&stack, "sub_1").await, active);
+    // But for the note that an event waits, which its own task writes.
+    wait_for("the note", || {
+        let key = (BINDING_SCOPE.to_string(), "sub_1".to_string());
+        !stack.data.lock().unwrap().state[&key]["gap"].is_null()
+    })
+    .await;
+    let mut now = read(&stack, "sub_1").await;
+    now.gap = None;
+    assert_eq!(now, active);
     assert_eq!(read(&stack, "sub_2").await, paused);
 }
 
