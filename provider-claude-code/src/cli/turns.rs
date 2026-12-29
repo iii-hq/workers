@@ -37,6 +37,10 @@ const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// ([`Pane::reads_input`]) before the message is typed all the same: a
 /// Claude Code that never says so still gets it.
 const INPUT_WAIT_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
+/// How long the terminal may show neither a prompt nor a dialog before Claude
+/// Code is asked to draw it again, and how often then. Now and then one that
+/// attaches as its session starts shows no prompt before that (2.1.358).
+const REDRAW_MS: u64 = if cfg!(test) { 300 } else { 4_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
 const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
@@ -3568,6 +3572,7 @@ impl Worker {
         let mut accepted = 0;
         // Since when the prompt shows with the input still off.
         let mut deaf_since = None;
+        let mut redraw_at = now_ms() + REDRAW_MS;
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3678,6 +3683,11 @@ impl Worker {
                         READY_TIMEOUT_MS / 1000
                     ),
                 }));
+            }
+            if dialog.is_none() && now_ms() >= redraw_at {
+                tracing::info!(session = %id, "Claude Code's terminal shows no prompt: it is asked to draw it again");
+                pane.redraw().await;
+                redraw_at = now_ms() + REDRAW_MS;
             }
             sleep_ms(300).await;
         }
@@ -4288,6 +4298,50 @@ mod tests {
             !functions.iter().any(|f| f == "harness::send"),
             "{functions:?}"
         );
+    }
+
+    // Prevents: a new chat that fails after 45 s with "Claude Code did not show
+    // its prompt", though it waits at it: its terminal never got the screen
+    // (one of 180 starts, eight at a time; a change of its size brought it).
+    #[tokio::test]
+    async fn a_terminal_without_a_screen_is_drawn_again() {
+        use std::os::unix::fs::PermissionsExt;
+        for draws in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let sizes = root.path().join("sizes");
+            let prompt = r"\033[?2004h\342\235\257 \r\n? for shortcuts\r\n";
+            let script = format!(
+                r#"#!/bin/bash
+trap 'stty size >> "{}"; {draws} && printf "{prompt}"' WINCH
+while :; do sleep 0.02; done
+"#,
+                sizes.display(),
+            );
+            let bin = root.path().join("claude");
+            std::fs::write(&bin, script).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let w = crate::cli::worker::tests_support::worker(root.path());
+            let sess = crate::cli::sess::Sess::new("c1", "/w");
+            w.world().sessions.insert("c1".into(), sess);
+            let pane = w.attach("c1", "ab12cd34").await.unwrap();
+            let ready = w.wait_ready("c1", &pane, Default::default(), None).await;
+            match (draws, ready) {
+                (true, Ok(())) => {}
+                (false, Err(EnsureError::Failed(why))) => {
+                    assert!(why.contains("did not show its prompt"), "{why}");
+                }
+                (_, other) => panic!("{draws}: {other:?}"),
+            }
+            // And it has its whole size back.
+            let end = now_ms() + 3_000;
+            let mut last = String::new();
+            while !last.ends_with("50 200\n") && now_ms() < end {
+                sleep_ms(20).await;
+                last = std::fs::read_to_string(&sizes).unwrap_or_default();
+            }
+            assert!(last.ends_with("50 200\n"), "{last}");
+            pane.close();
+        }
     }
 
     #[test]

@@ -165,6 +165,10 @@
   Claude read the two as one, or the shell ran them. The worker now erases what
   was put back, when nothing of the person's stands beside it, and such a Stop
   ends the turn at once, not after 8 s.
+- **A new chat no longer fails to start now and then.** With "Claude Code did not
+  show its prompt within 45 s": its terminal sometimes got no screen as the session
+  started, and the worker waited for a prompt nobody drew. Claude Code is now asked
+  to draw it again after 4 s.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.
