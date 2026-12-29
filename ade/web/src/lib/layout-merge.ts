@@ -10,6 +10,7 @@
 
 import { withOwnIds } from '@/lib/layout-ids'
 import {
+  defaultTabs,
   parseActivation,
   parseWorkspaceTabs,
   tabColumns,
@@ -30,9 +31,11 @@ export interface KnownLayout {
 }
 
 export function knownLayout(layout: WorkspaceLayoutValue): KnownLayout {
+  const tabs = parseWorkspaceTabs(layout)
   return {
     writeId: writtenLayout(layout)?.writeId,
-    tabs: parseWorkspaceTabs(layout),
+    // A function that finds nothing stored starts from the default tabs, too.
+    tabs: tabs.length > 0 ? tabs : defaultTabs(),
     activatedAt: parseActivation(layout)?.at ?? 0,
   }
 }
