@@ -2132,17 +2132,16 @@ impl TurnLog {
                     change.made = wrote.revision().filter(|_| is_ours && is_read);
                     if let Some(known) = known
                         && let Some((looked_at, _)) = look
+                        && has_no_text(known.before.as_ref())
                     {
-                        if has_no_text(known.before.as_ref()) {
-                            // Something of the turn was at the file before the look: what
-                            // the look found is only how it was before the turn when nobody
-                            // had written into it.
-                            let first = looked_at < known.first_seen;
-                            if first || text == Some(Age::Before) {
-                                known.before = change.before.take().or(known.before.take());
-                            } else {
-                                change.before = None;
-                            }
+                        // Something of the turn was at the file before the look: what the
+                        // look found is only how it was before the turn when nobody had
+                        // written into it.
+                        let first = looked_at < known.first_seen;
+                        if first || text == Some(Age::Before) {
+                            known.before = change.before.take().or(known.before.take());
+                        } else {
+                            change.before = None;
                         }
                     }
                     record_file(turn, change);
@@ -2780,12 +2779,13 @@ impl Before {
         if self.same.contains_key(&file.path) {
             return false;
         }
-        // It was seen here once: what was written into it since doesn't change that.
-        if file
-            .older
+        // It was seen here once: what was written into it since doesn't change that. What
+        // the file held before the turn is no other one.
+        let own = file
+            .before
             .as_ref()
-            .is_some_and(|older| Some(older) != revision)
-        {
+            .and_then(|before| before.revision.as_ref());
+        if file.older.as_ref().is_some_and(|older| Some(older) != own) {
             return true;
         }
         let Some(times) = Times::of(&file.path) else {
