@@ -85,14 +85,18 @@ describe('its words', () => {
     expect(toastWords(from(true), 'Release')).toEqual({
       title: 'The build failed',
       description: 'Two tests',
-      from: 'From Release',
+      from: 'From the chat “Release”',
     })
     expect(toastWords(from(true), undefined).from).toBe('From a chat')
     expect(toastWords(from(false), undefined).from).toBe('From a program')
     // Nobody checked that.
     expect(toastWords(from(false), 'Release').from).toBe(
-      'Says it’s from Release',
+      'Says it’s from the chat “Release”',
     )
+    expect(toastWords(from(true), 'iii').from).toBe('From the chat “iii”')
+    // The list has no name for it.
+    expect(toastWords(from(true), '').from).toBe('From a chat')
+    expect(toastWords(from(false), '').from).toBe('From a program')
   })
 
   it('are in no title of the system, which a locked screen shows', () => {

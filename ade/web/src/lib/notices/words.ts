@@ -29,10 +29,12 @@ export function toastWords(
 ): { title: string; description: string; from?: string } {
   const { told } = notice
   if (!told) return { title: noticeTitle(notice), description: name ?? '' }
+  // It says that this is the name of a chat.
+  const chat = name ? `the chat “${name}”` : undefined
   const from = told.byAgent
-    ? `From ${name ?? 'a chat'}`
-    : name
-      ? `Says it’s from ${name}`
+    ? `From ${chat ?? 'a chat'}`
+    : chat
+      ? `Says it’s from ${chat}`
       : 'From a program'
   return { title: told.title, description: told.text ?? '', from }
 }
