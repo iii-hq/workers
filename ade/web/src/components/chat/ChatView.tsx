@@ -196,6 +196,7 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
+import { startedByLine } from '@/lib/started-by'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -5423,6 +5424,9 @@ export function ChatView({
                                 ? continuedLine
                                 : undefined
                           }
+                          startedBy={startedByLine(
+                            conversation.sessionMetadata,
+                          )}
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
                           spawnContext={{
