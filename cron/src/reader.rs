@@ -743,7 +743,7 @@ mod tests {
             &run(),
             &run_of_others(run()),
             "id status scheduled_at started_at took_ms quiet nothing_to_do late count until waited_for",
-            "error session_id previous_session_id check skipped_by",
+            "error session_id previous_session_id skipped_by",
         );
         classified(
             &waiting(),
