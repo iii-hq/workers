@@ -2235,6 +2235,45 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
     assert_eq!(phases(&calls), ["stopping", "harness::turn", "stopped"]);
 }
 
+// Prevents: a schedule's message that came right after a Stop and is not carried on, and
+// one that is because the stopped message was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
+    for (stopped_one, next_one) in [(true, false), (false, true)] {
+        let (result, _, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let timeout = deps.cfg().await.session_timeout_ms;
+                let row = crate::state::QueuedMessage {
+                    id: "q_next".into(),
+                    session_id: "s".into(),
+                    message: AgentMessage::user_text("every morning"),
+                    entry_id: "e_next".into(),
+                    origin: None,
+                    channel: None,
+                    written_at: Some(9),
+                    turn_opts: None,
+                    voice: None,
+                    carry_on: next_one,
+                    queued_at: 9,
+                };
+                crate::state::enqueue_message(&deps.iii, &row, timeout)
+                    .await
+                    .unwrap();
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (record.stopped_at, record.written_at) = (Some(5), Some(9));
+                record.options.carry_on = stopped_one;
+                finalize_completed(&deps, &deps.session().await, &mut record, None).await
+            })
+            .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        assert_ne!(turn["turn_id"], "t1", "{turn}");
+        assert_eq!(turn["options"]["carry_on"] == true, next_one, "{turn}");
+    }
+}
+
 /// A notification queued during a parking turn's final step reseeds the session once
 /// the turn finishes. The parking turn is not the run's outcome: a consumer
 /// that settled on it lost the reseeded turn.
