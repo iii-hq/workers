@@ -71,8 +71,8 @@ const NOTES = {
   buttons: 'Its buttons and fields do nothing here.',
   nothing: 'Nothing of this output can be shown here. It is only in the source.',
 }
-/** A change of colour in terminal text. */
-const COLOUR = /\u001b\[[\d;:]*m/
+/** The control codes of a terminal, and an escape that begins none. */
+const CONTROLS = /\u001b(?:\[[0-?]*[ -/]*[@-~])?/g
 const RASTER_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
 const SHOWN_TYPES = new Set([...RASTER_TYPES, 'image/svg+xml', 'text/html', 'text/markdown', 'text/latex', 'text/plain', 'application/json'])
 
@@ -157,7 +157,8 @@ function fitted(output: NotebookOutput, left: number, after: number): NotebookOu
   }
   if (outputCost(output) <= left) return output
   if (output.kind !== 'text' || left < 50) return null
-  const words = output.text.split(COLOUR).join('')
+  // Without any of its control codes: each of them counts as an element.
+  const words = output.text.replace(CONTROLS, '')
   const chars = (left - 10) * 100
   return noted({ ...output, text: words.slice(0, chars) }, words.length > chars ? NOTES.cut : NOTES.colours)
 }

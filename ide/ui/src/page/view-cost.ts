@@ -41,8 +41,8 @@ export const textCost = (chars: number) => 1 + Math.ceil(chars / 100)
 export const terminalCost = (text: string) => textCost(text.length) + count(text, '\u001b')
 
 /** Code in colours: at most an element for every character and two for every
-    line. */
-export const codeCost = (code: string) => 2 + code.length + 2 * (count(code, '\n') + 1)
+    line, which any line ending begins. */
+export const codeCost = (code: string) => 2 + code.length + 2 * (count(code, '\n') + count(code, '\r') - count(code, '\r\n') + 1)
 
 /** Markdown: the parser's time grows with the square of the length at worst. */
 export const markdownCost = (text: string) => PIECE_COST + Math.ceil(withoutPictures(text).length ** 2 / 6_000)

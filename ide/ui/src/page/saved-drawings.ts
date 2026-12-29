@@ -43,12 +43,42 @@ export function parsed(source: string, type: 'text/html' | 'image/svg+xml'): Doc
   return page.querySelector('parsererror') === null ? page : null
 }
 
+/** An icon has a few parts, and none is used again. */
+const ICON_PARTS = 200
+const DRAWN = /data:image\/svg\+xml((?:;[\w=-]+)*),([^"')\s]*)/gi
+
+/** Whether every drawing that is written into an address or a style is as
+    simple as an icon. */
+function holdsIcons(value: string): boolean {
+  const drawings = [...value.matchAll(DRAWN)]
+  // One that is written in another way is not looked into. Without a type it is
+  // text, and no drawing.
+  const others = value.split(/data:/i).slice(1).filter((rest) => !TYPED.test(rest) && !/^[;,]/.test(rest))
+  if (drawings.length < others.length) return false
+  return drawings.every(([, how, bytes]) => {
+    try {
+      const drawing = parsed(/;base64$/i.test(how) ? atob(decodeURIComponent(bytes)) : decodeURIComponent(bytes), 'image/svg+xml')
+      return drawing !== null && drawing.querySelectorAll('*').length <= ICON_PARTS && copiesOf(drawing, true) === 0
+    } catch {
+      return false
+    }
+  })
+}
+
+/** Whether a page without a drawing of its own has only icons in its pictures. */
+const hasIconsOnly = (elements: Element[]) =>
+  elements.every(
+    (element) =>
+      (element.localName !== 'style' || holdsIcons(element.textContent ?? '')) &&
+      [...element.attributes].every(({ localName: name, value }) => !(ADDRESSES.has(name) || STYLES.has(name)) || holdsIcons(value)),
+  )
+
 /** What its parts come to by being used, in elements, or null when it has to
     wait. `alone`: an SVG file, and not a page with a drawing in it, whose policy
     keeps out whatever leads elsewhere. */
 export function copiesOf(page: Document, alone: boolean): number | null {
-  if (page.getElementsByTagNameNS(SVG, 'svg').length === 0) return 0
   const elements = [...page.querySelectorAll('*')]
+  if (page.getElementsByTagNameNS(SVG, 'svg').length === 0) return hasIconsOnly(elements) ? 0 : null
   const styles = new Map<Element, { name: string; style: string }[]>()
   for (const element of elements) {
     // A browser reads the text of a style without that of elements in it.

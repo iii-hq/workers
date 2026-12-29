@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { CELLS, jsonText, type NotebookOutput, readNotebook, streamText, TEXT_CHARS } from '../notebook'
 import { frameHeight, htmlCost, savedFrame } from '../saved-html'
-import { VIEW_COST } from '../view-cost'
+import { codeCost, VIEW_COST } from '../view-cost'
 
 const file = (cells: unknown[], extra: object = {}) =>
   JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: { language_info: { name: 'python' } }, cells, ...extra })
@@ -69,6 +69,20 @@ describe('outputs', () => {
       expect(shown({ ...name, [type]: 'x' })).toMatchObject({ kind: 'text', text: name['text/plain'], note: expect.stringContaining(`cannot be shown here (${type})`) })
       expect(shown({ 'image/png': 'AAAA', [type]: 'x' })).toMatchObject({ kind: 'image', note: expect.stringContaining(type) })
     }
+  })
+
+  it('shows what follows a terminal that erased its lines very often', () => {
+    const erased = (name: string) => ({ output_type: 'stream', name, text: '\u001b[2K'.repeat(20_000) })
+    const result = { output_type: 'execute_result', data: { 'text/plain': 'done' } }
+    const read = readNotebook(JSON.stringify({ nbformat: 4, cells: [{ cell_type: 'code', source: '', outputs: [erased('stdout'), erased('stderr'), result] }] }))
+    const cell = read.kind === 'notebook' ? read.notebook.cells[0] : null
+    expect(cell?.outputs.at(-1)).toMatchObject({ kind: 'text', text: 'done' })
+    expect(cell?.moreOutputs).toBe(0)
+    expect(cell?.cost).toBeLessThanOrEqual(VIEW_COST)
+  })
+
+  it('counts a line for any line ending', () => {
+    for (const end of ['\n', '\r', '\r\n']) expect(codeCost(end.repeat(10))).toBe(2 + 10 * end.length + 22)
   })
 
   it('lets a drawing wait that is too large, or too much for its cell, and loses none', () => {
