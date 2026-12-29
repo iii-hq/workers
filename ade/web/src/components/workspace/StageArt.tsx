@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
  * `--stage-*` variables in index.css.
  */
 
-/** Built from source: a blueprint. A pre-release: a night sky, or the same sky at sunrise. */
+/** A debug build or a development page: a blueprint. A pre-release: a night sky, or the same sky at sunrise. */
 export function StageArt({ art }: { art: StageArtName }) {
   if (art === 'blueprint') return <DevBlueprintArt />
   return <NightSkyArt sunrise={art === 'sunrise'} />

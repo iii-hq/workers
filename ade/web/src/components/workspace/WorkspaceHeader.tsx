@@ -16,7 +16,7 @@ import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
-import { useRunningVersions } from '@/hooks/use-running-versions'
+import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
@@ -79,6 +79,7 @@ export function WorkspaceHeader({
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
   const versions = useRunningVersions()
+  useStageIcon(versions)
 
   return (
     <>

@@ -1,11 +1,9 @@
-import { useEffect } from 'react'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { StageArt } from '@/components/workspace/StageArt'
 import {
   type RunningVersions,
   releaseStage,
   stageArt,
-  stageIcon,
   stageLabel,
   versionsLine,
 } from '@/lib/release-stage'
@@ -16,7 +14,7 @@ const MARK = 'h-[1.2rem] w-auto'
 /**
  * The mark in the top bar. A stable release shows it bare; any other build
  * shows it on that build's colours with its name, so two consoles side by side
- * can't be mistaken for each other. The tab's icon follows.
+ * can't be mistaken for each other.
  */
 export function BrandMark({
   versions,
@@ -29,11 +27,6 @@ export function BrandMark({
   spread?: boolean
 }) {
   const stage = releaseStage(versions)
-
-  useEffect(() => {
-    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-    if (icon) icon.href = new URL(stageIcon(stage), document.baseURI).href
-  }, [stage])
 
   if (!stage) {
     return (
@@ -54,15 +47,17 @@ export function BrandMark({
       title={versionsLine(versions) || undefined}
       className={cn(
         'flex h-8 shrink-0 items-center gap-2 text-(--stage-ink)',
-        spread ? 'mr-6 pl-1.5' : 'relative overflow-hidden rounded-md px-2',
+        spread
+          ? 'me-1.5 ps-1.5 lg:me-6'
+          : 'relative overflow-hidden rounded-md px-2',
         className,
       )}
     >
       <span
         aria-hidden
         className={cn(
-          'pointer-events-none absolute inset-y-0 left-0',
-          spread ? 'stage-spread -z-1 w-56' : 'right-0',
+          'pointer-events-none absolute inset-y-0 start-0',
+          spread ? 'stage-spread -z-1 w-36 lg:w-56' : 'end-0',
         )}
       >
         <StageArt art={stageArt(stage)} />
@@ -70,7 +65,15 @@ export function BrandMark({
       <span className="relative flex">
         <Wordmark appearance="live" tone="inverse" className={MARK} />
       </span>
-      <span className="relative text-xs font-medium">{stageLabel(stage)}</span>
+      {/* In a narrow window the tabs need the room: the colours stay. */}
+      <span
+        className={cn(
+          'relative text-xs font-medium',
+          spread && 'max-lg:sr-only',
+        )}
+      >
+        {stageLabel(stage)}
+      </span>
     </span>
   )
 }

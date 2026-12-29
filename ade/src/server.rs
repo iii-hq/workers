@@ -813,8 +813,13 @@ mod tests {
         // The daemon's namespace (III_COMPOSE_NAMESPACE): null outside Compose.
         assert!(value.get("compose_namespace").is_some());
         assert!(value.get("compose_file").is_some());
-        // Tests are debug builds, which say so.
-        assert_eq!(value["version"], concat!(env!("CARGO_PKG_VERSION"), "+dev"));
+        // Only a debug build says so.
+        let version = value["version"].as_str().unwrap();
+        assert_eq!(
+            version.strip_suffix("+dev").unwrap_or(version),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(version.ends_with("+dev"), cfg!(debug_assertions));
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
     }

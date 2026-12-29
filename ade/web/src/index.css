@@ -856,6 +856,10 @@
     mask-image: linear-gradient(to right, black 40%, transparent);
   }
 
+  [dir="rtl"] .stage-spread {
+    mask-image: linear-gradient(to left, black 40%, transparent);
+  }
+
   .stage-sunrise {
     --stage-night-top: oklch(0.597533 0.120694 43.455);
     --stage-night-mid: oklch(0.437763 0.101287 34.86);

@@ -14,6 +14,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
 import { useThemePreference } from '@/hooks/use-theme'
 import {
   ConversationsProvider,
@@ -48,6 +49,7 @@ export function Standalone({
   injectableUiRuntime?: Promise<InjectableUiRuntime>
 }) {
   const [theme, setTheme] = useThemePreference()
+  useStageIcon(useRunningVersions())
   const hash = useHash()
   const live = useMemo(() => standaloneRouteFromHash(hash), [hash])
   // Settings swap the hash for `#/configuration…`: the surface underneath

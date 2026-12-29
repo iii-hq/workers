@@ -1,4 +1,4 @@
-/** A build that isn't a stable release, as the console names it. */
+/** A debug build or a pre-release, as the console names it. */
 export type ReleaseStage = 'dev' | 'alpha' | 'beta' | 'rc' | 'preview'
 
 /** The least finished first: with several versions running, that one counts. */
