@@ -152,6 +152,18 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(section?.textContent).toContain('In review')
   })
 
+  it('shows how an item stands where only the harness says it', async () => {
+    const { title, state, ...named } = issue
+    mocks.call.mockImplementation((fn: string) =>
+      fn === 'harness::links'
+        ? Promise.resolve({ items: [{ ...named, title, state }] })
+        : new Promise(() => {}),
+    )
+    const section = await render([named])
+    expect(section?.textContent).toContain('#7The till is stuck')
+    expect(section?.textContent).toContain('In review')
+  })
+
   it('shows a finished issue as done, and one that was dropped as neither', async () => {
     const closed = (key: string, name?: string) => ({
       ...issue,

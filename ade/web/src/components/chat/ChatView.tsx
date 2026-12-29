@@ -44,6 +44,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -164,7 +165,7 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
-import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { linkedExtra, linkHolder } from '@/lib/linked-items'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -785,13 +786,11 @@ export function ChatView({
     [conversationMetadata],
   )
   const gathered = contextItems.items
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversationsCtx?.conversations ?? [],
-  )
-  const linked = useMemo(
-    () => linkedItems({ sessionMetadata: linkMetadata }),
-    [linkMetadata],
+  // The chat on screen: its text says how what is linked stands.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversationsCtx?.conversations ?? []),
+    realBackend,
+    conversation.status,
   )
   const contextCount = useMemo(() => {
     if (!gathered) return 0
