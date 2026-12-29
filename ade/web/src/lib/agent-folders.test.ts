@@ -43,6 +43,13 @@ describe('foldersOfCall', () => {
       { command: 'env --chdir=/a sh -c "cd b"; sudo -D /c make; cd src' },
       ['/a', '/a/b', '/c'],
     ],
+    [{ command: 'env -iC/a make; sudo -n -u me -D /b make' }, ['/a', '/b']],
+    [{ command: 'timeout -k 5 60 env -u X -C /a make' }, ['/a']],
+    // Options of the program that they run.
+    [{ command: 'timeout 60 curl -D - http://x', cwd: '/a' }, ['/a']],
+    [{ command: 'sudo install -D -m 644 a b', cwd: '/a' }, ['/a']],
+    [{ command: 'timeout 60 rg -C 3 foo', cwd: '/a' }, ['/a']],
+    [{ command: 'env A=1 make -C /b', cwd: '/a' }, ['/a']],
     // Words that are only words.
     [{ command: 'ssh host "cd /srv && ls"' }, []],
     [{ command: 'cd /b && docker run x sh -c "cd /srv"' }, ['/b']],
