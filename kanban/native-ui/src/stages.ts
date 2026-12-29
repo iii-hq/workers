@@ -3,13 +3,13 @@
  * are called, and the small block that draws one. Pure: no `iii`.
  */
 
-import type { Hue } from '@iii-dev/native-ui'
+import type { Block, Hue } from '@iii-dev/native-ui'
 import type { Column } from './api'
 import { last } from './format'
 
 export type Stage = 'todo' | 'doing' | 'review' | 'done' | 'canceled'
 
-const STAGES: readonly string[] = ['todo', 'doing', 'review', 'done', 'canceled']
+export const STAGES: readonly Stage[] = ['todo', 'doing', 'review', 'done', 'canceled']
 
 /** The columns of a board and the two that close a ticket. */
 export interface Board {
@@ -30,7 +30,7 @@ export function stagesOf(board: Board): Map<string, Stage> {
   const under = open.filter((c, i) => !todo(c, i))
   for (const c of board.columns) {
     const i = open.indexOf(c)
-    if (c.stage && STAGES.includes(c.stage)) out.set(c.id, c.stage as Stage)
+    if (STAGES.some((s) => s === c.stage)) out.set(c.id, c.stage as Stage)
     else if (c.id === board.done) out.set(c.id, 'done')
     else if (c.id === board.canceled) out.set(c.id, 'canceled')
     else if (todo(c, i)) out.set(c.id, 'todo')
@@ -55,21 +55,14 @@ export function asideOf(board: Board): string[] {
     .map((c) => c.id)
 }
 
-export interface Block {
-  state: 'done' | 'doing' | 'todo' | 'past'
-  hue?: Hue
-}
-
-/** A stage's block. Review has no look of its own in catalogue 7: it is drawn as what is behind, in the ink. */
+/** A stage's block. */
 export function blockOf(stage: Stage | undefined, hue: Hue): Block[] {
   const own = hue === 'none' ? {} : { hue }
   switch (stage) {
     case 'done':
-      return [{ state: 'done', ...own }]
-    case 'doing':
-      return [{ state: 'doing', ...own }]
     case 'review':
-      return [{ state: 'past' }]
+    case 'doing':
+      return [{ state: stage, ...own }]
     default:
       return [{ state: 'todo' }]
   }
