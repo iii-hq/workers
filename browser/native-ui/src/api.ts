@@ -311,10 +311,7 @@ export const browser = {
   list: () => call<{ sessions?: unknown }>('sessions::list', {}).then((r) => sessionsOf(r?.sessions)),
   /** `preview: false`: this app shows the tab itself, consoles need not pop a preview of it. */
   start: (incognito: boolean, profile?: string) =>
-    call<StartResult>(
-      'sessions::start',
-      compact({ incognito: incognito || undefined, profile, preview: false }),
-    ),
+    call<StartResult>('sessions::start', compact({ incognito: incognito || undefined, profile, preview: false })),
   /** The profiles beside the default one; none from a worker that has no profiles. */
   ownProfiles: () =>
     call<{ profiles?: unknown }>('profiles::list', {}, PROFILES_TIMEOUT).then(

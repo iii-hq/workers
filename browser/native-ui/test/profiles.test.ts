@@ -50,7 +50,11 @@ describe('browser profiles', () => {
         { session_id: 'b', url: 'https://b.test/', title: 'B', profile: { id: 'gone' } },
       ],
     })
-    expect(rows(host).slice(1).map((r) => [r.kind, r.icon, r.badge])).toEqual([
+    expect(
+      rows(host)
+        .slice(1)
+        .map((r) => [r.kind, r.icon, r.badge]),
+    ).toEqual([
       [3, 'moon', 'Work · asleep'],
       [3, 'globe', 'Removed profile'],
     ])
