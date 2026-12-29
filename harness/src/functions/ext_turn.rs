@@ -878,7 +878,17 @@ pub async fn send(
     let compacts = options.compact_first == Some(true)
         && target.compact
         && behind.is_none()
-        && last.is_some()
+        && match &last {
+            Some(last) => {
+                let answered = last.status == TurnStatus::Completed;
+                let context = Box::pin(reported_context(deps, last)).await;
+                let now = AgentMessage::now_ms();
+                context.is_none_or(|context| {
+                    !crate::autocompact::stays_whole(&context, answered, true, now)
+                })
+            }
+            None => false,
+        }
         && crate::compaction::parse_message(&message).is_none();
     let behind = if compacts {
         let command =
