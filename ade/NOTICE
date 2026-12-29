@@ -24,7 +24,8 @@ fixes were taken from T3 Code since:
 
 web/src/lib/mentions/at-trigger.ts comes from T3 Code too, at commit
 65724f4a03df1a436826866855f44e2f082834e8: how the composer's @ menu stays open
-across the spaces in a name. It uses ADE's own types and results.
+across the spaces in a name. It uses ADE's own types and results. So does the
+idea of MenuRows.tsx beside the composer's menus, at commit e997bff3967.
 
 T3 Code is under this license:
 

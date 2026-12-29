@@ -1,7 +1,8 @@
 import type { MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin'
-import { Fragment, type ReactNode, useId, useLayoutEffect, useRef } from 'react'
+import { type ReactNode, useId, useLayoutEffect, useRef } from 'react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { cn } from '@/lib/utils'
+import { MenuRows } from './MenuRows'
 
 /**
  * Shared typeahead dropdown chrome for the composer's `/`, `@`, and `#`
@@ -184,7 +185,14 @@ export function FlipMenu<T extends MenuOption>({
         aria-labelledby={title ? titleId : undefined}
         className={cn('min-h-0 overflow-y-auto', options.length > 0 && 'py-1')}
       >
-        {options.map((opt, i) => {
+        <MenuRows
+          count={options.length}
+          rowHeight={rowSize === 'md' ? 32 : 28}
+          active={selectedIndex ?? -1}
+          keyOf={(i) => getOptionKey(options[i])}
+        >
+          {(i, of) => {
+          const opt = options[i]
           const active = i === selectedIndex
           const section = getOptionSection?.(opt) ?? null
           const previous =
@@ -203,7 +211,7 @@ export function FlipMenu<T extends MenuOption>({
               </div>
             ) : null
           return (
-            <Fragment key={getOptionKey(opt)}>
+            <>
               {header}
               <div
                 role="option"
@@ -212,6 +220,8 @@ export function FlipMenu<T extends MenuOption>({
                 tabIndex={-1}
                 aria-selected={active}
                 aria-disabled={isDisabled?.(opt) || undefined}
+                aria-posinset={of && i + 1}
+                aria-setsize={of}
                 ref={(el) => opt.setRefElement(el)}
                 // Not on enter: a menu that opens under a resting pointer
                 // would hand it the row that Enter picks.
@@ -232,9 +242,10 @@ export function FlipMenu<T extends MenuOption>({
               >
                 {renderOption(opt)}
               </div>
-            </Fragment>
+            </>
           )
-        })}
+        }}
+        </MenuRows>
       </div>
       {footer ? (
         <div

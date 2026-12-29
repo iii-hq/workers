@@ -219,6 +219,29 @@ it('leaves Enter to the message when nothing is what was typed', async () => {
   expect(onSubmit.mock.lastCall?.[0].text).toBe('/zzz')
 })
 
+// Prevents: a menu that opens late because it draws hundreds of rows.
+it('draws only the rows near the view of a long list', async () => {
+  const ids = Array.from({ length: 300 }, (_, i) => `skill-${1000 + i}`)
+  answers = { [SKILLS]: () => skills(...ids) }
+  await open('/')
+  const all = Number(options()[0].getAttribute('aria-setsize'))
+  expect(all).toBeGreaterThanOrEqual(300)
+  expect(options().length).toBeLessThan(50)
+  // The last one is far away: it is drawn, named and picked all the same.
+  await press('ArrowUp')
+  const active = field().getAttribute('aria-activedescendant') ?? ''
+  const row = document.getElementById(active)
+  expect(row?.getAttribute('aria-posinset')).toBe(String(all))
+  expect(options().length).toBeLessThan(60)
+  const name = nameOf(row)
+  await press('Enter')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe(`/skill:${name}`)
+  // A short list is drawn whole, without counting for the reader.
+  await type('/skill-1007')
+  expect(options()[0].hasAttribute('aria-setsize')).toBe(false)
+})
+
 it('picks a close spelling once somebody moves to it', async () => {
   answers = { [SKILLS]: () => skills('template-picker') }
   await open('look in /tmp')

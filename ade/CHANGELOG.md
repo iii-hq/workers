@@ -50,6 +50,8 @@
   as before.
 - **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
   stays open as long as a found name contains it, and in ordinary prose Enter sends.
+- **The message box's menus open as fast with hundreds of skills.** Past 50 rows only those near the
+  view are drawn, and the highlighted one. In both message boxes.
 - **`$` and `:` for skills, in the rich text composer.** `$` lists your skills alone and puts in the
   one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
   into the message, for you to change before it goes out. Enter waits while it is read, and if you

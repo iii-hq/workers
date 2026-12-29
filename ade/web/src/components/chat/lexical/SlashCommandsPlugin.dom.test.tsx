@@ -417,6 +417,19 @@ it('is silent about a list the engine does not have', async () => {
   expect(document.body.textContent).not.toContain('Could not load')
 })
 
+// Prevents: a menu that opens late because it draws hundreds of rows.
+it('draws only the rows near the view of a long list', async () => {
+  const ids = Array.from({ length: 300 }, (_, i) => `skill-${1000 + i}`)
+  answers = { [SKILLS]: () => skills(...ids) }
+  await open('/skill')
+  const drawn = [...document.querySelectorAll('[role="option"]')]
+  expect(drawn.length).toBeGreaterThan(5)
+  expect(drawn.length).toBeLessThan(50)
+  expect(Number(drawn[0].getAttribute('aria-setsize'))).toBeGreaterThanOrEqual(
+    300,
+  )
+})
+
 it('names the highlighted row to a screen reader', async () => {
   answers = { [SKILLS]: () => skills('review') }
   await open('/')

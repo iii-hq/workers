@@ -1,6 +1,5 @@
 import type { Editor } from '@tiptap/core'
 import {
-  Fragment,
   type Ref,
   type RefObject,
   useEffect,
@@ -42,6 +41,7 @@ import { primeMentionView } from '@/lib/mentions/views'
 import { SKILL_PREFIX } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
+import { MenuRows } from '../../lexical/MenuRows'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
 import { MenuFrame } from './MenuFrame'
@@ -233,13 +233,20 @@ export function ComposerMenu({
         aria-label={title}
         className={cn('min-h-0 overflow-y-auto', items.length > 0 && 'py-1')}
       >
-        {items.map((item, index) => {
+        <MenuRows
+          count={items.length}
+          rowHeight={32}
+          active={active}
+          keyOf={(index) => items[index].key}
+        >
+          {(index, of) => {
+          const item = items[index]
           const header =
             item.section && item.section.key !== items[index - 1]?.section?.key
               ? item.section
               : null
           return (
-            <Fragment key={item.key}>
+            <>
               {header ? (
                 <div
                   role="presentation"
@@ -258,6 +265,8 @@ export function ComposerMenu({
                 tabIndex={-1}
                 aria-selected={index === active}
                 aria-disabled={item.disabled || undefined}
+                aria-posinset={of && index + 1}
+                aria-setsize={of}
                 // A menu that opens under a resting pointer keeps its row.
                 onMouseMove={({ movementX, movementY }) => {
                   if (index !== active && (movementX || movementY)) moveTo(item)
@@ -275,9 +284,10 @@ export function ComposerMenu({
               >
                 {item.row}
               </div>
-            </Fragment>
+            </>
           )
-        })}
+        }}
+        </MenuRows>
       </div>
       {note ? (
         <div
