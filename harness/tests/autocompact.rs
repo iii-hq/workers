@@ -2675,6 +2675,7 @@ async fn a_summary_is_written_before_the_cache_ends_and_used_on_return() {
             "the chat's own"
         );
     }
+    gone_cold(&mut stack.store());
     send_back(&stack, Some(true)).await;
     stack.run(S, 0).await;
     assert_eq!(stack.compactions_of(), 1);
