@@ -743,6 +743,7 @@ mod tests {
                     iii_cli_env: row.iii_cli_env,
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
+                    continues_commands: row.continues_commands,
                     account_family: row.account_family,
                     asks_in: row.asks_in,
                 }
@@ -1435,6 +1436,24 @@ mod tests {
         assert!(!own.agents["codex"].builtin);
         assert!(iii_cli_env(BUILTINS, &own.agents["codex"]).is_empty());
         assert!(!moves_sessions(BUILTINS, &own.agents["codex"]));
+    }
+
+    #[test]
+    fn only_builtin_codex_needs_command_continuations() {
+        let continuing: Vec<_> = BUILTINS
+            .iter()
+            .filter(|row| row.continues_commands)
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(continuing, ["codex"]);
+        let mut entry = check_agent("codex", &json!({"command": "codex-acp"})).unwrap();
+        assert!(!continues_commands(BUILTINS, &entry));
+        entry.builtin = true;
+        assert!(continues_commands(BUILTINS, &entry));
+        for key in ["opencode", "antigravity", "muse"] {
+            entry.key = key.to_string();
+            assert!(!continues_commands(BUILTINS, &entry));
+        }
     }
 
     #[test]

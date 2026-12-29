@@ -339,7 +339,9 @@ pub(crate) async fn run(
         let cards = turn.mapper.take_calls(live.left_running.running());
         live.left_running.hold_cards(cards);
     }
-    if turn.cancelling && live.as_ref().is_some_and(|live| live.continues_commands) {
+    if (turn.cancelling || matches!(&result, Ok(StopReason::Aborted)))
+        && live.as_ref().is_some_and(|live| live.continues_commands)
+    {
         Live::stop(&mut live, turn.timings().stop_grace).await;
     }
     let report = turn.end(result).await;
