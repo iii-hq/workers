@@ -809,6 +809,9 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
