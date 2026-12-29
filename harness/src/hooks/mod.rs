@@ -597,13 +597,21 @@ impl HookRegistry {
         self.iii.is_observed(point.function_id())
     }
 
+    /// The observers of `point` asked for iii's own chats: one that names only
+    /// other harnesses says nothing about a call here.
+    pub(crate) fn own_bindings(&self, point: HookPoint) -> Vec<HookBinding> {
+        let mut bindings = self.bindings(point);
+        bindings.retain(|binding| binding.covers(crate::functions::harnesses::III));
+        bindings
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.
     pub fn approval_gate_bound(&self) -> bool {
-        self.bindings(HookPoint::PreCall)
+        self.own_bindings(HookPoint::PreCall)
             .iter()
-            .any(|b| b.target == APPROVAL_GATE_ID && b.covers(crate::functions::harnesses::III))
+            .any(|b| b.target == APPROVAL_GATE_ID)
     }
 
     /// The `on-pre-generate` observers with a static `inject_prompt` that
@@ -705,7 +713,7 @@ impl HookRegistry {
         &self,
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id)
+        filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id)
     }
 }
 

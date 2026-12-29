@@ -301,3 +301,26 @@ async fn a_call_that_ended_comes_with_its_result() {
     let error = handle(&stack.deps, request, worker()).await.unwrap_err();
     assert_eq!(error.rejected_code().as_deref(), Some("no_result"));
 }
+
+// Prevents: a hook that names only another harness taken for one of iii's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_for_another_harness_is_none_of_iiis_own() {
+    use crate::filesystem_scope::{FILESYSTEM_ACCESS_WATCH_ID, FilesystemBoundary};
+    use crate::hooks::{APPROVAL_GATE_ID, ON_POST_CALL_FN, ON_PRE_CALL_FN};
+    for (harnesses, own) in [
+        (json!(["acp-*"]), false),
+        (json!(["iii", "acp-*"]), true),
+        (json!([]), true),
+    ] {
+        let hook = |target: &str| json!([{ "id": "h", "target": target, "args": { "harnesses": harnesses } }]);
+        let gate = Stack::with_hooks(ON_PRE_CALL_FN, hook(APPROVAL_GATE_ID)).await;
+        assert_eq!(gate.deps.hooks.approval_gate_bound(), own, "{harnesses}");
+        let watch = Stack::with_hooks(ON_POST_CALL_FN, hook(FILESYSTEM_ACCESS_WATCH_ID)).await;
+        let boundary = watch.deps.hooks.filesystem_boundary("shell::exec");
+        assert_eq!(
+            boundary == FilesystemBoundary::Workspace,
+            own,
+            "{harnesses}"
+        );
+    }
+}
