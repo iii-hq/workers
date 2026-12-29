@@ -78,18 +78,6 @@ export function PaneSplitMenu({ className }: { className?: string }) {
   const fullKey = shortcutText('panel.full')
   return (
     <span ref={slotRef} className={roomy ? 'contents' : 'hidden'}>
-      {/* The others are out of sight: the way back is, too, unless it shows. */}
-      {actions.full && actions.toggleFull ? (
-        <IconButton
-          label="Show all panels"
-          tooltipSide="bottom"
-          className={className}
-          onClick={actions.toggleFull}
-          data-pane-show-all=""
-        >
-          <Minimize2 aria-hidden className="size-4 shrink-0" />
-        </IconButton>
-      ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger
           render={

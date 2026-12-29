@@ -37,6 +37,7 @@ import { EmptyPane } from '@/components/workspace/EmptyPane'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
+  ExpandedPaneBar,
   PanelDragHandle,
   ResizeHandle,
 } from '@/components/workspace/pane-controls'
@@ -80,7 +81,13 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
-import { getFullPane, setFullPane, useFullPane } from '@/lib/full-pane'
+import {
+  bringBack,
+  expandPane,
+  fullPaneOf,
+  showAllPanes,
+  useFullPane,
+} from '@/lib/full-pane'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -472,13 +479,9 @@ export function App({
   const toggleFullPane = useCallback(() => {
     const { activeTab } = workspaceRef.current
     const ids = tabPaneIds(activeTab)
-    if (ids.includes(getFullPane() ?? '')) setFullPane(null)
-    else if (ids.length > 1)
-      setFullPane(
-        [focusedPaneId(activeTab), decisionCaller.current?.paneId].find(
-          (id) => id && ids.includes(id),
-        ) ?? ids[0],
-      )
+    if (fullPaneOf(activeTab)) return showAllPanes()
+    const used = [focusedPaneId(activeTab), decisionCaller.current?.paneId]
+    expandPane(activeTab, used.find((id) => id && ids.includes(id)) ?? ids[0])
   }, [])
   // The keys split the pane you are in, the way an editor splits the group
   // it is in; with focus outside every pane, the tab grows at that edge.
@@ -575,6 +578,8 @@ export function App({
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
       replaceHash('#/')
+      // The page it names may be open behind an expanded one.
+      showAllPanes()
       workspaceRef.current.openScreen(screen)
     }
     consume()
@@ -808,20 +813,9 @@ export function WorkspacePanes({
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
-  const requestedFull = useFullPane()
+  const expanded = useFullPane(activeTab)
   // A phone shows one pane at a time anyway.
-  const fullPane =
-    !singleColumn && columns > 1 && paneIds.includes(requestedFull ?? '')
-      ? requestedFull
-      : null
-  // A pane that is opened wants to be seen.
-  const seenPanes = useRef({ tabId: activeTab.id, paneIds })
-  useLayoutEffect(() => {
-    const before = seenPanes.current
-    seenPanes.current = { tabId: activeTab.id, paneIds }
-    if (before.tabId !== activeTab.id) return
-    if (paneIds.some((id) => !before.paneIds.includes(id))) setFullPane(null)
-  }, [activeTab.id, paneIds])
+  const fullPane = singleColumn ? null : expanded
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -1231,12 +1225,13 @@ export function WorkspacePanes({
       )
       if (panel?.contains(document.activeElement)) {
         const neighborColumn = column < columns - 1 ? column + 1 : column - 1
-        containerRef.current
-          ?.querySelector<HTMLElement>(
-            `[data-workspace-panel="${neighborColumn}"]`,
-          )
-          ?.focus({ preventScroll: true })
+        const neighbor = containerRef.current?.querySelector<HTMLElement>(
+          `[data-workspace-panel="${neighborColumn}"]`,
+        )
+        if (neighbor) bringBack(neighbor)
+        neighbor?.focus({ preventScroll: true })
       }
+      showAllPanes()
 
       if (reducedMotion) {
         setPanelCommandInFlight(workspaceSignatureRef.current)
@@ -1619,7 +1614,22 @@ export function WorkspacePanes({
     // not children: their nudge/preview transforms push past the scroller's
     // edge and would count toward its scrollWidth, flashing a classic
     // horizontal scrollbar that steals height from every pane (MOT-5202).
-    <div className="relative flex min-h-0 flex-1">
+    <div
+      className={cn(
+        'relative flex min-h-0 flex-1',
+        fullPane !== null && 'flex-col',
+      )}
+    >
+      {fullPane !== null ? (
+        <ExpandedPaneBar
+          count={columns}
+          onShowAll={() => {
+            showAllPanes()
+            const root = paneRoot(fullPane)
+            if (root) focusPane(root)
+          }}
+        />
+      ) : null}
       <section
         ref={containerRef}
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
@@ -1739,7 +1749,7 @@ export function WorkspacePanes({
                 }
               }}
             >
-              {columns > 1 ? (
+              {columns > 1 && fullPane === null ? (
                 <PanelDragHandle
                   index={column}
                   count={columns}
@@ -1794,9 +1804,9 @@ export function WorkspacePanes({
                             toggleFull:
                               columns > 1
                                 ? () =>
-                                    setFullPane(
-                                      fullPane === paneId ? null : paneId,
-                                    )
+                                    fullPane === paneId
+                                      ? showAllPanes()
+                                      : expandPane(activeTab, paneId)
                                 : undefined,
                             full: fullPane === paneId,
                             openScreens: openScreens,

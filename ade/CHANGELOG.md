@@ -26,8 +26,8 @@
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A panel can fill the workspace and go back.** Alt+Shift+E (⌃⌘E on a Mac), "Expand panel" in the
-  pane menu or the palette. The others stay open behind it, at their widths; the same key, the
-  button in the panel's header or going to one of them brings them back.
+  pane menu or the palette. The others stay open behind it, at their widths; the same key, "Show
+  all panels" above it, or going to one of them brings them back.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

@@ -29,6 +29,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/ui/Button'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { Pressable } from '@/components/ui/Pressable'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
@@ -70,6 +71,27 @@ const EDGE_NEAR_PX = 48
 const SCHEMATIC_MAX = 3
 /** Keyboard resize step, as a fraction of the container width. */
 const KEY_STEP = 0.02
+
+/** The way back from an expanded pane, in a row of its own: not every page has
+    a header, and nothing may cover the ones that do. */
+export function ExpandedPaneBar({
+  count,
+  onShowAll,
+}: {
+  count: number
+  onShowAll: () => void
+}) {
+  const key = bindingsFor('panel.full')[0]
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-ink-faint">
+      <span>1 of {count} panels</span>
+      <Button variant="ghost" size="sm" onClick={onShowAll}>
+        Show all panels
+        {key ? <KeyCombo binding={key} /> : null}
+      </Button>
+    </div>
+  )
+}
 
 interface PanelDragHandleProps {
   index: number
