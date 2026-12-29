@@ -245,14 +245,15 @@ export function ChatPanel({
     if (pinnedMissing && conversationId !== undefined && draftSeed)
       restoreDraft(conversationId, draftSeed)
   }, [pinnedMissing, conversationId, draftSeed, restoreDraft])
-  // A remembered chat outside the loaded list resolves through a watch, the
-  // way a pinned pane's does.
-  const unresolvedOwnId =
-    ownKey !== undefined && !ownConversation ? ownId : null
+  // The pane's own chat is held for as long as it is this one. That finds a
+  // remembered chat outside the loaded list, the way a pinned pane's watch
+  // does. And it is never let go between waiting for it and showing it, or
+  // the store would read it a second time.
+  const heldId = ownKey === undefined ? null : ownId
   useEffect(() => {
-    if (!unresolvedOwnId) return
-    return watchConversation(unresolvedOwnId)
-  }, [unresolvedOwnId, watchConversation])
+    if (!heldId) return
+    return watchConversation(heldId)
+  }, [heldId, watchConversation])
 
   // A remembered chat that no longer exists (an unsent draft from before a
   // reload, a deleted chat, another stack's chat) is let go: the pane falls
