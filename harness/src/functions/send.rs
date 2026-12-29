@@ -1626,12 +1626,15 @@ async fn claim_parked(
     entry_id: &str,
     timeout_ms: u64,
 ) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
-    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
-        return Ok(None);
-    };
-    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
-        return Ok(None);
+    let (row, guard) = loop {
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+        let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+            return Ok(None);
+        };
+        if let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? {
+            break (row, guard);
+        }
+        // Edited or moved since it was listed, or gone: look again.
     };
     let session = deps.session().await;
     if session.entry(session_id, entry_id).await?.is_some() {
