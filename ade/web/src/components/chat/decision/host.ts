@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { IiiClient } from '@/lib/iii-client'
 import type { SessionMeta } from '@/lib/sessions/types'
+import { fetchWorkspaceLayout } from '@/lib/workspace-layout'
 import { chatSessionScreen, parseWorkspaceTabs } from '@/lib/workspace-tabs'
 import type {
   DecisionChatHandle,
@@ -33,16 +34,10 @@ const listeners = new Set<() => void>()
 const pendingBindings = new Map<string, symbol>()
 const openingCopies = new Map<string, Promise<{ meta: SessionMeta }>>()
 
-async function copyHasColumn(
-  iii: Pick<IiiClient, 'call'>,
-  sessionId: string,
-): Promise<boolean> {
-  const layout = await iii.call<{ value?: Record<string, unknown> }>(
-    'ade::workspace::get',
-    {},
-  )
+/** In this window's layout, which in a chat's own window is not the shared one. */
+async function copyHasColumn(sessionId: string): Promise<boolean> {
   const screen = chatSessionScreen(sessionId)
-  return parseWorkspaceTabs(layout.value ?? {}).some((tab) =>
+  return parseWorkspaceTabs((await fetchWorkspaceLayout()) ?? {}).some((tab) =>
     tab.screens.includes(screen),
   )
 }
@@ -132,7 +127,7 @@ export function decisionChatCapabilities(
         const copy = opening
           ? (await opening).meta
           : await findDecisionSideChat(iii, request.key)
-        return copy && (await copyHasColumn(iii, copy.session_id))
+        return copy && (await copyHasColumn(copy.session_id))
           ? bind(copy, request, token)
           : null
       } finally {

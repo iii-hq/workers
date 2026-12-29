@@ -4,7 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { chatsSending, heldMessage } from '@/lib/chat-sends'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { refillComposers } from '@/lib/composer-refill'
 import type { Conversation } from '@/types/chat'
 
 /** A question card's answer that waits because the chat cannot send yet. */
@@ -112,8 +114,12 @@ it('survives a new composer, and stays in the draft when the chat closes', async
   await act(async () => mocks.askAgent('Update the summary', false))
   expect(editor()).not.toBe(first)
   expect(draft).toBe('half a thought\n\nUpdate the summary')
+  // Whatever takes the page away waits for it.
+  expect(chatsSending()).toEqual(['s-1'])
+  expect(heldMessage()).toContain('an answer waits beside your draft')
   await act(async () => root.unmount())
   expect(draft).toBe('half a thought\n\nUpdate the summary\n\nTree: Pear')
+  expect(chatsSending()).toEqual([])
 })
 
 it.each([
@@ -126,4 +132,13 @@ it.each([
   await show('b')
   expect(draft).toBe('half a thought\n\nTree: Pear')
   expect(editor()?.textContent).toContain('Tree: Pear')
+})
+
+it('shows what another window wrote in the draft', async () => {
+  await show('a')
+  const first = editor()
+  draft = 'half a thought, and the other half'
+  await act(async () => refillComposers(chat.id))
+  expect(editor()).not.toBe(first)
+  expect(editor()?.textContent).toBe('half a thought, and the other half')
 })

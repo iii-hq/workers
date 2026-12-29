@@ -12,7 +12,9 @@ import {
   useState,
 } from 'react'
 import { ConnectionNotice } from '@/components/ConnectionNotice'
+import { ChatWindowsNotice } from '@/components/chat/ChatInItsWindow'
 import { ChatPanel } from '@/components/chat/ChatPanel'
+import { ChatWindowStatus } from '@/components/chat/ChatWindowStatus'
 import { DecisionSideChat } from '@/components/chat/decision/DecisionSideChat'
 import {
   registerDecisionChatWorkspace,
@@ -22,6 +24,7 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
+import { NoticesHost } from '@/components/notices/NoticesHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -55,6 +58,7 @@ import {
 } from '@/components/workspace/use-screen-options'
 import { WorkspaceHeader } from '@/components/workspace/WorkspaceHeader'
 import {
+  hashForChatWindow,
   hashForSettingsLanding,
   replaceHash,
   useHashRoute,
@@ -73,7 +77,9 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
-import { requestChatDialog } from '@/lib/chat-requests'
+import { type ChatDialog, requestChatDialog } from '@/lib/chat-requests'
+import type { ChatWindowTarget } from '@/lib/chat-window-target'
+import { createChatWindows } from '@/lib/chat-windows-context'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
@@ -133,6 +139,10 @@ import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsave
 import { ExtPage } from '@/pages/Ext'
 import { TracesV2 } from '@/pages/TracesV2'
 import { Workers } from '@/pages/Workers'
+import {
+  setPendingWorkerSearch,
+  takePendingWorkerSearch,
+} from '@/pages/Workers/pending-selection'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -255,7 +265,12 @@ export function App({
       }),
     [],
   )
-  const tabLimit = useTabLimit()
+  // A chat in its own window (`#/chat/<id>`) is this same app around that one
+  // chat: no workspace tabs, and what belongs in the main window goes there.
+  const [windows] = useState(createChatWindows)
+  const ownChat = windows.own
+  const configuredTabLimit = useTabLimit()
+  const tabLimit = ownChat === null ? configuredTabLimit : 1
   const workspace = useWorkspaceTabs({ tabLimit })
   const { activeTabId, layoutSource } = workspace
   // One report per change of what the active workspace shows: switching tabs
@@ -393,7 +408,12 @@ export function App({
   const decisionCaller = useRef<{ tabId: string; paneId: string } | null>(null)
   const panelCommandsRef = useRef<WorkspacePanelCommands | null>(null)
   const openWorkspaceScreen = useCallback(
-    (screen: TabScreen, placement?: ScreenPlacement) => {
+    (asked: TabScreen, placement?: ScreenPlacement) => {
+      // The chat pane of a chat's own window is that chat's.
+      const screen =
+        asked === CHAT_SCREEN && ownChat !== null
+          ? chatSessionScreen(ownChat)
+          : asked
       // The keyboard asked for this screen, so the keyboard lands in it: the
       // panes consume the request once the screen has a pane.
       requestPaneFocus(screen)
@@ -404,7 +424,7 @@ export function App({
         focusRequestedPane(workspaceRef.current.activeTab),
       )
     },
-    [],
+    [ownChat],
   )
   useEffect(
     () =>
@@ -453,6 +473,44 @@ export function App({
         },
       }),
     [openWorkspaceScreen],
+  )
+  /** A page asked for by name: beside a chat in its own window goes only
+      what that chat opens itself, so there it is the main window's. */
+  const goToScreen = useCallback(
+    (screen: TabScreen) => {
+      if (ownChat === null) openWorkspaceScreen(screen)
+      else
+        void windows.goTo({
+          kind: 'screen',
+          screen,
+          search:
+            (screen === 'workers' && takePendingWorkerSearch()) || undefined,
+        })
+    },
+    [ownChat, windows, openWorkspaceScreen],
+  )
+  const openChatDialog = useCallback(
+    (dialog: ChatDialog) => {
+      if (ownChat !== null) {
+        void windows.goTo({ kind: 'dialog', dialog })
+        return
+      }
+      openWorkspaceScreen(CHAT_SCREEN)
+      requestChatDialog(dialog)
+    },
+    [ownChat, windows, openWorkspaceScreen],
+  )
+  /** What a chat's window sent here, or kept for want of a main one. */
+  const showTarget = useCallback(
+    (target: Exclude<ChatWindowTarget, { kind: 'chat' }>) => {
+      if (target.kind === 'dialog') {
+        openChatDialog(target.dialog)
+        return
+      }
+      if (target.search) setPendingWorkerSearch(target.search)
+      openWorkspaceScreen(target.screen)
+    },
+    [openChatDialog, openWorkspaceScreen],
   )
   const stepPaneFocus = useCallback((delta: 1 | -1) => {
     const roots = tabPaneIds(workspaceRef.current.activeTab)
@@ -532,9 +590,10 @@ export function App({
   )
   // Closing settings only drops the `#/configuration` hash: the hash never
   // named the active tab, so the workspace stays exactly where it was.
+  const homeHash = ownChat === null ? '#/' : hashForChatWindow(ownChat)
   const closeSettings = useCallback(() => {
-    window.location.replace('#/')
-  }, [])
+    window.location.replace(homeHash)
+  }, [homeHash])
   const requestCloseSettings = useCallback(() => {
     trySettingsNavigation(closeSettings)
   }, [closeSettings, trySettingsNavigation])
@@ -561,13 +620,14 @@ export function App({
     const consume = () => {
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
-      replaceHash('#/')
-      workspaceRef.current.openScreen(screen)
+      replaceHash(homeHash)
+      if (ownChat === null) workspaceRef.current.openScreen(screen)
+      else goToScreen(screen)
     }
     consume()
     window.addEventListener('hashchange', consume)
     return () => window.removeEventListener('hashchange', consume)
-  }, [layoutSource])
+  }, [layoutSource, homeHash, ownChat, goToScreen])
 
   const paletteWorkspace = useMemo(
     (): PaletteWorkspace => ({
@@ -602,17 +662,11 @@ export function App({
     'app.settings': toggleSettings,
     'app.shortcuts': () => setShortcutsOpen((current) => !current),
     // Both open the chat pane first: the dialogs live in it.
-    'chat.new': () => {
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('new-chat')
-    },
-    'project.add': () => {
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('add-project')
-    },
-    'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
-    'page.workers': () => openWorkspaceScreen('workers'),
-    'page.traces': () => openWorkspaceScreen('traces'),
+    'chat.new': () => openChatDialog('new-chat'),
+    'project.add': () => openChatDialog('add-project'),
+    'page.chat': () => goToScreen(CHAT_SCREEN),
+    'page.workers': () => goToScreen('workers'),
+    'page.traces': () => goToScreen('traces'),
     // At the limit ⌃T says so instead of doing nothing.
     'workspace.create': () => createTabOrNotice(workspaceRef.current),
     'workspace.next': () => workspaceRef.current.activateAdjacent(1),
@@ -639,6 +693,8 @@ export function App({
       onConversationPanelRequested={(conversationId) => {
         openWorkspaceScreen(chatSessionScreen(conversationId))
       }}
+      chatWindows={windows}
+      onShowTarget={showTarget}
     >
       <Sheet>
         <WorkspaceHeader
@@ -654,8 +710,12 @@ export function App({
           }}
           theme={themePreference}
           onThemeChange={setThemePreference}
+          bare={ownChat !== null}
         />
         <ConnectionNotice />
+        {ownChat === null ? null : (
+          <ChatWindowStatus sessionId={ownChat} windows={windows} />
+        )}
         <WorkspacePanes
           workspace={workspace}
           commandsRef={panelCommandsRef}
@@ -666,6 +726,13 @@ export function App({
           onPaneInteraction={(paneId) => {
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
+          keepScreen={ownChat === null ? undefined : chatSessionScreen(ownChat)}
+        />
+        <ChatWindowsNotice windows={windows} />
+        <NoticesHost
+          windows={windows}
+          covered={view === 'configuration'}
+          uncover={requestCloseSettings}
         />
         <ExtOverlays />
         <EngineDisconnectOverlay />
@@ -692,12 +759,16 @@ export function App({
           />
         ) : null}
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-        <EmailPrompt />
-        <OnboardingWizardHost />
+        {ownChat === null ? (
+          <>
+            <EmailPrompt />
+            <OnboardingWizardHost />
+          </>
+        ) : null}
         <PaletteHost
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
-          openScreen={openWorkspaceScreen}
+          openScreen={goToScreen}
           workspace={paletteWorkspace}
           onOpenSettings={openSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -728,6 +799,8 @@ interface WorkspacePanesProps {
     paneTabId: string,
     close: () => void,
   ) => void
+  /** The chat this window is for: its pane is never closed. */
+  keepScreen?: TabScreen
 }
 
 interface PanelPresence {
@@ -775,6 +848,7 @@ export function WorkspacePanes({
   onRequestClosePanes,
   onRequestClosePaneTab,
   onPaneInteraction,
+  keepScreen,
 }: WorkspacePanesProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { activeTab } = workspace
@@ -1533,9 +1607,13 @@ export function WorkspacePanes({
     [activeTab.id, onRequestClosePanes, paneIds, setPanelCommandInFlight],
   )
 
-  const openScreens = activeTab.screens.filter(
-    (candidate): candidate is TabScreen => candidate !== null,
-  )
+  // A chat's own window has no chat list to open beside it.
+  const openScreens = [
+    ...activeTab.screens.filter(
+      (candidate): candidate is TabScreen => candidate !== null,
+    ),
+    ...(keepScreen ? [CHAT_SCREEN] : []),
+  ]
   // An empty column offers what the split menu offers: a page already open in
   // this tab is not opened twice (a page finds its column by screen).
   const emptyPaneOptions = screenOptions.filter(
@@ -1755,7 +1833,8 @@ export function WorkspacePanes({
                                 beside: { paneId, screen: next },
                               }),
                             closeOthers:
-                              columns > 1
+                              columns > 1 &&
+                              (!keepScreen || screen === keepScreen)
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
                             openScreens: openScreens,
@@ -1774,7 +1853,11 @@ export function WorkspacePanes({
                       panelSide={panelSide}
                       screenOptions={screenOptions}
                       extPageTitles={extPageTitles}
-                      onClosePane={closePane}
+                      onClosePane={
+                        keepScreen && screen === keepScreen
+                          ? undefined
+                          : closePane
+                      }
                       onActivate={(paneTabId) =>
                         workspace.activatePaneTab(
                           activeTab.id,
@@ -1861,8 +1944,9 @@ interface ScreenBodyProps {
   tabId: string
   /** Hosting pane id; the key under which the page reports unsaved work. */
   paneId: string
-  /** Close this pane — the standard PageHeader ✕ on screens that carry it. */
-  onClose: () => void
+  /** Close this pane — the standard PageHeader ✕ on screens that carry it.
+      Absent where the pane stays: the chat of a chat's own window. */
+  onClose?: () => void
 }
 
 /** One workspace-tab column: the page (or chat view) the screen names.
@@ -1902,7 +1986,12 @@ function ScreenBody({
   )
   if (isChatScreen(screen)) {
     if (conversationId && (decisionBinding || decisionCopy))
-      return <DecisionSideChat sessionId={conversationId} onClose={onClose} />
+      return (
+        <DecisionSideChat
+          sessionId={conversationId}
+          onClose={onClose ?? (() => {})}
+        />
+      )
     // The compact header variant — a tab column is width-constrained the
     // same way the old side dock was, especially in two-column layouts.
     return (
@@ -1956,7 +2045,7 @@ interface PaneScreensProps {
   screenOptions: readonly ScreenOption[]
   extPageTitles: ReadonlyMap<string, string>
   /** Close the whole pane (its last tab, or its page's own close). */
-  onClosePane: () => void
+  onClosePane?: () => void
   onActivate: (paneTabId: string) => void
   /** Close one tab of a pane that has several. */
   onCloseTab: (paneTabId: string) => void
@@ -1986,7 +2075,8 @@ function PaneScreens({
   const entries = paneTabsOf(tab, paneId)
   const several = entries.length > 1
   const active = entries.find((entry) => entry.screen === screen)
-  const closeEntry = (id: string) => (several ? onCloseTab(id) : onClosePane())
+  const closeEntry = (id: string) =>
+    several ? onCloseTab(id) : onClosePane?.()
   return (
     <>
       {several && active ? (
@@ -2031,7 +2121,11 @@ function PaneScreens({
                 panelSide={panelSide}
                 tabId={tab.id}
                 paneId={entry.id}
-                onClose={() => closeEntry(entry.id)}
+                onClose={
+                  several || onClosePane
+                    ? () => closeEntry(entry.id)
+                    : undefined
+                }
               />
             </div>
           )

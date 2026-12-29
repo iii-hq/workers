@@ -457,7 +457,7 @@ it('a refusal that comes after a Stop still brings the message back', async () =
       _model: string,
       options?: ChatStreamOptions,
     ) {
-      refuse = (error) => options?.onSendFailed?.(error)
+      refuse = (error) => options?.onSendEnded?.(error)
       await new Promise<void>((resolve) =>
         options?.signal?.addEventListener('abort', () => resolve()),
       )

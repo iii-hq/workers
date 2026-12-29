@@ -3,6 +3,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ChatWindows } from '@/lib/chat-windows'
+import { noDrafts } from '@/lib/chat-windows.testkit'
+import { ChatWindowsProvider } from '@/lib/chat-windows-context'
 import {
   answerProposal,
   DecisionSideChat,
@@ -481,4 +484,40 @@ describe('DecisionSideChat', () => {
     })
     expect(container.textContent).toContain('Kept in your chat list')
   })
+})
+
+it('leaves a side chat that is in a window of its own to that window', async () => {
+  const said = new Set<(event: { data: unknown }) => void>()
+  const windows = new ChatWindows({
+    own: null,
+    window,
+    openChannel: () =>
+      ({
+        postMessage: () => {},
+        close: () => {},
+        set onmessage(hear: (event: { data: unknown }) => void) {
+          said.add(hear)
+        },
+      }) as unknown as BroadcastChannel,
+    become: () => {},
+  })
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatWindowsProvider
+          windows={windows}
+          store={{ ...noDrafts, openConversation: () => {} }}
+        >
+          <DecisionSideChat sessionId="copy" onClose={() => {}} />
+        </ChatWindowsProvider>
+      </TooltipProvider>,
+    ),
+  )
+  expect(container.textContent).toContain('Side chat reply')
+  await act(async () => {
+    for (const hear of said)
+      hear({ data: { type: 'start', id: 'copy', from: 'w2' } })
+  })
+  expect(container.textContent).not.toContain('Side chat reply')
+  expect(container.textContent).toContain('This chat is in its own window')
 })

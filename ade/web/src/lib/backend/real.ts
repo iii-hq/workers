@@ -525,15 +525,17 @@ async function* realStream(
       opts,
     )
     void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        opts?.onSendEnded?.(null)
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
-        // After a Stop nobody reads this stream any more.
-        if (signal?.aborted) opts?.onSendFailed?.(kickoffError)
+        opts?.onSendEnded?.(kickoffError)
         wake()
       })
 
