@@ -10,29 +10,31 @@
 
 import { inlineFileIcon } from './inline-code-kind'
 
+/** The lines a file name is followed by: `:12`, `:12-20`, `:12:5`, `#L12-L20`. */
+export const LINES = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L?\d+)?)$/
+
 const ATTRIBUTE =
   /(?:^|\s)(?:title|file(?:name)?)=(?:"(?!\s*")([^"]+)"|'(?!\s*')([^']+)'|([^\s"']\S*))/i
 const FILE_NAME =
   /^(?:\/|(?:\.{1,2}\/)*)\.?[\p{L}\p{N}_@][\p{L}\p{M}\p{N}_@./-]*\.[A-Za-z0-9]+$/u
 
+const isFile = (word: string) =>
+  FILE_NAME.test(word) && (word.includes('/') || inlineFileIcon(word) !== null)
+
 /**
  * What a fence says about itself after its language: "```ts src/app.ts" or
- * "```ts title="src/app.ts"".
+ * "```ts title="src/app.ts"". The lines stay in it: `src/app.ts:12-20`.
  */
 export function fenceTitle(meta: unknown): string | null {
   if (typeof meta !== 'string') return null
   const attribute = ATTRIBUTE.exec(meta)
+  const words = meta.split(/\s+/)
   return (
     attribute?.[1] ??
     attribute?.[2] ??
     attribute?.[3] ??
-    meta
-      .split(/\s+/)
-      .find(
-        (word) =>
-          FILE_NAME.test(word) &&
-          (word.includes('/') || inlineFileIcon(word) !== null),
-      ) ??
+    words.find(isFile) ??
+    words.find((word) => isFile(word.replace(LINES, ''))) ??
     null
   )
 }

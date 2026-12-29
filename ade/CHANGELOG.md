@@ -68,7 +68,7 @@
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
-  symbol over the code, and a click opens the file.
+  symbol over the code, and a click opens the file, at the lines it names (`src/app.ts:12-20`).
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
