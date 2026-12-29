@@ -55,10 +55,9 @@ pub struct ActInput {
     /// Drag end y, in viewport pixels (`drag`).
     #[serde(default)]
     pub y2: Option<f64>,
-    /// Accepted for older callers and ignored: the worker draws nothing into
-    /// the page (no agent cursor), whoever acts.
+    /// `false`: a person acts, through a live view. The worker draws nothing
+    /// into the page (no agent cursor), whoever acts.
     #[serde(default)]
-    #[allow(dead_code)]
     pub ghost_cursor: Option<bool>,
 }
 

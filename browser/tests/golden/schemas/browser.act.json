@@ -51,7 +51,7 @@
         "format": "double"
       },
       "ghost_cursor": {
-        "description": "Accepted for older callers and ignored: the worker draws nothing into the page (no agent cursor), whoever acts.",
+        "description": "`false`: a person acts, through a live view. The worker draws nothing into the page (no agent cursor), whoever acts.",
         "default": null,
         "type": [
           "boolean",

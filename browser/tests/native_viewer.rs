@@ -23,6 +23,8 @@ use tokio::time::{sleep, timeout};
 mod private_home;
 #[path = "support/required.rs"]
 mod required;
+#[path = "native_viewer/typing.rs"]
+mod typing;
 
 struct Harness {
     iii: Child,
