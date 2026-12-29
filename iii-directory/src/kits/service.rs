@@ -7,16 +7,16 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::apply::{ApplyError, ApplyReport, ApplyTiming, DecisionInput, apply_plan};
+use super::apply::{ApplyError, ApplyReport, ApplyTiming, DecisionInput, apply_plan, options_text};
 use super::claude::{self, SkillFolder, TargetFolder, Targets};
 use super::compose::ComposeControl;
 use super::kitref::{KitRef, VersionRef};
 use super::lock::{FileState, KitsLock, LockedKit, file_state, local_sha};
 use super::plan::{
-    FileTarget, KitsEnv, LocalView, Plan, PlanContents, PlanKind, auto_applicable,
+    Decision, FileTarget, KitsEnv, LocalView, Plan, PlanContents, PlanKind, auto_applicable,
     build_install_plan, build_remove_plan, build_update_plan, summary, target_counts,
 };
-use super::registry::{Deprecation, KitDetail, KitRegistry, KitVersions, UpdateQuery};
+use super::registry::{Deprecation, KitDetail, KitRegistry, KitVersions, UpdateQuery, runs_on};
 use super::store::{self, ApplyProgress, PlanRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +86,7 @@ pub async fn resolve_version(
             if detail.id.is_empty() {
                 detail.id = kit.to_string();
             }
+            mark_workers_without_a_build(registry, &mut detail).await;
             Ok(detail)
         }
         None => match registry.detail(kit, "latest").await? {
@@ -96,6 +97,25 @@ pub async fn resolve_version(
             None => Err(kit_not_found(kit)),
         },
     }
+}
+
+/// A worker with no build for this computer would fail `compose::add`, and with it the whole kit. What the registry
+/// doesn't answer is left for Compose to say.
+async fn mark_workers_without_a_build(registry: &dyn KitRegistry, detail: &mut KitDetail) {
+    let host = env!("TARGET");
+    let asked = detail.workers.iter_mut().map(|w| async move {
+        let (Some("binary"), Some(version)) = (w.kind.as_deref(), w.resolved.as_deref()) else {
+            return;
+        };
+        let targets = registry
+            .worker_targets(&w.name, version)
+            .await
+            .unwrap_or_default();
+        if !targets.is_empty() && !runs_on(host, &targets) {
+            w.no_build_for = Some(host.to_string());
+        }
+    });
+    futures_util::future::join_all(asked).await;
 }
 
 /// What the lock records as `requested`. An exact version installs exactly
@@ -254,10 +274,12 @@ fn planned_message(plan: &Plan) -> String {
             if plan.warnings.len() == 1 { "" } else { "s" }
         ));
     }
-    if plan.counts.decisions_required > 0 {
+    let undecided = undecided(plan);
+    if !undecided.is_empty() {
         extra.push(format!(
-            "{} decision(s) required",
-            plan.counts.decisions_required
+            "{} decision(s) required: {}",
+            undecided.len(),
+            undecided.join(", ")
         ));
     }
     let extra = if extra.is_empty() {
@@ -267,9 +289,30 @@ fn planned_message(plan: &Plan) -> String {
     };
     format!(
         "{verb} is planned{extra}. Review it in the ADE: Agents & Skills → Kits, or apply it with \
-         `iii call directory::kits::apply plan_id={}`.",
-        plan.plan_id
+         `iii call directory::kits::apply plan_id={}`{}.",
+        plan.plan_id,
+        if undecided.is_empty() {
+            ""
+        } else {
+            " and a choice in `decisions` for each of those paths"
+        }
     )
+}
+
+/// The paths a plan has no default for, with their choices; a coding agent's
+/// skill folder is one, by its folder key.
+fn undecided(plan: &Plan) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for file in plan.files.iter().filter(|f| f.default.is_none()) {
+        let key = SkillFolder::of(&file.path)
+            .filter(|_| file.options.contains(&Decision::Overwrite))
+            .map_or_else(|| file.path.clone(), |folder| folder.prefix());
+        let line = format!("{key} ({})", options_text(file));
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// `directory::download-kit`.
