@@ -241,15 +241,16 @@ async fn printed(mut command: Command) -> io::Result<(Option<i32>, String)> {
 }
 
 /// `ssh` as the person has it, but it fails where it would ask, also for a key it
-/// does not know, and hands their keys on to nobody. Of what it is told twice it
-/// keeps the first, so this comes right behind the program. Only `-A` counts
-/// wherever it stands, until `-a`.
+/// does not know, and hands neither their login nor a port on to anybody. Of what
+/// it is told twice it keeps the first, so this comes right behind the program.
+/// Only `-A` and `-K` count wherever they stand, until `-a` and `-k`.
 fn guarded(ssh: &str) -> String {
     const OURS: &str = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no \
+                        -o GSSAPIDelegateCredentials=no -o ClearAllForwardings=yes \
                         -o PermitLocalCommand=no";
     // A program of another name does with them what it wants.
     let (program, rest) = ssh.split_at(end_of_ssh(ssh).unwrap_or(ssh.len()));
-    format!("{program} {OURS}{rest} -a")
+    format!("{program} {OURS}{rest} -a -k")
 }
 
 /// Where the word ends that names the program `ssh`, as a shell reads it.
@@ -371,7 +372,7 @@ mod tests {
             let told = guarded(ssh);
             let ours = format!("{program} -o BatchMode=yes -o StrictHostKeyChecking=yes ");
             assert!(told.starts_with(&ours), "{told}");
-            assert!(told.ends_with(&format!("=no{rest} -a")), "{told}");
+            assert!(told.ends_with(&format!("=no{rest} -a -k")), "{told}");
         }
     }
 
@@ -397,10 +398,12 @@ mod tests {
         );
         let ssh = &env["GIT_SSH_COMMAND"];
         assert!(ssh.starts_with("ssh -o BatchMode=yes"), "{ssh}");
-        assert!(ssh.ends_with(" -i mine -a"), "{ssh}");
+        assert!(ssh.ends_with(" -i mine -a -k"), "{ssh}");
         for no in [
             "StrictHostKeyChecking=yes",
             "ForwardAgent=no",
+            "GSSAPIDelegateCredentials=no",
+            "ClearAllForwardings=yes",
             "PermitLocalCommand=no",
         ] {
             assert!(ssh.contains(no), "{ssh}");
