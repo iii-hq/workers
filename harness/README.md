@@ -2592,7 +2592,8 @@ is passed on as it is; one of another shape is dropped whole and logged, never
 cut. `full_only: true` says the harness can't ask before a step, so it takes no
 message in a conversation on `manual` or `auto`. The harness only passes it on:
 the worker is what refuses such a turn, and a client says so before the person
-sends. Any other value reads as not set, and iii's own loop has neither.
+sends. Any other value reads as not set and is logged, and iii's own loop has
+neither.
 `retry` says it takes `harness::retry`. `steer` says a message sent while
 one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in
