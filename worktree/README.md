@@ -124,6 +124,15 @@ never reserved anywhere; point dev servers at it to avoid port fights.
 read as merged, and `worktree::prune` removes integrated-but-ahead worktrees
 instead of holding them forever.
 
+The calls that look at a worktree run git without the file watcher, hooks,
+filters and merge drivers set up in the repository, and fetch nothing. In a
+partial clone `diffstat` is empty when it needs a file the clone does not
+have. A branch that only merges with a merge driver of the repository's own
+does not read as integrated. A submodule with changes in it counts as one
+unstaged path, whatever its `ignore` setting says. Creating and landing a
+worktree keep the repository's filters, merge drivers and remotes, but run
+none of its hooks (`post-checkout`, `pre-rebase` and the like).
+
 ### Removal and trash
 
 `worktree::remove` never blocks on a large directory delete: the worktree

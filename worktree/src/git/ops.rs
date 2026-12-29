@@ -2,10 +2,11 @@
 //! value is validated before it reaches an argv.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{WError, codes};
 use crate::git::porcelain::{StatusV2, WorktreeListEntry, parse_status_v2, parse_worktree_list};
-use crate::git::{run_git, run_git_ok};
+use crate::git::{run_git, run_git_ok, run_git_writing, run_git_writing_ok};
 
 /// Resolve a ref to a commit sha. `W112` when it does not resolve.
 pub async fn rev_parse(dir: &Path, reference: &str, timeout_ms: u64) -> Result<String, WError> {
@@ -70,15 +71,18 @@ pub async fn worktree_add(
 ) -> Result<(), WError> {
     let reason = format!("iii:worktree {worktree_id}");
     let path_str = worktree_path.to_string_lossy();
-    run_git_ok(
+    run_git_writing_ok(
         repo,
         &[
             "worktree", "add", "--lock", "--reason", &reason, "-b", branch, &path_str, base_sha,
         ],
         timeout_ms,
     )
-    .await
-    .map(|_| ())
+    .await?;
+    if let Err(e) = settled_status(worktree_path, timeout_ms).await {
+        tracing::debug!(error = %e, "status of the new worktree failed");
+    }
+    Ok(())
 }
 
 /// Idempotent unlock: "not locked" is success.
@@ -153,9 +157,73 @@ pub async fn branch_delete(repo: &Path, branch: &str, force: bool, timeout_ms: u
     }
 }
 
+/// The checked-out submodules are asked one by one: `git status` would go by
+/// each one's own settings in there. One with changes counts as an unstaged
+/// path, as it does for git.
 pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
-    let out = run_git_ok(dir, &["status", "--porcelain=v2", "--branch"], timeout_ms).await?;
-    Ok(parse_status_v2(&out.stdout))
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=dirty",
+    ];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
+    let mut st = parse_status_v2(&out.stdout);
+    let index = run_git_ok(dir, &["ls-files", "--stage", "-z"], timeout_ms).await?;
+    for entry in index.stdout.split('\0') {
+        // `160000 <commit> 0<TAB><path>`; any stage but 0 is a conflict,
+        // counted already.
+        let Some((commit, path)) = entry
+            .strip_prefix("160000 ")
+            .and_then(|entry| entry.split_once(" 0\t"))
+        else {
+            continue;
+        };
+        if path.contains('\u{FFFD}') {
+            return Err(WError::new(
+                codes::BAD_PATH,
+                format!("the submodule {path:?} has a name that is not UTF-8"),
+            ));
+        }
+        let submodule = dir.join(path);
+        match std::fs::symlink_metadata(submodule.join(".git")) {
+            Ok(_) => {}
+            // Not checked out.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(WError::new(
+                    codes::BAD_PATH,
+                    format!("look at the submodule {}: {e}", submodule.display()),
+                ));
+            }
+        }
+        let inside = Box::pin(status(&submodule, timeout_ms)).await?;
+        // At another commit it is in the first status already.
+        if !inside.clean() && inside.oid.as_deref().is_none_or(|oid| oid == commit) {
+            st.unstaged += 1;
+        }
+    }
+    Ok(st)
+}
+
+/// [`status`] around a git that may run the repository's filters. With them
+/// off a file they changed shows as modified, until git has noted in the
+/// index that it is as checked out; so that is seen to first.
+pub async fn settled_status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
+    let st = status(dir, timeout_ms).await?;
+    let filters = ["config", "--name-only", "--get-regexp", r"^filter\."];
+    if st.clean() || run_git(dir, &filters, timeout_ms).await?.exit_code != 0 {
+        return Ok(st);
+    }
+    // git trusts such a note only for a file older than the index, in whole
+    // seconds, and these may have been written just now.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let next = Duration::from_secs(now.as_secs() + 1);
+    tokio::time::sleep(next - now).await;
+    run_git_writing(dir, &["update-index", "-q", "--refresh"], timeout_ms).await?;
+    status(dir, timeout_ms).await
 }
 
 /// True while a rebase is in progress in this worktree.
@@ -180,7 +248,13 @@ pub async fn is_rebase_in_progress(dir: &Path, timeout_ms: u64) -> Result<bool, 
 
 /// Unmerged paths of an in-progress rebase.
 pub async fn conflict_files(dir: &Path, timeout_ms: u64) -> Result<Vec<String>, WError> {
-    let out = run_git_ok(dir, &["diff", "--name-only", "--diff-filter=U"], timeout_ms).await?;
+    let args = [
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+        "--ignore-submodules=dirty",
+    ];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
     Ok(out
         .stdout
         .lines()
@@ -193,12 +267,18 @@ pub async fn conflict_files(dir: &Path, timeout_ms: u64) -> Result<Vec<String>, 
 /// Rebase the worktree onto `target_sha`. Returns the raw output; a nonzero
 /// exit is surfaced as `Ok(false)` so the caller can inspect the rebase state.
 pub async fn rebase_onto(dir: &Path, target_sha: &str, timeout_ms: u64) -> Result<bool, WError> {
-    let out = run_git(dir, &["rebase", target_sha], timeout_ms).await?;
-    Ok(out.exit_code == 0)
+    let out = run_git_writing(dir, &["rebase", target_sha], timeout_ms).await?;
+    if out.exit_code != 0 {
+        return Ok(false);
+    }
+    if let Err(e) = settled_status(dir, timeout_ms).await {
+        tracing::debug!(error = %e, "status after the rebase failed");
+    }
+    Ok(true)
 }
 
 pub async fn rebase_abort(dir: &Path, timeout_ms: u64) {
-    match run_git(dir, &["rebase", "--abort"], timeout_ms).await {
+    match run_git_writing(dir, &["rebase", "--abort"], timeout_ms).await {
         Ok(out) if out.exit_code != 0 => {
             tracing::debug!(stderr = %out.stderr.trim(), "rebase abort skipped");
         }
@@ -208,7 +288,7 @@ pub async fn rebase_abort(dir: &Path, timeout_ms: u64) {
 }
 
 pub async fn reset_hard(dir: &Path, timeout_ms: u64) -> Result<(), WError> {
-    run_git_ok(dir, &["reset", "--hard"], timeout_ms)
+    run_git_writing_ok(dir, &["reset", "--hard"], timeout_ms)
         .await
         .map(|_| ())
 }
@@ -312,7 +392,7 @@ pub async fn delete_backup_ref(repo: &Path, worktree_id: &str, timeout_ms: u64) 
 /// Fast-forward merge inside a live checkout. `Ok(false)` when not
 /// fast-forwardable (the target moved past the recorded base).
 pub async fn merge_ff_only(dir: &Path, new_sha: &str, timeout_ms: u64) -> Result<bool, WError> {
-    let out = run_git(dir, &["merge", "--ff-only", new_sha], timeout_ms).await?;
+    let out = run_git_writing(dir, &["merge", "--ff-only", new_sha], timeout_ms).await?;
     Ok(out.exit_code == 0)
 }
 
@@ -367,13 +447,14 @@ pub async fn fetch_pr_head(repo: &Path, pr: u64, timeout_ms: u64) -> Result<Stri
     // The runner's GIT_PROTOCOL_FROM_USER=0 also blocks file:// remotes;
     // re-allow them here only. The remote URL is operator configuration
     // (origin), never caller input — the PR number is the only variable.
-    let out = run_git(
+    let out = run_git_writing(
         repo,
         &[
             "-c",
             "protocol.file.allow=always",
             "fetch",
             "--no-tags",
+            "--no-recurse-submodules",
             "origin",
             &refspec,
         ],
