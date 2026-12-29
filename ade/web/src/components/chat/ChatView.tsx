@@ -3823,7 +3823,6 @@ export function ChatView({
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
-      handedOver()
       setDrainingQueue(false)
       stopSeenRef.current = false
       setTurnPhase('sending')
@@ -3847,6 +3846,8 @@ export function ChatView({
           onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
           return
         }
+        // Not before the wait above: the next message would overtake this one.
+        handedOver()
         for await (const event of backend.stream(
           payload.text || '(attachments only)',
           model,
@@ -4457,6 +4458,15 @@ export function ChatView({
     if (readOnly) return
     // An Enter that waits is taken back, also one pressed after the first Stop.
     setHeldSendDrops((count) => count + 1)
+    // So is a text of a page that waits beside the draft.
+    const held = conversationsCtx ? heldSendsRef.current.splice(0) : []
+    if (held.length > 0) {
+      putBack(
+        conversation.id,
+        held.map((text, i) => ({ id: `held-${i}`, text })),
+      )
+      setComposerGeneration((generation) => generation + 1)
+    }
     if (stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
@@ -4470,15 +4480,6 @@ export function ChatView({
     // A queued message the composer is releasing unchanged must not start
     // a turn after this Stop; it goes to the draft instead.
     queuedEdits.stopped()
-    // Nor may a text that waits beside the draft until the chat can send.
-    const held = conversationsCtx ? heldSendsRef.current.splice(0) : []
-    if (held.length > 0) {
-      putBack(
-        conversation.id,
-        held.map((text, i) => ({ id: `held-${i}`, text })),
-      )
-      setComposerGeneration((generation) => generation + 1)
-    }
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.

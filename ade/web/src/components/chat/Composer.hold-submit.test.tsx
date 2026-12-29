@@ -194,9 +194,12 @@ describe('an Enter while the chat cannot send yet', () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)
     await pressEnter()
-    await render(onSubmit, { ...loading, workingDir: '/home/default' })
-    await render(onSubmit, { workingDir: '/home/default' })
+    const onHeldDropped = vi.fn()
+    const moved = { workingDir: '/home/default', onHeldDropped }
+    await render(onSubmit, { ...loading, ...moved })
+    await render(onSubmit, moved)
     expect(onSubmit).not.toHaveBeenCalled()
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('blocked')
     await pressEnter()
     expect(onSubmit).toHaveBeenCalledOnce()
   })
@@ -300,9 +303,11 @@ describe('an Enter while the chat cannot send yet', () => {
 
   it('an Enter on an unchanged message that went brings nothing back', async () => {
     const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
     let answer = (_reserved: boolean) => {}
     const queue = {
       onEditQueued,
+      onAbandonQueued,
       onReserveQueued: () =>
         new Promise<boolean>((resolve) => {
           answer = resolve
@@ -316,12 +321,15 @@ describe('an Enter while the chat cannot send yet', () => {
     await press('Enter')
     await act(async () => answer(false))
     expect(onEditQueued).not.toHaveBeenCalled()
+    expect(onAbandonQueued).not.toHaveBeenCalled()
   })
 
   it('without an Enter, an edit of a message that went is not sent', async () => {
     const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
     const queue = {
       onEditQueued,
+      onAbandonQueued,
       onReserveQueued: async () => false,
       queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
     }
@@ -329,7 +337,27 @@ describe('an Enter while the chat cannot send yet', () => {
     await edit('')
     await press('ArrowUp')
     expect(onEditQueued).not.toHaveBeenCalled()
+    expect(onAbandonQueued).not.toHaveBeenCalled()
     expect(document.body.textContent).not.toContain('the queued one')
+  })
+
+  it('an emptied message is removed although the box goes away first', async () => {
+    const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
+    const queue = {
+      onEditQueued,
+      onAbandonQueued,
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(vi.fn(), queue)
+    await edit('')
+    await press('ArrowUp')
+    await edit('')
+    await render(vi.fn(), { ...queue, ...loading })
+    await press('Enter')
+    await act(async () => root?.render(null))
+    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', null)
+    expect(onAbandonQueued).not.toHaveBeenCalled()
   })
 
   it('an edit stays an edit when what it waited for failed', async () => {

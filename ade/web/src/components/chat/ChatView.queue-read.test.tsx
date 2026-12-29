@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import type { Message } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 
@@ -480,6 +481,29 @@ it.each(['working', 'idle'] as const)(
     expect(mocks.draft).toBe('No, the pears')
   },
 )
+
+it('and the text a page sent meanwhile', async () => {
+  let back: () => void = () => {}
+  connected = () =>
+    new Promise<void>((resolve) => {
+      back = resolve
+    })
+  await open('No, the pears')
+  await read('fail')
+  await pressStop()
+  await pass()
+  await act(async () => insertIntoComposer('next step', { submit: true }))
+  await pass()
+  await pressStop()
+  await pass()
+  reads = []
+  await act(async () => back())
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft).toContain('next step')
+})
 
 it('a second Stop of a turn leaves the next turn its own', async () => {
   await open()

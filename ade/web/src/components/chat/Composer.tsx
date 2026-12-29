@@ -840,7 +840,6 @@ export function Composer({
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
   // The browsed message as it was put into the editor.
-  const loadedRef = useRef<HistoryTarget | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
@@ -899,10 +898,19 @@ export function Composer({
   // only in this editor, so it goes to the host rather than vanish.
   const onAbandonQueuedRef = useRef(onAbandonQueued)
   onAbandonQueuedRef.current = onAbandonQueued
+  const onEditQueuedRef = useRef(onEditQueued)
+  onEditQueuedRef.current = onEditQueued
   useEffect(
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const isEmpty =
+        !textRef.current.trim() && attachmentsRef.current.length === 0
+      // Emptied and sent, only the chat couldn't yet: it is to be removed.
+      if (isEmpty && pendingSubmitRef.current?.own) {
+        onEditQueuedRef.current?.(id, null)
+        return
+      }
       onAbandonQueuedRef.current?.(id, {
         text: textRef.current.trim(),
         attachments: attachmentsRef.current,
@@ -975,7 +983,6 @@ export function Composer({
         }
       }
       setBrowse(target)
-      loadedRef.current = next
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
@@ -1121,7 +1128,8 @@ export function Composer({
             own: true,
             behind: heldSendsRef.current.length,
             opposite,
-            folder: workingDir ?? null,
+            // An edit goes back to its place in the queue, wherever the chat is.
+            folder: browseId === null ? (workingDir ?? null) : null,
           })
         }
         return
@@ -1528,6 +1536,7 @@ export function Composer({
     if (moved || droppedRef.current !== dropHeldSubmit) {
       droppedRef.current = dropHeldSubmit
       setPending(null)
+      if (moved && waiting?.own) onHeldDroppedRef.current?.('blocked')
     }
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
