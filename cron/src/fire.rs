@@ -1585,9 +1585,10 @@ mod tests {
             let mut saved = checked();
             saved.timeout_ms = seconds * 1000;
             let started = Instant::now();
+            let chat = chat_of(&saved, &Log::default(), Some("r1"));
             let result = Firing {
                 definition: &saved,
-                chat: chat_of(&saved, &Log::default(), Some("r1")).as_deref(),
+                chat: chat.as_deref(),
                 authority: None,
                 run_id: "r1",
                 scheduled_at: Utc::now().timestamp_millis(),
@@ -2468,9 +2469,10 @@ mod tests {
         };
         agent.prompt = "/compact".into();
         let told = Mutex::new(Vec::new());
+        let chat = chat_of(&saved, &Log::default(), Some("r1"));
         let firing = Firing {
             definition: &saved,
-            chat: chat_of(&saved, &Log::default(), Some("r1")).as_deref(),
+            chat: chat.as_deref(),
             by_hand: false,
             authority: None,
             run_id: "r1",
@@ -2510,9 +2512,10 @@ mod tests {
         let planned = DateTime::parse_from_rfc3339("2026-12-24T09:00:00Z")
             .unwrap()
             .timestamp_millis();
+        let chat = chat_of(&saved, &Log::default(), Some("r1"));
         let firing = Firing {
             definition: &saved,
-            chat: chat_of(&saved, &Log::default(), Some("r1")).as_deref(),
+            chat: chat.as_deref(),
             by_hand: false,
             authority: None,
             run_id: "r1",
@@ -2550,9 +2553,10 @@ mod tests {
             };
             let began = Instant::now();
             let why = "the schedule was deleted before its message was sent";
+            let chat = chat_of(&saved, &Log::default(), Some("r1"));
             let firing = Firing {
                 definition: &saved,
-                chat: chat_of(&saved, &Log::default(), Some("r1")).as_deref(),
+                chat: chat.as_deref(),
                 by_hand: false,
                 authority: None,
                 run_id: "r1",
