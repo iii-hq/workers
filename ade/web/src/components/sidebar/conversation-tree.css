@@ -174,7 +174,9 @@
 
 /* The open menu's rows: 14px Inter with an icon column, on the popover
    canon; the destructive row keeps its own tone. */
-[data-row-menu] [data-slot="dropdown-menu-item"] svg {
+[data-row-menu]
+  :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"])
+  svg {
   color: var(--color-ink-faint);
 }
 
