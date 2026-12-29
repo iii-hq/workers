@@ -17,9 +17,9 @@ use crate::access::{CallerDirectory, sole_consumer};
 use crate::api::{
     AccessRequest, BackendReferencesRequest, BackendReferencesResponse, CompareAndSetRequest,
     CompareAndSetResponse, DeleteResponse, DetectRequest, DetectResponse, EmptyRequest,
-    ImportRequest, ListResponse, NameRequest, OnceForgetResponse, OnceRequest, OnceSetRequest,
-    OnceSetResponse, OnceStatusResponse, ResolveRequest, ResolveResponse, SecretMeta, SetRequest,
-    StatusResponse, StoreKind, ids,
+    ImportRequest, ListResponse, NameRequest, OnceForgetResponse, OnceHandedOutResponse,
+    OnceRequest, OnceSetRequest, OnceSetResponse, OnceStatusResponse, ResolveRequest,
+    ResolveResponse, SecretMeta, SetRequest, StatusResponse, StoreKind, ids,
 };
 use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
@@ -167,7 +167,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<OnceSetRequest, OnceSetResponse, _, _>(
         ctx,
         ids::ONCE_SET,
-        "Save 1 to 8 values that one worker may each resolve once, each for the purpose its `for` names, until they expire. Returns a reference per field, never a value. A request_id is used once (ONCE_EXISTS). The values are kept apart from the vault: they are in no list and no other worker keeps them.",
+        "Save 1 to 8 values that one worker may each resolve once, each for the purpose its `for` names, until they expire. A field takes a `value`, or `from`: the name of a saved secret, whose value the reader then gets without becoming a consumer. Returns a reference per field, never a value. A request_id is used once (ONCE_EXISTS). A typed value is kept apart from the vault: it is in no list and no other worker keeps it. Of a saved secret only the name is kept.",
         once_set,
     );
     register_fn::<OnceRequest, OnceStatusResponse, _, _>(
@@ -175,6 +175,12 @@ pub fn register(ctx: &Arc<Ctx>) {
         ids::ONCE_STATUS,
         "What became of the one-use values saved under a request_id: unknown, saved, used, expired or forgotten, with their references. Never a value.",
         once_status,
+    );
+    register_fn::<EmptyRequest, OnceHandedOutResponse, _, _>(
+        ctx,
+        ids::ONCE_HANDED_OUT,
+        "Which saved secrets went to a worker once because the person chose them: name, ref, worker and at, for each secret the last ten times, the newest first. Never a value or what it was for.",
+        once_handed_out,
     );
     register_fn::<OnceRequest, OnceForgetResponse, _, _>(
         ctx,
@@ -236,10 +242,11 @@ fn register_fn<Req, Resp, F, Fut>(
     // An observer gets a copy of the input and output: a value, or a key
     // pasted into any other field. Changes are announced by secrets::on-changed.
     .observable(false);
-    let registration = if id == ids::BACKEND_REFERENCES {
-        registration.metadata(serde_json::json!({"internal": true}))
-    } else {
-        registration
+    let registration = match id {
+        ids::BACKEND_REFERENCES => registration.metadata(serde_json::json!({"internal": true})),
+        // Kept off the traces page. The engine still tells whoever asks it.
+        ids::ONCE_HANDED_OUT => registration.metadata(serde_json::json!({"trace_hidden": true})),
+        _ => registration,
     };
     ctx.iii.register_function(id, registration);
 }
@@ -453,6 +460,7 @@ async fn backend_references(
 async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Result<ListResponse, SecretsError> {
     Ok(ListResponse {
         secrets: ctx.store.list_all().await?,
+        once_from: true,
     })
 }
 
@@ -516,6 +524,15 @@ async fn resolve_once(
         caller = caller.as_deref().unwrap_or_default(),
         "one-use value handed out"
     );
+    if let Some(event) = &taken.handed_out {
+        tracing::info!(
+            name = event.name,
+            reference = event.reference,
+            worker = event.worker,
+            "saved secret handed out once"
+        );
+        events::emit_handed_out(&ctx.iii, event);
+    }
     Ok(one_use(id, taken))
 }
 
@@ -551,6 +568,15 @@ async fn once_forget(
 ) -> Result<OnceForgetResponse, SecretsError> {
     let forgotten = ctx.store.once_forget(&request.request_id).await?;
     Ok(OnceForgetResponse { forgotten })
+}
+
+async fn once_handed_out(
+    ctx: Arc<Ctx>,
+    _: EmptyRequest,
+) -> Result<OnceHandedOutResponse, SecretsError> {
+    Ok(OnceHandedOutResponse {
+        handed_out: ctx.store.handed_out().await?,
+    })
 }
 
 async fn detect(ctx: Arc<Ctx>, request: DetectRequest) -> Result<DetectResponse, SecretsError> {
@@ -667,6 +693,7 @@ mod tests {
             let taken = Taken {
                 value: "made-up".into(),
                 open,
+                handed_out: None,
             };
             let answer = one_use("once.00112233445566778899aabbccddeeff", taken);
             assert!(answer.once);

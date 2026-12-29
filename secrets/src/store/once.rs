@@ -1,18 +1,21 @@
 //! The one-use values ([`crate::once`]) under the vault lock, which gives
 //! them the master key and the folder of the vault in use. Every call reads
 //! the file and, if it changed anything, saves it before it answers.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
 
-use super::{State, Store};
+use super::saved::{Asked, Read, unreadable};
+use super::values::Values;
+use super::{ATTEMPTS, State, Store};
 use crate::api::{OnceSetRequest, OnceSetResponse, OnceStatusResponse};
 use crate::error::SecretsError;
 use crate::fsutil;
 use crate::once::file::OnceFile;
-use crate::once::{BoundTo, Taken, validate_request_id};
+use crate::once::{BoundTo, Held, Taken, validate_request_id};
 
 /// The longest the store sleeps while a value waits: the wall clock can jump
 /// or go on while the computer sleeps, which a timer does not notice.
@@ -98,7 +101,13 @@ impl Store {
         let mut file = OnceFile::load(&path)?;
         let now = now_ms();
         file.admit(&request.request_id, now)?;
-        let saved = file.add(state.key(&self.env_key, true)?, request, now)?;
+        let mut chosen = BTreeMap::new();
+        for field in &request.fields {
+            if let Some(secret) = &field.from {
+                chosen.insert(field.name.clone(), self.choose(state, secret)?);
+            }
+        }
+        let saved = file.add(state.key(&self.env_key, true)?, request, chosen, now)?;
         let written = file.save(&path);
         // Also after an error: the file can be replaced and only the sync of its
         // folder have failed, and then the value has to be erased in time too.
@@ -110,20 +119,63 @@ impl Store {
     /// Hand out the value behind `id` to `caller`, its reader, for the
     /// purpose it was saved for. The file is saved without the value first;
     /// if that fails the value stays there and nothing is returned.
+    ///
+    /// A saved secret's value is read here. A worker that keeps it is asked
+    /// without the vault lock, so everything is checked again afterwards: a
+    /// second call may have used the reference up, or the secret be gone.
     pub async fn once_take(
         &self,
         id: &str,
         caller: Option<&str>,
         asked_for: Option<&BoundTo>,
     ) -> Result<Taken, SecretsError> {
-        let mut guard = self.state.lock().await;
-        let state = &mut *guard;
-        let path = state.paths.once_path();
-        let mut file = OnceFile::load(&path)?;
-        let field = file.held(id, caller, now_ms())?;
-        let taken = field.take(state.key(&self.env_key, false)?, asked_for)?;
-        file.save(&path)?;
-        Ok(taken)
+        let mut asked = None;
+        for asks_left in (0..ATTEMPTS).rev() {
+            let mut guard = self.state.lock().await;
+            let state = &mut *guard;
+            let path = state.paths.once_path();
+            let mut file = OnceFile::load(&path)?;
+            let field = file.held(id, caller, now_ms())?;
+            let (held, open) = field.take(state.key(&self.env_key, false)?, asked_for)?;
+            let saved = match held {
+                Held::Value(value) => {
+                    file.save(&path)?;
+                    return Ok(Taken {
+                        value,
+                        open,
+                        handed_out: None,
+                    });
+                }
+                Held::Saved(saved) => saved,
+            };
+            match self.read_saved(state, &saved, asked.take()).await? {
+                Read::Value(value) => {
+                    // Written down first: a hand-out nobody can see later must
+                    // not happen, one that then fails may stand there.
+                    let event = state.note_handed_out(&saved.secret, caller)?;
+                    file.save(&path)?;
+                    return Ok(Taken {
+                        value,
+                        open: false,
+                        handed_out: Some(event),
+                    });
+                }
+                Read::Ask(_) if asks_left == 0 => break,
+                Read::Ask(record) => {
+                    let configured = state.backend.clone();
+                    drop(guard);
+                    let answer = Values::of(&record, self.remotes(&configured))
+                        .get_from_worker(&record)
+                        .await;
+                    asked = Some(Asked {
+                        item: record.backend,
+                        answer,
+                    });
+                }
+            }
+        }
+        // It went to another item each time while its worker was asked.
+        Err(unreadable())
     }
 
     pub async fn once_status(&self, request_id: &str) -> Result<OnceStatusResponse, SecretsError> {

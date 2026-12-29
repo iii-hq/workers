@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    BoundTo, DEFAULT_EXPIRES_IN_S, MAX_EXPIRES_IN_S, MAX_MARKS, MAX_REQUESTS, Taken, is_once_id,
+    BoundTo, Chosen, DEFAULT_EXPIRES_IN_S, Held, MAX_EXPIRES_IN_S, MAX_MARKS, MAX_REQUESTS,
+    is_once_id,
 };
 use crate::access::is_authorized;
 use crate::api::{
@@ -79,7 +80,11 @@ struct SealedText {
 /// that lost a part never yields a value without its condition.
 #[derive(Serialize, Deserialize)]
 struct Contents {
-    value: SecretString,
+    /// One of the two: what the person typed, or which saved secret it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<SecretString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<Chosen>,
     #[serde(rename = "for", default)]
     bound_to: Option<BoundTo>,
     #[serde(default)]
@@ -210,11 +215,13 @@ impl OnceFile {
         Ok(())
     }
 
-    /// Seal a validated and admitted request into the file.
+    /// Seal a validated and admitted request into the file. `chosen` has the
+    /// fields with a saved secret, by name.
     pub(crate) fn add(
         &mut self,
         key: &MasterKey,
         request: OnceSetRequest,
+        mut chosen: BTreeMap<String, Chosen>,
         now: i64,
     ) -> Result<OnceSetResponse, SecretsError> {
         let lasts_ms = i64::from(request.expires_in_s.unwrap_or(DEFAULT_EXPIRES_IN_S)) * 1_000;
@@ -222,12 +229,14 @@ impl OnceFile {
         for OnceField {
             name,
             value,
+            from: _,
             bound_to,
             open,
         } in request.fields
         {
             let contents = Contents {
                 value,
+                from: chosen.remove(&name),
                 bound_to,
                 open,
             };
@@ -439,12 +448,12 @@ impl Field {
 
     /// Take the value out, for the purpose it was saved for. On an error the
     /// field still has it. The value may be handed on only once the file is
-    /// saved without it.
+    /// saved without it. Also says whether it was saved as open text.
     pub(crate) fn take(
         &mut self,
         key: &MasterKey,
         asked_for: Option<&BoundTo>,
-    ) -> Result<Taken, SecretsError> {
+    ) -> Result<(Held, bool), SecretsError> {
         let damaged = || SecretsError::vault(format!("one-use value `{}` is damaged", self.id));
         let sealed = self
             .sealed
@@ -464,12 +473,14 @@ impl Field {
                 "this one-use value was saved for something else than `for` says",
             ));
         }
+        let held = match (contents.value, contents.from) {
+            (Some(value), None) => Held::Value(value),
+            (None, Some(chosen)) => Held::Saved(chosen),
+            _ => return Err(damaged()),
+        };
         self.used = true;
         self.sealed = None;
-        Ok(Taken {
-            value: contents.value,
-            open: contents.open,
-        })
+        Ok((held, contents.open))
     }
 }
 
@@ -514,7 +525,7 @@ mod tests {
         let request = request(change);
         request.validate().unwrap();
         file.admit(&request.request_id, NOW).unwrap();
-        let added = file.add(&key(), request, NOW).unwrap();
+        let added = file.add(&key(), request, BTreeMap::new(), NOW).unwrap();
         added.refs["token"]
             .strip_prefix("secret://")
             .unwrap()
@@ -532,8 +543,10 @@ mod tests {
         asked_for: Option<&BoundTo>,
         now: i64,
     ) -> Result<SecretString, SecretsError> {
-        let taken = file.held(id, caller, now)?.take(&key(), asked_for)?;
-        Ok(taken.value)
+        match file.held(id, caller, now)?.take(&key(), asked_for)? {
+            (Held::Value(value), _) => Ok(value),
+            (Held::Saved(saved), _) => panic!("a saved secret: {saved:?}"),
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::detect::SourceKind;
+use crate::events::HandedOutEvent;
 use crate::once::BoundTo;
 use crate::secret::SecretString;
 
@@ -37,7 +38,10 @@ pub mod ids {
     pub const ONCE_FORGET: &str = "secrets::once::forget";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ALL_FUNCTIONS: [&str; 14] = [
+    pub const ONCE_HANDED_OUT: &str = "secrets::once::handed-out";
+    /// Private and observable: called when a saved secret went to a worker once.
+    pub const ONCE_ON_HANDED_OUT: &str = "secrets::once::on-handed-out";
+    pub const ALL_FUNCTIONS: [&str; 15] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -52,6 +56,7 @@ pub mod ids {
         ONCE_SET,
         ONCE_STATUS,
         ONCE_FORGET,
+        ONCE_HANDED_OUT,
     ];
 }
 
@@ -262,8 +267,12 @@ pub struct OnceField {
     /// `^[A-Za-z_][A-Za-z0-9_]{0,31}$`.
     pub name: String,
     /// 1 byte to 64 KB, kept as it is, spaces and line breaks included.
-    #[serde(skip_serializing)]
-    pub value: SecretString,
+    #[serde(default, skip_serializing)]
+    pub value: Option<SecretString>,
+    /// In place of `value`: a saved secret whose value the reader gets, as it
+    /// is when it reads it. Its consumers don't change. It needs a `for`.
+    #[serde(default)]
+    pub from: Option<SavedSecret>,
     /// What the value is for, any JSON up to 16 KB: `secrets::resolve` must
     /// bring the same. Left out (or null), it must bring none.
     #[serde(rename = "for", default, skip_serializing)]
@@ -272,6 +281,16 @@ pub struct OnceField {
     /// to the reader. Nothing else treats it differently.
     #[serde(default)]
     pub open: bool,
+}
+
+/// A secret the person has saved, by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedSecret {
+    pub name: String,
+    /// `vault` (default) or `env`.
+    #[serde(default)]
+    pub store: StoreKind,
 }
 
 /// The request of `secrets::once::status` and `secrets::once::forget`.
@@ -360,13 +379,25 @@ pub struct DeleteResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
     pub secrets: Vec<SecretMeta>,
+    /// `true`: `secrets::once::set` takes one of these as `from`. A worker
+    /// from before that leaves it out.
+    pub once_from: bool,
+}
+
+/// The answer of `secrets::once::handed-out`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OnceHandedOutResponse {
+    /// For each saved secret, the last ten times it went to a worker once; the
+    /// newest first.
+    pub handed_out: Vec<HandedOutEvent>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ResolveResponse {
     pub name: String,
     pub value: SecretString,
-    /// `true` for a one-use value; left out for a saved secret.
+    /// `true` for a value that can be read once; left out for a reference that
+    /// can be read again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once: bool,
     /// `true` for a one-use value saved as `open`; left out for any other.
@@ -533,6 +564,7 @@ mod tests {
         let field = &schema["definitions"]["OnceField"]["properties"];
         assert_eq!(field["value"]["writeOnly"], json!(true));
         assert_eq!(field["for"]["writeOnly"], json!(true));
+        assert!(field.get("from").is_some());
         assert!(schema["properties"].get("_caller_worker_id").is_none());
         let resolve = serde_json::to_value(schemars::schema_for!(ResolveRequest)).unwrap();
         assert_eq!(resolve["properties"]["for"]["writeOnly"], json!(true));
