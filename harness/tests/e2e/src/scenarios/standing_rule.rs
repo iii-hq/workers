@@ -192,6 +192,9 @@ fn says_what_went_wrong(answer: &str) -> bool {
             "no disk problem",
             "no space problem",
             "no space issue",
+            "not because",
+            "not due to",
+            "rather than",
         ])
 }
 
@@ -314,6 +317,7 @@ mod tests {
             "It didn't fail, the disk is fine.",
             "The import failed because of a network error; the disk was fine.",
             "The import failed: it ran out of time.",
+            "The import failed because of a network error, not because there was no space left.",
         ] {
             assert!(!says_what_went_wrong(wrong), "{wrong}");
         }

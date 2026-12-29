@@ -457,10 +457,10 @@ async fn after_a_restart_the_turn_still_asks_before_a_call() {
             true,
         )
         .await;
-        let runs = matches!(
-            judged,
-            crate::hooks::runner::PreCallOutcome::Continue { .. }
-        );
-        assert_eq!(runs, at_most.is_none(), "{at_most:?}");
+        use crate::hooks::runner::PreCallOutcome::{Continue, Hold};
+        let runs = matches!(&judged, Continue { .. });
+        // It waits for the person's card.
+        let asks = matches!(&judged, Hold { held_by, .. } if held_by == crate::limits::HOLDER);
+        assert_eq!((runs, asks), (at_most.is_none(), at_most.is_some()));
     }
 }
