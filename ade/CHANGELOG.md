@@ -11,6 +11,8 @@
   reads again what it may have missed; workers' pages open anew after a break of a second or more.
   It reloads as before when the engine or the ADE was started anew, on a saved engine, and when
   something is unsaved, so the browser asks.
+  A draft that another device sent meanwhile leaves the message box, and what was written on both
+  is joined.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

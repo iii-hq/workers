@@ -97,6 +97,70 @@ test('a break in the connection keeps the page and brings what was missed', asyn
   expectPassingResult(await stack.finish())
 })
 
+test('a draft follows what another device did in a break', async ({
+  page,
+  stack,
+}) => {
+  const session_id = stack.ready.session.id
+  const wire = await startWire(stack.consoleUrl)
+  const saved = async () => {
+    const { meta } = (await stack.invoke('session::get', { session_id })) as {
+      meta: { draft?: string }
+    }
+    return meta.draft ?? ''
+  }
+  /** Another device sends its draft of the chat. */
+  const sendElsewhere = async (text: string) => {
+    await stack.invoke('session::append', {
+      session_id,
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text }],
+        timestamp: Date.now(),
+      },
+    })
+    await stack.invoke('session::set-draft', { session_id })
+  }
+  const awayWhile = async (act: () => Promise<unknown>) => {
+    wire.cut()
+    await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
+    await act()
+    wire.restore()
+    await expect(overlay(page)).toHaveCount(0)
+  }
+  const write = async (text: string) => {
+    await composer(page).click()
+    await page.keyboard.type(text)
+  }
+  try {
+    await openSession(page, { ...stack, consoleUrl: wire.url })
+    await mark(page)
+
+    await write('Water the beds')
+    await expect.poll(saved).toBe('Water the beds')
+    await awayWhile(() => sendElsewhere('Water the beds'))
+    await expect(composer(page)).not.toContainText('Water')
+
+    // Not saved yet when the connection goes.
+    await write('Cut the hedge')
+    await awayWhile(() => sendElsewhere('Cut the hedge'))
+    await expect(composer(page)).not.toContainText('hedge')
+    expect(await saved()).toBe('')
+
+    await write('Plant tomatoes')
+    await awayWhile(() =>
+      stack.invoke('session::set-draft', { session_id, draft: 'Buy seeds' }),
+    )
+    for (const words of ['Buy seeds', 'Plant tomatoes'])
+      await expect(composer(page)).toContainText(words)
+    await expect.poll(saved).toContain('Plant tomatoes')
+    expect(await saved()).toContain('Buy seeds')
+    expect(await isSameDocument(page)).toBe(true)
+  } finally {
+    wire.close()
+  }
+})
+
 test.describe('an engine started anew', () => {
   // The first stack waits while the second one starts, so it needs the longer
   // of the scenarios' limits.

@@ -11,6 +11,7 @@
 
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { fetchConsoleConfigValue } from '@/lib/console-config'
+import { askTwice, isConnectionLost } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
@@ -498,15 +499,21 @@ async function composeAdd(
     start: async (observe) => {
       report({ note: 'Adding to worker-compose.yaml' })
       const file = await composeProjectFile([ROUTER_WORKER])
-      const accepted = await client.call<{ operation_id?: string }>(
-        'compose::add',
-        {
-          ...(file ? { file } : {}),
-          workers: sources,
-          operation_id: requested,
-        },
-        { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
-      )
+      const accepted = await client
+        .call<{ operation_id?: string }>(
+          'compose::add',
+          {
+            ...(file ? { file } : {}),
+            workers: sources,
+            operation_id: requested,
+          },
+          { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
+        )
+        .catch((error: unknown) => {
+          // Only its answer is lost: the check below asks for the operation.
+          if (isConnectionLost(error)) return { operation_id: requested }
+          throw error
+        })
       const id = accepted?.operation_id ?? null
       if (id && id !== requested) {
         // An older compose ignored ours: follow the id it chose.
@@ -529,10 +536,12 @@ async function composeAdd(
       if (!operationId) return { value: undefined }
       let snapshot: OperationSnapshot
       try {
-        snapshot = await client.call<OperationSnapshot>(
-          'compose::operation',
-          { operation_id: operationId },
-          { timeoutMs: 10_000 },
+        snapshot = await askTwice(() =>
+          client.call<OperationSnapshot>(
+            'compose::operation',
+            { operation_id: operationId },
+            { timeoutMs: 10_000 },
+          ),
         )
       } catch (error) {
         if (terminal) return terminalDetailOutcome(terminal.detail)

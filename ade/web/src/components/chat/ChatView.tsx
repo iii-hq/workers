@@ -140,6 +140,7 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { onDraftReplaced } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import {
   CONNECTION_LOST,
@@ -1254,7 +1255,9 @@ export function ChatView({
     }
     const refills = composerRefills.get(conversation.id) ?? new Set()
     composerRefills.set(conversation.id, refills.add(refill))
+    const offReplaced = onDraftReplaced(conversation.id, refill)
     return () => {
+      offReplaced()
       refills.delete(refill)
       if (refills.size === 0) composerRefills.delete(conversation.id)
     }

@@ -69,6 +69,8 @@ import {
   buildDetailsPatch,
   type ConversationDetailsDraft,
 } from '@/lib/conversation-details'
+import { draftAfterBreak, sentMessages } from '@/lib/draft-after-break'
+import { draftReplaced } from '@/lib/draft-replaced'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
@@ -84,6 +86,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { holdReload } from '@/lib/reload-hold'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -2573,6 +2576,13 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** Chats whose last draft save failed, or waits for the connection: nobody
+      knows what the session has. */
+  const unsavedDraftsRef = useRef(new Set<string>())
+  const wasConnectedRef = useRef(false)
+  /** The connection is gone. The SDK would keep a save and send it on return,
+      over whatever another device did meanwhile. */
+  const offlineRef = useRef(false)
   const pendingDraftRef = useRef<PendingDraft | null>(null)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Per-session tail of the in-flight `session::set-draft` writes: saves
@@ -4240,6 +4250,7 @@ export function useConversations(
         draftAttachmentsRef.current.delete(deletedId)
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
+        unsavedDraftsRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
         if (pendingSelectIdRef.current === deletedId)
@@ -4767,6 +4778,10 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    if (offlineRef.current) {
+      unsavedDraftsRef.current.add(pending.id)
+      return
+    }
     if (
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
@@ -4784,6 +4799,7 @@ export function useConversations(
           pending.text || null,
           pending.attachmentIds,
         )
+        unsavedDraftsRef.current.delete(pending.id)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
           // A text-only save leaves the server's list as it was.
@@ -4791,6 +4807,9 @@ export function useConversations(
         })
       })
       .catch((err) => {
+        // It may have landed all the same: the next save goes in any case.
+        lastSavedDraftRef.current.delete(pending.id)
+        unsavedDraftsRef.current.add(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4828,6 +4847,141 @@ export function useConversations(
     },
     [flushDraft],
   )
+
+  /** A chat's draft after a break in the connection: `draftAfterBreak` says
+      what becomes of it. */
+  const settleDraftAfterBreak = useCallback(
+    async (id: string, known: ReadonlySet<string> | undefined) => {
+      const onItsWay = () =>
+        pendingDraftRef.current?.id === id ||
+        draftSaveChainRef.current.has(id) ||
+        draftUploadChainRef.current.has(id)
+      const chatNow = () => conversationsRef.current.find((c) => c.id === id)
+      const read = () => {
+        const text = draftTextsRef.current.get(id) ?? chatNow()?.draftText ?? ''
+        const attachments =
+          draftAttachmentsRef.current.get(id) ??
+          chatNow()?.draftAttachments ??
+          []
+        return { text, attachments, files: draftAttachmentIds(attachments) }
+      }
+      const here = read()
+      // A save whose answer was lost is given up only now.
+      await draftUploadChainRef.current.get(id)
+      await draftSaveChainRef.current.get(id)
+      if (!chatNow() || chatNow()?.draft || onItsWay()) return
+      // The draft first: a message sent after this read is in the next one.
+      const meta = await getSession(id)
+      if (!meta) return
+      const tail = await fetchTranscriptTail(id, {
+        limit: TRANSCRIPT_TAIL_PAGE_LIMIT,
+      })
+      // Written on here meanwhile, saved or not: that counts from now on.
+      const now = read()
+      if (
+        onItsWay() ||
+        now.text !== here.text ||
+        now.files.join() !== here.files.join()
+      )
+        return
+      const theirs = draftAttachmentsFromMeta(meta) ?? []
+      const there = {
+        text: meta.draft ?? '',
+        files: draftAttachmentIds(theirs),
+      }
+      const step = draftAfterBreak({
+        here,
+        there,
+        unsaved: unsavedDraftsRef.current.has(id),
+        sent: sentMessages(transcriptToMessages(tail.items)),
+        hasMore: tail.hasMore,
+        known,
+      })
+      if (step === 'leave') return
+      if (step === 'save') {
+        queueDraftSave(id, { text: here.text, attachmentIds: here.files })
+      } else {
+        const joined = step === 'join'
+        const text =
+          joined && there.text.trim()
+            ? `${there.text}\n\n${here.text}`
+            : joined
+              ? here.text
+              : there.text
+        const attachments = joined
+          ? [
+              ...theirs,
+              ...here.attachments.filter(
+                ({ attachmentId }) =>
+                  !attachmentId || !there.files.includes(attachmentId),
+              ),
+            ]
+          : (reconcileDraftAttachments(here.attachments, theirs) ?? [])
+        draftTextsRef.current.set(id, text)
+        draftAttachmentsRef.current.delete(id)
+        draftAttachmentsRef.current.set(id, attachments)
+        patchConversation(id, (c) => ({
+          ...c,
+          draftText: text || undefined,
+          draftAttachments: attachments.length > 0 ? attachments : undefined,
+        }))
+        draftReplaced(id)
+        if (joined) {
+          queueDraftSave(id, {
+            text,
+            attachmentIds: draftAttachmentIds(attachments),
+          })
+        } else {
+          unsavedDraftsRef.current.delete(id)
+          lastSavedDraftRef.current.set(id, {
+            text: there.text,
+            attachmentIds: there.files,
+          })
+        }
+      }
+      flushDraft()
+      // A reload may be waiting for it.
+      await draftSaveChainRef.current.get(id)
+    },
+    [queueDraftSave, flushDraft, patchConversation],
+  )
+  /** The messages of each open chat when the connection went, until it is back:
+      the transcript may have caught up before the drafts are looked at. */
+  const knownAtBreakRef = useRef<Map<string, ReadonlySet<string>> | null>(null)
+  useEffect(() => {
+    if (!serverEnabled) return
+    if (connectionState !== 'connected') {
+      // A page that is only starting knows nothing yet.
+      if (!wasConnectedRef.current || knownAtBreakRef.current) return
+      offlineRef.current = true
+      knownAtBreakRef.current = new Map(
+        conversationsRef.current
+          .filter((c) => watchCountsRef.current.has(c.id))
+          .map((c) => [c.id, new Set(c.messages.map(({ id }) => id))]),
+      )
+      return
+    }
+    wasConnectedRef.current = true
+    // What was typed a moment ago waits for the same decision.
+    if (offlineRef.current) flushDraft()
+    offlineRef.current = false
+    const known = knownAtBreakRef.current
+    knownAtBreakRef.current = null
+    if (!known) return
+    const here = new Set([
+      ...draftTextsRef.current.keys(),
+      ...draftAttachmentsRef.current.keys(),
+      ...unsavedDraftsRef.current,
+      ...watchCountsRef.current.keys(),
+    ])
+    // A page that loads anew waits for it: what was written in the break is
+    // only here. Where nothing answers, the chat keeps what it has.
+    holdReload(
+      Promise.allSettled(
+        [...here].map((id) => settleDraftAfterBreak(id, known.get(id))),
+      ),
+    )
+  }, [serverEnabled, connectionState, flushDraft, settleDraftAfterBreak])
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
