@@ -7,6 +7,7 @@
  * connection, and while an answer arrives in a chat that is not open.
  *
  * Bytes and calls, not time: the machine hardly moves them.
+ * `STRESS_BASELINE=1` prints them without failing.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -20,9 +21,31 @@ const REPORT_DIR = path.resolve(
   process.env.CONSOLE_STRESS_ARTIFACTS_DIR ??
     path.join(import.meta.dirname, '../../../../target/console-stress'),
 )
+const BASELINE = process.env.STRESS_BASELINE === '1'
 /** Nothing has come for this long: the step is over. */
 const QUIET_MS = 1_500
 const EXCHANGES = 150
+
+/**
+ * The most each step may receive, in kB, and how often it may read a piece of
+ * a transcript. A change that makes a step cheaper lowers its limit here.
+ *
+ * Most of what is not the transcript is the engine's function list, 63 kB with
+ * the few workers of this engine and many times that in a full install.
+ */
+const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
+  /** The console, up to the chat list. The function list 8 times. */
+  console: { kilobytes: 700, pages: 0 },
+  open: { kilobytes: 265, pages: 1 },
+  scrollBack: { kilobytes: 190, pages: 1 },
+  switch: { kilobytes: 265, pages: 1 },
+  /** To a chat that was left a moment ago. */
+  back: { kilobytes: 300, pages: 1 },
+  /** Mostly the console once more: a lost connection loads the page anew. */
+  reconnect: { kilobytes: 1_100, pages: 1 },
+  /** An answer in a chat that is not open. */
+  elsewhere: { kilobytes: 10, pages: 0 },
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -82,6 +105,9 @@ interface Cost {
   calls: Record<string, { times: number; kilobytes: number }>
 }
 
+/** The Traces pane beside the chat reads at its own pace, and not for the chat. */
+const NOT_THE_CHATS = /^engine::traces::/
+
 /** Counts what the page and the engine say to each other. */
 function meter(page: Page) {
   let received = 0
@@ -95,14 +121,16 @@ function meter(page: Page) {
       const { invocation_id, function_id } = message
       if (!invocation_id || !function_id) return
       asked.set(invocation_id, function_id)
+      if (NOT_THE_CHATS.test(function_id)) return
       const call = calls.get(function_id) ?? { times: 0, bytes: 0 }
       calls.set(function_id, { ...call, times: call.times + 1 })
     })
     socket.on('framereceived', ({ payload }) => {
+      const name = asked.get(parsed(payload).invocation_id ?? '')
+      if (name && NOT_THE_CHATS.test(name)) return
       const bytes = Buffer.byteLength(payload)
       received += bytes
       last = Date.now()
-      const name = asked.get(parsed(payload).invocation_id ?? '')
       const call = name ? calls.get(name) : undefined
       if (call) call.bytes += bytes
     })
@@ -219,5 +247,18 @@ test('a chat sends no more than it has to', async ({ browser }) => {
     console.log(`${step}: ${kilobytes} kB`)
     for (const [name, call] of Object.entries(calls))
       console.log(`    ${call.times} × ${name}, ${call.kilobytes} kB`)
+  }
+  if (BASELINE) return
+  for (const [step, { kilobytes, calls }] of Object.entries(costs)) {
+    const limit = LIMITS[step]
+    expect
+      .soft(kilobytes, `${step}: kB received`)
+      .toBeLessThanOrEqual(limit.kilobytes)
+    expect
+      .soft(
+        calls['session::messages-tail']?.times ?? 0,
+        `${step}: pages of a transcript`,
+      )
+      .toBeLessThanOrEqual(limit.pages)
   }
 })

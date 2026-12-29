@@ -95,6 +95,9 @@ checks that the chat list of the last visit is on screen before the engine is
 reached, never another project's, and sooner than without it. That last one is
 a time, but the difference between two pages that take turns on one machine.
 Its chats are the real session-manager's, which the step builds first.
+[`chat-traffic.spec.ts`](../../ade/web/e2e/stress/chat-traffic.spec.ts) does for
+an open chat what the cold start limits do for the console: it fails when
+opening, scrolling back, switching or reconnecting receives more than it says.
 
 ### Rust reproducibility and caches
 

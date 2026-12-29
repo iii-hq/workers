@@ -89,6 +89,17 @@ COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \
 `STRESS_REPEAT` (default 3) is the number of rounds and `STRESS_BASELINE=1`
 records without failing.
 
+### What a chat sends
+
+`chat-traffic.spec.ts` counts what the page receives from the engine while a
+long chat (150 exchanges, each with a call and 18 kB of result) is opened,
+scrolled back once, left for another and opened again, while the connection
+drops, and while an answer arrives in a chat that is not open. It fails above
+`LIMITS` in the spec, and when a step reads more than one piece of a transcript.
+The report names every function with its calls and bytes
+(`chat-traffic.json`). The Traces pane is left out: it reads at its own pace.
+`STRESS_BASELINE=1` prints without failing.
+
 ### The saved chat list
 
 `saved-chat-list.spec.ts` runs with it, on the same engine and `ade` binaries and
