@@ -39,6 +39,7 @@ mod writing;
 
 use tokio::sync::watch;
 
+pub(super) use self::idle::LEAD_MS;
 pub use self::idle::turn_ended;
 use self::limits::{added_since, limits, starts_at};
 pub use self::slots::Ahead;
@@ -49,7 +50,6 @@ use super::{Outcome, Request, Status, Summarised, Summary, Trigger};
 use crate::autocompact::{self, Rule, TurnAutocompact};
 use crate::clients::SessionClient;
 use crate::clients::session::LoadedEntry;
-use crate::config::IdleCompaction;
 use crate::context_snapshot;
 use crate::deps::Deps;
 use crate::ids;
@@ -66,7 +66,11 @@ pub async fn after_reply(
     chat_request: Option<StepRequest>,
 ) {
     let cfg = deps.cfg().await;
-    if !cfg.compaction.writes_ahead() {
+    let scheduled = deps
+        .before_expiry
+        .by_a_schedule(&record.session_id, &record.turn_id);
+    let idle = cfg.compaction.before_cache_ends(scheduled);
+    if !cfg.compaction.background && !idle {
         return;
     }
     // A sub-agent whose turn ends here has no next request.
@@ -107,7 +111,6 @@ pub async fn after_reply(
         }
         return;
     }
-    let idle = cfg.compaction.idle == IdleCompaction::BeforeCacheExpires;
     if size < starts_at(due) {
         match ahead.get(session_id) {
             None | Some(Slot::Writing { .. }) => {}
@@ -181,7 +184,7 @@ pub async fn before_step(
         return BeforeStep::Unchanged;
     };
     let cfg = deps.cfg().await;
-    if !cfg.compaction.writes_ahead() {
+    if !slot.is_wanted(&cfg.compaction) {
         deps.ahead.forget(session_id);
         return BeforeStep::Unchanged;
     }
@@ -257,7 +260,7 @@ pub async fn at_turn_end(
 ) -> AtTurnEnd {
     let session_id = &record.session_id;
     let prepared = match deps.ahead.get(session_id) {
-        Some(_) if !deps.cfg().await.compaction.writes_ahead() => {
+        Some(slot) if !slot.is_wanted(&deps.cfg().await.compaction) => {
             deps.ahead.forget(session_id);
             return AtTurnEnd::None;
         }
@@ -286,8 +289,9 @@ fn takes_one(req: &Request) -> bool {
 /// than a new one.
 pub(super) async fn settled(deps: &Deps, req: &Request) {
     if takes_one(req)
-        && deps.cfg().await.compaction.writes_ahead()
-        && let Some(Slot::Writing { ended, model, .. }) = deps.ahead.get(&req.session_id)
+        && let Some(slot) = deps.ahead.get(&req.session_id)
+        && slot.is_wanted(&deps.cfg().await.compaction)
+        && let Slot::Writing { ended, model, .. } = slot
         && model == req.model
     {
         written(ended).await;
@@ -303,10 +307,14 @@ pub(super) async fn for_command(
     entries: &[LoadedEntry],
 ) -> Option<Summary> {
     let cfg = deps.cfg().await;
-    if !takes_one(req) || !cfg.compaction.writes_ahead() {
+    if !takes_one(req) {
         return None;
     }
-    let Some(Slot::Ready(prepared)) = deps.ahead.get(&req.session_id) else {
+    let slot = deps.ahead.get(&req.session_id)?;
+    if !slot.is_wanted(&cfg.compaction) {
+        return None;
+    }
+    let Slot::Ready(prepared) = slot else {
         return None;
     };
     if prepared.quiet {

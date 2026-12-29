@@ -11,6 +11,7 @@ use super::idle::{Quiet, still_does};
 use crate::autocompact;
 use crate::clients::session::LoadedEntry;
 use crate::compaction::{RECORD, Summary};
+use crate::config::{CompactionConfig, IdleCompaction};
 use crate::ids;
 use crate::types::message::AgentMessage;
 use crate::window::{MESSAGE_ORDER, MessageOrder};
@@ -55,6 +56,19 @@ pub(super) enum Slot {
     Resting {
         until: u64,
     },
+}
+
+impl Slot {
+    /// The settings still want it: one for a quiet conversation until they
+    /// say `never`, for `on_return` has it written after a schedule's turn.
+    pub(super) fn is_wanted(&self, compaction: &CompactionConfig) -> bool {
+        let quiet = match self {
+            Self::Writing { .. } => true,
+            Self::Ready(prepared) => prepared.quiet,
+            Self::Resting { .. } => false,
+        };
+        compaction.writes_ahead() || (quiet && compaction.idle != IdleCompaction::Never)
+    }
 }
 
 /// A summary waiting to be used.

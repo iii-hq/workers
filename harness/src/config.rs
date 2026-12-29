@@ -474,16 +474,27 @@ pub enum IdleCompaction {
     OnReturn,
     /// As `on_return`, and the summary is written while the provider still
     /// has the conversation cached ([`crate::compaction::ahead`]). The
-    /// conversation itself stays whole until somebody returns.
+    /// conversation itself stays whole until somebody returns; one of
+    /// another agent's compacts ([`crate::compaction::before_expiry`]).
     BeforeCacheExpires,
     /// Nobody offers it, and no schedule does it by itself.
     Never,
 }
 
 impl CompactionConfig {
-    /// Summaries are written before they are used.
+    /// Summaries are written before they are used, whoever started the turn.
     pub fn writes_ahead(&self) -> bool {
         self.background || self.idle == IdleCompaction::BeforeCacheExpires
+    }
+
+    /// One may be written before the cache ends: `on_return` after a
+    /// schedule's turn only ([`crate::compaction::before_expiry`]).
+    pub fn before_cache_ends(&self, scheduled: bool) -> bool {
+        match self.idle {
+            IdleCompaction::OnReturn => scheduled,
+            IdleCompaction::BeforeCacheExpires => true,
+            IdleCompaction::Never => false,
+        }
     }
 
     pub fn is_default(&self) -> bool {

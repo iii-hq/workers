@@ -58,6 +58,8 @@ struct Store {
     /// and its compare-and-swap.
     log_interference: Option<Value>,
     unexpected: Vec<String>,
+    /// What `cron::schedules::list` answers.
+    schedules: Value,
 }
 
 impl Store {
@@ -188,6 +190,7 @@ impl Store {
                 Ok(json!({ "session_id": id, "meta": { "message_count": 2 } }))
             }
             "context::compact" => Ok(self.compact_reply.clone()),
+            "cron::schedules::list" => Ok(self.schedules.clone()),
             "context::count-tokens" => {
                 let tokens = self.count_tokens;
                 Ok(json!({
@@ -2915,4 +2918,73 @@ async fn a_saved_schedule_compacts_first_and_no_other_worker() {
     .unwrap();
     stack.run(S, 0).await;
     assert!(stack.store().sent("context::compact").is_empty());
+}
+
+/// After a schedule's turn the summary is written with the default setting
+/// too, when the next run comes too late for the cache; that run then takes
+/// it. Not after a person's turn, for a run that is still cached, with no run
+/// to come, or with `never`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedules_turn_leaves_a_summary_for_its_next_run() {
+    use harness::config::IdleCompaction::{Never, OnReturn};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let hour = 60 * 60_000;
+    for (case, scheduled, next_at, idle, written) in [
+        ("the next day", true, Some(now + 24 * hour), OnReturn, true),
+        ("a person", false, Some(now + 24 * hour), OnReturn, false),
+        (
+            "within the hour",
+            true,
+            Some(now + hour / 2),
+            OnReturn,
+            false,
+        ),
+        ("the last run", true, None, OnReturn, false),
+        ("never", true, Some(now + 24 * hour), Never, false),
+    ] {
+        let compaction = harness::config::CompactionConfig {
+            idle,
+            background: false,
+        };
+        let stack = Stack::with_compaction(returned_world(), compaction).await;
+        stack.store().schedules = json!({ "schedules": [{
+            "enabled": true, "next_at": next_at,
+            "target": { "agent": { "session_id": S } }, "owner": { "kind": "person" },
+        }] });
+        if scheduled {
+            stack.deps.before_expiry.note_scheduled(S, TURN);
+        }
+        stack.goes_quiet(QUIET_AT, TWO_MINUTES).await;
+        if !written {
+            stack.a_moment().await;
+            assert!(!stack.has_one(), "{case}");
+            assert_eq!(stack.compactions_of(), 0, "{case}");
+            continue;
+        }
+        stack.summary_ready().await;
+        assert!(stack.store().custom(S, "compaction", None).is_none());
+        let mut cold = snapshot(S, 216_000, 0, 916_000);
+        cold["cache_expires_at_ms"] = json!(2_000);
+        stack.store().put("harness_context", S, cold);
+        harness::functions::send::inject_from(
+            &stack.deps,
+            S,
+            harness::types::message::AgentMessage::user_text("The daily report is due."),
+            Some("fire-2"),
+            Some(&json!({ "notification": true, "binding": "b-1" })),
+            true,
+        )
+        .await
+        .unwrap();
+        let next = turn_record(&stack.store(), S)["turn_id"].clone();
+        let noted = &stack.deps.before_expiry;
+        assert!(noted.by_a_schedule(S, next.as_str().unwrap()), "its turn");
+        stack.run(S, 0).await;
+        assert_eq!(stack.compactions_of(), 1, "the summary was there");
+        let store = stack.copy();
+        let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+        assert_eq!(record["trigger"], "return");
+        assert_eq!(record["summary"], ok_compact()["summary"]);
+    }
 }

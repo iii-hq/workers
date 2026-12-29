@@ -56,6 +56,7 @@ pub async fn handle(
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
     deps.ahead.forget(&event.session_id);
+    deps.before_expiry.forget(&event.session_id);
 
     let cfg = deps.cfg().await;
     crate::filesystem_grants::purge(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;

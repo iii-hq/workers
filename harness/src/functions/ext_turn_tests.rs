@@ -52,6 +52,8 @@ pub(crate) struct Data {
     pub(crate) fail_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
+    /// What `cron::schedules::list` answers.
+    pub(crate) schedules: Value,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
@@ -278,6 +280,7 @@ impl Data {
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
+            "cron::schedules::list" => Ok(self.schedules.clone()),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
@@ -5159,6 +5162,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "ext_turn_before_expiry_tests.rs"]
+mod before_expiry;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]

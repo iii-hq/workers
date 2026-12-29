@@ -719,7 +719,7 @@ pub(crate) fn take_compact_first(options: &mut crate::types::turn::TurnOptions) 
 
 /// How long a conversation is left alone at least before it is compacted for
 /// having gone cold, however soon its cache ended.
-const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
+pub(crate) const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
 
 /// What is stored speaks against compacting before a message: the
 /// conversation is short by now, was `answered` within the hour, or is still

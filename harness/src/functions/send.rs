@@ -463,7 +463,7 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
 const CRON_WORKER: &str = "cron";
 
 /// Whether the cron worker sends it: a saved schedule's prompt.
-fn by_a_schedule(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+pub(super) fn by_a_schedule(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
     let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
     caller.and_then(|caller| caller.worker_name.as_deref()) == Some(CRON_WORKER)
 }
@@ -1423,6 +1423,10 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
+    if prev.is_some() && by_a_schedule(iii_sdk::current_invocation().as_ref()) {
+        note_scheduled(deps, &outcome);
+    }
+
     // Record the idempotency mapping (TTL-bound by contract). It also stamps
     // a person's message: the transcript row itself cannot say (any origin
     // marks a row as no person's for memory, search and handoff).
@@ -1516,7 +1520,12 @@ pub async fn inject_from(
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
             != super::harnesses::III
         {
-            return super::ext_turn::inject(deps, session_id, message, entry_id, origin).await;
+            let outcome =
+                super::ext_turn::inject(deps, session_id, message, entry_id, origin).await?;
+            if scheduled {
+                note_scheduled(deps, &outcome);
+            }
+            return Ok(outcome);
         }
     }
     let cfg = deps.cfg().await;
@@ -1562,7 +1571,21 @@ pub async fn inject_from(
         },
     )
     .await
-    .map(|(outcome, _)| outcome)
+    .map(|(outcome, _)| {
+        if scheduled {
+            note_scheduled(deps, &outcome);
+        }
+        outcome
+    })
+}
+
+/// A schedule started a turn of its own in a conversation there was: not when
+/// its message joined one, or waits behind it.
+fn note_scheduled(deps: &Deps, outcome: &StartOutcome) {
+    if !outcome.merged && !outcome.queued && !outcome.deduplicated {
+        deps.before_expiry
+            .note_scheduled(&outcome.session_id, &outcome.turn_id);
+    }
 }
 
 pub(crate) fn is_read_only(metadata: &serde_json::Map<String, Value>) -> bool {

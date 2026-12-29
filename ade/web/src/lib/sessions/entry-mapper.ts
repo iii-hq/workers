@@ -39,6 +39,7 @@ import {
   parseCompactionFacts,
 } from '@/lib/autocompact'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
+import { IDLE_COMPACTION_NOTICE } from '@/lib/idle-compaction'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
@@ -949,6 +950,22 @@ export function entrySegments(
                 content: text,
                 createdAt: message.timestamp,
               },
+        ]
+      }
+      if (
+        origin?.idle_compaction === true ||
+        item.entry_id.startsWith('e_idle_compact_')
+      ) {
+        // The harness's own `/compact` to the agent, not the person's.
+        return [
+          {
+            id: item.entry_id,
+            role: 'system',
+            kind: 'notice',
+            tone: 'info',
+            content: IDLE_COMPACTION_NOTICE,
+            createdAt: message.timestamp,
+          },
         ]
       }
       const isNotif =

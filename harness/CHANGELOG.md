@@ -65,6 +65,12 @@
   over 200,000 tokens an hour or more after its last request, and the provider
   no longer has it cached, the turn compacts first. `compaction.idle: "never"`
   turns it off.
+- **A rare schedule no longer pays for the whole conversation each time.** After a
+  schedule's turn in one over 200,000 tokens, when the next run comes too late for the
+  provider's cache, the summary is written while it is still cached and the next run
+  starts with it. With `compaction.idle: "before_cache_expires"`, and after such a turn,
+  a conversation in Claude Code, or another agent that takes `/compact` and caches for
+  about an hour, compacts shortly before its cache ends.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

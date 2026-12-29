@@ -283,7 +283,7 @@ handoff_budget_bytes: 64000       # bytes of earlier conversation an agent sessi
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
 compaction:                      # when conversations are compacted besides their size (harness::chat-settings::set changes it)
-  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message), before_cache_expires (and its summary is written while it still is) or never; absent: on_return
+  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message), before_cache_expires (and its summary is written, or another harness compacts it, while it still is) or never; absent: on_return
   background: true               # a summary is written beside the turn, before it is due; absent: false
 ```
 
@@ -1008,8 +1008,15 @@ more than a fifth of the conversation came after it, also when the conversation
 reaches the size it compacts at; after that a new one is written. It is kept in
 memory, for up to 32 conversations with a last request of up to 4 MB; without
 it, `compact_first` has one written as it does today. Its tokens count toward
-the account's usage whether or not it is used. Another harness's conversation
-is as with `on_return`.
+the account's usage whether or not it is used.
+
+Another harness's conversation can't be summarised beside it, so one that takes
+`/compact` gets it then, as a turn of its own, and is compacted: when its cache
+lasts about an hour (Claude Code's on a subscription), it is over 200,000
+tokens, its last turn completed and nobody went on. Not one that is cached for
+minutes only, waits for an answer, is archived, or belongs to a sub-agent. The
+row has the origin `idle_compaction: true`. A quiet spell compacts once, and a
+restart of the harness forgets the ones that wait.
 
 **In the background** (`compaction.background`, off by default). With the Chat
 setting on, nobody waits for the summary. Once a reply leaves the context at 85
@@ -1045,6 +1052,12 @@ observer of `cron::on-tick`) compacts it first by itself, since nobody is there
 to be asked: when it is over 200,000 tokens, its provider's cache ended and its
 last request is an hour or more ago. Not with `compaction.idle: "never"`, and
 only in iii's own conversations.
+
+So that a rare schedule need not read all of it again to do so, `on_return` too
+does what `before_cache_expires` does after a turn a schedule started: when
+`cron::schedules::list` has a run to come in that conversation, and none before
+its cache ended and an hour passed. iii's own conversation has its summary
+written, and the next run takes it; another harness's compacts.
 
 **Failures and the back-off.** A failed automatic compaction says why:
 "Auto-compact failed: <cause>. The conversation goes on and compacts at the

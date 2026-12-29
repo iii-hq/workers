@@ -297,7 +297,7 @@ impl ExtTurnRecord {
         })
     }
 
-    fn opts(&self) -> TurnOpts {
+    pub(crate) fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
             provider: self.provider.clone(),
@@ -984,6 +984,14 @@ pub async fn send(
             (accepted(session_id.clone(), turn_id), entry_id)
         }
     };
+    let own_turn = response.queued.is_none() && response.merged.is_none();
+    if own_turn
+        && last.is_some()
+        && super::send::by_a_schedule(iii_sdk::current_invocation().as_ref())
+    {
+        deps.before_expiry
+            .note_scheduled(&session_id, &response.turn_id);
+    }
     if let Some(key) = &req.idempotency_key {
         let first = IdemRecord {
             session_id,
@@ -2118,6 +2126,12 @@ async fn settle(
             None,
         )
         .await;
+    if terminal && done.status == TurnStatus::Completed && done.parent_session_id.is_none() {
+        let last = Box::pin(reported_context(deps, &done)).await;
+        if let Some(last) = last.filter(|_| open_asks == 0) {
+            crate::compaction::before_expiry::foreign_turn_ended(deps, &last);
+        }
+    }
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);

@@ -210,7 +210,7 @@
             "type": "string"
           },
           {
-            "description": "As `on_return`, and the summary is written while the provider still has the conversation cached ([`crate::compaction::ahead`]). The conversation itself stays whole until somebody returns.",
+            "description": "As `on_return`, and the summary is written while the provider still has the conversation cached ([`crate::compaction::ahead`]). The conversation itself stays whole until somebody returns; one of another agent's compacts ([`crate::compaction::before_expiry`]).",
             "enum": [
               "before_cache_expires"
             ],

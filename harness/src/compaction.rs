@@ -32,6 +32,7 @@
 //! context-manager lease, so it is safe beside a running turn.
 
 pub mod ahead;
+pub mod before_expiry;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

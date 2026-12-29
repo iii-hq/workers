@@ -7,7 +7,6 @@ use super::limits::limits;
 use crate::autocompact::IDLE_MIN_TOKENS;
 use crate::clients::router::ChatParams;
 use crate::clients::session::LoadedEntry;
-use crate::config::IdleCompaction;
 use crate::contract::OutputStrategy;
 use crate::deps::Deps;
 use crate::types::message::AssistantMessage;
@@ -46,9 +45,12 @@ impl StepRequest {
         read_to: Option<&str>,
     ) -> Option<Self> {
         let compaction = &deps.cfg().await.compaction;
-        let idle = compaction.idle == IdleCompaction::BeforeCacheExpires;
+        let scheduled = deps
+            .before_expiry
+            .by_a_schedule(&record.session_id, &record.turn_id);
+        let idle = compaction.before_cache_ends(scheduled);
         // A conversation that goes quiet may need a newer one than it has.
-        if !compaction.writes_ahead()
+        if !(compaction.background || idle)
             || !matches!(strategy, OutputStrategy::Text)
             || (!idle && deps.ahead.is_taken(&record.session_id))
         {

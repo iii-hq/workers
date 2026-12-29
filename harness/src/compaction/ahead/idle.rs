@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::slots::Slot;
 use super::{Start, write};
-use crate::config::IdleCompaction;
+use crate::compaction::before_expiry::is_due;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::timer::OneShots;
@@ -23,7 +23,7 @@ use crate::types::turn::{TurnRecord, TurnStatus};
 
 /// Started this long before the cache ends: the request has to be with the
 /// provider by then.
-const LEAD_MS: i64 = 2 * 60_000;
+pub(in crate::compaction) const LEAD_MS: i64 = 2 * 60_000;
 /// Conversations at once, each with its last request in memory; further ones
 /// do without.
 const CAPACITY: usize = 32;
@@ -90,25 +90,27 @@ pub fn turn_ended(deps: &Deps, record: &TurnRecord) {
     if start.turn_id != record.turn_id {
         return;
     }
+    let answered = AgentMessage::now_ms();
     let deps = deps.clone();
     quiet
         .timers
         .arm(session_id.clone(), ends - LEAD_MS, async move {
-            if AgentMessage::now_ms() < ends && is_quiet(&deps, &session_id, &start.turn_id).await {
+            if AgentMessage::now_ms() < ends
+                && is_quiet(&deps, &session_id, &start.turn_id, answered, ends).await
+            {
                 write_now(&deps, &session_id, start).await;
             }
         });
 }
 
-/// The setting is still on, and `turn_id` completed and was the last one.
-async fn is_quiet(deps: &Deps, session_id: &str, turn_id: &str) -> bool {
-    let cfg = deps.cfg().await;
-    if cfg.compaction.idle != IdleCompaction::BeforeCacheExpires
-        || deps.compactions.is_running(session_id)
+/// It is due ([`is_due`]), and `turn_id` completed and was the last one.
+async fn is_quiet(deps: &Deps, session_id: &str, turn_id: &str, answered: i64, ends: i64) -> bool {
+    if deps.compactions.is_running(session_id)
+        || !is_due(deps, session_id, turn_id, answered, ends).await
     {
         return false;
     }
-    let timeout = cfg.session_timeout_ms;
+    let timeout = deps.cfg().await.session_timeout_ms;
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
     matches!(turn, Ok(Some(turn))
         if turn.turn_id == turn_id && turn.status == TurnStatus::Completed)

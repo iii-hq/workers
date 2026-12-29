@@ -72,10 +72,13 @@ export function compactsBeforeSend(
 
 export const IDLE_TITLE = 'Compact idle chats'
 export const IDLE_HINT =
-  'After an hour or more, a provider may no longer have a chat cached and reads all of it again. For chats over 200k tokens, Send then compacts first, and one click keeps the full history. A schedule that wakes such a chat compacts it by itself. Shown where the provider says how long it caches.'
+  'After an hour or more, a provider may no longer have a chat cached and reads all of it again. For chats over 200k tokens, Send then compacts first, and one click keeps the full history. A chat that a schedule continues is compacted without asking. Shown where the provider says how long it caches.'
 /** Beside the hint, with `before_cache_expires`. */
 export const IDLE_BEFORE_HINT =
-  "In iii's own chats the summary is written while the chat is still cached, which costs less, and the chat stays whole until you return. It counts toward your usage even when it isn't used."
+  "In iii's own chats the summary is written while the chat is still cached, which costs less, and the chat stays whole until you return. An agent that caches for an hour, such as Claude Code, compacts its chat by then. Both count toward your usage."
+/** Where the harness had another agent compact its chat. */
+export const IDLE_COMPACTION_NOTICE =
+  'Compacting this chat while it is still cached'
 export const IDLE_OPTIONS: readonly { value: IdleCompaction; label: string }[] =
   [
     { value: 'on_return', label: 'When you return' },
