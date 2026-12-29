@@ -3550,11 +3550,11 @@ impl Worker {
 
     /// Waits until Claude Code shows its prompt in `pane`, with no dialog
     /// over it, and reads its input ([`Pane::reads_input`]; a prompt that
-    /// stays with the input off counts after [`INPUT_WAIT_MS`]). While none
-    /// does, Claude Code is asked to draw its screen again. A prompt pasted
-    /// before could land in whatever the terminal shows (a dialog, a
-    /// screen still loading), and the turn would wait for a prompt that never
-    /// reached the transcript; a dialog's Enter would choose in it (the
+    /// stays with the input off counts after [`INPUT_WAIT_MS`]). While it
+    /// shows neither that nor a dialog, Claude Code is asked to draw its
+    /// screen again. A prompt pasted before could land in whatever the
+    /// terminal shows (a dialog, a screen still loading), and the turn would
+    /// wait for a prompt that never reached the transcript; a dialog's Enter would choose in it (the
     /// account question's first option is "Exit Claude Code"). The account
     /// question of a session moved to its account's folder is answered
     /// (`owner.rs`), and so is Claude Code's Bypass Permissions warning when
@@ -3576,6 +3576,7 @@ impl Worker {
         let mut deaf_since = None;
         // What the screen showed last, a dialog or a prompt, and since when.
         let mut shown = (None, now_ms());
+        let mut redrawn = 0;
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3661,7 +3662,8 @@ impl Worker {
             {
                 tracing::info!(session = %id, "Claude Code's terminal shows no prompt to type at: it is asked to draw it again");
                 pane.redraw().await;
-                shown.1 = now_ms();
+                redrawn = now_ms();
+                shown.1 = redrawn;
                 continue;
             }
             if prompt {
@@ -3676,7 +3678,10 @@ impl Worker {
                 sleep_ms(50).await;
                 continue;
             }
-            deaf_since = None;
+            // A screen that is just drawn again may be empty for a moment.
+            if now_ms().saturating_sub(redrawn) >= 1_000 {
+                deaf_since = None;
+            }
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
@@ -4319,12 +4324,15 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_without_a_screen_is_drawn_again() {
         use std::os::unix::fs::PermissionsExt;
-        for draws in [true, false] {
+        // Nothing on the screen; an old prompt that does not read its input;
+        // and one that never draws.
+        for (first, draws) in [("", true), ("❯ ", true), ("", false)] {
             let root = tempfile::tempdir().unwrap();
             let sizes = root.path().join("sizes");
             let prompt = r"\033[?2004h\342\235\257 \r\n? for shortcuts\r\n";
             let script = format!(
                 r#"#!/bin/bash
+printf '{first}'
 trap 'stty size >> "{}"; {draws} && printf "{prompt}"' WINCH
 : > "$0.ready"
 while :; do sleep 0.02; done
@@ -4353,7 +4361,7 @@ while :; do sleep 0.02; done
             }
             let ready = w.wait_ready("c1", &pane, Default::default(), None).await;
             match (draws, ready) {
-                (true, Ok(())) => {}
+                (true, Ok(())) => assert!(pane.reads_input(), "{first}"),
                 (false, Err(EnsureError::Failed(why))) => {
                     assert!(why.contains("did not show its prompt"), "{why}");
                 }
