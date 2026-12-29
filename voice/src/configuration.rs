@@ -37,6 +37,9 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "voice::on-config-change";
 /// The configuration worker's change event.
 const ON_UPDATED_FN: &str = "configuration::on-updated";
+/// For each try. An engine that restarts loses the answer, and the reloads after
+/// it wait for this one.
+const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
 /// number for a linear backoff.
@@ -312,7 +315,7 @@ async fn call_configuration_with_retry(
                     function_id: function_id.to_string(),
                     payload: payload.clone(),
                     action: None,
-                    timeout_ms: None,
+                    timeout_ms: Some(CONFIG_TIMEOUT_MS),
                 }
                 .namespace("default"),
             )

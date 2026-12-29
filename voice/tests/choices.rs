@@ -3101,7 +3101,7 @@ async fn a_slow_old_read_does_not_replace_newer_settings() {
         let (iii, cfg) = (world.state.iii.clone(), world.state.cfg.clone());
         tokio::spawn(async move { voice::configuration::reload(&iii, &cfg).await.unwrap() })
     };
-    world.bus.slows(GET, Duration::from_millis(500));
+    world.bus.slows(GET, Duration::from_millis(300));
     let older = reload();
     soon("the first read", || !world.bus.asked(GET).is_empty()).await;
     // Its answer is on the way, with the settings of now.
