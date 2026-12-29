@@ -439,6 +439,17 @@ describe('what became of a write', () => {
     )
   })
 
+  it('says it when one failed that nothing depends on', () => {
+    const checks: Check[] = [
+      { id: '1', name: 'Build', state: 'passed' },
+      { id: '2', name: 'Preview', state: 'failed', optional: true },
+    ]
+    expect(summarizeChecks(checks, [])).toEqual({
+      tone: 'passed',
+      text: 'Passed, 1 failed that may',
+    })
+  })
+
   it('merges at once only when the checks are known', () => {
     const does = (more: Parameters<typeof answerWith>[0]) => {
       const can = [act('merge', METHOD), act('auto_merge', METHOD)]
