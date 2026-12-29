@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, decide, store};
+use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, check, decide, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -332,6 +332,22 @@ pub(crate) async fn for_a_send(deps: &Deps, session_id: &str) -> bool {
     })
 }
 
+/// Whether the chat that waits runs on `provider`. A send may name only the model, as a
+/// schedule's does: then it is the one llm-router picks for it. Where that can't be told,
+/// yes: one try too many is better than an hour of waiting for nothing.
+async fn runs_on(deps: &Deps, shown: &LimitWait, provider: &str) -> bool {
+    let (mut own, mut model) = (shown.provider.clone(), shown.model.clone());
+    check::part(&mut own, &mut model);
+    match (own, model) {
+        (Some(own), _) => own == provider,
+        (None, Some(model)) if shown.harness.is_none() => {
+            let picked = deps.router().await.models_get(None, &model).await;
+            picked.is_none_or(|picked| picked.provider == provider)
+        }
+        _ => false,
+    }
+}
+
 /// llm-router says that `provider` was registered, found or is there again. The
 /// chats that wait for a sign-in there look again now.
 pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
@@ -348,7 +364,7 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
     let now = AgentMessage::now_ms();
     for wait in waits {
         let shown = &wait.shown;
-        if shown.reason != NotReady::SignedOut || shown.provider.as_deref() != Some(provider) {
+        if shown.reason != NotReady::SignedOut || !runs_on(deps, shown, provider).await {
             continue;
         }
         let looked = store::update(deps, &shown.session_id, |wait| {

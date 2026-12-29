@@ -623,3 +623,42 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
             .is_none()
     );
 }
+
+// Prevents: a schedule that names only its model waiting an hour for its next try, though
+// somebody has signed in; and one woken by any other provider's change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let wakes = async |over: Value, by: &str| {
+        let due = AgentMessage::now_ms() + HOUR;
+        store::update(&stack.deps, "s1", |wait| {
+            let mut wait = serde_json::to_value(wait.cloned().unwrap()).unwrap();
+            wait["reason"] = json!("signed_out");
+            wait["due_at_ms"] = json!(due);
+            for field in ["harness", "provider", "model"] {
+                wait[field] = over[field].clone();
+            }
+            Ok(Some(serde_json::from_value(wait).unwrap()))
+        })
+        .await
+        .unwrap();
+        sign_in_changed(&stack.deps, by).await;
+        stored(&stack, "s1").await.unwrap().shown.due_at_ms.unwrap() < due
+    };
+    let named = json!({ "provider": "openai", "model": "gpt" });
+    assert!(wakes(named.clone(), "openai").await);
+    assert!(!wakes(named, "anthropic").await);
+    let in_one = json!({ "model": "openai::gpt" });
+    assert!(wakes(in_one.clone(), "openai").await);
+    assert!(!wakes(in_one, "anthropic").await);
+    // Only the model, and llm-router doesn't say whose it is.
+    let model = json!({ "model": "gpt" });
+    assert!(wakes(model.clone(), "openai").await);
+    stack.data.lock().unwrap().picked_provider = Some("openai");
+    assert!(wakes(model.clone(), "openai").await);
+    assert!(!wakes(model, "anthropic").await);
+    // Another agent's model is none of llm-router's.
+    let agents = json!({ "harness": "agent", "model": "gpt" });
+    assert!(!wakes(agents, "openai").await);
+}
