@@ -709,7 +709,12 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
             "`{target}` is an internal harness function and cannot be a deferred call target"
         ));
     }
-    // A binding stored before this refusal existed must not fire either.
+    // A binding stored before one of these refusals existed must not fire either.
+    if crate::functions::observe::agents_never_call(target) {
+        return Err(format!(
+            "`{target}` is not available to agents, including through bindings"
+        ));
+    }
     if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
         return Err(e);
     }
@@ -1928,6 +1933,11 @@ mod tests {
                 json!({ "queue": "q", "message_id": "m1", "changes": [] }),
             ),
             ("state::set", scope.clone()),
+            // Of an observer older than its refusal, too.
+            (
+                "cron::state::compare-and-set",
+                json!({ "scope": "cron_schedules", "key": "s", "value": {} }),
+            ),
             (
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),

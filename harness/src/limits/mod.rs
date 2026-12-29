@@ -155,15 +155,31 @@ fn writes_files(function_id: &str) -> bool {
         || function_of("shell::turns::", function_id) == Some("revert")
 }
 
+/// The scopes workflow keeps its runs in (`workflow/src/state.rs`). By their
+/// whole names: a scope that only begins alike is the agent's own.
+const WORKFLOW_SCOPES: [&str; 5] = [
+    "workflow_run",
+    "workflow_def",
+    "workflow_node_result",
+    "workflow_session_index",
+    "workflow_idem",
+];
+
 /// Why a call that would write what this harness and approval-gate keep of
-/// their conversations is refused, whatever the policy says: with it an agent
-/// writes itself another policy, or the person's yes.
+/// their conversations, or workflow of its runs, is refused, whatever the
+/// policy says: with it an agent writes itself another policy, or the person's
+/// yes. fp refuses the same scopes to every step (`kept_state_write` in
+/// `fp/src/pipe.rs`): keep both alike.
 fn own_records(function_id: &str, payload: &Value) -> Option<String> {
     let scope = payload["scope"].as_str()?;
-    (writes_state(function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_")))
-        .then(|| {
-            "That scope is what the engine keeps of its conversations: no agent writes it.".into()
-        })
+    let kept = scope.starts_with("harness_")
+        || scope.starts_with("approval_")
+        || WORKFLOW_SCOPES.contains(&scope);
+    (writes_state(function_id) && kept).then(|| {
+        "That scope is what the engine keeps of its conversations and of workflow runs: no agent \
+         writes it."
+            .into()
+    })
 }
 
 /// Whether the settings entry `id` says what an agent may do: approval-gate's,

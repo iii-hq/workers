@@ -675,6 +675,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+        // Any worker's private accessors, by the form of their names: one that
+        // claims its state later is not listed here. code-runner has the same.
+        || ["::state::get", "::state::list", "::state::compare-and-set"]
+            .iter()
+            .any(|suffix| function_id.ends_with(suffix))
 }
 
 /// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
@@ -3375,6 +3380,13 @@ pub(crate) mod tests {
         crate::functions::FUNCTION_CALL_ID,
         crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
+        // Any worker's private state, one that is not written yet too.
+        "cron::state::get",
+        "cron::state::list",
+        "cron::state::compare-and-set",
+        "security-scan::state::compare-and-set",
+        "home::state::compare-and-set",
+        "other-worker::state::get",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,
         // Operator-only: approving an entry lets the worker run a command or
@@ -4028,8 +4040,6 @@ pub(crate) mod tests {
             "state::list",
             "state::set",
             "state::compare-and-set",
-            "other-worker::state::get",
-            "provider-openai::state::get",
             "provider::openai-codex::login-info",
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",

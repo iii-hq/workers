@@ -648,7 +648,16 @@ async fn a_policy_that_cannot_be_read_holds_only_a_conversation_with_limits() {
 async fn no_agent_writes_what_holds_it() {
     let (fake, mut turn) = limited().await;
     turn.options.functions = serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap();
-    for scope in ["harness_turn", "harness_limits", "approval_settings"] {
+    for scope in [
+        "harness_turn",
+        "harness_limits",
+        "approval_settings",
+        "workflow_run",
+        "workflow_def",
+        "workflow_node_result",
+        "workflow_session_index",
+        "workflow_idem",
+    ] {
         let args = json!({ "scope": scope, "key": MAIN, "value": {} });
         for function in ["state::set", "state::update", "state::compare-and-set"] {
             let outcome = called(&fake.deps, &turn, function, args.clone()).await;
@@ -656,8 +665,12 @@ async fn no_agent_writes_what_holds_it() {
         }
         assert!(runs(&called(&fake.deps, &turn, "state::get", args).await));
     }
-    let notes = json!({ "scope": "notes", "key": "harness_turn", "value": {} });
-    assert!(runs(&called(&fake.deps, &turn, "state::set", notes).await));
+    // The kits write in `wf-…` and `dw-…`.
+    for scope in ["notes", "workflow_notes", "wf-r1", "dw-r1"] {
+        let notes = json!({ "scope": scope, "key": "harness_turn", "value": {} });
+        let outcome = called(&fake.deps, &turn, "state::set", notes).await;
+        assert!(runs(&outcome), "{scope}");
+    }
 }
 
 /// The ide's test of the same rule has the same table.
@@ -692,6 +705,8 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
     let named = |id: &str| json!({ "id": id, "name": id, "schema": {}, "initial_value": {} });
     let moved = |from: &str, to: &str| json!({ "from_id": from, "to_id": to });
     let state = json!({ "scope": "approval_settings", "key": MAIN, "value": {} });
+    let private = "cron::state::compare-and-set";
+    let schedule = json!({ "scope": "cron_schedules", "key": "s", "value": {} });
     let changed = json!({ "queue": "q", "message_id": "m1",
         "changes": [{ "path": ["to"], "value": "lia@example.com" }] });
     vec![
@@ -762,6 +777,27 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
         (
             SHELL,
             json!({ "command": "iii call approval::set-mode mode=full" }),
+        ),
+        // A worker's private state. `invoke` refuses the direct call.
+        (
+            "fp::batch",
+            json!({ "calls": [step(private, schedule.clone())] }),
+        ),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "bridge.invoke",
+            json!({ "function_id": private, "data": schedule }),
+        ),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": private, "input": schedule } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": format!("iii call {private} scope=cron_schedules") }),
         ),
         // What a failed message calls is in the queue, not in this call.
         ("queue::replace", changed.clone()),

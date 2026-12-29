@@ -1454,7 +1454,12 @@ the writes are denied to them, whatever their policy and approvals say. So are
 those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
 worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
 of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
-a person changes those, in the console. A call an observer delivers, a
+a person changes those, in the console. State writes in the scopes where
+workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
+`workflow_session_index`, `workflow_idem`) and a worker's private state
+(`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are
+denied too: those records are the worker's, and it answers through its own
+functions. A call an observer delivers, a
 post-turn validator's too, and one named inside another (a pipe, a batch, a
 schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
 held to the same. `queue::replace` is denied in the same way: it changes a call
@@ -1752,7 +1757,7 @@ while messages sent under an earlier one may be on their way (a call that sends 
 sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's, or
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
 no other sender would ever be past. No agent sends one (`limits_not_yours`), and in no conversation does an agent write
-the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
+the `harness_*` and `approval_*` scopes of the state worker, or those of workflow's runs, whatever the policy allows. A
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
