@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
-import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart } from './chart'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
 import {
@@ -31,7 +31,6 @@ import {
   atLeast,
   type By,
   chart,
-  costOf,
   type Models,
   period,
   type Report,
@@ -55,11 +54,14 @@ const BY: { value: By; label: string; icon: ReactNode }[] = [
 
 export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: Host } & Partial<PageRenderProps>) {
   const [choice, setChoice] = useState<Choice>(readChoice)
-  const [report, setReport] = useState<Report | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [answer, setAnswer] = useState<{ days: Days; report: Report } | null>(null)
+  const [failure, setFailure] = useState<{ headline: string; detail: string } | null>(null)
   const [loading, setLoading] = useState(true)
+  const [round, setRound] = useState(0)
   const { confirm, dialog } = useConfirm()
   const { view, days } = choice
+  // Another period's numbers are never shown under this one.
+  const report = answer?.days === days ? answer.report : null
 
   const choose = (next: Partial<Choice>) => {
     const chosen = { ...choice, ...next }
@@ -67,44 +69,53 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
     saveChoice(chosen)
   }
 
-  // Only the answer to the last question is shown.
-  const asked = useRef(0)
-  const load = useCallback(async () => {
-    const mine = ++asked.current
-    setLoading(true)
-    try {
-      const answer = await host.iii.call('usage::report', { ...period(days, Date.now()), by_day: true })
-      if (mine !== asked.current) return
-      setReport(answer as Report)
-      setError(null)
-    } catch (why) {
-      if (mine === asked.current) setError(errorMessage(why))
-    } finally {
-      if (mine === asked.current) setLoading(false)
-    }
-  }, [host, days])
-  useEffect(() => {
-    void load()
-    return () => {
-      asked.current++
-    }
-  }, [load])
+  const ask = useCallback(
+    async (count: Days) =>
+      (await host.iii.call('usage::report', { ...period(count, Date.now()), by_day: true })) as Report,
+    [host],
+  )
 
-  const throwAway = async (counted: Report) => {
-    const sure = await confirm({
-      title: 'Throw away counted calls?',
-      description: `This throws away ${takes(counted)}. It can't be undone. The tokens and the cost stay: they are the harness's.`,
-      confirmLabel: 'Throw away',
-      tone: 'danger',
-    })
-    if (!sure) return
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new `round` asks again.
+  useEffect(() => {
+    let gone = false
+    setLoading(true)
+    ask(days)
+      .then((next) => {
+        if (gone) return
+        setAnswer({ days, report: next })
+        setFailure(null)
+      })
+      .catch((why) => {
+        if (!gone) setFailure({ headline: 'The numbers could not be read', detail: errorMessage(why) })
+      })
+      .finally(() => {
+        if (!gone) setLoading(false)
+      })
+    return () => {
+      gone = true
+    }
+  }, [ask, days, round])
+  const reload = () => setRound((last) => last + 1)
+
+  const throwAway = async () => {
+    let failed = 'The calls could not be counted, so nothing was thrown away'
     try {
+      // The numbers on the page may be hours old: the question has today's.
+      const counted = await ask(days)
+      const sure = await confirm({
+        title: 'Throw away counted calls?',
+        description: `This throws away ${takes(counted)}, and what is called until you confirm. It can't be undone. The tokens and the cost stay: they are the harness's.`,
+        confirmLabel: 'Throw away',
+        tone: 'danger',
+      })
+      if (!sure) return
+      failed = 'Not all of these calls could be thrown away'
       await host.iii.call('usage::forget', { from: counted.from, to: counted.to })
     } catch (why) {
-      setError(errorMessage(why))
+      setFailure({ headline: failed, detail: errorMessage(why) })
       return
     }
-    await load()
+    reload()
   }
 
   return (
@@ -114,7 +125,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
         title="Usage"
         description="What was used on this engine"
         actions={
-          <IconButton label="Refresh" variant="ghost" disabled={loading} onClick={() => void load()}>
+          <IconButton label="Refresh" variant="ghost" disabled={loading} onClick={reload}>
             <RefreshCw className={loading ? uiClasses.spin : undefined} />
           </IconButton>
         }
@@ -138,14 +149,14 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                 onChange={(next) => choose({ days: Number(next) as Days })}
               />
             </div>
-            {error ? (
+            {failure ? (
               <StatusPanel
                 variant="alert"
-                headline="The numbers could not be read"
-                detail={shown(error)}
+                headline={failure.headline}
+                detail={shown(failure.detail)}
                 action={
-                  <Button size="sm" variant="secondary" onClick={() => void load()}>
-                    Try again
+                  <Button size="sm" variant="secondary" onClick={reload}>
+                    Read the numbers again
                   </Button>
                 }
               />
@@ -153,12 +164,13 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
             {report ? (
               <div className="usage-ui-report" aria-busy={loading}>
                 {view === 'calls' ? (
-                  <CallsView report={report} onThrowAway={() => void throwAway(report)} />
+                  <CallsView report={report} onThrowAway={() => void throwAway()} />
                 ) : (
                   <ModelsView report={report} view={view} />
                 )}
                 <p className="usage-ui-note">
-                  Days are UTC. ≥ means at least: something of that time was not counted or not reported.
+                  Days are UTC. ≥ and a striped bar mean at least: something of that time was not counted or not
+                  reported. A dotted line is a day nobody counted.
                 </p>
               </div>
             ) : loading ? (
@@ -215,7 +227,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
               {table.map((row) => (
                 <TableRow key={row.name}>
                   <TableCell className="usage-ui-name">{shown(row.name)}</TableCell>
-                  <TableCell className="usage-ui-number">{costOf(row)}</TableCell>
+                  <TableCell className="usage-ui-number">{atLeast(row.cost, 'cost', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.tokens, 'tokens', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>
                 </TableRow>
@@ -261,12 +273,13 @@ function Totals({ models, view }: { models: Models; view: 'cost' | 'tokens' }) {
 
 function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () => void }) {
   const [open, setOpen] = useState<string | null>(null)
+  const [by, setBy] = useState<'group' | 'day'>('group')
   const { calls } = report
   const drawn = chart(report, 'calls')
   const since = calls.days[0]?.day
   if (calls.days.length === 0) {
     return (
-      <EmptyState icon={ChartColumn} title="Nothing counted yet" description="Calls are counted from now on, every five minutes." />
+      <EmptyState icon={ChartColumn} title="No calls counted yet" description="The engine's counts could not be read yet. The worker keeps trying." />
     )
   }
   return (
@@ -280,17 +293,35 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
       </section>
       {drawn ? <DayChart chart={drawn} view="calls" /> : null}
       <section className="usage-ui-section">
+        <SegmentedControl
+          aria-label="Table by"
+          value={by}
+          options={[
+            { value: 'group', label: 'Group', icon: <Box /> },
+            { value: 'day', label: 'Day', icon: <Calendar /> },
+          ]}
+          onChange={setBy}
+        />
         <TableViewport>
           <Table density="compact" className="usage-ui-table">
             <TableHeader>
               <TableRow>
-                <TableHead>Group</TableHead>
+                <TableHead>{by === 'day' ? 'Day' : 'Group'}</TableHead>
                 <TableHead className="usage-ui-number">Calls</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {calls.groups.map(({ group, calls: count }) => {
+              {by === 'day'
+                ? [...calls.days].reverse().map((day) => (
+                    <TableRow key={day.day}>
+                      <TableCell>{day.day}</TableCell>
+                      <TableCell className="usage-ui-number">{atLeast(day.calls, 'calls', day.complete)}</TableCell>
+                    </TableRow>
+                  ))
+                : null}
+              {(by === 'group' ? calls.groups : []).map(({ group, calls: count }) => {
                 const functions = calls.functions.filter((row) => row.function.split('::')[0] === group)
+                const others = count - functions.reduce((sum, row) => sum + row.calls, 0)
                 const expanded = open === group
                 return (
                   <Fragment key={group}>
@@ -318,11 +349,10 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
                           </TableRow>
                         ))
                       : null}
-                    {expanded && functions.length === 0 ? (
+                    {expanded && others > 0 ? (
                       <TableRow>
-                        <TableCell className="usage-ui-function" colSpan={2}>
-                          None of its functions is among the 50 called most.
-                        </TableCell>
+                        <TableCell className="usage-ui-function">Others of this group, called less</TableCell>
+                        <TableCell className="usage-ui-number">{atLeast(others, 'calls', calls.complete)}</TableCell>
                       </TableRow>
                     ) : null}
                   </Fragment>
@@ -331,7 +361,7 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
             </TableBody>
           </Table>
         </TableViewport>
-        {calls.groups_left_out > 0 ? (
+        {by === 'group' && calls.groups_left_out > 0 ? (
           <p className="usage-ui-note">{calls.groups_left_out} more groups with fewer calls.</p>
         ) : null}
         <div>

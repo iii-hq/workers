@@ -49,7 +49,7 @@ for each day. An agent may call it too: "what did I use most this week?" is one 
 ## In the console
 
 The page **Usage** draws the same numbers: cost, tokens or calls per day for the last 7, 30 or 90 days, and a table by
-model, by agent or by day; calls by group and function. It is the place to throw counted calls away, after a question
+model, by agent or by day; calls by group and function, or by day. It is the place to throw counted calls away, after a question
 that says how many. The browser keeps nothing of it but which view and period you chose.
 
 ## What the numbers say

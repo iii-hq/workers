@@ -5,7 +5,7 @@ import { type Chart, amount, atLeast, OTHER, shown, top, type View } from './usa
 const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
 
 /**
- * One bar per day. The day under the pointer, or tapped, is read out above
+ * One bar per day. The day under the pointer, or tapped, is read out below
  * it; the same numbers are in the table by day, which is what a screen reader
  * is pointed to.
  */
@@ -17,28 +17,6 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
   const label = view === 'cost' ? 'Cost' : view === 'tokens' ? 'Tokens' : 'Calls'
   return (
     <figure className="usage-ui-chart">
-      <figcaption className="usage-ui-readout">
-        {day ? (
-          <>
-            <span>{day.day}</span>
-            <strong>{day.bands ? atLeast(day.total, view, day.complete) : 'Not counted'}</strong>
-          </>
-        ) : (
-          <span>{label} per day</span>
-        )}
-        {view === 'calls'
-          ? null
-          : names.map((name) => {
-              const value = day?.bands?.find((band) => band.name === name)?.value
-              return (
-                <span key={name} className="usage-ui-key">
-                  <i data-tone={tone(name, names)} aria-hidden />
-                  {shown(name)}
-                  {value ? ` ${amount(value, view)}` : null}
-                </span>
-              )
-            })}
-      </figcaption>
       <div className="usage-ui-top" aria-hidden>
         {amount(max, view)}
       </div>
@@ -76,6 +54,28 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
         <span>{columns[0]?.day}</span>
         <span>{columns[columns.length - 1]?.day}</span>
       </div>
+      <figcaption className="usage-ui-readout">
+        {day ? (
+          <>
+            <span>{day.day}</span>
+            <strong>{day.bands ? atLeast(day.total, view, day.complete) : 'Not counted'}</strong>
+          </>
+        ) : (
+          <span>{label} per day</span>
+        )}
+        {view === 'calls'
+          ? null
+          : names.map((name) => {
+              const value = day?.bands?.find((band) => band.name === name)?.value
+              return (
+                <span key={name} className="usage-ui-key">
+                  <i data-tone={tone(name, names)} aria-hidden />
+                  {name === OTHER ? 'Other' : shown(name)}
+                  {value ? ` ${amount(value, view)}` : null}
+                </span>
+              )
+            })}
+      </figcaption>
     </figure>
   )
 }

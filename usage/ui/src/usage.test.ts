@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { amount, atLeast, chart, costOf, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
+import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
 
 const used = (model: string, cost: number, input = 10): ModelUsed => ({
   model,
@@ -57,11 +57,13 @@ describe('the chart', () => {
       { name: 'a', value: 3 },
     ])
     const many = report()
-    const by_model = Array.from({ length: 9 }, (_, n) => used(`agent${n}::m`, 9 - n))
+    // One of them has the name the rest is shown under.
+    const by_model = Array.from({ length: 9 }, (_, n) => used(`${n ? `agent${n}` : 'Other'}::m`, 9 - n))
     if (many.models) many.models.days = [{ day: '2026-12-28', complete: true, by_model }]
     const drawn = chart(many, 'cost')
     expect(drawn?.names).toHaveLength(7)
     expect(drawn?.columns[2].bands?.at(-1)).toEqual({ name: OTHER, value: 3 + 2 + 1 })
+    expect(drawn?.columns[2].bands?.[0]).toEqual({ name: 'Other', value: 9 })
     expect(drawn?.columns[2].total).toBe(45)
   })
 
@@ -99,22 +101,21 @@ describe('what is written', () => {
     expect(shown('acp-codex::gpt 5.5')).toBe('acp-codex::gpt 5.5')
     expect(shown('a\u202eb\u200bc\nd\u00a0e')).toBe('a\\u{202e}b\\u{200b}c\\u{a}d\\u{a0}e')
     expect(shown('<b>x</b>')).toBe('<b>x</b>')
+    for (const unseen of ['\u3164', '\u115f', '\u034f', '\ufe0f', '\u{e0100}', '\u2800']) {
+      expect(shown(`state${unseen}`)).toBe(`state\\u{${unseen.codePointAt(0)?.toString(16)}}`)
+    }
+    expect(shown('😀'.repeat(81))).toBe(`${'😀'.repeat(80)}…`)
     expect(shown('x'.repeat(5000))).toBe(`${'x'.repeat(80)}…`)
   })
 
   it('marks what is known at least', () => {
-    expect(atLeast(0, 'cost', false)).toBe('≥ $0.00')
+    expect(atLeast(0, 'cost', false)).toBe('None reported')
+    expect(atLeast(0, 'cost', true)).toBe('$0.00')
+    expect(atLeast(0, 'calls', false)).toBe('≥ 0')
     expect(atLeast(12.5, 'cost', true)).toBe('$12.50')
     expect(amount(0.004, 'cost')).toBe('<$0.01')
     expect(amount(7_120_400, 'tokens')).toBe('7.1M')
     expect(amount(9_999, 'calls')).toBe('9,999')
-  })
-
-  it('says of a cost nobody reported that it is not known', () => {
-    const row = { name: 'acp-codex', turns: 1, tokens: 5, cost: 0, complete: false }
-    expect(costOf(row)).toBe('Not known')
-    expect(costOf({ ...row, complete: true })).toBe('$0.00')
-    expect(costOf({ ...row, cost: 1 })).toBe('≥ $1.00')
   })
 
   it('says how many days and calls are thrown away', () => {

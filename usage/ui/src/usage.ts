@@ -41,20 +41,22 @@ const DAY_MS = 86_400_000
 const NAME_LENGTH = 80
 /** Colours there are for agents; the rest are drawn together. */
 const AGENTS = 6
-export const OTHER = 'Other'
+/** No agent is called this: `agentOf` answers no empty name. */
+export const OTHER = ''
+
+/** Shows nothing, or turns or changes the text around it. */
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u
 
 /**
- * A name from anybody, as text for the page: characters that show nothing or
- * turn the text around are written out, and it has an end.
+ * A name from anybody, as text for the page: characters that can't be seen are
+ * written out, and it has an end.
  */
 export function shown(name: string): string {
-  const visible = Array.from(name.slice(0, 4 * NAME_LENGTH), (c) =>
-    /[\p{C}\p{Zl}\p{Zp}]/u.test(c) || (/\p{Zs}/u.test(c) && c !== ' ')
-      ? `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`
-      : c,
+  const visible = Array.from(name.slice(0, 8 * NAME_LENGTH), (c) =>
+    UNSEEN.test(c) || (/\p{Zs}/u.test(c) && c !== ' ') ? `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}` : c,
   )
-  const text = visible.join('')
-  return text.length > NAME_LENGTH ? `${text.slice(0, NAME_LENGTH)}…` : text
+  const text = Array.from(visible.join(''))
+  return text.length > NAME_LENGTH ? `${text.slice(0, NAME_LENGTH).join('')}…` : text.join('')
 }
 
 /** The first and the last of `count` UTC days that end today. */
@@ -185,12 +187,10 @@ export function amount(value: number, view: View): string {
 
 /** `amount`, marked when something is missing in it. */
 export function atLeast(value: number, view: View, complete: boolean): string {
-  return complete ? amount(value, view) : `≥ ${amount(value, view)}`
-}
-
-/** Tokens at no cost, and something not reported: nobody knows what they cost. */
-export function costOf(row: Row): string {
-  return row.cost === 0 && row.tokens > 0 && !row.complete ? 'Not known' : atLeast(row.cost, 'cost', row.complete)
+  if (complete) return amount(value, view)
+  // Who names tokens and no cost, as Codex does, didn't work for nothing.
+  if (view === 'cost' && value === 0) return 'None reported'
+  return `≥ ${amount(value, view)}`
 }
 
 /** What throwing away takes, for a question. */

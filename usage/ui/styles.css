@@ -152,9 +152,9 @@
   min-height: 1px;
 }
 
-/* A day with something missing is paler, one nobody counted has a mark. */
-[data-iii-ui='usage'] .usage-ui-day[data-at-least] > i {
-  opacity: 0.55;
+/* A day with something missing is striped, one nobody counted has a mark. */
+[data-iii-ui='usage'] .usage-ui-day[data-at-least] > i[data-tone] {
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px, var(--color-panel) 4px 6px);
 }
 
 [data-iii-ui='usage'] .usage-ui-day[data-missing] {
