@@ -387,11 +387,17 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         .await
         .map_err(not_cleared)?;
     if let Err(error) = super::ext_turn::forget(deps, id).await {
-        // Without its wait or its turn, nothing carries the chat on any more.
-        if let Some(waited) = &waited
-            && matches!(crate::child_report::waited_after(deps, id).await, Ok(None))
-        {
-            crate::child_report::say_over(deps, waited).await;
+        if let Some(waited) = &waited {
+            match crate::child_report::waited_after(deps, id).await {
+                // It waits on, as before.
+                Ok(Some(_)) => {}
+                // Without its wait or its turn, nothing carries the chat on any more.
+                Ok(None) => crate::child_report::say_over(deps, waited).await,
+                Err(_) => {
+                    let over = Some(waited.turn_id().to_string());
+                    crate::child_report::tell_held_end(deps, id, over);
+                }
+            }
         }
         return Err(not_cleared(error));
     }

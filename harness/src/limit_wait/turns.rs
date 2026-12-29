@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use serde_json::json;
 
 use super::check::CheckRequest;
-use super::{Ended, How, Limit, Trier, Wait, WaitState, control, decide, store};
+use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -343,7 +343,7 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
         ended.worked = true;
     }
     let carry_on = deps.cfg().await.limits.carry_on;
-    let next = |wait: Option<&Wait>| {
+    let settled = store::update_for_sure(deps, &session_id, |wait| {
         // A harness that went down before the turn's end was through tells of it
         // again: it is noted already, with what the person has said since.
         let noted = wait.filter(|wait| {
@@ -355,8 +355,8 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
             Some(wait) => Some(wait.clone()),
             None => decide::next(wait, &ended, carry_on, now),
         })
-    };
-    let settled = store::persistently(|| store::update(deps, &session_id, next)).await;
+    })
+    .await;
     if let Err(error) = settled {
         tracing::warn!(%session_id, %error, "could not keep what a chat does at its usage limit");
     }
