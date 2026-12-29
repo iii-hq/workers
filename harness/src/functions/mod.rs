@@ -926,6 +926,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         switch::SWITCH_DESC,
         |d, r| async move { switch::handle(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::fork::ID,
+        crate::fork::DESC,
+        |d, r| async move { crate::fork::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::merge_fork::ID,
+        crate::merge_fork::DESC,
+        |d, r| async move { crate::merge_fork::handle(&d, r).await },
+    );
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
@@ -1101,6 +1115,8 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            "harness::fork",
+            "harness::merge-fork",
             "harness::accounts::sign_in::start",
             "harness::accounts::sign_in::status",
             "harness::accounts::sign_in::input",

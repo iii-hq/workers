@@ -494,11 +494,12 @@ copy of `entry_id`. The compaction record's `tail_start_entry_id`, and a `messag
 `after` and `moved` ids, are rewritten to the copied entries' ids. After the fork the two sessions are fully independent — mutating or deleting one
 never affects the other. Shared-structure storage is a permitted backend optimisation, not part of
 the contract. Fires `session::created` for the new session (`forked_from` set to the source).
+`draft` is unsent composer text the new session starts with; the source's own draft stays there.
 
 - Invocation: **sync**
 
 ```typescript
-type ForkRequest = { session_id: string; entry_id: string; title?: string };
+type ForkRequest = { session_id: string; entry_id: string; title?: string; draft?: string };
 type ForkResponse = { session_id: string; meta: SessionMeta };
 ```
 

@@ -2123,6 +2123,7 @@ mod tests {
             harness: None,
             metadata: None,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,
@@ -4144,6 +4145,8 @@ mod tests {
                 session_id: "s_1".into(),
                 entry_id: "e_3".into(),
                 title: None,
+                draft: None,
+                new_session_id: None,
             })
             .await
             .unwrap();

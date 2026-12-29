@@ -545,6 +545,12 @@ async fn handle_with_delivery_lock(
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
 ) -> Result<SendResponse, HarnessError> {
+    // Before anything of the chat is read. Who holds its lock is a turn of it.
+    if let Some(id) = req.session_id.as_deref()
+        && !caller_holds_target_session_lock
+    {
+        crate::side_chat::until_ready(deps, id).await?;
+    }
     if !allow_reserved_idempotency_key
         && req
             .idempotency_key

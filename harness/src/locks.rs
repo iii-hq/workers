@@ -66,6 +66,12 @@ impl SessionLocks {
         }
     }
 
+    /// Whether somebody holds the lock or waits for it.
+    pub fn is_held(&self, session_id: &str) -> bool {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.contains_key(session_id)
+    }
+
     /// [`Self::guard`] without waiting: `None` while someone holds the lock.
     pub fn try_guard(&self, session_id: &str) -> Option<LockGuard> {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());

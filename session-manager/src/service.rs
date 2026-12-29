@@ -66,7 +66,7 @@ use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
-    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
+    AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, ForkPoint, RawJson,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
     validate_harness_id,
 };
@@ -379,6 +379,7 @@ impl SessionService {
             harness,
             metadata: req.metadata,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: now,
@@ -437,6 +438,7 @@ impl SessionService {
             harness,
             metadata: req.metadata,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: now,
@@ -2268,7 +2270,25 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn fork(&self, req: ForkRequest) -> ServiceResult<ForkResponse> {
-        let _guard = self.lock_session(&req.session_id).await;
+        let new_session_id = match req.new_session_id {
+            Some(id) if id.trim().is_empty() || id == req.session_id => {
+                return Err(SessionError::InvalidRequest(
+                    "new_session_id must be an id of its own".into(),
+                ));
+            }
+            Some(id) => id,
+            None => self.ids.session_id(),
+        };
+        // In one order, so that no two forks wait for each other.
+        let mut ids = [new_session_id.as_str(), req.session_id.as_str()];
+        ids.sort_unstable();
+        let _first = self.lock_session(ids[0]).await;
+        let _second = self.lock_session(ids[1]).await;
+        if self.store.get_meta(&new_session_id).await?.is_some() {
+            return Err(SessionError::InvalidRequest(format!(
+                "session {new_session_id} exists already"
+            )));
+        }
         let source = self.meta_or_not_found(&req.session_id).await?;
         // Writing the copy must not evict the source from the store's cache:
         // every chunk would then read it from disk again.
@@ -2288,7 +2308,6 @@ impl SessionService {
         // with fresh ids; the parent chain is preserved structurally.
         let path = active_path(&by_id, &req.entry_id)?;
 
-        let new_session_id = self.ids.session_id();
         let now = self.clock.now_ms();
         // Fresh ids for the whole path first, so a custom record may name any
         // entry of the path, earlier or later, and still be remapped.
@@ -2365,8 +2384,13 @@ impl SessionService {
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
-            // The draft is the SOURCE session's unsent input, not history.
-            draft: None,
+            fork_point: Some(ForkPoint {
+                source_entry_id: req.entry_id.clone(),
+                entry_id: new_leaf,
+            }),
+            // The source's draft is ITS unsent input, not history: the fork
+            // starts with the one it is given, there from its first read.
+            draft: req.draft.filter(|draft| !draft.trim().is_empty()),
             draft_attachments: None,
             created_at: now,
             updated_at: now,
@@ -4707,11 +4731,157 @@ mod tests {
                 session_id: id.clone(),
                 entry_id,
                 title: None,
+                draft: None,
+                new_session_id: None,
             })
             .await
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    #[tokio::test]
+    async fn a_fork_has_the_draft_it_is_given_and_never_the_sources() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["hi"]).await;
+        let entry_id = service.store.get_active_leaf(&id).await.unwrap().unwrap();
+        let parked = SetDraftRequest {
+            session_id: id.clone(),
+            draft: Some("the source's own".into()),
+            attachment_ids: None,
+        };
+        service.set_draft(parked).await.expect("set-draft");
+        for (given, kept) in [
+            (Some("try it"), Some("try it")),
+            (Some(" "), None),
+            (None, None),
+        ] {
+            let (forked, _) = service
+                .fork(ForkRequest {
+                    session_id: id.clone(),
+                    entry_id: entry_id.clone(),
+                    title: None,
+                    draft: given.map(str::to_string),
+                    new_session_id: None,
+                })
+                .await
+                .expect("fork");
+            assert_eq!(forked.meta.draft.as_deref(), kept);
+            let stored = service.store.get_meta(&forked.session_id).await.unwrap();
+            assert_eq!(stored.expect("stored").draft.as_deref(), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fork_takes_the_id_it_is_given_unless_a_session_has_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["hi"]).await;
+        let entry_id = service.store.get_active_leaf(&id).await.unwrap().unwrap();
+        let named = |name: &str| ForkRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.clone(),
+            title: None,
+            draft: None,
+            new_session_id: Some(name.into()),
+        };
+        let (forked, _) = service.fork(named("s_copy")).await.expect("fork");
+        assert_eq!(forked.session_id, "s_copy");
+        assert_eq!(forked.meta.session_id, "s_copy");
+        for taken in ["s_copy", id.as_str(), " "] {
+            let error = service.fork(named(taken)).await.unwrap_err();
+            assert_eq!(error.code(), "session/invalid_request", "{taken}");
+        }
+        let copy = service.store.get_meta("s_copy").await.unwrap();
+        assert_eq!(copy, Some(forked.meta), "the copy stays as it was");
+    }
+
+    /// Entry ids are renewed by a fork, so what the fork added can only be
+    /// told from the ids kept at fork time.
+    #[tokio::test]
+    async fn a_fork_records_where_it_was_cut_under_both_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["one", "two"]).await;
+        let source_leaf = service.store.get_active_leaf(&id).await.unwrap().unwrap();
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id.clone(),
+                entry_id: source_leaf.clone(),
+                title: None,
+                draft: None,
+                new_session_id: None,
+            })
+            .await
+            .expect("fork");
+        let point = forked.meta.fork_point.clone().expect("fork point");
+        assert_eq!(point.source_entry_id, source_leaf);
+        assert_ne!(point.entry_id, source_leaf);
+        let fork_leaf = service
+            .store
+            .get_active_leaf(&forked.session_id)
+            .await
+            .unwrap();
+        assert_eq!(fork_leaf.as_deref(), Some(point.entry_id.as_str()));
+        let stored = service.store.get_meta(&forked.session_id).await.unwrap();
+        assert_eq!(stored.expect("stored").fork_point, Some(point));
+        let source = service.store.get_meta(&id).await.unwrap();
+        assert_eq!(source.expect("source").fork_point, None);
+    }
+
+    /// `harness::merge-fork` reads a fork cut at a compaction record without
+    /// that record: its id is no place to start after there, and still a
+    /// place a path ends at.
+    #[tokio::test]
+    async fn a_filtered_fork_point_ends_a_path_and_starts_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["one"]).await;
+        let record = service
+            .append(
+                AppendRequest {
+                    session_id: id.clone(),
+                    message: None,
+                    custom: Some(CustomPayload {
+                        custom_type: "compaction".into(),
+                        data: RawJson::from_value(&serde_json::json!({ "summary": "s" })).unwrap(),
+                    }),
+                    parent_id: None,
+                    entry_id: None,
+                    origin: None,
+                },
+                false,
+            )
+            .await
+            .expect("append")
+            .0;
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id,
+                entry_id: record.entry_id,
+                title: None,
+                draft: None,
+                new_session_id: None,
+            })
+            .await
+            .expect("fork");
+        let point = forked.meta.fork_point.expect("fork point").entry_id;
+        let read = |key: &str| {
+            let request = serde_json::json!({
+                "session_id": forked.session_id, "include_custom": true,
+                "custom_types": ["model_notice"], key: point,
+            });
+            service.messages(serde_json::from_value(request).unwrap())
+        };
+        let after = read("after_entry_id").await;
+        assert!(
+            matches!(after, Err(SessionError::InvalidCursor(_))),
+            "{after:?}"
+        );
+        let (to, _) = read("from_entry_id").await.expect("the path to the point");
+        assert_eq!(to.messages.len(), 1);
+        assert!(to.messages[0].message.is_some());
     }
 
     #[tokio::test]

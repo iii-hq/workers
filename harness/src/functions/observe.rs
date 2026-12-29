@@ -620,6 +620,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // Puts one chat's words into another chat's context, whichever chat
+        // the call names: the person's decision, from the fork's menu.
+        || function_id == crate::merge_fork::ID
+        // Makes a chat of its own that goes on with the original's rights.
+        || function_id == crate::fork::ID
         || [
             "harness::state::",
             // What a conversation asks the person about, and what the person
@@ -652,7 +657,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// this harness or the import (`adopt`) calls in the worker that runs a
 /// foreign conversation (`steer` types a message into its running turn), and
 /// what the ADE's import dialog calls in another harness's worker
-/// (`sessions`, which lists that agent's own sessions). This harness's own
+/// (`sessions`, which lists that agent's own sessions), and `fork`, which
+/// writes a chat's picked options into its copy. This harness's own
 /// `harness::turn` has no namespace before it, so it never matches. Also
 /// `<ns>::background::list|read|stop|on-changed` (H26): the person's tray
 /// reads and stops another harness's background shells and monitors; an
@@ -660,8 +666,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
 /// the person picks a chat's agent options; an agent must not.
 fn is_foreign_harness_control(function_id: &str) -> bool {
     use crate::functions::harnesses::{
-        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, OPTIONS_SUFFIXES,
-        RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
+        ADOPT_SUFFIX, ANSWER_SUFFIX, BACKGROUND_SUFFIXES, CANCEL_SUFFIX, FORK_SUFFIX,
+        OPTIONS_SUFFIXES, RELEASE_SUFFIX, SESSIONS_SUFFIX, STEER_SUFFIX, TURN_SUFFIX,
     };
     [
         TURN_SUFFIX,
@@ -669,6 +675,7 @@ fn is_foreign_harness_control(function_id: &str) -> bool {
         ANSWER_SUFFIX,
         STEER_SUFFIX,
         RELEASE_SUFFIX,
+        FORK_SUFFIX,
         ADOPT_SUFFIX,
         SESSIONS_SUFFIX,
     ]
@@ -3316,9 +3323,12 @@ pub(crate) mod tests {
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
         "claude::harness::release",
+        "acp-x::harness::fork",
         "claude::harness::adopt",
         "acp-x::harness::sessions",
         "harness::switch",
+        "harness::merge-fork",
+        "harness::fork",
         "harness::handoff::render",
         "harness::handoff::later",
         // They reach a foreign harness's adopt one hop later.
@@ -3555,6 +3565,7 @@ pub(crate) mod tests {
             "claude-code::sessions::list",
             "claude-code::on-session-deleted",
             "claude::harness::release",
+            "acp-x::harness::fork",
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",

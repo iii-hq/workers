@@ -7,6 +7,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Side chats in every agent's conversations.** `describe` declares `fork`, and
+  the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
+  a copy of a chat the options picked in the original, before the copy's first
+  turn. The copy's agent gets the messages up to there as text. Needs the
+  harness that calls it; an older one ignores it.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
