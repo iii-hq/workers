@@ -454,12 +454,14 @@ pub(super) async fn leave(
         if applies(&mut wait) {
             decide::end_wait(&mut wait, state);
         }
-        waited = was == WaitState::Waiting && wait.shown.state != was;
+        waited |= was == WaitState::Waiting && wait.shown.state != was;
         Ok(Some(wait))
     })
-    .await?;
+    .await;
+    // Also after a write that failed, which may be there all the same: this looks again,
+    // and says nothing while the chat still waits.
     if waited {
         crate::child_report::tell_held_end(deps, session_id, Some(after));
     }
-    Ok(wait)
+    wait
 }

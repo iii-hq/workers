@@ -3785,17 +3785,16 @@ async fn drain_rows(
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     // What was sent before a stop is over with it.
-    let counts = |row: &crate::state::QueuedMessage| {
-        row.carry_on && (record.stopped_at.is_none() || row.written_at >= record.stopped_at)
+    let counts = |row: &&crate::state::QueuedMessage| {
+        record.stopped_at.is_none() || row.written_at >= record.stopped_at
     };
-    let carry_on = rows.iter().any(counts);
+    let carry_on = rows.iter().filter(counts).any(|row| row.carry_on);
     let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
-    record.asked_now |= rows.iter().any(somebodys);
+    let asked_now = rows.iter().filter(counts).any(somebodys);
+    record.asked_now |= asked_now;
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | record
-            .options
-            .carry_on_with(carry_on)
+        | record.options.carry_on_with(carry_on)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
