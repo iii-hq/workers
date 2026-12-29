@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,11 +72,9 @@
 
 ### Fixed
 
-- **Saving a worker's settings keeps what changed elsewhere.** The form wrote back the whole entry
-  as it was when it opened, so a value an agent, a terminal or another device had changed since was
-  put back without a word. Save now reads the entry again and writes only what was edited in the
-  form. A setting changed on both sides shows both values, and nothing is written until one is
-  chosen. In Settings an open form also takes in such a change at once, and keeps the edits in it.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -104,6 +104,11 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **Saving a worker's settings keeps what changed elsewhere.** The form wrote back the whole entry
+  as it was when it opened, so a value an agent, a terminal or another device had changed since was
+  put back without a word. Save now reads the entry again and writes only what was edited in the
+  form. A setting changed on both sides shows both values, and nothing is written until one is
+  chosen. In Settings an open form also takes in such a change at once, and keeps the edits in it.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

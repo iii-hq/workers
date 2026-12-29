@@ -86,7 +86,8 @@ also carries, after any hook annotations (a hook cannot overwrite them):
 
 - `build` — the commit the running Harness binary was built from: 40-hex, `<sha>-dirty` for a
   local build with uncommitted changes under `harness/` or the crates and packages it compiles in
-  (`crates/judge-contract`, `crates/console-ui`, `crates/worker-paths`, `packages/console-ui`),
+  (`crates/judge-contract`, `crates/console-ui`, `crates/worker-paths`, `crates/attachment-names`,
+  `crates/mention-contract`, `packages/console-ui`),
   `unknown` when the build had no git checkout (`GIT_SHA` in the build environment overrides all
   of these). Strip `-dirty` before treating it as a commit.
 - `req` — a fingerprint of the request handed to `router::chat`, after hooks and context
@@ -187,7 +188,9 @@ harness is the caller, so the harness persists:
 
 - When `context::assemble` returns `applied.compacted: true`, the harness appends a `custom` session
   entry — `{ custom_type: "compaction", data: { summary, tail_start_entry_id, tokens_before } }` —
-  mapping `applied.tail_start_index` onto the entry id of the loaded active path.
+  mapping `applied.tail_start_index` onto the entry id of the loaded active path. `file_names`
+  (`[{ attachment_id, name }]`) keeps the files named before the tail: a kept message that mentions
+  one of them has to read as it did.
 - At the start of every assemble (loop step 3), the harness scans the loaded path for the **latest**
   compaction entry. When present, the candidate window passed to `context::assemble` is only the
   messages from `tail_start_entry_id` onward (compaction entries themselves are never sent), with
