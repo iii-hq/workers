@@ -48,6 +48,26 @@ describe('waking an agent', () => {
 })
 
 describe('a schedule whose agent runs in another harness', () => {
+  it('leaves the check input with the worker even when the app sends a new target', async () => {
+    for (const field of ['name', 'prompt']) {
+      const only_if = JSON.parse('{"function_id":"acme::pending","input":{"id":9007199254740993}}')
+      const target = { agent: { harness: 'claude-code', only_if } }
+      host = await app(cron({ over: { digest: { target } } }))
+      await host.mount('new', { id: 'digest' } as never)
+      await host.tick(250)
+      await host.type(field, 'New')
+      await host.press('save')
+      const [update] = called(host, 'cron::schedules::update')
+      if (field === 'name') {
+        expect(update.name).toBe('New')
+        expect(update).not.toHaveProperty('target')
+      } else {
+        expect(update.target).toEqual({ agent: { prompt: 'New', harness: 'claude-code' } })
+      }
+      host.dispose()
+    }
+  })
+
   it('stays there when the app changes what it should do', async () => {
     for (const as of [
       { harness: 'claude-code' },

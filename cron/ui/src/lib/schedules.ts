@@ -62,10 +62,18 @@ export interface Schedule extends Timing {
   /** The runs in progress, the latest last. */
   runningIds: string[]
   /** How its latest run went, as the worker calls it: a newer one may have a word this page doesn't know. */
-  last?: { status: string; error?: string; quiet?: boolean; chat?: string }
+  last?: {
+    status: string
+    error?: string
+    quiet?: boolean
+    nothingToDo?: boolean
+    check?: string
+    chat?: string
+    previousChat?: string
+  }
   /** The chat its prompts go to. One that calls a function has none. */
   chat?: string
-  /** Somebody chose that chat; otherwise it is its own, made by its first run. */
+  /** Somebody chose that chat; otherwise it is its own, made for its first prompt. */
   chatChosen: boolean
   /** How many runs it has started. */
   fires: number
@@ -105,7 +113,15 @@ function readLast(value: unknown): Schedule['last'] {
   const raw = asRecord(value)
   const status = asText(raw?.status)
   if (!status) return undefined
-  return { status, error: asText(raw?.error), quiet: raw?.quiet === true, chat: asText(raw?.session_id) }
+  return {
+    status,
+    error: asText(raw?.error),
+    quiet: raw?.quiet === true,
+    nothingToDo: raw?.nothing_to_do === true,
+    check: asText(raw?.check),
+    chat: asText(raw?.session_id),
+    previousChat: asText(raw?.previous_session_id),
+  }
 }
 
 function readWaiting(value: unknown): Waiting | undefined {
@@ -281,6 +297,18 @@ export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIV
   return at <= now ? `${what}, ${goesOn} in a moment` : `${what}, ${goesOn} at ${momentLabel(at, now)}`
 }
 
+/** An empty run uses no chat. Its predecessor may have made one. */
+export function chatToOpen(schedule: Schedule): string | undefined {
+  if (schedule.chatChosen) return schedule.chat
+  if (schedule.functionId || !schedule.fires) return undefined
+  const current = schedule.runningIds.at(-1)
+  if (current) return schedule.chat ?? `cron-${schedule.id}-${current}`
+  const { last } = schedule
+  if (!last?.nothingToDo) return schedule.chat ?? last?.chat
+  // A change of harness may have given it another chat of its own.
+  return schedule.chat && schedule.chat !== last.previousChat ? undefined : last.previousChat
+}
+
 /** Whether a run is at work, and not waiting for its model. */
 export const works = ({ running, waiting }: Schedule): boolean => running > 0 && !waiting?.started
 
@@ -341,8 +369,9 @@ export function runWords(schedule: Schedule): string {
     return `${passed === 1 ? 'One time has' : `${passed} times have`} passed; it runs once when its model can work again`
   }
   if (!schedule.last) return 'Has not run yet'
-  const { status, error, quiet } = schedule.last
-  if (quiet) return 'Last run had nothing to report'
-  const words = RUN_WORDS[status] ?? `Last run: ${status}`
-  return error ? `${words}: ${error}` : words
+  const { status, error, quiet, nothingToDo, check } = schedule.last
+  if (nothingToDo) return 'Nothing to do'
+  const words = quiet ? 'Last run had nothing to report' : (RUN_WORDS[status] ?? `Last run: ${status}`)
+  const result = error ? `${words}: ${error}` : words
+  return check ? `${result} · Check failed (${check})` : result
 }

@@ -12,6 +12,7 @@ export const asRecord = (value: unknown): Json | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : undefined
 
 export interface Choices {
+  supportsOnlyIf?: boolean
   groups: SelectorGroup[]
   loading: boolean
   error?: string
@@ -54,6 +55,7 @@ export function useChoices(host: Host, onDefault: (runsAs: string) => void): Cho
         const none = groups.length === 0 ? 'No model could be found.' : undefined
         setChoices({
           groups,
+          supportsOnlyIf: raw?.supports_only_if === true,
           loading: false,
           error: raw?.harness === false ? 'No harness is running, so no agent can start.' : none,
         })

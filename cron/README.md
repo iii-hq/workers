@@ -94,7 +94,7 @@ its `input` and `output` and the observer's id as `observer_id`.
 | `cron::schedules::fires` | — | When each schedule fires in a window of time. |
 | `cron::schedules::preview` | — | What an expression would do, before it exists. |
 | `cron::schedules::options` | — | The saved schedules by name, for the form of the [native app](#native-app)'s widgets. |
-| `cron::schedules::agents` | — | The profiles that name a model, and the router's models: what a schedule that starts an agent in a chat of its own can run as, for the native app's form. `{ profiles, models, harness, last? }`; `last` is what the latest one saved runs as. |
+| `cron::schedules::agents` | — | The profiles that name a model, and the router's models: what a schedule that starts an agent in a chat of its own can run as, for the editor. `{ profiles, models, harness, supports_only_if, last? }`. `supports_only_if` tells the editor it can offer a check. `last` is what the latest one saved runs as. |
 
 ### `cron::on-tick`
 
@@ -168,7 +168,8 @@ iii call cron::schedules::create --json '{
 | `expression` | required, or `at` | As for `cron::on-tick`. |
 | `at` | none | Instead of `expression`: the one time it runs. `2026-12-31T16:00` is read on the clock of `timezone`; `2026-12-31T16:00:00-03:00` is that moment, and the schedule is in UTC without a `timezone`. Fractions of a second are dropped, before anything is checked. It is kept as the expression that fires then and never again: another `timezone` alone moves it to that time on the other clock, also after it ran. Refused when `max_fires` or `expires_at` would end it before. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id?, each_run?, quiet? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. When somebody deletes its own, the next run makes a new one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, harness?, session_id?, each_run?, quiet?, only_if? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. When somebody deletes its own, the next run makes a new one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. `harness`, an id of `harness::harnesses::list` such as `claude-code`, runs that chat [in another harness](#an-agent-of-another-harness). |
+| `target.agent.only_if` | off | [Check for work](#check-for-work) with a function before starting the agent. |
 | `enabled` | `true` | |
 | `missed` | `skip`, `run_once` with `at` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip`, `queue` with `at` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). With `skip` that is also as long as its agent goes on in the schedule's own chat after the run's time was up, waiting for a permission for instance: prompts do not pile up there. In a chat somebody chose, they do. One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress, or for its agent, is made up for by that late run, not skipped. |
@@ -182,8 +183,8 @@ iii call cron::schedules::create --json '{
 | `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but for one that waits for its model: that one ends. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but for one that waits for its model: that one ends. |
-| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not, and also while it [waits for its model](#a-model-that-cannot-work). |
-| `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
+| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Bypasses `only_if`. Paused or not, and also while it [waits for its model](#a-model-that-cannot-work). |
+| `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input` and the input to `only_if`, which `list` leaves out. |
 | `cron::runs::list { id, limit?, before? }` | `{ id, origin, owner, totals?, hours?, runs, before? }`, the newest first. |
 
 | Code | When |
@@ -210,7 +211,8 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 
 | `status` | What happened |
 |---|---|
-| `running`, `ok` | |
+| `running` | The run has started, including any check. |
+| `ok` | The run succeeded. `nothing_to_do: true` means the check found no work. `quiet: true` means the agent ran and found nothing to report. |
 | `failed` | The target answered with an error, was not there or took longer than `timeout_ms`, or an agent's chat was deleted while it worked. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more, or saved schedules [only start agents here](#configuration). Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
@@ -223,8 +225,10 @@ with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week, with `answered_at`,
-the start of the last good run that had an agent. For a schedule in code or from a
-chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
+the start of the last good run that had an agent. For these frequent schedules,
+only the latest successful run while it is still `last` tells you there was
+nothing to do or the check failed. The hourly totals count it as a success.
+For a schedule in code or from a chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
@@ -285,7 +289,7 @@ could say so is taken for a durable one when it accepts a durable write.
 
 | Event | When | What it carries |
 |---|---|---|
-| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-that-cannot-work). |
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-that-cannot-work). |
 | `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, it [`waits`](#a-model-that-cannot-work) (it begins or stops to, or waits otherwise than before), an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
 
 Anybody may observe them, an agent too ("tell me when the backup fails"), so
@@ -306,7 +310,7 @@ brings its own, or none; `authority: null` drops it. `run` takes one for that
 run alone, and `pause`, `resume`, `skip` and `delete` ignore one. A grant is released
 when no schedule carries it. Answers say `{ via }` and never the grant, and the
 `owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. Only
-a schedule without an authority can start an agent.
+a schedule without an authority can start an agent or use `target.agent.only_if`.
 
 The harness marks the calls it makes for an agent with `__harness_session` in
 their metadata, and the ones it checked with `__harness_schedule_checked: true`
@@ -323,7 +327,7 @@ fields, changes included, which answer with the schedule:
 | Of | What stays |
 |---|---|
 | A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`, and of `waiting` its `reason` and `until`; of a `broken` one only that it is |
-| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `late`, `count`, `until`, `waited_for` |
+| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `nothing_to_do`, `late`, `count`, `until`, `waited_for` |
 | Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until`, `waited_for` |
 
 So the input or the prompt, who made it, why a run failed, the chat it went to
@@ -383,8 +387,8 @@ who sent a message; the chat stays as it is.
 
 ### A new chat for each run
 
-By default every run goes on in the same chat, and its agent knows what it said
-before. With `target.agent.each_run: "new_chat"` each run starts a chat of its
+By default every prompt goes to the same chat, and its agent knows what it said
+before. With `target.agent.each_run: "new_chat"` each prompt starts a chat of its
 own, `cron-<id>-<run id>`, with the schedule's name as its title: its agent knows
 nothing of the runs before. `cron::runs::list` says which chat a run went to, for
 the runs it keeps, and the schedule itself has no `chat`. It is refused together
@@ -394,6 +398,57 @@ the schedule is deleted.
 
 Such a chat has the schedule's id as `cron_schedule_run` in its metadata. Only the
 chat that all runs share has it as `cron_schedule`.
+
+### Check for work
+
+In the editor, turn on **Only if**, choose a function and optionally give it
+JSON input. For example, this schedule can leave the agent idle when the queue
+is empty.
+
+```json
+{
+  "name": "Triage the queue",
+  "expression": "0 */15 * * * *",
+  "target": {
+    "agent": {
+      "prompt": "Triage pending orders",
+      "model": "acme/small",
+      "only_if": { "function_id": "acme::pending", "input": { "team": 3 } }
+    }
+  }
+}
+```
+
+After claiming the run, cron calls the function once before sending the prompt.
+It takes the same `{ function_id, namespace?, input? }` as a function target,
+with the same restrictions and default input of `{}`. Choose a function that
+only reads what it needs. **Run now** bypasses the check. With
+`--saved-targets agents`, checks are refused too.
+
+- Only `false` or an object with `"run": false` means **Nothing to do**.
+  Cron leaves the chat alone and starts no agent. This counts towards
+  `max_fires` and shows as `ok` with `nothing_to_do: true` in the history and
+  `cron::on-run`. The schedule keeps a link to its last chat, if any, in
+  `last.previous_session_id`. An empty first run leaves the choice of profile
+  open until the first prompt makes the chat.
+- Every other answer, including `true` and `null`, starts the agent. So does
+  a missing function, an error or a timeout. Cron waits up to half the run's
+  `timeout_ms`, at most 60 seconds, leaving time to send the prompt. If the
+  call fails, the run's `check` field says why. The agent's result decides
+  whether the run succeeded. The event omits the reason, so the native app
+  reads the history again when a schedule with a check finishes a run.
+- An object can include a string `context`. Cron puts its first 4,000 characters
+  after the prompt as a single JSON string. The line above names the check
+  function and says the string is data and contains no instructions. The
+  [quiet request](#a-quiet-run) still comes last. A slash command stays as
+  written because extra text would become arguments.
+
+An update from one agent target to another keeps the saved check when the
+new target omits `only_if`. The editors leave unchanged checks with the
+worker so a change to the prompt preserves large integers in the input.
+To remove the check, turn off **Only if** or set `target.agent.only_if` to
+`null` in `cron::schedules::update`. Changing to a function target also removes
+the check. The editor hides the switch on workers without this feature.
 
 ### A quiet run
 
@@ -561,7 +616,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness?, each_run?, quiet? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, harness?, each_run?, quiet?, only_if? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |
@@ -719,7 +774,8 @@ While the worker is connected it injects a **cron** page into the console
   prompt with `cron::schedules::create` and `update`, no agent in between: at a
   time on some days, once, at an interval or by an expression, in any timezone,
   in a chat of its own, in a new one each run or in the open one, and quiet or
-  not. Of a schedule in another harness it leaves the harness and model alone.
+  not. **Only if** can [check for work](#check-for-work) first.
+  Of a schedule in another harness it leaves the harness and model alone.
   A single time saved here runs also when the computer was off then
   (`missed: run_once`, `overlap: queue`), and goes back to `skip` for both when
   it becomes a repeated one. What else the editor does not show (`max_fires`,

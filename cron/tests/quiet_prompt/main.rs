@@ -247,6 +247,7 @@ impl Case {
             model: Some("acme/small".to_string()),
             harness: None,
             each_run: EachRun::default(),
+            only_if: None,
             quiet: true,
         };
         let wanted = Wanted {

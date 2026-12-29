@@ -19,7 +19,7 @@ const TITLES: [(&str, &str); 17] = [
     (PAUSE_FN, "Pause a saved schedule"),
     (RESUME_FN, "Resume a paused schedule"),
     (SKIP_FN, "Skip only the next run"),
-    (RUN_FN, "Run a saved schedule now"),
+    (RUN_FN, "Run now without the Only if check"),
     (DELETE_FN, "Delete a saved schedule and its history"),
     (RUNS_LIST_FN, "See what a schedule did, newest first"),
     (FIRES_FN, "See what runs between two dates"),

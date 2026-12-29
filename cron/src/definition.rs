@@ -54,6 +54,15 @@ fn refuse<T>(code: &'static str, message: impl Into<String>) -> Result<T, Refusa
     })
 }
 
+/// Tells a `null` from a missing field.
+pub(crate) fn sent<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// What each run does.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -74,6 +83,28 @@ pub struct FunctionWork {
     /// What the function is called with. Default `{}`.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub input: Value,
+}
+
+impl FunctionWork {
+    fn check(&self, path: &str) -> Result<(), Refusal> {
+        let function_id = self.function_id.trim();
+        if function_id.is_empty() || function_id != self.function_id {
+            return refuse(
+                codes::INVALID_TARGET,
+                format!("{path}.function_id must name the function to call"),
+            );
+        }
+        if let Some(named) = NOT_TARGETS
+            .iter()
+            .find(|named| is_named(function_id, named))
+        {
+            return refuse(
+                codes::INVALID_TARGET,
+                format!("a schedule cannot call {named}: call it yourself"),
+            );
+        }
+        Ok(())
+    }
 }
 
 /// By its fields, so that what is wrong in one is what the error says.
@@ -99,7 +130,7 @@ impl<'de> Deserialize<'de> for Work {
 pub struct AgentWork {
     pub prompt: String,
     /// The chat that gets the prompt. Without one, the schedule has a chat of
-    /// its own, made by its first run.
+    /// its own, made when the first prompt is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// The agent profile of a new chat.
@@ -120,6 +151,15 @@ pub struct AgentWork {
     /// how to say so, and the run is `quiet`. Not in a chat somebody chose.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// Before a scheduled run, ask this function whether to start the agent.
+    /// Only false or { "run": false } leaves the chat alone.
+    /// An update that omits this keeps the existing check. Null removes it.
+    #[serde(
+        default,
+        deserialize_with = "sent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub only_if: Option<Option<Box<FunctionWork>>>,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -143,6 +183,10 @@ impl EachRun {
 const III: &str = "iii";
 
 impl AgentWork {
+    pub fn check_function(&self) -> Option<&FunctionWork> {
+        self.only_if.as_ref().and_then(Option::as_deref)
+    }
+
     /// The harness of its new chat, when that is not iii's own.
     pub fn other_harness(&self) -> Option<&str> {
         self.harness.as_deref().filter(|harness| *harness != III)
@@ -429,6 +473,13 @@ impl Definition {
             updated_at: now.timestamp_millis(),
             ..self.clone()
         };
+        // Older editors send the whole agent without knowing about checks.
+        if let (Work::Agent { agent: old }, Work::Agent { agent }) =
+            (&self.target, &mut next.target)
+            && agent.only_if.is_none()
+        {
+            agent.only_if.clone_from(&old.only_if);
+        }
         next.tidy();
         next.authority = match wanted.authority {
             Some(None) => None,
@@ -482,7 +533,17 @@ impl Definition {
     fn tidy(&mut self) {
         self.name = self.name.trim().to_string();
         self.expression = self.expression.trim().to_string();
-        if let Work::Function(target) = &mut self.target {
+        let function = match &mut self.target {
+            Work::Function(target) => Some(target),
+            Work::Agent { agent } => {
+                // An explicit null has done its job. Do not store it.
+                if matches!(agent.only_if, Some(None)) {
+                    agent.only_if = None;
+                }
+                agent.only_if.as_mut().and_then(Option::as_deref_mut)
+            }
+        };
+        if let Some(target) = function {
             if target.input.is_null() {
                 target.input = json!({});
             }
@@ -555,30 +616,16 @@ impl Definition {
 
     fn check_target(&self) -> Result<(), Refusal> {
         match &self.target {
-            Work::Function(target) => {
-                let function_id = target.function_id.trim();
-                if function_id.is_empty() || function_id != target.function_id {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        "target.function_id must name the function to call",
-                    );
-                }
-                if let Some(named) = NOT_TARGETS
-                    .iter()
-                    .find(|named| is_named(function_id, named))
-                {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        format!("a schedule cannot call {named}: call it yourself"),
-                    );
-                }
-            }
+            Work::Function(target) => target.check("target")?,
             Work::Agent { agent } => {
                 if self.authority.is_some() {
                     return refuse(
                         codes::INVALID_TARGET,
                         "only a person's schedule starts an agent: an agent's calls a function",
                     );
+                }
+                if let Some(check) = agent.check_function() {
+                    check.check("target.agent.only_if")?;
                 }
                 if agent.prompt.trim().is_empty() {
                     return refuse(
@@ -802,6 +849,7 @@ mod tests {
                             harness: None,
                             each_run: EachRun::default(),
                             quiet: false,
+                            only_if: None,
                         },
                     });
                 },
@@ -835,6 +883,94 @@ mod tests {
             );
         }
         assert!(calling("cron::schedules::pause".to_string()).is_ok());
+    }
+
+    #[test]
+    fn only_if_is_a_function_target_of_a_persons_agent_schedule() {
+        let with = |id: &str, authority| {
+            let agent = json!({
+                "prompt": "Look", "model": "m", "only_if": { "function_id": id, "namespace": " " }
+            });
+            made(Wanted {
+                target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+                authority: Some(authority),
+                ..wanted()
+            })
+        };
+        let saved = with("acme::pending", None).unwrap();
+        assert_eq!(
+            json!(saved.target)["agent"]["only_if"],
+            json!({ "function_id": "acme::pending", "input": {} })
+        );
+        for id in [
+            "",
+            " acme::pending",
+            "cron::schedules::create",
+            "other::cron::schedules::run",
+        ] {
+            assert_eq!(code(with(id, None)), "INVALID_TARGET");
+        }
+        let grant = Authority::Harness {
+            grant: "g".into(),
+            session_id: None,
+        };
+        assert_eq!(
+            code(with("acme::pending", Some(grant.clone()))),
+            "INVALID_TARGET"
+        );
+        let change = Wanted {
+            target: Some(with("acme::other", None).unwrap().target),
+            authority: Some(Some(grant)),
+            ..Wanted::default()
+        };
+        assert_eq!(code(saved.changed(change, 0, now())), "INVALID_TARGET");
+        for invalid in [
+            json!({ "function_id": "acme::sync", "only_if": { "function_id": "acme::pending" } }),
+            json!({ "agent": { "prompt": "Look", "only_if": { "command": "look" } } }),
+        ] {
+            assert!(serde_json::from_value::<Work>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn older_editors_keep_only_if_until_it_is_explicitly_removed() {
+        let check = json!({ "function_id": "acme::pending", "namespace": "shop", "input": { "id": 9007199254740993_u64 } });
+        let target = json!({ "agent": { "prompt": "Look", "model": "m", "only_if": check } });
+        let saved = made(Wanted {
+            target: Some(serde_json::from_value(target).unwrap()),
+            ..wanted()
+        })
+        .unwrap();
+        let rename = crate::manage::update_request(json!({ "id": "s1", "name": "New" })).unwrap();
+        let renamed = saved
+            .changed(rename.wanted(None).unwrap(), 0, now())
+            .unwrap();
+        assert_eq!(json!(renamed.target)["agent"]["only_if"], check);
+        let update = |from: &Definition, target: Value| {
+            let request =
+                crate::manage::update_request(json!({ "id": "s1", "target": target })).unwrap();
+            from.changed(request.wanted(None).unwrap(), 0, now())
+                .unwrap()
+        };
+        // The old page chose a chat. The old app sent a new prompt and model.
+        for agent in [
+            json!({ "prompt": "Again", "session_id": "main" }),
+            json!({ "prompt": "Again", "model": "other", "each_run": "new_chat", "quiet": true }),
+        ] {
+            let edited = update(&saved, json!({ "agent": agent }));
+            let mut expected = agent;
+            expected["only_if"] = check.clone();
+            assert_eq!(json!(edited.target)["agent"], expected);
+        }
+        let plain = json!({ "agent": { "prompt": "Look", "model": "m" } });
+        let mut remove = plain.clone();
+        remove["agent"]["only_if"] = Value::Null;
+        assert_eq!(json!(update(&saved, remove).target), plain);
+        let function = update(&saved, json!({ "function_id": "acme::sync" }));
+        assert_eq!(json!(update(&function, plain.clone()).target), plain);
+        let replace = json!({ "agent": { "prompt": "Look", "model": "m",
+            "only_if": { "function_id": "acme::other", "input": {} } } });
+        assert_eq!(json!(update(&saved, replace.clone()).target), replace);
     }
 
     #[test]
@@ -894,6 +1030,7 @@ mod tests {
                         harness: None,
                         each_run: EachRun::default(),
                         quiet: false,
+                        only_if: None,
                     },
                 }),
                 authority: Some(authority),

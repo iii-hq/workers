@@ -35,6 +35,8 @@ export interface Draft {
   newChat: boolean
   /** A run that finds nothing is left alone; not in a chosen chat. */
   quiet: boolean
+  /** Function and input stay together when a concurrent edit is read back. */
+  onlyIf?: { functionId: string; namespace: string; input: string }
   /** What runs its chats when that is not iii's own agent. Shown, and not changed here. */
   harness: string
 }
@@ -112,6 +114,7 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
   const text = (value: unknown) => (typeof value === 'string' ? value : '')
   const profile = text(agent?.profile)
   const model = text(agent?.model)
+  const check = agent?.only_if as Json | undefined
   return newDraft(schedule.timezone, now, {
     name: schedule.name,
     prompt: text(agent?.prompt),
@@ -123,6 +126,14 @@ export function draftOf(schedule: Schedule, agent: Json | undefined, now: number
     runsAs: profile ? `profile:${profile}` : model ? `model:${model}` : '',
     newChat: agent?.each_run === 'new_chat',
     quiet: agent?.quiet === true,
+    onlyIf:
+      check && text(check.function_id)
+        ? {
+            functionId: text(check.function_id),
+            namespace: text(check.namespace),
+            input: JSON.stringify(check.input, null, 2) ?? '',
+          }
+        : undefined,
     harness: agent?.harness === 'iii' ? '' : text(agent?.harness),
   })
 }
@@ -190,6 +201,14 @@ export function problemOf(
   if (startsAgent && !draft.chat && !draft.harness && !draft.runsAs) return 'Choose the model its chat runs on.'
   if (startsAgent && !draft.chat && draft.quiet && draft.prompt.trim().startsWith('/'))
     return 'A prompt that starts with “/” is a command, and its run can’t be a quiet one.'
+  if (startsAgent && draft.onlyIf) {
+    if (!draft.onlyIf.functionId) return 'Choose a function for Only if.'
+    try {
+      if (draft.onlyIf.input.trim()) JSON.parse(draft.onlyIf.input)
+    } catch {
+      return 'The input for Only if must be JSON.'
+    }
+  }
   if (draft.mode === 'fixed' && !/^\d\d:\d\d$/.test(draft.time)) return 'Choose a time.'
   if (draft.mode === 'fixed' && draft.days.length === 0) return 'Choose at least one day.'
   if (draft.mode !== 'interval' && !isTimezone(draft.timezone))
@@ -202,15 +221,36 @@ export function problemOf(
   return draft.mode === 'expression' ? validateCron(draft.expression) : null
 }
 
+// After a lost save, get returns formatted input, and {} for blank or null.
+function checkKey(check: Draft['onlyIf']): string | undefined {
+  if (!check) return undefined
+  const input = JSON.parse(check.input.trim() || '{}') ?? {}
+  return JSON.stringify([check.functionId, check.namespace, input])
+}
+
+function conditionFor(check: Draft['onlyIf'], before?: Draft): Json {
+  // Let the worker keep unchanged input. JSON numbers may have lost precision here.
+  if (before && checkKey(check) === checkKey(before.onlyIf)) return {}
+  if (!check) return before?.onlyIf ? { only_if: null } : {}
+  return {
+    only_if: {
+      function_id: check.functionId,
+      ...(check.namespace ? { namespace: check.namespace } : {}),
+      ...(check.input.trim() ? { input: JSON.parse(check.input) } : {}),
+    },
+  }
+}
+
 /**
  * The target's agent for a chat chosen, or one of its own on a model or profile.
  * `saved` is the one it has, which the editor `shown`.
  */
 function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
   const prompt = draft.prompt.trim()
+  const condition = conditionFor(draft.onlyIf, shown)
   // What else there is says how a chat of its own is made: a chat somebody chooses now has none of it.
-  if (draft.chat) return { prompt, session_id: draft.chat }
-  const { chat: _chat, session_id: _session, each_run: _each, quiet: _quiet, ...kept } = saved
+  if (draft.chat) return { prompt, session_id: draft.chat, ...condition }
+  const { chat: _chat, session_id: _session, each_run: _each, quiet: _quiet, only_if: _check, ...kept } = saved
   // Beside a profile a model may be saved that isn't shown: it stays as long as
   // nobody chooses another chat, or something else to run as.
   if (!shown || shown.chat || shown.runsAs !== draft.runsAs) {
@@ -221,6 +261,7 @@ function agentFor(draft: Draft, saved: Json = {}, shown?: Draft): Json {
   }
   return {
     ...kept,
+    ...condition,
     prompt,
     ...(draft.newChat ? { each_run: 'new_chat' } : {}),
     ...(draft.quiet ? { quiet: true } : {}),
@@ -273,11 +314,12 @@ export function updateRequest(draft: Draft, { schedule, revision, agent, draft: 
   // A chosen chat keeps its own model, and has nothing else to choose here.
   const own =
     !draft.chat && (draft.runsAs !== before.runsAs || draft.newChat !== before.newChat || draft.quiet !== before.quiet)
+  const checkChanged = checkKey(draft.onlyIf) !== checkKey(before.onlyIf)
   if (agent && (draft.chat !== before.chat || own)) {
     changed.target = { agent: agentFor(draft, agent, before) }
-  } else if (agent && draft.prompt.trim() !== before.prompt.trim()) {
-    const { chat: _chat, ...kept } = agent
-    changed.target = { agent: { ...kept, prompt: draft.prompt.trim() } }
+  } else if (agent && (checkChanged || draft.prompt.trim() !== before.prompt.trim())) {
+    const { chat: _chat, only_if: _check, ...kept } = agent
+    changed.target = { agent: { ...kept, ...conditionFor(draft.onlyIf, before), prompt: draft.prompt.trim() } }
   }
   if (Object.keys(changed).length === 0) return null
   return { id: schedule.id, ...(revision === undefined ? {} : { revision }), ...changed }
@@ -295,7 +337,7 @@ const TIMES = ['mode', 'time', 'days', 'minutes', 'runAt', 'expression', 'once',
  */
 export function rebased(draft: Draft, before: Draft, now: Draft, typed: Iterable<keyof Draft> = []): Draft {
   const edited = (key: keyof Draft) => JSON.stringify(draft[key]) !== JSON.stringify(before[key])
-  const mine = (Object.keys(draft) as (keyof Draft)[]).filter(edited)
+  const mine = (Object.keys({ ...before, ...draft }) as (keyof Draft)[]).filter(edited)
   const kept = new Set([...mine, ...typed])
   if (TIMES.some((key) => kept.has(key))) for (const key of TIMES) kept.add(key)
   if (OF_ITS_OWN.some((key) => kept.has(key))) {

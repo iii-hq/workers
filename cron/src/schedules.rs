@@ -27,7 +27,9 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, EachRun, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
+use crate::definition::{
+    Authority, EachRun, FunctionWork, Missed, Overlap, Work, codes::NO_FUTURE_FIRE,
+};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
@@ -46,7 +48,9 @@ pub const OPTIONS_FN: &str = "cron::schedules::options";
 pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, durable?, clock, \
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
-     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
+     filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last? \
+     (last.previous_session_id names the previous chat when last.nothing_to_do), \
+     target.agent.only_if? (the check function without its input), \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
      waiting? ({ reason: 'limit' | 'provider_away' | 'signed_out' | 'unknown', since, until?, \
@@ -212,7 +216,7 @@ pub enum RowTarget {
     Function(Target),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Target {
     pub function_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,8 +234,8 @@ pub struct AgentRow {
     /// The chat chosen for it. Absent when it makes one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The chat that gets the message, chosen or its own, which exists from
-    /// its first run on. Not to be sent back.
+    /// The chosen chat, or its own from the first prompt on. An empty
+    /// run does not create the chat. Not to be sent back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +253,9 @@ pub struct AgentRow {
     /// A run that finds nothing is `quiet`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// Its check, with input only in cron::schedules::get.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_if: Option<Target>,
 }
 
 /// Who checks a saved schedule's runs. The grant itself is never answered.
@@ -1155,12 +1162,13 @@ fn target_row(
     }: &Kept,
     whole: bool,
 ) -> RowTarget {
+    let function = |target: &FunctionWork| Target {
+        function_id: target.function_id.clone(),
+        namespace: target.namespace.clone(),
+        input: whole.then(|| target.input.clone()),
+    };
     match &definition.target {
-        Work::Function(target) => RowTarget::Function(Target {
-            function_id: target.function_id.clone(),
-            namespace: target.namespace.clone(),
-            input: whole.then(|| target.input.clone()),
-        }),
+        Work::Function(target) => RowTarget::Function(function(target)),
         Work::Agent { agent } => RowTarget::Agent {
             agent: AgentRow {
                 prompt: whole.then(|| agent.prompt.clone()),
@@ -1171,6 +1179,7 @@ fn target_row(
                 harness: agent.other_harness().map(str::to_string),
                 each_run: Some(agent.each_run).filter(|each| *each != EachRun::default()),
                 quiet: agent.quiet,
+                only_if: agent.check_function().map(function),
             },
         },
     }
@@ -1854,6 +1863,29 @@ mod tests {
         };
         let whole = serde_json::to_value(target_row(&kept, true)).unwrap();
         assert_eq!(whole["input"], json!({ "secret": "x" }));
+    }
+
+    #[test]
+    fn only_get_includes_the_input_of_only_if() {
+        let check =
+            json!({ "function_id": "acme::pending", "namespace": "shop", "input": { "team": 3 } });
+        let saved = definition(
+            "0 0 9 * * *",
+            json!({
+                "target": { "agent": { "prompt": "Look", "model": "m", "only_if": check } }
+            }),
+        );
+        let kept = Kept {
+            definition: Arc::new(saved),
+            log: Arc::default(),
+            carried: None,
+        };
+        let shown = |whole| json!(target_row(&kept, whole))["agent"]["only_if"].clone();
+        assert_eq!(shown(true), check);
+        assert_eq!(
+            shown(false),
+            json!({ "function_id": "acme::pending", "namespace": "shop" })
+        );
     }
 
     #[test]

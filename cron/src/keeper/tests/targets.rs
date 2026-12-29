@@ -86,3 +86,32 @@ async fn one_saved_before_calls_nothing_and_says_why() {
     assert_eq!(world.calls_of(SYNC).len(), called, "nothing was called");
     keeper.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_only_also_rules_out_a_function_before_the_agent() {
+    let world = World::new();
+    let checked = || Wanted {
+        target: Some(
+            serde_json::from_value(json!({ "agent": {
+            "prompt": "Look", "model": "acme::small", "only_if": { "function_id": SYNC }
+        } }))
+            .unwrap(),
+        ),
+        ..wanted(EVERY_SECOND)
+    };
+    let before = start(&world).await;
+    let id = create(&before, checked()).await;
+    before.kill();
+    let calls = world.calls_of(SYNC).len();
+    let keeper = limited(&world).await;
+    assert_eq!(
+        code(keeper.create(None, checked(), "Acme".into()).await),
+        INVALID_TARGET
+    );
+    until("its check is blocked", || {
+        log(&keeper, &id).totals.blocked > 0
+    })
+    .await;
+    assert_eq!(world.calls_of(SYNC).len(), calls);
+    keeper.shutdown();
+}

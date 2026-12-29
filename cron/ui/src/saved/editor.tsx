@@ -17,7 +17,7 @@ import {
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Field, TextArea } from '../components'
-import { readSchedules, viewerTimezone } from '../lib/schedules'
+import { chatToOpen, readSchedules, viewerTimezone } from '../lib/schedules'
 import type { Editing } from '.'
 import { asRecord, type Choices, PROFILES, useChatTitles, useChoices, withCurrent } from './choices'
 import {
@@ -36,6 +36,7 @@ import {
   updateRequest,
   withMode,
 } from './draft'
+import { OnlyIf } from './only-if'
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const MODES: { value: Mode; label: string; icon: false }[] = [
@@ -239,7 +240,9 @@ export function ScheduleEditor({
         <ShadcnDialogTitle>{id === undefined ? 'New schedule' : 'Edit schedule'}</ShadcnDialogTitle>
         <ShadcnDialogDescription>
           {startsAgent
-            ? 'An agent starts on the prompt at each time, as long as this engine is running.'
+            ? draft?.onlyIf
+              ? 'The check runs first. If there’s work, the agent starts on the prompt.'
+              : 'An agent starts on the prompt at each time, as long as this engine is running.'
             : `Calls ${before?.schedule.functionId ?? 'a function'} at each time.`}
         </ShadcnDialogDescription>
         {draft ? (
@@ -335,8 +338,8 @@ function Fields({
       ? [{ value: openChat, label: titles[openChat] || 'This chat' }]
       : []),
   ]
-  // A profile only says how a chat is made, and its own has been since its first run.
-  const made = own !== undefined && !draft.newChat && (before?.schedule.fires ?? 0) > 0
+  // A profile only says how a chat is made. An empty run makes none.
+  const made = before && own !== undefined && !draft.newChat && chatToOpen(before.schedule) === own
   const offered = made ? choices.groups.filter((group) => group.label !== PROFILES) : choices.groups
   return (
     <>
@@ -367,7 +370,7 @@ function Fields({
                 {
                   value: 'own',
                   label: 'A chat of its own',
-                  description: 'Made at the first run; every run goes on in it',
+                  description: 'Made for the first prompt and used again after that',
                 },
                 {
                   value: 'new',
@@ -386,6 +389,9 @@ function Fields({
               placeholder="What should the agent do each time this runs?"
             />
           </Field>
+          {choices.supportsOnlyIf || before?.draft.onlyIf ? (
+            <OnlyIf host={host} value={draft.onlyIf} onChange={(onlyIf) => change({ onlyIf })} />
+          ) : null}
           {draft.chat ? null : (
             <Field
               label="Only tell me when it finds something"

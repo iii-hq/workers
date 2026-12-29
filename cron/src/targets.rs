@@ -27,6 +27,10 @@ impl SavedTargets {
                     target.function_id
                 ),
             }),
+            (Self::Agents, Work::Agent { agent }) if agent.check_function().is_some() => Err(Refusal {
+                code: codes::INVALID_TARGET,
+                message: "saved schedules only start agents here (--saved-targets agents), so remove target.agent.only_if".into(),
+            }),
             _ => Ok(()),
         }
     }

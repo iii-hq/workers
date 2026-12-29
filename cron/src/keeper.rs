@@ -1612,8 +1612,8 @@ impl Keeper {
         entry.no_further.store(false, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
         // Also of one that was saved before the limit, or by another worker.
-        let outcome = if let Err(refusal) = self.targets.check(&definition.target) {
-            Outcome::Blocked(refusal.message)
+        let (outcome, check) = if let Err(refusal) = self.targets.check(&definition.target) {
+            (Outcome::Blocked(refusal.message), None)
         } else {
             let authority = match &cause {
                 Cause::ByHand(Some(own)) => Some(own),
@@ -1626,6 +1626,7 @@ impl Keeper {
                 chat: run.session_id.as_deref(),
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
                 waited: matches!(cause, Cause::Owed),
+                by_hand: matches!(cause, Cause::ByHand(_)),
                 on_carried: &|carried| {
                     self.note_carried(entry, carried.map(|carried| (run.id.clone(), carried)));
                 },
@@ -1635,9 +1636,14 @@ impl Keeper {
         };
         self.note_carried(entry, None);
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        run.check = check;
         run.quiet = outcome == Outcome::Quiet;
+        if outcome == Outcome::NothingToDo {
+            run.nothing_to_do = true;
+            run.session_id = None;
+        }
         (run.status, run.error) = match outcome {
-            Outcome::Ok | Outcome::Quiet => (RunStatus::Ok, None),
+            Outcome::Ok | Outcome::Quiet | Outcome::NothingToDo => (RunStatus::Ok, None),
             Outcome::Failed(why) => (RunStatus::Failed, Some(why)),
             Outcome::Blocked(why) => (RunStatus::Blocked, Some(why)),
             Outcome::Interrupted(why) => (RunStatus::Interrupted, Some(why)),

@@ -93,11 +93,20 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({
 let schedules: Record<string, unknown>[]
 let store: string
 let cadence: string
+let supportsOnlyIf: boolean | undefined
 let refuse: Record<string, { code?: string; message: string }>
 const asked = vi.fn((fn: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
   const no = refuse[fn]
   if (no) return Promise.reject(Object.assign(new Error(no.message), no))
   if (fn === 'cron::schedules::list') return Promise.resolve({ store, schedules })
+  if (fn === 'engine::functions::list')
+    return Promise.resolve({
+      functions: [
+        { function_id: 'acme::pending', namespace: 'shop' },
+        { function_id: 'acme::pending', namespace: 'office' },
+        { function_id: 'cron::schedules::run' },
+      ],
+    })
   if (fn === 'cron::schedules::agents')
     return Promise.resolve({
       profiles: [{ id: 'ops', name: 'Operations', model: 'm' }],
@@ -106,6 +115,7 @@ const asked = vi.fn((fn: string, payload: Record<string, unknown> = {}): Promise
         { id: 'n', name: 'Model N' },
       ],
       harness: true,
+      supports_only_if: supportsOnlyIf,
       last: { model: 'n' },
     })
   if (fn === 'cron::schedules::get') {
@@ -131,6 +141,7 @@ beforeEach(() => {
   schedules = []
   store = 'ready'
   cadence = 'custom'
+  supportsOnlyIf = true
   refuse = {}
   asked.mockClear()
   openConversation.mockClear()
@@ -202,6 +213,20 @@ describe('the list of saved schedules', () => {
     expect(newer).toContain('postponed')
     await press('Open its chat')
     expect(openConversation).toHaveBeenCalledWith('cron-a')
+  })
+
+  it('distinguishes an empty run from a check that failed and still started the agent', async () => {
+    schedules = [
+      row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true } }),
+      row('b', { fires: 1, last: { status: 'ok', check: 'Timed out' } }),
+    ]
+    await render()
+    const [a, b] = [...view.querySelectorAll('li')].map((li) => li.textContent ?? '')
+    expect(a).toContain('Nothing to do')
+    expect(a).not.toContain('Open its chat')
+    expect(b).toContain('Succeeded')
+    expect(b).toContain('Check failed (Timed out)')
+    expect(b).toContain('Open its chat')
   })
 
   it('says that a run had nothing to report, and leads to the latest of many chats', async () => {
@@ -506,6 +531,30 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('offers a profile and no chat link when the first run was empty', async () => {
+    schedules = [row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true } })]
+    await render({ first: { id: 'a' } })
+    expect(field('Runs as').textContent).toContain('Operations')
+    expect(button('Open its chat')).toBeUndefined()
+  })
+
+  it('keeps the existing chat after an empty run and offers no new profile', async () => {
+    const last = { status: 'ok', nothing_to_do: true, previous_session_id: 'cron-a' }
+    schedules = [row('a', { fires: 2, last })]
+    await render({ first: { id: 'a' } })
+    expect(field('Runs as').textContent).not.toContain('Operations')
+    await press('Open its chat')
+    expect(openConversation).toHaveBeenCalledWith('cron-a')
+  })
+
+  it('links to the last chat that ran when each run has its own', async () => {
+    const last = { status: 'ok', nothing_to_do: true, previous_session_id: 'cron-a-1' }
+    schedules = [row('a', { fires: 3, last, target: { agent: { each_run: 'new_chat' } } })]
+    await render()
+    await press('Open its latest chat')
+    expect(openConversation).toHaveBeenCalledWith('cron-a-1')
+  })
+
   it('offers no profile once the chat of its own is made', async () => {
     schedules = [row('a', { fires: 2 })]
     await render({ first: { id: 'a' } })
@@ -649,6 +698,55 @@ describe('the editor', () => {
     expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Its agent is claude-code, on opus.')
   })
 
+  it('checks only when asked, with a function and valid JSON', async () => {
+    await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
+    expect(field('Only if').checked).toBe(false)
+    expect(sent('engine::functions::list')).toHaveLength(0)
+    await act(async () => field('Only if').click())
+    expect(view.textContent).not.toContain('cron::schedules::run')
+    await press('Save')
+    expect(view.textContent).toContain('Choose a function for Only if')
+    await type('Check function', JSON.stringify(['acme::pending', 'shop']))
+    await type('Input (optional JSON)', '{')
+    await press('Save')
+    expect(view.textContent).toContain('must be JSON')
+    expect(sent('cron::schedules::create')).toHaveLength(0)
+    await type('Input (optional JSON)', '{"team":3}')
+    await press('Save')
+    expect(sent('cron::schedules::create')[0]?.target).toEqual({
+      agent: {
+        prompt: 'Do it',
+        model: 'n',
+        only_if: { function_id: 'acme::pending', namespace: 'shop', input: { team: 3 } },
+      },
+    })
+  })
+
+  it('can remove a saved check even when its function is away', async () => {
+    const only_if = { function_id: 'offline::pending', input: [3] }
+    schedules = [row('a', { target: { agent: { session_id: 'main', only_if } } })]
+    refuse['engine::functions::list'] = { message: 'Unavailable' }
+    await render({ first: { id: 'a' } })
+    expect(field('Only if').checked).toBe(true)
+    expect(field('Check function').value).toContain('offline::pending')
+    expect(JSON.parse(field('Input (optional JSON)').value)).toEqual([3])
+    await act(async () => field('Only if').click())
+    await press('Save')
+    expect(sent('cron::schedules::update')[0]?.target).toEqual({
+      agent: { prompt: 'Look at it', session_id: 'main', only_if: null },
+    })
+  })
+
+  it('leaves the check out on an older worker', async () => {
+    schedules = [row('a')]
+    supportsOnlyIf = undefined
+    await render({ first: { id: 'a' } })
+    expect(field('Only if')).toBeNull()
+    await type('Prompt', 'New')
+    await press('Save')
+    expect(sent('cron::schedules::update')[0]?.target).toEqual({ agent: { prompt: 'New', model: 'm' } })
+  })
+
   it('can start a new chat for each run and stay quiet', async () => {
     await render({ first: { from: { name: 'A', prompt: 'Do it' } } })
     await type('Runs in', 'new')
@@ -671,6 +769,7 @@ describe('the editor', () => {
     await render({ first: { id: 'fn' } })
     expect(view.querySelector('[role="dialog"]')?.textContent).toContain('Calls backup::run')
     expect(view.textContent).not.toContain('Prompt')
+    expect(field('Only if')).toBeNull()
     await type('Name', 'Backup')
     await press('Save')
     expect(sent('cron::schedules::update')).toEqual([{ id: 'fn', revision: 7, name: 'Backup' }])
