@@ -78,6 +78,9 @@
       }
     },
     "properties": {
+      "approvals_unknown": {
+        "type": "boolean"
+      },
       "runs": {
         "items": {
           "$ref": "#/definitions/Summary"

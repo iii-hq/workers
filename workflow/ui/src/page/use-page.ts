@@ -18,7 +18,11 @@ const summary = z.object({
   steps: z.number(),
   result_error: z.string().nullish(),
 })
-const pageSchema = z.object({ runs: z.array(summary), total: z.number() })
+const pageSchema = z.object({
+  runs: z.array(summary),
+  total: z.number(),
+  approvals_unknown: z.boolean().optional(),
+})
 export type Summary = z.infer<typeof summary>
 type Page = z.infer<typeof pageSchema>
 type Failure = 'missing' | 'error'

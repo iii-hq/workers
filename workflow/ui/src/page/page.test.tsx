@@ -160,6 +160,20 @@ it('retries an unreadable page without mistaking it for no runs', async () => {
   expect(container.querySelector('[role="alert"]')).toBeNull()
 })
 
+it('keeps runs visible when approvals are unknown and clears the warning after a retry', async () => {
+  list.mockResolvedValueOnce({ runs: [{ ...live, waiting_approval: false }], total: 1, approvals_unknown: true })
+  await render()
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(
+    "Couldn't check for approvals. Runs that need you may show as running.",
+  )
+  expect(text()).toContain('Check the report')
+  expect(text()).toContain('Running')
+  await click('Try again')
+  expect(text()).toContain('Needs approval')
+  expect(text()).not.toContain("Couldn't check")
+  expect(text()).not.toContain('Try again')
+})
+
 it('explains a missing call on an older worker and stops polling', async () => {
   list.mockRejectedValueOnce({ code: 'function_not_found', message: 'not registered' })
   await render()

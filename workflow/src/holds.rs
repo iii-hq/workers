@@ -1,11 +1,11 @@
 //! Calls approval-gate holds for a person's decision, read with
-//! `approval::list-pending`. approval-gate is optional: a failed read gives
-//! `None`, and the caller then behaves as if it were not installed.
+//! `approval::list-pending`. The console distinguishes a missing gate from
+//! a failed read. Status and timeout checks keep their best-effort reads.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use iii_sdk::IIIClient;
+use iii_sdk::{IIIClient, errors::Error};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,7 +54,16 @@ pub fn index(rows: &[Value]) -> Holds {
 /// Every pending hold, or `None` when `approval::list-pending` fails (not
 /// registered, refused, timed out, or an unexpected reply).
 pub async fn fetch(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
-    Some(index(&read(iii, timeout_ms, json!({})).await?))
+    Some(index(&read(iii, timeout_ms, json!({})).await.ok()?))
+}
+
+/// An engine without approval-gate holds nothing. A failed check is unknown.
+pub(crate) async fn fetch_for_list(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
+    match read(iii, timeout_ms, json!({})).await {
+        Ok(rows) => Some(index(&rows)),
+        Err(ReadError::Absent) => Some(Holds::new()),
+        Err(ReadError::Failed) => None,
+    }
 }
 
 /// The earliest `pending_at` of a call held on `session_id` or a direct
@@ -63,9 +72,11 @@ pub async fn fetch(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
 pub async fn held_from(iii: &IIIClient, timeout_ms: u64, session_id: &str) -> Option<i64> {
     // Two reads: list-pending's filters are ANDed, and a sub-agent's hold is
     // found by its `parent_session_id`.
-    let mut rows = read(iii, timeout_ms, json!({ "session_id": session_id })).await?;
+    let mut rows = read(iii, timeout_ms, json!({ "session_id": session_id }))
+        .await
+        .ok()?;
     let parent = json!({ "metadata": { "parent_session_id": session_id } });
-    rows.extend(read(iii, timeout_ms, parent).await?);
+    rows.extend(read(iii, timeout_ms, parent).await.ok()?);
     earliest(&index(&rows), session_id)
 }
 
@@ -74,7 +85,13 @@ pub fn earliest(holds: &Holds, session_id: &str) -> Option<i64> {
     holds.get(session_id)?.iter().map(|p| p.pending_at).min()
 }
 
-async fn read(iii: &IIIClient, timeout_ms: u64, filter: Value) -> Option<Vec<Value>> {
+#[derive(Debug, PartialEq)]
+enum ReadError {
+    Absent,
+    Failed,
+}
+
+async fn read(iii: &IIIClient, timeout_ms: u64, filter: Value) -> Result<Vec<Value>, ReadError> {
     read_pages(filter, |payload| {
         iii.call(iii_sdk::CallRequest {
             function_id: LIST_PENDING_FN.into(),
@@ -89,11 +106,10 @@ async fn read(iii: &IIIClient, timeout_ms: u64, filter: Value) -> Option<Vec<Val
 /// The rows matching `filter` (an object of list-pending's filters), following
 /// `next_cursor` for at most [`MAX_PAGES`] pages; past the cap, the newest
 /// holds are not seen.
-async fn read_pages<F, Fut, E>(filter: Value, call: F) -> Option<Vec<Value>>
+async fn read_pages<F, Fut>(filter: Value, call: F) -> Result<Vec<Value>, ReadError>
 where
     F: Fn(Value) -> Fut,
-    Fut: Future<Output = Result<Value, E>>,
-    E: std::fmt::Display,
+    Fut: Future<Output = Result<Value, Error>>,
 {
     let mut rows = Vec::new();
     let mut cursor: Option<String> = None;
@@ -105,14 +121,18 @@ where
         }
         let resp = match call(payload).await {
             Ok(resp) => resp,
+            // Losing a gate between pages is a failed read.
+            Err(Error::Remote { code, .. }) if cursor.is_none() && code == "function_not_found" => {
+                return Err(ReadError::Absent);
+            }
             Err(error) => {
                 tracing::debug!(%error, "{LIST_PENDING_FN} failed; approval holds unknown");
-                return None;
+                return Err(ReadError::Failed);
             }
         };
         let Some(page) = resp["pending"].as_array() else {
             tracing::debug!("{LIST_PENDING_FN} reply has no `pending`; approval holds unknown");
-            return None;
+            return Err(ReadError::Failed);
         };
         rows.extend(page.iter().cloned());
         match resp["next_cursor"].as_str() {
@@ -120,7 +140,7 @@ where
             None => break,
         }
     }
-    Some(rows)
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -175,15 +195,40 @@ mod tests {
         assert_eq!(holds, Holds::from([("s".into(), vec![call("s", "c3", 3)])]));
     }
 
+    /// Prevents: hiding a failed approval check as an optional worker being absent.
     #[tokio::test]
-    async fn read_pages_follows_the_cursor_and_gives_none_on_a_failed_read() {
+    async fn only_a_missing_function_on_the_first_page_means_no_gate() {
+        let missing = || Error::Remote {
+            code: "function_not_found".into(),
+            message: LIST_PENDING_FN.into(),
+            stacktrace: None,
+        };
+        let first = read_pages(json!({}), |_| async { Err(missing()) }).await;
+        assert_eq!(first, Err(ReadError::Absent));
+        let later = read_pages(json!({}), |payload| async move {
+            if payload["cursor"].is_null() {
+                Ok(json!({"pending": [], "next_cursor": "p2"}))
+            } else {
+                Err(missing())
+            }
+        })
+        .await;
+        assert_eq!(later, Err(ReadError::Failed));
+        for error in [Error::Timeout, Error::Handler("function_not_found".into())] {
+            let result = read_pages(json!({}), |_| std::future::ready(Err(error.clone()))).await;
+            assert_eq!(result, Err(ReadError::Failed));
+        }
+    }
+
+    #[tokio::test]
+    async fn read_pages_follows_the_cursor_and_rejects_an_unreadable_page() {
         let pages = |payload: Value| async move {
             assert_eq!(payload["limit"], 500);
             assert_eq!(
                 payload["session_id"], "a",
                 "the filter goes with every page"
             );
-            Ok::<_, String>(match payload["cursor"].as_str() {
+            Ok::<_, Error>(match payload["cursor"].as_str() {
                 None => json!({"pending": [row("a", "c1", 1, None)], "next_cursor": "p2"}),
                 Some("p2") => json!({"pending": [row("b", "c2", 2, None)]}),
                 Some(other) => panic!("unexpected cursor {other}"),
@@ -192,17 +237,15 @@ mod tests {
         let rows = read_pages(json!({"session_id": "a"}), pages).await.unwrap();
         assert_eq!(index(&rows).keys().collect::<Vec<_>>(), ["a", "b"]);
 
-        let missing = |_| async { Err::<Value, _>("function_not_found") };
-        assert_eq!(read_pages(json!({}), missing).await, None);
-        let odd = |_| async { Ok::<_, String>(json!({"items": []})) };
-        assert_eq!(read_pages(json!({}), odd).await, None);
+        let odd = |_| async { Ok::<_, Error>(json!({"items": []})) };
+        assert_eq!(read_pages(json!({}), odd).await, Err(ReadError::Failed));
 
         // A cursor that never ends stops at the page cap with what was read.
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let endless = |_| {
             let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             async move {
-                Ok::<_, String>(json!({
+                Ok::<_, Error>(json!({
                     "pending": [row(&format!("s{n}"), "c", 1, None)], "next_cursor": "more"
                 }))
             }

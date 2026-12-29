@@ -166,6 +166,14 @@ function RunList({
   return (
     <>
       {failure && <Retry headline="Could not load workflows" retry={retry} />}
+      {!failure && page?.approvals_unknown && (
+        <div className="wf-run-line wf-faint" role="status">
+          <span>Couldn't check for approvals. Runs that need you may show as running.</span>
+          <Button variant="secondary" size="sm" onClick={retry}>
+            Try again
+          </Button>
+        </div>
+      )}
       {!page && !failure && <p role="status">Loading workflows…</p>}
       {page && !page.runs.length && !offset && (
         <EmptyState

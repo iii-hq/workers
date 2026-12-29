@@ -28,6 +28,8 @@ pub struct PageRequest {
 pub struct Page {
     pub runs: Vec<Summary>,
     pub total: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approvals_unknown: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -134,10 +136,12 @@ pub async fn handle(deps: &Deps, req: PageRequest) -> Result<Page, WorkflowError
         .iter()
         .any(|r| !r.status.is_terminal() && running_sessions(r).next().is_some())
     {
-        holds::fetch(&deps.iii, 5_000).await.unwrap_or_default()
+        holds::fetch_for_list(&deps.iii, 5_000).await
     } else {
-        Holds::new()
+        Some(Holds::new())
     };
+    let approvals_unknown = holds.is_none();
+    let holds = holds.unwrap_or_default();
     // Only the page needs definitions (for pending steps). No per-node live reads.
     let mut reads = tokio::task::JoinSet::new();
     for (index, (waiting, record)) in page(records, &holds, req.offset).into_iter().enumerate() {
@@ -155,6 +159,7 @@ pub async fn handle(deps: &Deps, req: PageRequest) -> Result<Page, WorkflowError
     Ok(Page {
         runs: rows.into_iter().map(|(_, row)| row).collect(),
         total,
+        approvals_unknown,
     })
 }
 

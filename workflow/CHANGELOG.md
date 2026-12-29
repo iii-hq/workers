@@ -8,3 +8,4 @@
   Agents still list their own chat and its sub-agents with `workflow::list`.
 - **Workflows shows runs across chats.** Runs that need approval come first.
   Expand a run to see its steps or open its chat to review a request.
+  If the approval check fails, the page says so and lets you try again.

@@ -1357,7 +1357,9 @@ until the worker collects them, 24 hours after they end.
 
 The page reads 16 runs at a time with the internal `workflow::list-all { offset }`.
 It checks approval holds once for the list, with the same limits as
-`workflow::status`. If that check fails, waiting runs appear as running.
+`workflow::status`. If the check fails, the reply includes `approvals_unknown: true`.
+The page warns that runs needing approval may look like they're running and
+offers **Try again**. Without an approval gate, the field and warning stay absent.
 Only expanded runs request live step details. While visible, the page observes
 `workflow::on-run-completed` and refreshes every five seconds with an active
 run on the page or every 30 seconds otherwise. The order can change between
