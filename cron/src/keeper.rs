@@ -35,9 +35,12 @@ use tokio::task::JoinHandle;
 
 use crate::bus::{Bus, Outgoing};
 use crate::cadence::Cadence;
-use crate::definition::{self, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work};
+use crate::definition::{
+    self, AgentWork, Authority, Definition, Missed, Overlap, Refusal, Wanted, Work,
+};
 use crate::fire::{
-    Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, target_is_there,
+    Carried, Firing, HARNESS_RELEASE_FN, Outcome, chat_of, is_at_work, is_gone, new_chat_of,
+    target_is_there,
 };
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip, Waiting};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
@@ -1227,7 +1230,7 @@ impl Keeper {
         let Work::Agent { agent } = &definition.target else {
             return false;
         };
-        let chat = chat_of(&definition, None).filter(|_| agent.session_id.is_none());
+        let chat = chat_of(&definition, &log, None).filter(|_| agent.session_id.is_none());
         let Some(chat) = chat else {
             return false;
         };
@@ -1472,6 +1475,23 @@ impl Keeper {
         Ok(())
     }
 
+    /// The schedule's own chat, when it was deleted.
+    async fn deleted_chat(&self, entry: &Entry) -> Option<String> {
+        let (definition, log) = (entry.definition(), entry.log());
+        let Work::Agent {
+            agent: AgentWork {
+                session_id: None, ..
+            },
+        } = &definition.target
+        else {
+            return None;
+        };
+        let chat = chat_of(&definition, &log, None)?;
+        // Before its first run it has none yet.
+        let had_one = log.newest_chat(|it| it == chat).is_some();
+        (had_one && is_gone(self.bus.as_ref(), &chat).await).then_some(chat)
+    }
+
     /// Writes down that the run starts, before it does. A claim State may
     /// have written without saying so is tried again under the same id.
     async fn claim(
@@ -1488,6 +1508,7 @@ impl Keeper {
         let mut run = Run::new(new_id(), RunStatus::Running, at);
         run.late = matches!(cause, Cause::Late(_));
         let gap_id = new_id();
+        let deleted_chat = self.deleted_chat(entry).await;
         // Known before it is written: whoever makes up for lost time
         // meanwhile must not take it for a run nobody waits for.
         lock(&entry.alive).insert(run.id.clone());
@@ -1499,9 +1520,13 @@ impl Keeper {
             let held = self.as_stored(entry).await;
             let started_at = Some(now_ms());
             let decide = |definition: &Definition, log: &Log| {
+                let mut chat = chat_of(definition, log, Some(&run.id));
+                if deleted_chat.is_some() && chat == deleted_chat {
+                    chat = Some(new_chat_of(definition, &run.id));
+                }
                 let run = Run {
                     started_at,
-                    session_id: chat_of(definition, Some(&run.id)),
+                    session_id: chat,
                     ..run.clone()
                 };
                 if matches!(cause, Cause::Owed) {
@@ -1598,6 +1623,7 @@ impl Keeper {
                 definition: &definition,
                 authority,
                 run_id: &run.id,
+                chat: run.session_id.as_deref(),
                 scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
                 waited: matches!(cause, Cause::Owed),
                 on_carried: &|carried| {

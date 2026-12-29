@@ -118,7 +118,7 @@ fn asked(definition: &Definition, agent: &AgentWork, log: &Log) -> Value {
             runs.filter(|run| run.started_at >= Some(definition.updated_at))
                 .find_map(|run| run.session_id.clone())
         }
-        EachRun::SameChat => chat_of(definition, None),
+        EachRun::SameChat => chat_of(definition, log, None),
     };
     say("session_id", chat.as_deref());
     say("harness", agent.other_harness());

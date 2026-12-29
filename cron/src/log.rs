@@ -462,6 +462,20 @@ impl Log {
         self.runs.len() >= KEPT_RUNS
     }
 
+    /// The chat the newest run went to, of the runs that went to one `of_these`.
+    pub fn newest_chat(&self, of_these: impl Fn(&str) -> bool) -> Option<&str> {
+        // By their order: a clock may have been put back.
+        let newest_first = self
+            .active
+            .iter()
+            .rev()
+            .chain(&self.latest)
+            .chain(&self.runs);
+        newest_first
+            .filter_map(|run| run.session_id.as_deref())
+            .find(|chat| of_these(chat))
+    }
+
     /// Whether the run `id` is in it, answered or not.
     pub fn holds(&self, id: &str) -> bool {
         self.active.iter().chain(&self.runs).any(|run| run.id == id)

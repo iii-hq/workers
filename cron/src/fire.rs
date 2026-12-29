@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Authority, Definition, EachRun, FunctionWork, Work};
-use crate::log::Reason;
+use crate::log::{Log, Reason};
 use crate::quiet;
 
 pub const HARNESS_FIRE_FN: &str = "harness::schedules::fire";
@@ -25,6 +25,7 @@ const MESSAGES_FN: &str = "session::messages-tail";
 const CHATS_FN: &str = "session::list";
 /// The harness's refusal of a send that names another harness than the chat's.
 const HARNESS_MISMATCH: &str = "harness_mismatch";
+const SESSION_GET_FN: &str = "session::get";
 pub const FUNCTION_INFO_FN: &str = "engine::functions::info";
 
 /// What the engine answers for a call whose worker went away before its own
@@ -131,6 +132,8 @@ pub struct Firing<'a> {
     /// asked for by hand came with.
     pub authority: Option<&'a Authority>,
     pub run_id: &'a str,
+    /// The chat it goes to, when it starts an agent.
+    pub chat: Option<&'a str>,
     /// Epoch ms.
     pub scheduled_at: i64,
     /// It starts when its model can work again, and not when it was scheduled.
@@ -182,24 +185,41 @@ impl Carried {
 /// A chat stays in the harness it began in, so the schedule has one of its own
 /// in each harness it was given. One that starts a new chat each time has none
 /// but `run`'s.
-pub fn chat_of(definition: &Definition, run: Option<&str>) -> Option<String> {
-    match &definition.target {
-        Work::Agent { agent } if agent.each_run == EachRun::NewChat => {
-            run.map(|run| format!("cron-{}-{run}", definition.id))
-        }
-        Work::Agent { agent } => {
-            Some(
-                agent
-                    .session_id
-                    .clone()
-                    .unwrap_or_else(|| match agent.other_harness() {
-                        Some(harness) => format!("cron-{}-{harness}", definition.id),
-                        None => format!("cron-{}", definition.id),
-                    }),
-            )
-        }
-        Work::Function(_) => None,
+pub fn chat_of(definition: &Definition, log: &Log, run: Option<&str>) -> Option<String> {
+    let Work::Agent { agent } = &definition.target else {
+        return None;
+    };
+    if agent.each_run == EachRun::NewChat {
+        return run.map(|run| format!("cron-{}-{run}", definition.id));
     }
+    Some(agent.session_id.clone().unwrap_or_else(|| {
+        let first = own_chat(definition);
+        let later = format!("{first}-new-");
+        let went_to = log.newest_chat(|chat| chat == first || chat.starts_with(&later));
+        went_to.map(str::to_string).unwrap_or(first)
+    }))
+}
+
+fn own_chat(definition: &Definition) -> String {
+    if let Work::Agent { agent } = &definition.target
+        && let Some(harness) = agent.other_harness()
+    {
+        return format!("cron-{}-{harness}", definition.id);
+    }
+    format!("cron-{}", definition.id)
+}
+
+/// The schedule's own chat from the run `run_id` on, when the one before was
+/// deleted: no chat gets the id of a deleted one again.
+pub fn new_chat_of(definition: &Definition, run_id: &str) -> String {
+    format!("{}-new-{run_id}", own_chat(definition))
+}
+
+/// Whether a chat was deleted. `false` when nobody can say.
+pub async fn is_gone(bus: &dyn Bus, session_id: &str) -> bool {
+    let request = json!({ "session_id": session_id });
+    let call = Outgoing::new(SESSION_GET_FN, request, STATUS_TIMEOUT);
+    bus.call(call).await.is_ok_and(|chat| chat.is_null())
 }
 
 /// From this long after its time a run tells its agent that it is late.
@@ -342,7 +362,7 @@ impl Firing<'_> {
             waited: false,
         };
         let within = |most: Duration| most.min(time.up.duration_since(Instant::now()));
-        let Some(session_id) = chat_of(self.definition, Some(self.run_id)) else {
+        let Some(session_id) = self.chat.map(str::to_string) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         let asked_at = Utc::now().timestamp_millis();
@@ -769,6 +789,13 @@ async fn follow(
         let Some(status) = status else {
             continue;
         };
+        if status.is_null()
+            && tokio::time::timeout_at(time.up, is_gone(bus, session_id))
+                .await
+                .ok()?
+        {
+            return Some(Outcome::Failed("its chat was deleted".into()));
+        }
         if let Some(prompt) = queued
             && held
             && anothers != status["turn_id"]
@@ -944,6 +971,8 @@ mod tests {
     struct Harness {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
+        /// What `session::get` answers.
+        chat: Result<Value, Error>,
         calls: Mutex<Vec<Outgoing>>,
         /// The harness the chat was moved to: a send that names one is refused.
         moved: bool,
@@ -983,6 +1012,7 @@ mod tests {
             Self {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
+                chat: Ok(json!({ "meta": {} })),
                 calls: Mutex::default(),
                 moved: false,
                 absent: Mutex::default(),
@@ -1044,6 +1074,8 @@ mod tests {
                     statuses.pop_front();
                 }
                 Ok(next)
+            } else if call.function_id == SESSION_GET_FN {
+                self.chat.clone()
             } else if call.function_id == HARNESSES_FN {
                 let mut absent = self.absent.lock().unwrap();
                 let there = *absent == 0;
@@ -1149,6 +1181,7 @@ mod tests {
             definition,
             authority: None,
             run_id: "r1",
+            chat: chat_of(definition, &Log::default(), Some("r1")).as_deref(),
             scheduled_at: planned.timestamp_millis(),
             waited: false,
             on_carried: &|_| (),
@@ -1598,9 +1631,13 @@ mod tests {
             assert!(metadata.get("cron_schedule").is_none(), "one run's only");
             assert_eq!(metadata["started_by"]["id"], "s1");
             assert!(sent["options"].get("require_existing_session").is_none());
-            let next = chat_of(&schedule, Some("r2"));
+            let next = chat_of(&schedule, &Log::default(), Some("r2"));
             assert_eq!(next.as_deref(), Some("cron-s1-r2"));
-            assert_eq!(chat_of(&schedule, None), None, "the schedule has none");
+            assert_eq!(
+                chat_of(&schedule, &Log::default(), None),
+                None,
+                "the schedule has none"
+            );
         }
     }
 
@@ -1694,6 +1731,7 @@ mod tests {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
             scheduled_at: planned.timestamp_millis(),
             waited: true,
             on_carried: &|_| (),
@@ -1770,6 +1808,7 @@ mod tests {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
@@ -1828,6 +1867,7 @@ mod tests {
             definition: &schedule,
             authority: None,
             run_id: "r1",
+            chat: chat_of(&schedule, &Log::default(), Some("r1")).as_deref(),
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
@@ -2101,6 +2141,27 @@ mod tests {
         let why = "no answer after 30 s; the prompt may be waiting in its chat, or have started";
         assert_eq!(outcome, Outcome::Failed(why.to_string()));
         assert!(harness.taken_back().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_ends_when_its_chat_is_deleted() {
+        let running = json!({ "status": "running" });
+        let goes_on = "the agent was still working after 1 h; its chat goes on";
+        for (chat, why, after) in [
+            (Ok(Value::Null), "its chat was deleted", 10),
+            // Without a turn, or with nobody to ask, it may still begin.
+            (Ok(json!({ "meta": {} })), goes_on, 3600),
+            (Err(Error::Timeout), goes_on, 3600),
+        ] {
+            let started = Instant::now();
+            let harness = Harness {
+                chat,
+                ..Harness::with(&[running.clone(), Value::Null])
+            };
+            let outcome = run(&harness, &schedule(Some("chat-7"), None)).await;
+            assert_eq!(outcome, Outcome::Failed(why.to_string()));
+            assert_eq!(started.elapsed().as_secs(), after);
+        }
     }
 
     /// The time a run may take is of all of it, the asking included.

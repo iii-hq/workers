@@ -419,6 +419,7 @@ const EACH_TIME: &[&str] = &[
     "tailscale::drive::share",
     "tailscale::exit-node::set",
     "tailscale::file::send",
+    "tailscale::keys::create",
     "tailscale::log*",
     "tailscale::prefs::set",
     "tailscale::serve::add",

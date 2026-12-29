@@ -10,7 +10,7 @@ use iii_sdk::errors::Error;
 
 use super::*;
 use crate::bus::Answer;
-use crate::definition::{FunctionWork, Work};
+use crate::definition::FunctionWork;
 
 mod overtime;
 mod skip;
