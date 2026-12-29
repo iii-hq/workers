@@ -26,14 +26,14 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
-import { type RunStatus, readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
+import { readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
 
 /** What the editor is open on: a schedule by its id, or a new one, from an example or empty. */
 export type Editing = { id: string } | { from?: Partial<Draft> }
 
-const RUN_LABELS: Record<RunStatus, string> = {
+const RUN_LABELS: Record<string, string> = {
   running: 'Running',
   ok: 'Succeeded',
   failed: 'Failed',
@@ -221,8 +221,7 @@ function SavedRow({
   const chat = schedule.chatChosen || schedule.fires > 0 ? (schedule.chat ?? latest) : undefined
   // While it waits, what went wrong before is no news: it goes on by itself.
   const waits = schedule.waiting !== undefined && running === 0
-  const status: RunStatus | undefined =
-    running > 0 ? 'running' : waits && wentWrong(last?.status) ? undefined : last?.status
+  const status = running > 0 ? 'running' : waits && wentWrong(last?.status) ? undefined : last?.status
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
     <li className="cron-saved-row" data-paused={schedule.enabled ? undefined : ''}>
