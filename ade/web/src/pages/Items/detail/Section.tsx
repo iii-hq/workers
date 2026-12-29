@@ -21,7 +21,11 @@ export function Section({
   actions?: ReactNode
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  // It can open by itself later, but never closes under somebody who reads it.
+  const [opened, setOpened] = useState(defaultOpen)
+  if (defaultOpen && !opened) setOpened(true)
+  const [chosen, setOpen] = useState<boolean | null>(null)
+  const open = chosen ?? opened
   return (
     <Collapsible
       open={open}

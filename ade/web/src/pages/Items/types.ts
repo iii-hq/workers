@@ -3,10 +3,11 @@
  * `<worker>::items::sources`, `list`, `read`, `files`, `file`, `choices` and
  * the event `on-change`; a page finds them by these names and knows no worker
  * by its own. A field a service doesn't have is left out, never filled in.
- * What changes comes as `on-change`. A list is asked for again no sooner than
- * its `refresh_after_ms`. So is an item while something on it is under way,
- * which a worker sees later than a person who waits for it wants to, and else
- * only every few minutes.
+ * What changes comes as `on-change`. A worker that says in `sources` what it
+ * `watches` looks after it at the pace of its `refresh_after_ms` while a page
+ * observes that, and the page has no clock for it. Else a list is asked for
+ * again no sooner than its `refresh_after_ms`, and so is an item while
+ * something on it is under way, otherwise only every few minutes.
  */
 
 export type ItemKind = 'pull_request' | 'issue'
@@ -158,7 +159,50 @@ export interface Source {
   sorts: string[]
   /** The filters somebody has saved at the service itself. */
   views?: { id: string; name: string }[] | null
+  /**
+   * What the address of one looks like on its host: `/{scope}/changes/{key}`,
+   * or `/issue/{key}` where the scope is in the key (`SHOP-7`).
+   */
+  paths?: Partial<Record<ItemKind, string[]>> | null
+  /** Its worker reads the reports attached to a pull request. */
+  reports?: boolean | null
   problem?: Problem | null
+}
+
+/** Something attached to a pull request besides its code: an artifact. */
+export interface ReportCard {
+  report: string
+  name: string
+  /** `page` is HTML: the service shows it, the console doesn't. */
+  kind: 'report' | 'page'
+  url: string
+  by: Person
+  updated_at: string
+  /** The commit it was made for, and how many came after it. */
+  commit?: string | null
+  behind?: number | null
+  pictures?: number | null
+  videos?: number | null
+  excerpt?: string | null
+}
+
+export interface ReportsAnswer {
+  /** The service has none here, or not yet: `why` in its words. */
+  available: boolean
+  why?: string | null
+  reports: ReportCard[]
+  problems: Problem[]
+  read_at: string
+  /** An older answer, when the service gave no new one. */
+  late?: Late | null
+}
+
+export interface ReportAnswer {
+  report: string
+  text?: ItemText | null
+  read_at: string
+  /** It is what the worker still had, since the service didn't answer. */
+  late?: Late | null
 }
 
 export interface ListRequest {
@@ -201,11 +245,18 @@ export interface ItemText {
   cut?: boolean | null
 }
 
+/** One answer to a question, in words. */
+export interface NamedValue {
+  id: string | boolean
+  name: string
+}
+
 export interface Need {
   field: string
   name: string
   required: boolean
-  values?: string[] | null
+  /** With names it is a question: nothing is taken for an answer. */
+  values?: (string | NamedValue)[] | null
   /** What it starts with. */
   value?: unknown
   /** What is named here is taken away, not added. */
@@ -325,6 +376,24 @@ export interface Check {
   optional?: boolean | null
   required?: boolean | null
   url?: string | null
+  /** `log` reads what it printed, `rerun_check` runs this one again. */
+  can?: ItemAction[] | null
+}
+
+/** One step of a check, with the end of what it printed. */
+export interface CheckStep {
+  job: string
+  step?: string | null
+  /** Those of its lines that report an error. */
+  errors: string[]
+  lines: string[]
+  /** How many lines came before those. */
+  left_out?: number | null
+}
+
+/** What a check's `log` answers; no steps when there is none (any more). */
+export interface CheckLog {
+  steps: CheckStep[]
 }
 
 export interface TiedItem {

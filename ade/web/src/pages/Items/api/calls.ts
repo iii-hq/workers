@@ -1,4 +1,3 @@
-import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 import { getIiiClient } from '@/lib/iii-client'
 import type { ItemAction } from '../types'
 
@@ -8,10 +7,16 @@ const LIST = '::items::list'
 
 /** The workers that offer lists, by the name in front of `::items::list`. */
 export async function findItemWorkers(): Promise<string[]> {
-  const functions = await fetchFunctionsCatalog({ fresh: true })
-  return functions
-    .filter(({ id }) => id.endsWith(LIST))
-    .map(({ id }) => id.slice(0, -LIST.length))
+  const client = await getIiiClient()
+  // Only these: all functions of an engine can be megabytes.
+  const answer = await client.call<{ functions?: { function_id?: unknown }[] }>(
+    'engine::functions::list',
+    { search: LIST },
+  )
+  return (answer?.functions ?? [])
+    .map(({ function_id }) => function_id)
+    .filter((id): id is string => typeof id === 'string' && id.endsWith(LIST))
+    .map((id) => id.slice(0, -LIST.length))
     .sort()
 }
 
@@ -32,6 +37,8 @@ const NEEDS = {
   file: ['kind'],
   choices: ['choices[]', 'problems[]'],
   'merge-message': ['head_sha', 'messages[]'],
+  reports: ['reports[]', 'problems[]', 'read_at'],
+  report: ['report', 'read_at'],
 }
 
 export async function callWorker<Answer>(

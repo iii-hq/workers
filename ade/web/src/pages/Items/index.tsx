@@ -13,7 +13,8 @@ import {
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
 import { lookAgain } from './api/fresh'
-import { useItemSources, useItemsChange, useItemWorkers } from './api/queries'
+import { useItemSources, useItemWorkers, useReadAfterDrop } from './api/queries'
+import { useWanted } from './beside'
 import { ItemDetail } from './detail/ItemDetail'
 import type { OpenItem } from './list/address'
 import { ItemsList } from './list/ItemsList'
@@ -36,8 +37,8 @@ export interface ItemsPageProps {
 
 /**
  * The pull requests page and the issues page: what is open on every service a
- * worker has lists for, and beside it the one somebody picked. The only way
- * into this folder.
+ * worker has lists for, and beside it the one somebody picked. The way into
+ * this folder, with `beside.tsx` for whoever opens an item from elsewhere.
  */
 export default function ItemsPage({
   kind,
@@ -51,13 +52,15 @@ export default function ItemsPage({
     sources,
     failed,
     isPending: readsSources,
+    watching,
   } = useItemSources(kind, workers, visible)
-  useItemsChange(kind, workers, visible)
+  useReadAfterDrop()
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
   const [open, setOpen] = usePaneState<OpenItem | null>(
     `items:${kind}:${paneId}`,
     null,
   )
+  useWanted(kind, visible, setOpen)
   const [shellRef, narrow] = useContainerNarrow(NARROW)
   const { title, icon: Icon } = PAGES[kind]
 
@@ -133,6 +136,7 @@ export default function ItemsPage({
                 workers={workers}
                 sources={sources}
                 sourceProblems={failed}
+                watching={watching.list}
                 readsSources={readsSources}
                 visible={visible && !(open && narrow)}
                 selected={open}
@@ -152,6 +156,7 @@ export default function ItemsPage({
                   worker={open.worker}
                   id={open.id}
                   row={open.row}
+                  url={open.url}
                   visible={visible}
                   onMoved={(row) =>
                     setOpen({

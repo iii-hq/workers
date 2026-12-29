@@ -24,6 +24,7 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
+import { ItemOpener } from '@/components/ItemOpener'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -701,6 +702,7 @@ export function App({
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         <EmailPrompt />
         <OnboardingWizardHost />
+        <ItemOpener />
         <PaletteHost
           open={paletteOpen}
           onOpenChange={setPaletteOpen}

@@ -11,8 +11,9 @@ import { cn } from '@/lib/utils'
 import { MetaLine, PersonAvatar } from '../list/presentation'
 import type { Person, Talk } from '../types'
 import { Ago } from './Ago'
-import { EarlierButton, type Order } from './Conversation'
+import { EarlierButton } from './Conversation'
 import { ConversationCard } from './ConversationCard'
+import { useCommentOrder } from './comment-order'
 import type { EarlierTalk } from './earlier-talk'
 import { newestFirst, timelineRows } from './talk-order'
 
@@ -101,13 +102,8 @@ function Comments({ entries }: { entries: Talk[] }) {
 }
 
 /** Everything that was said and that happened, in the service's order. */
-export function TimelineTab({
-  talk,
-  order,
-}: {
-  talk: EarlierTalk
-  order: Order
-}) {
+export function TimelineTab({ talk }: { talk: EarlierTalk }) {
+  const [order] = useCommentOrder()
   const rows = timelineRows(
     order === 'newest' ? newestFirst(talk.talk) : talk.talk,
   )

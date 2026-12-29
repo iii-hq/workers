@@ -26,6 +26,13 @@ vi.mock('../api/calls', async (original) => ({
   },
 }))
 
+const observed = vi.hoisted(() => [] as [string, object][])
+vi.mock('@/lib/observe-events', () => ({
+  subscribeObserved: async (name: string, { args }: { args: object }) => {
+    observed.push([name, args])
+    return () => {}
+  },
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => ({ views: [] }) }),
 }))
@@ -79,6 +86,7 @@ const onSelect = vi.fn()
 beforeEach(() => {
   localStorage.clear()
   calls.length = 0
+  observed.length = 0
   onSelect.mockClear()
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -492,6 +500,11 @@ it('asks only the service a chosen place is on', async () => {
   )
   const lists = calls.filter(([, called]) => called === 'list')
   expect(new Set(lists.map(([worker]) => worker))).toEqual(new Set(['pier']))
+  // What it hears of is what it shows, not only what concerns the person.
+  const places = [{ host: 'pier.example.com', scope: 'quay/tide' }]
+  expect(observed).toEqual([
+    ['pier::items::on-change', { kinds: ['pull_request'], places }],
+  ])
   expect(host.textContent).toContain('Change 1')
 })
 
@@ -521,4 +534,19 @@ it('shows every one of 500 rows and opens the one that is pressed', async () => 
   expect(rows).toHaveLength(500)
   await act(async () => rows[0].click())
   expect(onSelect.mock.calls[0][0]).toMatchObject({ worker: 'harbor' })
+})
+
+it('shows the branch, and the repository unless only one was chosen', async () => {
+  const branch = { head: 'fix/high-water', base: 'main', head_sha: 'a' }
+  const lists = { harbor: () => answer({ items: [item('1', { branch })] }) }
+  const words = () => host.querySelector('[data-item-id]')?.textContent
+  await show(lists)
+  expect(words()).toContain('fix/high-water')
+  expect(words()).toContain('quay/tide')
+  act(() => root.unmount())
+  root = createRoot(host)
+  keep({ places: [{ host: 'harbor.example.com', scope: 'quay/tide' }] })
+  await show(lists)
+  expect(words()).toContain('fix/high-water')
+  expect(words()).not.toContain('quay/tide')
 })

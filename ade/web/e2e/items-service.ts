@@ -42,6 +42,8 @@ type Answer = (input: any) => unknown
 export async function serve(
   stack: HarnessStack,
   functions: Record<string, Answer> & { 'items::list': Answer },
+  /** What the page needs no clock for. */
+  watches?: string[],
 ) {
   const worker = registerWorker(stack.ready.engine_url, {
     workerName: NAME,
@@ -52,6 +54,7 @@ export async function serve(
   const asked: { name: string; input: Record<string, unknown> }[] = []
   const all: Record<string, Answer> = {
     'items::sources': () => ({
+      watches,
       sources: [
         {
           id: `${NAME}:1`,
@@ -84,7 +87,11 @@ export async function serve(
     // An observer that brings args is refused where none are declared.
     args_format: {
       type: 'object',
-      properties: { kinds: { type: 'array' }, places: { type: 'array' } },
+      properties: {
+        kinds: { type: 'array' },
+        places: { type: 'array' },
+        ids: { type: 'array', items: { pattern: '^pull_request:' } },
+      },
     },
   })
   // The functions are known to the engine a moment after the worker is.
@@ -105,6 +112,8 @@ export async function serve(
   return {
     asked: (name: string) =>
       asked.filter((one) => one.name === name).map(({ input }) => input),
+    /** What the page listens for at the moment. */
+    observers: () => worker.observers(event).map(({ args }) => args),
     /** The places the page listens for: those of what is open. */
     places: () =>
       worker.observers(event).flatMap(({ args }) => args?.places ?? []),

@@ -166,6 +166,13 @@ export const mineOf = (view: View, typed: ParsedQuery) =>
 export const needsPlaces = (view: View, typed: ParsedQuery) =>
   mineOf(view, typed) === 'all' && view.places.length === 0
 
+/**
+ * Whether a worker that looks after lists tells of this one: a filter saved at
+ * the service can be about anything.
+ */
+export const isTold = (view: View, typed: ParsedQuery) =>
+  needsPlaces(view, typed) || !view.theirs
+
 export function requestOf(
   kind: ItemKind,
   view: View,

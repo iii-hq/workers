@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/shadcn/input'
 import { Label } from '@/components/shadcn/label'
+import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
 import {
   Select,
   SelectContent,
@@ -11,6 +12,7 @@ import {
 } from '@/components/shadcn/select'
 import { Textarea } from '@/components/shadcn/textarea'
 import type { ChoicesRequest, Need } from '../types'
+import { answersOf } from './allowed-actions'
 import { ChoicePicker } from './ChoicePicker'
 
 const FROM_CHOICES: Partial<
@@ -19,7 +21,7 @@ const FROM_CHOICES: Partial<
 
 /** One thing an action needs before it can be done. */
 export function ActionField({
-  need: { name, required, values, of },
+  need,
   names,
   value,
   onChange,
@@ -30,10 +32,35 @@ export function ActionField({
   value: unknown
   onChange: (value: unknown) => void
 }) {
+  const { name, required, values, of } = need
   const id = useId()
+  const answers = answersOf(need)
   const label = required ? name : `${name} (optional)`
   const from = of ? FROM_CHOICES[of] : undefined
 
+  if (answers)
+    return (
+      <div className="space-y-1.5">
+        <span id={id} className="text-sm font-medium">
+          {label}
+        </span>
+        <RadioGroup
+          aria-labelledby={id}
+          aria-required={required}
+          value={value === undefined ? null : String(value)}
+          onValueChange={(next) =>
+            onChange(answers.find((one) => String(one.id) === next)?.id)
+          }
+        >
+          {answers.map((one) => (
+            <Label key={String(one.id)}>
+              <RadioGroupItem value={String(one.id)} />
+              {one.name}
+            </Label>
+          ))}
+        </RadioGroup>
+      </div>
+    )
   if (of === 'boolean')
     return (
       <Label htmlFor={id}>
@@ -73,10 +100,12 @@ export function ActionField({
     )
   }
   if (values) {
-    const items = values.map((one) => ({
-      value: one,
-      label: names?.find((entry) => entry.id === one)?.name ?? one,
-    }))
+    const items = values
+      .filter((one) => typeof one === 'string')
+      .map((one) => ({
+        value: one,
+        label: names?.find((entry) => entry.id === one)?.name ?? one,
+      }))
     return (
       <div className="space-y-1.5">
         <Label htmlFor={id}>{label}</Label>
