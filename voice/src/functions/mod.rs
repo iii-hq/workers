@@ -93,9 +93,13 @@ impl AppState {
             // dictation that began after this look is never ended by it.
             let running = self.sessions.ids().await;
             tokio::time::sleep(last_words).await;
-            let is_off = !self.cfg.read().await.parts.dictation;
-            if is_off && self.sessions.is_last_look(look) {
-                self.sessions.stop_these(running, "switched_off").await;
+            for id in running {
+                // Before each: the one before may have waited long for its text.
+                let is_on = self.cfg.read().await.parts.dictation;
+                if is_on || !self.sessions.is_last_look(look) {
+                    break;
+                }
+                let _ = self.sessions.stop(&id, false, "switched_off").await;
             }
         }
         if !self.cfg.read().await.parts.listens() {

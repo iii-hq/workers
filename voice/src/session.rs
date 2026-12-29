@@ -1247,19 +1247,14 @@ impl Sessions {
 
     /// Close everything on worker shutdown so subscribers see the end.
     pub async fn stop_all(&self, reason: &str) {
-        self.stop_these(self.ids().await, reason).await;
+        for id in self.ids().await {
+            let _ = self.stop(&id, false, reason).await;
+        }
     }
 
     /// The dictations that are open now.
     pub async fn ids(&self) -> Vec<String> {
         self.inner.lock().await.keys().cloned().collect()
-    }
-
-    /// Close those of `ids` that are still open, all at once: one may wait long
-    /// for its text.
-    pub async fn stop_these(&self, ids: Vec<String>, reason: &str) {
-        let stops = ids.iter().map(|id| self.stop(id, false, reason));
-        futures::future::join_all(stops).await;
     }
 
     async fn deliver(&self, output_function_id: &Output, event: &TranscriptEvent) {
