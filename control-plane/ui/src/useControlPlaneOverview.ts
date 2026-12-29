@@ -129,6 +129,7 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
       const mine = (sequence[part] = (sequence[part] ?? 0) + 1)
       const current = () => active && mine === sequence[part]
       try {
+        let partError: string | null = null
         if (part === 'prs') {
           refreshPrs()
           return
@@ -146,11 +147,6 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
               ...(sequence.decided !== versions.decided
                 ? { median_decision_wait_ms: previous.data.median_decision_wait_ms }
                 : {}),
-              errors: {
-                ...next.errors,
-                ...(sequence.needs !== versions.needs ? { needsYou: previous.data.errors.needsYou } : {}),
-                ...(sequence.runs !== versions.runs ? { sessions: previous.data.errors.sessions } : {}),
-              },
             },
             summary: next.summary,
             availability: next.availability,
@@ -165,7 +161,6 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
                 ...previous.data,
                 loading: { ...previous.data.loading, needsYou: false },
                 items: next.items,
-                errors: { ...previous.data.errors, needsYou: null },
               },
             }))
         } else if (part === 'runs') {
@@ -173,6 +168,7 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
             `control-plane::${part}::list`,
             { scope },
           )
+          partError = next.error
           if (current())
             setSnapshot((previous) => ({
               ...previous,
@@ -180,7 +176,6 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
                 ...previous.data,
                 [part]: next[part],
                 loading: { ...previous.data.loading, sessions: false },
-                errors: { ...previous.data.errors, sessions: next.error },
               },
             }))
         } else if (part === 'decided') {
@@ -204,11 +199,21 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
           setAssumptions(all.questions)
         }
         if (current()) {
-          setChecked((previous) => new Set(previous).add(part))
-          setSourceErrors((previous) => ({ ...previous, [part]: null }))
+          setChecked((previous) => {
+            const next = new Set(previous)
+            if (partError) next.delete(part)
+            else next.add(part)
+            return next
+          })
+          setSourceErrors((previous) => ({ ...previous, [part]: partError }))
         }
       } catch (error) {
         if (!current()) return
+        setChecked((previous) => {
+          const next = new Set(previous)
+          next.delete(part)
+          return next
+        })
         setSourceErrors((previous) => ({ ...previous, [part]: errorMessage(error) }))
         const field =
           part === 'runs'
@@ -308,10 +313,11 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
     const questions = new Map(
       [...assumptions, ...decided, ...data.questions].map((question) => [question.key, question]),
     )
+    const boardCurrent = checked.has('overview') && !data.errors.board && !data.errors.questions
     return {
       ...data,
-      fresh: checked.has('overview') && checked.has('needs') && checked.has('runs'),
-      assumptionsFresh: checked.has('assumptions') && checked.has('overview'),
+      fresh: boardCurrent && checked.has('needs') && checked.has('runs') && !data.errors.sessions && !data.errors.needsYou,
+      assumptionsFresh: boardCurrent && checked.has('assumptions'),
       updating: (!prs.fresh && prs.loading) || PARTS.some((part) => part !== 'prs' && !checked.has(part) && !sourceErrors[part]),
       prs: prs.data ?? [],
       loading: { ...data.loading, prs: !prs.data && prs.loading },

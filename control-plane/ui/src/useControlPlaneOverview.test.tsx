@@ -27,6 +27,7 @@ afterEach(async () => {
 function fake() {
   const data: ControlPlaneData = {
     ...controlPlaneFixture,
+    errors: { ...controlPlaneFixture.errors },
     as_of: new Date().toISOString(),
     sourceHash: 'fixture',
     items: controlPlaneFixture.items.map((item) => ({
@@ -142,6 +143,30 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
     f.call.mockClear()
     await act(() => vi.advanceTimersByTime(60_000))
     expect(f.call.mock.calls.map(([id]) => id)).toEqual(['control-plane::watch'])
+  })
+
+  it('requires current sources for decisions and assumptions', async () => {
+    const f = fake()
+    await act(() => root.render(<f.Probe />))
+    expect(f.result().fresh).toBe(true)
+    f.data.errors.sessions = 'sessions unavailable'
+    f.data.errors.needsYou = 'sessions unavailable'
+    await act(() => f.result().refresh())
+    expect(f.result().errors.needsYou).toBe('sessions unavailable')
+    expect(f.result().fresh).toBe(false)
+    f.data.errors.sessions = null
+    f.data.errors.needsYou = null
+    f.data.errors.questions = 'questions unavailable'
+    await act(() => f.result().refresh())
+    expect(f.result().assumptionsFresh).toBe(false)
+    f.data.errors.questions = null
+    await act(() => f.result().refresh())
+    expect(f.result().assumptionsFresh).toBe(true)
+    expect(f.result().fresh).toBe(true)
+    f.call.mockRejectedValueOnce(new Error('overview unavailable'))
+    await act(() => f.result().refresh())
+    expect(f.result().fresh).toBe(false)
+    expect(f.result().assumptionsFresh).toBe(false)
   })
 
   it('loads worker facts without direct source reads', async () => {
