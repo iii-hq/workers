@@ -447,6 +447,43 @@ worker's settings, where you can also pick Control, Option or Command.
   draft](../session-manager/README.md) does; from then on agents read it like
   any other attachment.
 
+### Into another worker
+
+A worker can take SnapShots too, such as one for bug reports. While there is
+one, the console asks **Where should this SnapShot go?** each time: into the
+chat, to that worker, or nowhere. Without one nobody is asked. Only the person
+chooses, and nothing goes to a worker before that. Whoever closes or reloads the
+page before they choose has to take it again.
+
+A worker says that it takes them in the metadata of a function:
+
+```js
+// import { writeFile } from 'node:fs/promises'
+const coming = new Map()
+iii.registerFunction(
+  'bugs::snapshot',
+  async ({ id, app, title, mime, size, offset, data, text }) => {
+    const parts = offset === 0 ? [] : coming.get(id)
+    if (!parts) throw new Error('the first part is missing')
+    parts.push(Buffer.from(data, 'base64'))
+    coming.set(id, parts)
+    if (offset + parts.at(-1).length < size) return {}
+    await writeFile(`bug-${Date.now()}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`, Buffer.concat(parts))
+    coming.delete(id)
+    return {}
+  },
+  { description: 'Take a SnapShot for a bug report', metadata: { snapshot_receiver: { title: 'Bug reports' } } },
+)
+```
+
+It is called once for each 512 KiB of the picture, in order, with the same `id`;
+when the person tries again after an error, from `offset` 0. The same `id` is the
+same SnapShot: a second one can only mean that the first answer got lost. `text`
+comes only when the person turned that on. What the function throws is shown to
+them.
+
+### For pages
+
 Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, offset }` and
 `done { id }`. SnapShots need the worker on the Mac itself, and the web console:
 the iii app has no way yet to get a file into its draft. Windows and Linux can't

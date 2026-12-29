@@ -1,8 +1,12 @@
 import type { ExtensionIii, Host } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
+import { answered, ask, type Choice } from './question.ts'
+import { findReceivers, type Picture, type Receiver, sendTo } from './receivers.ts'
 
 /**
  * SnapShots: a person presses a shortcut in any app, and the picture of its
  * front window lands in the draft of the chat they used last. Never sent.
+ * Where a worker would take it too (`receivers.ts`), they are asked first.
  *
  * Every open page hears of a new one and asks for it; the worker gives it to
  * the page used last. A page that opens later asks for those still waiting.
@@ -52,32 +56,38 @@ function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * The files of a SnapShot if this page gets it; `null` when another one does,
- * or it is gone. Throws when it can't be read to its end: the worker then
- * offers it again.
+ * A SnapShot if this page gets it; `null` when another one does, or it is gone.
+ * Throws when it can't be read to its end: the worker then offers it again.
  */
 export async function claimSnapshot(
   iii: Pick<ExtensionIii, 'call'>,
   id: string,
   usedMsAgo: number | undefined,
-): Promise<File[] | null> {
+): Promise<Picture | null> {
   const { snapshot } = await iii.call<{ snapshot?: Claimed | null }>(SNAPSHOTS_CLAIM_FUNCTION_ID, {
     id,
     ...(usedMsAgo === undefined ? {} : { used_ms_ago: Math.max(0, Math.round(usedMsAgo)) }),
   })
   if (!snapshot) return null
-  const parts: Uint8Array<ArrayBuffer>[] = []
+  const { app, title, mime, text } = snapshot
+  const bytes = new Uint8Array(snapshot.size)
   let got = 0
   while (got < snapshot.size) {
     const { data } = await iii.call<{ data: string }>(SNAPSHOTS_READ_FUNCTION_ID, { id, offset: got })
     const part = bytesOf(data)
     if (part.length === 0) throw new Error('the SnapShot ended early')
-    parts.push(part)
+    bytes.set(part.subarray(0, snapshot.size - got), got)
     got += part.length
   }
-  const name = snapshotName(snapshot)
-  const files = [new File(parts, `${name}.${snapshot.mime === 'image/jpeg' ? 'jpg' : 'png'}`, { type: snapshot.mime })]
-  if (snapshot.text) files.push(new File([snapshot.text], `${name}.txt`, { type: 'text/plain' }))
+  return { app, title, mime, bytes, text }
+}
+
+/** What a draft gets of it. */
+export function filesOf(picture: Picture): File[] {
+  const name = snapshotName(picture)
+  const kind = picture.mime === 'image/jpeg' ? 'jpg' : 'png'
+  const files = [new File([picture.bytes], `${name}.${kind}`, { type: picture.mime })]
+  if (picture.text) files.push(new File([picture.text], `${name}.txt`, { type: 'text/plain' }))
   return files
 }
 
@@ -106,8 +116,11 @@ function lastUse() {
   }
 }
 
-/** Listen for as long as the script lives. Answers what ends it. */
-export function registerSnapshots(host: Host): () => void {
+/**
+ * Listen for as long as the script lives. Answers what ends it. `canAsk`: the
+ * page shows the question where one should go.
+ */
+export function registerSnapshots(host: Host, canAsk = false): () => void {
   const compose = host.chat?.compose
   // An older console can't be handed files. A browser that a program drives,
   // an agent's say, is nobody's chat.
@@ -120,6 +133,46 @@ export function registerSnapshots(host: Host): () => void {
   const use = lastUse()
   if (document.hasFocus()) use.now()
 
+  // Without a chat on screen, one opens beside this worker's page.
+  const intoTheDraft = (picture: Picture) =>
+    compose({ files: filesOf(picture), beside: 'ext:computer' }) !== 'unavailable'
+
+  /** Questions on this page: what ends each when the script does. */
+  const asked = new Set<() => void>()
+  /** Ask where one goes. From here on this page alone has it: the worker is told so. */
+  const askWhere = (id: string, picture: Picture, receivers: Receiver[]) => {
+    let busy = false
+    const end = () => {
+      asked.delete(leave)
+      answered(id)
+    }
+    // The script ends, and with it the question: the draft is where it would be without one.
+    const leave = () => {
+      end()
+      if (!busy) intoTheDraft(picture)
+    }
+    asked.add(leave)
+    const show = (problem: string | null) =>
+      ask({ id, picture, receivers, busy, problem, choose: (choice) => void choose(choice) })
+    const choose = async (choice: Choice) => {
+      if (busy || !asked.has(leave)) return
+      if (choice === 'away') return end()
+      if (choice === 'chat') {
+        return intoTheDraft(picture) ? end() : show('No chat is open that could take it.')
+      }
+      busy = true
+      show(null)
+      try {
+        await sendTo(host.iii, choice, id, picture)
+        end()
+      } catch (err) {
+        busy = false
+        if (asked.has(leave)) show(`${choice.title} did not say that it has it: ${errorMessage(err)}`)
+      }
+    }
+    show(null)
+  }
+
   const taking = new Set<string>()
   /** In a draft already: only the worker doesn't know yet. */
   const placed = new Set<string>()
@@ -128,10 +181,13 @@ export function registerSnapshots(host: Host): () => void {
     taking.add(id)
     try {
       if (!placed.has(id)) {
-        const files = await claimSnapshot(host.iii, id, use.msAgo())
-        if (!files || ended) return askAgain(RELEASED_MS)
-        // Without a chat on screen, one opens beside this worker's page.
-        if (compose({ files, beside: 'ext:computer' }) === 'unavailable') return askAgain(RELEASED_MS)
+        const picture = await claimSnapshot(host.iii, id, use.msAgo())
+        if (!picture || ended) return askAgain(RELEASED_MS)
+        const receivers = canAsk ? await findReceivers(host.iii) : []
+        // The next script gets it.
+        if (ended) return
+        if (receivers.length > 0) askWhere(id, picture, receivers)
+        else if (!intoTheDraft(picture)) return askAgain(RELEASED_MS)
         placed.add(id)
       }
       await host.iii.call(SNAPSHOTS_DONE_FUNCTION_ID, { id })
@@ -197,6 +253,7 @@ export function registerSnapshots(host: Host): () => void {
 
   return () => {
     ended = true
+    for (const leave of [...asked]) leave()
     for (const timer of timers) clearTimeout(timer)
     window.removeEventListener('focus', onFocus)
     window.removeEventListener('pointerdown', onUse, { capture: true })

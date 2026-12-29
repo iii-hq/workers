@@ -2,8 +2,11 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import type { Host } from '@iii-dev/console-ui'
+import { type Choice, openQuestions } from './question.ts'
+import { findReceivers, sendTo } from './receivers.ts'
 import {
   claimSnapshot,
+  filesOf,
   ON_SNAPSHOT_FUNCTION_ID,
   registerSnapshots,
   SNAPSHOTS_CLAIM_FUNCTION_ID,
@@ -22,6 +25,16 @@ interface Behaviour {
   text?: string | null
   broken?: boolean
   deaf?: boolean
+  /** Other workers' functions, as iii lists them. */
+  functions?: Array<Record<string, unknown>>
+  /** Why the receiver takes nothing. */
+  refused?: string
+}
+const BUGS = {
+  function_id: 'bugs::snapshot',
+  namespace: 'default',
+  worker_name: 'bugs',
+  metadata: { snapshot_receiver: { title: 'Bug reports' } },
 }
 function fakeWorker(options: Behaviour = {}) {
   const calls: Array<{ fn: string; input: Record<string, unknown> }> = []
@@ -37,6 +50,12 @@ function fakeWorker(options: Behaviour = {}) {
     if (fn === SNAPSHOTS_READ_FUNCTION_ID) {
       const at = input.offset as number
       return { data: options.broken ? '' : Buffer.from(PICTURE.slice(at, at + 4)).toString('base64') }
+    }
+    if (fn === 'engine::functions::list') return { functions: options.functions ?? [] }
+    if (fn === BUGS.function_id) {
+      // As the engine hands over what a worker threw: no Error.
+      if (options.refused) throw { code: 'invocation_failed', message: options.refused }
+      return {}
     }
     if (options.deaf) throw new Error('no answer')
     options.waiting = options.waiting?.filter((id) => id !== input.id)
@@ -58,7 +77,8 @@ describe('a SnapShot’s name', () => {
 describe('claiming one', () => {
   it('reads the picture to its end and adds the text', async () => {
     const worker = fakeWorker({ text: 'Bread' })
-    const files = await claimSnapshot(worker, 's1', 12.6)
+    const picture = await claimSnapshot(worker, 's1', 12.6)
+    const files = picture && filesOf(picture)
     assert.deepEqual(
       files?.map((f) => [f.name, f.type]),
       [
@@ -106,7 +126,11 @@ describe('a console page', () => {
     if (ms > 0) mock.timers.tick(ms)
     for (let i = 0; i < 30; i++) await new Promise((resolve) => setImmediate(resolve))
   }
-  function open(worker: ReturnType<typeof fakeWorker>, answer: 'composed' | 'unavailable' = 'composed') {
+  function open(
+    worker: ReturnType<typeof fakeWorker>,
+    answer: 'composed' | 'unavailable' = 'composed',
+    canAsk = false,
+  ) {
     const drafts: File[][] = []
     let hear: (event: unknown) => void = () => {}
     let connection: (state: unknown) => void = () => {}
@@ -139,7 +163,7 @@ describe('a console page', () => {
         },
       },
     } as unknown as Host
-    const end = registerSnapshots(host)
+    const end = registerSnapshots(host, canAsk)
     return {
       drafts,
       end,
@@ -270,5 +294,164 @@ describe('a console page', () => {
     page.dispatchEvent(new Event('focus'))
     await settled(61_000)
     assert.deepEqual(worker.names(), [])
+  })
+
+  const question = () => openQuestions()[0]
+  const chosen = async (choice: Choice) => {
+    question().choose(choice)
+    await settled()
+  }
+
+  it('asks where it goes while a worker would take it, and sends it nowhere by itself', async () => {
+    const worker = fakeWorker({ functions: [BUGS], text: 'Bread' })
+    const { drafts, hear } = open(worker, 'composed', true)
+    hear({ id: 's1' })
+    await settled()
+    assert.deepEqual(
+      question().receivers.map((r) => [r.title, r.worker]),
+      [['Bug reports', 'bugs']],
+    )
+    // This page alone has it now, for as long as the person needs.
+    assert.equal(worker.names().at(-1), SNAPSHOTS_DONE_FUNCTION_ID)
+    assert.ok(!worker.names().includes(BUGS.function_id))
+    assert.equal(drafts.length, 0)
+
+    worker.calls.length = 0
+    const { choose, receivers } = question()
+    choose(receivers[0])
+    choose(receivers[0])
+    choose('chat')
+    await settled()
+    assert.deepEqual(worker.names(), [BUGS.function_id], 'once')
+    const { data, ...said } = worker.calls[0].input
+    assert.deepEqual(said, {
+      id: 's1',
+      app: 'Notes',
+      title: 'Shopping',
+      mime: 'image/png',
+      size: 10,
+      offset: 0,
+      text: 'Bread',
+    })
+    assert.deepEqual(Uint8Array.from(Buffer.from(data as string, 'base64')), PICTURE)
+    choose('chat')
+    assert.equal(drafts.length, 0, 'not into the chat as well')
+    assert.equal(openQuestions().length, 0)
+  })
+
+  it('puts it into the chat, or nowhere, when the person says so', async () => {
+    for (const [choice, files] of [
+      ['chat', 1],
+      ['away', 0],
+    ] as const) {
+      const worker = fakeWorker({ functions: [BUGS] })
+      const { drafts, hear, end } = open(worker, 'composed', true)
+      hear({ id: 's1' })
+      await settled()
+      await chosen(choice)
+      assert.equal(drafts.length, files, choice)
+      assert.ok(!worker.names().includes(BUGS.function_id), choice)
+      assert.equal(openQuestions().length, 0)
+      end()
+    }
+  })
+
+  it('asks for each of two, also when the worker forgot them long ago', async () => {
+    const worker = fakeWorker({ functions: [BUGS] })
+    const { drafts, hear } = open(worker, 'composed', true)
+    hear({ id: 's1' })
+    hear({ id: 's2' })
+    await settled()
+    assert.equal(openQuestions().length, 2)
+    worker.options.mine = false
+    await settled(61_000)
+    await chosen('chat')
+    assert.equal(openQuestions().length, 1)
+    await chosen('chat')
+    assert.equal(drafts.length, 2)
+  })
+
+  it('says why a worker did not take it, and asks again', async () => {
+    const worker = fakeWorker({ functions: [BUGS], refused: 'the disk is full' })
+    const { drafts, hear } = open(worker, 'composed', true)
+    hear({ id: 's1' })
+    await settled()
+    await chosen(question().receivers[0])
+    assert.equal(question().problem, 'Bug reports did not say that it has it: the disk is full')
+    assert.equal(question().busy, false)
+    await chosen('chat')
+    assert.equal(drafts.length, 1)
+    assert.equal(openQuestions().length, 0)
+  })
+
+  it('puts one into the draft when the script ends before the answer', async () => {
+    const worker = fakeWorker({ functions: [BUGS] })
+    const { drafts, hear, end } = open(worker, 'composed', true)
+    hear({ id: 's1' })
+    await settled()
+    end()
+    assert.equal(openQuestions().length, 0)
+    assert.equal(drafts.length, 1)
+  })
+
+  it('leaves it to the next script when this one ends while it looks who takes one', async () => {
+    const worker = fakeWorker({ functions: [BUGS] })
+    let ending = () => {}
+    const { call } = worker
+    worker.call = (async (fn: string, input: Record<string, unknown>) => {
+      if (fn === 'engine::functions::list') ending()
+      return call(fn, input)
+    }) as typeof call
+    const { drafts, hear, end } = open(worker, 'composed', true)
+    ending = end
+    hear({ id: 's1' })
+    await settled()
+    assert.equal(openQuestions().length + drafts.length, 0)
+    assert.ok(!worker.names().includes(SNAPSHOTS_DONE_FUNCTION_ID))
+  })
+})
+
+describe('who takes one', () => {
+  it('is whoever says so with a title', async () => {
+    const named = (function_id: string, title: unknown) => ({
+      ...BUGS,
+      function_id,
+      metadata: { snapshot_receiver: { title } },
+    })
+    const functions = [
+      named('z::take', 'Zoo'),
+      BUGS,
+      named('a::take', ' '),
+      named('b::take', 7),
+      named('long::take', `Two\nlines\u202e ${'x'.repeat(99)}`),
+      { function_id: 'plain::fn', metadata: null },
+      null,
+    ]
+    const found = await findReceivers(fakeWorker({ functions: functions as never }))
+    assert.deepEqual(
+      found.map((r) => r.functionId),
+      ['bugs::snapshot', 'long::take', 'z::take'],
+    )
+    assert.ok(found[1].title.startsWith('Two lines x') && found[1].title.length === 40, found[1].title)
+    const silent = {
+      call: async () => {
+        throw new Error('gone')
+      },
+    }
+    assert.deepEqual(await findReceivers(silent as never), [])
+  })
+
+  it('gets a large one in parts, in order', async () => {
+    const bytes = Uint8Array.from({ length: 1_300_000 }, (_, i) => i % 251)
+    const worker = fakeWorker()
+    const receiver = { functionId: BUGS.function_id, title: 'Bug reports', worker: 'bugs' }
+    await sendTo(worker, receiver, 's1', { app: 'Notes', title: '', mime: 'image/jpeg', bytes, text: null })
+    const got = worker.calls.map((c) => Buffer.from(c.input.data as string, 'base64'))
+    assert.deepEqual(
+      worker.calls.map((c) => c.input.offset),
+      [0, 524_288, 1_048_576],
+    )
+    assert.ok(Buffer.concat(got).equals(Buffer.from(bytes)))
+    assert.ok(!('text' in worker.calls[0].input))
   })
 })
