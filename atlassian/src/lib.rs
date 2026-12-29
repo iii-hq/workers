@@ -7,8 +7,10 @@ pub mod configuration;
 pub mod connection;
 pub mod error;
 pub mod functions;
+pub mod jira;
 pub mod secret;
 pub mod status;
+pub mod text;
 pub mod vault;
 
 /// Crates that print whole messages, requests or headers below INFO.
