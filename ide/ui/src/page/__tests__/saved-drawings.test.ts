@@ -246,6 +246,17 @@ describe('a drawing inside a picture of a page', () => {
       `<style>i{background:url(data:image/png,/*)} p{background:url(${drawing})}</style>`,
       `<style>p{background:url("data:image/svg+xml,${encodeURIComponent(svg(`/*${bomb}*/`))}")}</style>`,
       `<img srcset="${png.slice(10, 36)} 1x,${drawing} 2x">`,
+      // Where a browser splits the text in another way.
+      `<style>p{background:u\\72 l(${drawing})}</style>`,
+      `<style>p{background:url("${drawing.replace('data', 'da\\\fta')}")}</style>`,
+      `<p style='background:url("\\&#13;&#10;${drawing}")'>x</p>`,
+      `<style>#url(a')"'){}p{background:url(${drawing})}/*"*/</style>`,
+      `<style>@url(a')"');p{background:url(${drawing})}/*"*/</style>`,
+      `<style><!--url(a'){}p{background:url(${drawing})}/*'*/</style>`,
+      `<style>i{color:url(\u00a0")}p{background:url(${drawing})}/*"*/</style>`,
+      `<img srcset="data:image/png,x 1d,${drawing} 2x">`,
+      `<img srcset="data:image/png,x 1x,&#1;${drawing} 2x">`,
+      `<img srcset="data:image/png,x 1x,${drawing} 2x">`,
       // Rules from outside its elements, and bytes that say something else.
       `<img src="data:image/svg+xml,${encodeURIComponent(`<?xml-stylesheet type="text/css" href="data:text/css,rect{fill:url(%23c)}"?>${svg('<rect/>')}`)}">`,
       `<img src="data:image/svg+xml;charset=gbk;base64,${btoa(svg('<path/>'))}">`,
@@ -263,6 +274,7 @@ describe('a drawing inside a picture of a page', () => {
     const start = performance.now()
     for (const style of [`url(${' '.repeat(300_000)}x y)`, '/*'.repeat(150_000), '"'.repeat(300_000), '\\'.repeat(300_000), 'url('.repeat(75_000), 'a'.repeat(300_000)])
       page(`<style>svg{background:${style}}</style>`)
+    page(`<img alt="svg" srcset="${','.repeat(300_000)}x">`)
     expect(performance.now() - start).toBeLessThan(5_000)
   })
 
