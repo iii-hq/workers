@@ -188,9 +188,7 @@ describe('toWav', () => {
     const big = await toWav(memo, 10_000)
     expect(big.length).toBe(2044)
     browser(16000, [new Array(100).fill(0)])
-    expect(
-      (await toWav(new File([big], 'stereo.wav'), 1000)).length,
-    ).toBe(244)
+    expect((await toWav(new File([big], 'stereo.wav'), 1000)).length).toBe(244)
   })
 
   it('looks at the length before it decodes hours of sound', async () => {
