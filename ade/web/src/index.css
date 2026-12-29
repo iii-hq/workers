@@ -1526,7 +1526,7 @@
     box-shadow: 0 0 0 0 var(--pulse-dot-color, var(--color-accent));
   }
   100% {
-    box-shadow: 0 0 0 8px transparent;
+    box-shadow: 0 0 0 var(--pulse-dot-reach, 8px) transparent;
   }
 }
 

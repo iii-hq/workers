@@ -23,7 +23,12 @@ export function ChecksDot({
   old?: boolean
 }) {
   return (
-    <StatusDot tone={old ? 'ghost' : TONE[state]} pulse={running && !old} />
+    <StatusDot
+      tone={old ? 'ghost' : TONE[state]}
+      pulse={running && !old}
+      // The number stands 4px beside it.
+      className="[--pulse-dot-reach:3px]"
+    />
   )
 }
 

@@ -42,6 +42,11 @@ describe('linkedItems', () => {
     expect(linkedItems(null)).toEqual([])
   })
 
+  it('reads when an item was linked, and read last', () => {
+    const [item] = read({ ...pr, linked_at_ms: 5, read_at_ms: 7 })
+    expect(item).toMatchObject({ linkedAtMs: 5, readAtMs: 7 })
+  })
+
   it('gives an item once, however often the metadata has it', () => {
     const again = { ...pr, title: 'Another title' }
     const items = read(pr, { ...pr, id: 'x' }, again)

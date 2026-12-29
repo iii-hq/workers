@@ -48,6 +48,7 @@ export interface LinkedItem {
   checks?: CheckCounts
   /** When that was, where the engine says it. */
   readAtMs?: number
+  /** When it was linked to this chat. */
   linkedAtMs?: number
   /** The stack a pull request is part of. */
   stack?: LinkedItemStack
