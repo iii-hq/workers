@@ -36,6 +36,15 @@ The console's shortcuts with ⌘ and Ctrl+/ (`console-keys.ts`) and the page's
 (`pageShortcuts`) leave the terminal. It keeps copy, select all and paging through
 the scrollback. The rest goes to the program.
 
+## On a phone
+
+While the terminal has the focus on a touch screen, `TouchKeys.tsx` shows the keys
+its keyboard lacks. The list is in `touch-keys.ts`. A key goes to the backend
+(`press`), which knows how the program wants it, for example an arrow in vim. Ctrl
+and Alt also count for one typed character. A word, which some keyboards hand over
+whole, stays a word, so ^C has a key of its own. There is no Paste among them,
+because the clipboard is never read. The browser's own paste works.
+
 ## What a program in the terminal cannot do
 
 Stricter than T3, and to be kept when `src/` is brought up to date:

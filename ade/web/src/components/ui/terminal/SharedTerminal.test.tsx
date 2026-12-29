@@ -27,6 +27,7 @@ interface FakeBackend {
   write: ReturnType<typeof vi.fn>
   setGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
+  press: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
   reset: ReturnType<typeof vi.fn>
@@ -47,6 +48,7 @@ vi.mock('./xterm-fallback', () => ({
       write: vi.fn(),
       setGrid: vi.fn(),
       focus: vi.fn(),
+      press: vi.fn(),
       setTheme: vi.fn(),
       setFont: vi.fn(),
       reset: vi.fn(),
@@ -70,6 +72,7 @@ interface FakeSurface {
   write: ReturnType<typeof vi.fn>
   setSharedGrid: ReturnType<typeof vi.fn>
   focus: ReturnType<typeof vi.fn>
+  pressKey: ReturnType<typeof vi.fn>
   dispose: ReturnType<typeof vi.fn>
   setTheme: ReturnType<typeof vi.fn>
   setFont: ReturnType<typeof vi.fn>
@@ -106,6 +109,7 @@ beforeEach(() => {
         write: vi.fn(),
         setSharedGrid: vi.fn(),
         focus: vi.fn(),
+        pressKey: vi.fn(),
         dispose: vi.fn(),
         setTheme: vi.fn(),
         setFont: vi.fn(async () => {}),
@@ -619,6 +623,118 @@ describe('SharedTerminal', () => {
     expect(surfaces[0].write).not.toHaveBeenCalled()
     expect(listener).not.toHaveBeenCalled()
     expect(onResize).not.toHaveBeenCalled()
+  })
+})
+
+describe('the keys beside a phone\'s keyboard', () => {
+  let sent: string[]
+  let field: HTMLTextAreaElement
+
+  /** A terminal on a screen that is touched, or not, with its field in it. */
+  async function open(touch: boolean) {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: touch && media === '(pointer: coarse)',
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    sent = []
+    mount().onData((data) => sent.push(new TextDecoder().decode(data)))
+    await surfaces[0].ready()
+    field = document.createElement('textarea')
+    container.querySelector('[data-terminal] > div')?.append(field)
+  }
+  const bar = () => container.querySelector('[role="toolbar"]')
+  const key = (name: string) =>
+    container.querySelector<HTMLElement>(`[aria-label="${name}"]`)
+  const press = (name: string) => act(() => key(name)?.click())
+  const type = (data: string) => act(() => surfaces[0].options.onData(data))
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('are there while the terminal has the focus on a touch screen', async () => {
+    await open(true)
+    expect(bar()).toBeNull()
+    act(() => field.focus())
+    expect(bar()).not.toBeNull()
+    act(() => field.blur())
+    expect(bar()).toBeNull()
+  })
+
+  it('stay away where there is a mouse', async () => {
+    await open(false)
+    act(() => field.focus())
+    expect(bar()).toBeNull()
+  })
+
+  it('leave the focus where it is, or the keyboard would close', async () => {
+    await open(true)
+    act(() => field.focus())
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    act(() => key('Tab')?.dispatchEvent(down))
+    expect(down.defaultPrevented).toBe(true)
+  })
+
+  it('go to the engine, which knows how the program wants them', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Up')
+    press('Control')
+    press('Left')
+    press('Interrupt')
+    const keys = surfaces[0].pressKey.mock.calls.map(([event]) => [
+      event.key,
+      event.ctrlKey,
+    ])
+    expect(keys).toEqual([
+      ['ArrowUp', false],
+      ['ArrowLeft', true],
+      ['c', true],
+    ])
+  })
+
+  it('Ctrl and Alt are for the next character only', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Control')
+    expect(key('Control')?.getAttribute('aria-pressed')).toBe('true')
+    type('c')
+    expect(key('Control')?.getAttribute('aria-pressed')).toBe('false')
+    type('c')
+    press('Alt')
+    type('b')
+    press('Control')
+    press('Control')
+    type('d')
+    press('Pipe')
+    expect(sent).toEqual(['\x03', 'c', '\x1bb', 'd', '|'])
+  })
+
+  it('a word stays a word, also with Ctrl', async () => {
+    await open(true)
+    act(() => field.focus())
+    press('Control')
+    type('clear ')
+    expect(sent).toEqual(['clear '])
+  })
+
+  it('keeps free what the keyboard covers', async () => {
+    const viewport = Object.assign(new EventTarget(), {
+      scale: 1,
+      offsetTop: 0,
+      height: 400,
+    })
+    vi.stubGlobal('visualViewport', viewport)
+    await open(true)
+    const terminal = container.querySelector<HTMLElement>('[data-terminal]')
+    if (!terminal) throw new Error('no terminal')
+    terminal.getBoundingClientRect = () => ({ bottom: 700 }) as DOMRect
+    act(() => field.focus())
+    expect(terminal.style.paddingBottom).toBe('300px')
+    act(() => field.blur())
+    expect(terminal.style.paddingBottom).toBe('')
   })
 })
 

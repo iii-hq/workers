@@ -6,6 +6,7 @@ import type { TerminalBackend } from './backend'
 import type { GhosttyTheme } from './src/core'
 import type { GhosttyTerminalFont } from './src/surface'
 import { rgbString } from './theme'
+import { type TerminalKey, withModifier } from './touch-keys'
 
 export interface XtermFallbackOptions {
   theme: GhosttyTheme
@@ -61,6 +62,32 @@ function xtermTheme(theme: GhosttyTheme): ITheme {
     result[ANSI_KEYS[index]] = rgbString(color)
   })
   return result
+}
+
+const ARROWS: Record<string, string> = {
+  ArrowUp: 'A',
+  ArrowDown: 'B',
+  ArrowRight: 'C',
+  ArrowLeft: 'D',
+}
+
+/** What xterm sends for the keys of `TOUCH_KEYS`; it has no call for that. */
+export function xtermKey(key: TerminalKey, applicationKeys: boolean): string {
+  const arrow = ARROWS[key.key]
+  if (arrow) {
+    const modifier = 1 + (key.altKey ? 2 : 0) + (key.ctrlKey ? 4 : 0)
+    if (modifier > 1) return `\x1b[1;${modifier}${arrow}`
+    return `\x1b${applicationKeys ? 'O' : '['}${arrow}`
+  }
+  const plain =
+    key.key === 'Escape'
+      ? '\x1b'
+      : key.key === 'Tab'
+        ? '\t'
+        : key.ctrlKey
+          ? withModifier(key.key, 'ctrl')
+          : key.key
+  return key.altKey ? `\x1b${plain}` : plain
 }
 
 /**
@@ -139,6 +166,11 @@ export function createXtermFallback(
     },
     focus: () => {
       if (!disposed) terminal.focus()
+    },
+    press: (key) => {
+      if (disposed) return
+      const { applicationCursorKeysMode } = terminal.modes
+      options.onData(xtermKey(key, applicationCursorKeysMode))
     },
     reset: () => {
       if (!disposed) terminal.reset()

@@ -1,6 +1,7 @@
 import type { TerminalFindResult, TerminalFindStep } from './finder'
 import type { GhosttyTheme } from './src/core'
 import type { GhosttyTerminalFont } from './src/surface'
+import type { TerminalKey } from './touch-keys'
 
 /**
  * What `SharedTerminal` drives, whichever engine is behind it: the Ghostty
@@ -13,6 +14,8 @@ export interface TerminalBackend {
   /** The shared PTY grid, or null to draw everything that fits. */
   setGrid(grid: { cols: number; rows: number } | null): void
   focus(): void
+  /** Sends a key as the program wants it now (an arrow depends on its mode). */
+  press(key: TerminalKey): void
   setTheme(theme: GhosttyTheme): void
   setFont(font: GhosttyTerminalFont): void
   /** Clears the screen and scrollback: a replay that starts over. */

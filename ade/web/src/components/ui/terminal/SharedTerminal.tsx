@@ -1,6 +1,7 @@
 import {
   type CSSProperties,
   type Ref,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -24,7 +25,9 @@ import { createFileLinks, type TerminalFiles } from './file-links'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
+import { TouchKeys } from './TouchKeys'
 import { readTerminalTheme } from './theme'
+import { type TouchKey, type TouchModifier, withModifier } from './touch-keys'
 import { browserZoomFactor } from './zoom'
 
 /* Vite only sees an asset when its path is written out in `new URL`. */
@@ -86,6 +89,7 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     write: (text) => surface.write(text),
     setGrid: (grid) => surface.setSharedGrid(grid),
     focus: () => surface.focus(),
+    press: (key) => surface.pressKey(new KeyboardEvent('keydown', key)),
     setTheme: (theme) => surface.setTheme(theme),
     setFont: (font) => {
       void surface.setFont(font)
@@ -209,6 +213,14 @@ export function SharedTerminal({
   const scrollListenersRef = useRef(new Set<() => void>())
   const selectionListenersRef = useRef(new Set<() => void>())
   // What was asked for before a backend was there.
+  // Ctrl or Alt from the keys beside a phone's keyboard, for what comes next.
+  const [modifier, setModifier] = useState<TouchModifier | null>(null)
+  const modifierRef = useRef(modifier)
+  const arm = useCallback((next: TouchModifier | null) => {
+    modifierRef.current = next
+    setModifier(next)
+  }, [])
+  const typeRef = useRef<((text: string) => void) | null>(null)
   const pendingRef = useRef({
     output: [] as string[],
     grid: null as { cols: number; rows: number } | null,
@@ -331,7 +343,7 @@ export function SharedTerminal({
     if (!mount || disposedRef.current) return
     // Its own element per run: a start that was overtaken clears only its own.
     const host = document.createElement('div')
-    host.className = 'relative size-full'
+    host.className = 'relative min-h-0 w-full flex-1'
     mount.append(host)
     let ended = false
 
@@ -400,6 +412,14 @@ export function SharedTerminal({
     // Typing or pasting shows what was typed, as in xterm. What the terminal says
     // on its own moves nothing: its answers to a program (`onReply`), and that it
     // got or lost the focus, which a click to mark old output causes too.
+    // One character takes the armed Ctrl or Alt with it; anything longer, a word
+    // from the keyboard's suggestions or a paste, is what it is.
+    const modified = (data: string) => {
+      const modifier = modifierRef.current
+      if (!modifier || [...data].length !== 1) return data
+      arm(null)
+      return withModifier(data, modifier)
+    }
     const sendInput = (data: string) => {
       const backend = backendRef.current
       const typed = data !== '\x1b[I' && data !== '\x1b[O'
@@ -409,8 +429,9 @@ export function SharedTerminal({
         giveUp(error)
         return
       }
-      sendText(data)
+      sendText(modified(data))
     }
+    typeRef.current = sendInput
     const isPageShortcut = (event: KeyboardEvent) => {
       const platform = shortcutPlatform()
       if (isConsoleShortcut(event, platform)) return true
@@ -495,7 +516,7 @@ export function SharedTerminal({
                 family: getComputedStyle(mount).fontFamily,
                 size: latestRef.current.fontSize,
               },
-              onData: sendText,
+              onData: (data) => sendText(modified(data)),
               onBinary: sendBinary,
               onResize: (cols, rows) => {
                 if (!ended) latestRef.current.onResize?.(cols, rows)
@@ -513,7 +534,23 @@ export function SharedTerminal({
         }, giveUp)
       })
     return teardown
-  }, [])
+  }, [arm])
+
+  const pressTouchKey = (key: TouchKey) => {
+    if ('modifier' in key) {
+      arm(modifier === key.modifier ? null : key.modifier)
+    } else if ('text' in key) {
+      typeRef.current?.(key.text)
+    } else {
+      // In the key itself, so that Ctrl and an arrow are one key.
+      arm(null)
+      backendRef.current?.press({
+        ...key.press,
+        ...(modifier === 'ctrl' && { ctrlKey: true }),
+        ...(modifier === 'alt' && { altKey: true }),
+      })
+    }
+  }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the class decides the colours read from the element; the observer catches theme changes.
   useEffect(() => {
@@ -549,9 +586,15 @@ export function SharedTerminal({
         // The page's own background and text, so the terminal follows the app
         // theme (`readTerminalTheme` reads these off the element); a caller
         // that wants another terminal colour overrides with `className`.
-        'size-full min-h-0 overflow-hidden bg-bg font-mono text-ink',
+        'flex size-full min-h-0 flex-col overflow-hidden bg-bg font-mono text-ink',
         className,
       )}
-    />
+    >
+      <TouchKeys
+        terminal={mountRef}
+        modifier={modifier}
+        onKey={pressTouchKey}
+      />
+    </div>
   )
 }

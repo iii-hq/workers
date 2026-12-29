@@ -1223,6 +1223,13 @@ export class GhosttyTerminalSurface {
     this.input.focus({ preventScroll: true });
   }
 
+  /** Sends a key that no keyboard event brought, as the program wants it now. */
+  pressKey(event: KeyboardEvent): void {
+    if (this.disposed || !this.visible) return;
+    const data = this.core.encodeKey(event);
+    if (data.length > 0) this.options.onData(data);
+  }
+
   /** Claims before reading; later shortcut or native pastes supersede the pending read. */
   async pasteFromClipboard(
     readText: () => Promise<string>,
