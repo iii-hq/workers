@@ -27,7 +27,8 @@ const TOKEN =
 /** What may stand before a command, and changes nothing about where it runs. */
 const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
 /** Programs that run the one they are given, after options of their own. */
-const RUNS = /^(?:time|timeout|env|sudo|nohup|nice)$/
+const RUNS =
+  /^(?:time|timeout|env|sudo|nohup|nice|ionice|setsid|stdbuf|command)$/
 /** Which of their options go to a folder first, and which have a value in the
     next word. */
 const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
@@ -36,11 +37,14 @@ const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
     valued: /^(?:-[i0v]*[uS]|--unset)$/,
   },
   sudo: {
-    to: /^(?:-[AbEHknPS]*D|--chdir(?:=|$))(.*)$/,
-    valued: /^(?:-[AbEHknPS]*[ugphrtTURC]|--(?:user|group|prompt|host))$/,
+    to: /^(?:-[ABbEHiKkNnPSsVv]*D|--chdir(?:=|$))(.*)$/,
+    valued:
+      /^(?:-[ABbEHiKkNnPSsVv]*[ugphrtTURC]|--(?:user|group|prompt|host|chroot))$/,
   },
   timeout: { valued: /^(?:-[ks]|--(?:kill-after|signal))$/ },
   nice: { valued: /^(?:-n|--adjustment)$/ },
+  ionice: { valued: /^-[cn]$/ },
+  stdbuf: { valued: /^-[ioe]$/ },
   time: { valued: /^-[fo]$/ },
 }
 const SHELL = /^(?:ba|da|z|k)?sh$/
@@ -87,12 +91,14 @@ class Trail {
   }
 
   /** Where programs like `env -C /repo` and `sudo -D /repo` run the one they are
-      given. Its own options, `curl -D -`, are none of theirs. */
-  wrapped(words: string[], at: string | null): string | null {
+      given, and which word that is. Its own options, `curl -D -`, are none of
+      theirs. */
+  wrapped(words: string[], start: number, at: string | null) {
     let from = at
-    let i = 0
+    let i = start
     while (RUNS.test(nameOf(words[i]))) {
-      const { to, valued } = OPTIONS[nameOf(words[i])] ?? {}
+      const program = nameOf(words[i])
+      const { to, valued } = OPTIONS[program] ?? {}
       for (i += 1; /^-|^\w+=/.test(words[i] ?? ''); i += 1) {
         if (words[i] === '--') {
           i += 1
@@ -103,10 +109,10 @@ class Trail {
           from = this.go(folder || (words[++i] ?? '~'), from)
         else if (valued?.test(words[i])) i += 1
       }
-      // How long `timeout` waits.
-      if (/^[\d.]+[smhd]?$/.test(words[i] ?? '')) i += 1
+      // How long it waits.
+      if (program === 'timeout') i += 1
     }
-    return from
+    return { from, start: i }
   }
 
   /** Runs one command in `at` and says where it leaves the shell. What a
@@ -114,12 +120,13 @@ class Trail {
   command(argv: string[], at: string | null): string | null {
     // Where it runs; the shell itself stays where it is.
     let from = at
-    let start = argv.findIndex((word) => !BEFORE.test(word))
+    const isProgram = (word: string, i: number) =>
+      i >= start && !BEFORE.test(word)
+    let start = 0
+    start = argv.findIndex(isProgram)
     if (RUNS.test(nameOf(argv[start]))) {
-      from = this.wrapped(argv.slice(start), from)
-      start = argv.findIndex((word) =>
-        /^(?:git|cd|pushd|\w*sh)$/.test(nameOf(word)),
-      )
+      ;({ from, start } = this.wrapped(argv, start, from))
+      start = argv.findIndex(isProgram)
     }
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
