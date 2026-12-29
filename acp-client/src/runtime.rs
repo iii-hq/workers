@@ -22,9 +22,11 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::allow::{ChatFolder, Named};
+use crate::asked::Asked;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::habits::Begun;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
@@ -114,6 +116,10 @@ pub struct SessionRow {
     /// `start_mode` when that no longer does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_by_chat: bool,
+    /// The agent's last process started with what makes it ask, as the chat's
+    /// permission mode wanted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_from_start: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -138,6 +144,7 @@ impl SessionRow {
             note_in_system: false,
             start_mode: None,
             mode_by_chat: false,
+            asks_from_start: false,
             home: None,
             ..self
         }
@@ -503,6 +510,14 @@ pub(crate) struct Live {
     pub(crate) placed: crate::account::Placed,
     /// `metadata.account_in_use` is still to be written for it.
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
+    /// It started with what makes it ask.
+    pub(crate) asks_from_start: bool,
+    /// The mode it was started in, for an agent that takes one there.
+    pub(crate) begun: Option<Begun>,
+    /// Only held: the files pi asks with go when this does, with the process.
+    pub(crate) _pi_asks: Option<crate::pi::Asks>,
+    /// Its cards offer no "always".
+    pub(crate) once_only: bool,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,
@@ -524,6 +539,17 @@ pub(crate) struct Live {
     /// Where the steps of this process begin, for an agent that keeps them.
     pub(crate) steps_since: Option<i64>,
     pub(crate) checklist: crate::antigravity::Checklist,
+    /// What its running tool calls are about, for the cards that ask.
+    pub(crate) asked: Asked,
+}
+
+impl Live {
+    /// The chat's folder, as it was given and as it is on disk.
+    pub(crate) fn home(&self) -> Vec<&Path> {
+        let given = Path::new(&self.cwd);
+        let real = self.folder.as_ref().map(ChatFolder::path);
+        std::iter::once(given).chain(real).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -645,7 +671,7 @@ impl Manager {
                 None,
                 None,
             );
-            self.settle_task(&report, "").await;
+            self.settle_task(&report, "", false).await;
         }
         accepted
     }

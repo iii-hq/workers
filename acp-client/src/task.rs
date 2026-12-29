@@ -25,6 +25,8 @@ const SEND_FN: &str = "harness::send";
 const SEND_TIMEOUT_MS: u64 = 30_000;
 /// The `error` of a task whose turn was stopped.
 pub const STOPPED: &str = "The turn was stopped before it finished.";
+/// The `error` of a task whose agent ended its turn at a no.
+pub const DECLINED: &str = "The agent stopped when its request was declined.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TaskRequest {
@@ -208,9 +210,12 @@ impl Manager {
 
     /// Writes the outcome of the task whose turn `report` ends, once; the
     /// turns no task started write nothing. `reply` is the agent's last text.
-    pub(crate) async fn settle_task(&self, report: &Report, reply: &str) {
+    /// `at_no`: the agent ended the turn because a request was declined, so
+    /// the task isn't done though its turn completed.
+    pub(crate) async fn settle_task(&self, report: &Report, reply: &str, at_no: bool) {
         let session_id = &report.session_id;
         let (status, error) = match report.status {
+            Some(TurnOutcome::Completed) if at_no => ("error", Some(DECLINED.to_string())),
             Some(TurnOutcome::Completed) => ("done", None),
             Some(TurnOutcome::Cancelled) => ("error", Some(STOPPED.to_string())),
             _ => ("error", report.reason.clone()),

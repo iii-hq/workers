@@ -135,6 +135,7 @@ function withPending(pending: Promise<void> | null) {
       asks: true,
       autoAllow: false,
       modeFollows: false,
+      rulesFollow: false,
     },
     error: null,
     refresh: vi.fn(),

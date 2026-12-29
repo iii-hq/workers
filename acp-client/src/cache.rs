@@ -126,6 +126,11 @@ pub struct AgentCache {
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
     pub lent: BTreeSet<String>,
+    /// The program has answered as an agent, in this probe or an earlier one:
+    /// what shows a built-in whose command's name other programs have too. A
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub answered: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -295,13 +300,15 @@ fn legacy(
 }
 
 /// The option of `category` in `options`, else the one whose id is `category`.
+/// Of several in the category the one with that id: fx lists the service its
+/// models come from as a `model` option too, and first.
 pub(crate) fn option_at(options: &[Value], category: &str) -> Option<usize> {
-    let by = |key: &str| {
-        options
-            .iter()
-            .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
-    };
-    by("category").or_else(|| by("id"))
+    let is = |o: &Value, key: &str| o.get(key).and_then(Value::as_str) == Some(category);
+    let both = |o: &Value| is(o, "category") && is(o, "id");
+    let by = |key: &str| options.iter().position(|o| is(o, key));
+    (options.iter().position(both))
+        .or_else(|| by("category"))
+        .or_else(|| by("id"))
 }
 
 /// Whether the raw option decides what the agent asks: by its category or id.
@@ -354,6 +361,7 @@ impl AgentCache {
             model_lists: BTreeMap::new(),
             lists_of: None,
             lent: BTreeSet::new(),
+            answered: false,
         }
     }
 
@@ -701,6 +709,19 @@ impl AgentCache {
     pub(crate) fn lists_options(&self) -> bool {
         let own = |o: &Value| o["id"].as_str().is_none_or(|id| !self.lent.contains(id));
         self.config_options.iter().any(own)
+    }
+
+    /// The mode as `from` lists it now, in place of the one here.
+    pub(crate) fn renew_mode(&mut self, from: &AgentCache) {
+        let Some(at) = from.option_index("mode") else {
+            self.legacy_modes = from.legacy_modes.clone();
+            return;
+        };
+        let raw = from.config_options[at].clone();
+        match self.option_index("mode") {
+            Some(here) => self.config_options[here] = raw,
+            None => self.config_options.push(raw),
+        }
     }
 
     /// Copies the chat option `id` from `from`, with no current value.
@@ -1726,6 +1747,30 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[test]
+    fn of_two_model_options_the_one_called_model_is_the_model() {
+        let select = |id: &str, values: &[&str]| {
+            let options: Vec<Value> = values
+                .iter()
+                .map(|v| json!({"value": v, "name": v}))
+                .collect();
+            json!({"id": id, "name": id, "category": "model", "type": "select",
+                "currentValue": values[0], "options": options})
+        };
+        let mut cache = AgentCache::new("x");
+        let options = [
+            select("provider", &["gateway", "codex"]),
+            select("model", &["small", "large"]),
+        ];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+        );
+        assert_eq!(cache.model().unwrap().current.as_deref(), Some("small"));
+        // The other one is an option of the chat's.
+        let ids: Vec<String> = cache.chat_options().into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["provider"]);
     }
 
     #[test]

@@ -370,6 +370,11 @@ describe('formatAnswer', () => {
 })
 
 describe('splitQuestion', () => {
+  it('leaves what a permission card asks about as it is', () => {
+    const command = `Allow bash? cd /a; ls; ${'x'.repeat(500)}; rm -rf b`
+    expect(splitQuestion(command, true)).toEqual({ lead: command, detail: '' })
+  })
+
   it('ends the heading at the first question mark that more text follows', () => {
     expect(splitQuestion('Build this? You get: all 22 items. Left out: tests?')).toEqual({
       lead: 'Build this?',

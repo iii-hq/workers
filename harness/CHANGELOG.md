@@ -114,6 +114,11 @@
 
 ### Fixed
 
+- **A permission card shows what it asks about whole.** A long command was put
+  behind "Show more", or split into a list, so Allow could be pressed without
+  its end on the screen.
+- **A long address on a question card wraps.** The line that says why the agent
+  asks shows all of it, on a narrow window too.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for

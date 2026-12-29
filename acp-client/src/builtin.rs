@@ -31,6 +31,11 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// Set for the agent whatever else is on, as its registry entry says.
+    pub env: &'static [(&'static str, &'static str)],
+    /// Other programs have the command's name too (`fx` is also a JSON
+    /// viewer): the row shows only once the program answered as an ACP agent.
+    pub shared_name: bool,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
@@ -182,6 +187,13 @@ pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.account_family.is_some())
 }
 
+/// Whether `entry` is the built-in of a row in `table` whose command's name
+/// other programs have too.
+pub fn shares_name(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.shared_name)
+}
+
 /// Whether `entry` is the built-in of a row in `table` whose sessions move
 /// to the folder they are resumed in.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
@@ -202,13 +214,15 @@ pub fn command_line(entry: &AgentEntry) -> String {
 }
 
 /// The agent CLIs the worker knows, in the README's order: three verified
-/// live, the others from the ACP registry.
+/// live, the others from the ACP registry, and fx from its own site.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
     row("omp", "omp", "omp", &["acp"]),
     row("opencode", "OpenCode", "opencode", &["acp"]),
+    row("amp", "Amp", "amp-acp", &[]),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
+    shared("bob", "Bob", "bob", &["acp"]),
     row("cline", "Cline", "cline", &["--acp"]),
     row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
     Builtin {
@@ -231,6 +245,7 @@ pub const BUILTINS: &[Builtin] = &[
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
+    shared("cortex", "Cortex Code", "cortex", &["acp", "serve"]),
     row("corust", "Corust Agent", "corust-agent-acp", &[]),
     row("crow", "crow-cli", "crow-cli", &["acp"]),
     row("cursor", "Cursor", "cursor-agent", &["acp"]),
@@ -243,6 +258,9 @@ pub const BUILTINS: &[Builtin] = &[
         "droid",
         &["exec", "--output-format", "acp-daemon"],
     ),
+    shared("duo", "GitLab Duo", "duo", &["acp"]),
+    row("fast-agent", "fast-agent", "fast-agent-acp", &["-x"]),
+    shared("fx", "fx", "fx", &["acp"]),
     row("gemini", "Gemini CLI", "gemini", &["--acp"]),
     row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
     row("goose", "goose", "goose", &["acp"]),
@@ -256,6 +274,11 @@ pub const BUILTINS: &[Builtin] = &[
     // settings. Version 3 rewrites the agent files of the one before.
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    row("minion-code", "Minion Code", "minion-code", &["acp"]),
+    Builtin {
+        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
+        ..shared("muse", "Muse Code", "muse", &["acp"])
+    },
     Builtin {
         fallback: Some(Fallback {
             needs: "pi",
@@ -267,6 +290,7 @@ pub const BUILTINS: &[Builtin] = &[
         }),
         ..row("pi", "pi", "pi-acp", &[])
     },
+    shared("poolside", "Poolside", "pool", &["acp"]),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -274,8 +298,13 @@ pub const BUILTINS: &[Builtin] = &[
         "qwen",
         &["--acp", "--experimental-skills"],
     ),
+    shared("sigit", "siGit Code", "sigit", &["--acp"]),
     row("stakpak", "Stakpak", "stakpak", &["acp"]),
     row("vibe", "Mistral Vibe", "vibe-acp", &[]),
+    Builtin {
+        env: &[("VT_ACP_ENABLED", "1"), ("VT_ACP_ZED_ENABLED", "1")],
+        ..row("vtcode", "VT Code", "vtcode", &["acp"])
+    },
 ];
 
 const fn row(
@@ -294,7 +323,21 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
         asks_in: &[],
+    }
+}
+
+const fn shared(
+    key: &'static str,
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+) -> Builtin {
+    Builtin {
+        shared_name: true,
+        ..row(key, name, command, args)
     }
 }
 
@@ -449,6 +492,7 @@ pub fn merge(
             .filter(|f| f.runs_needs)
             .zip(found.needs.as_deref().and_then(Path::to_str));
         let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
+        let rows = row.env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -456,7 +500,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: env.into_iter().collect(),
+                env: rows.chain(env).collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -598,6 +642,8 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
             asks_in: &[],
         },
         Builtin {
@@ -610,6 +656,8 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
             asks_in: &[],
         },
     ];
@@ -698,7 +746,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 32);
+        assert_eq!(BUILTINS.len(), 43);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -732,10 +780,19 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    env: &[],
+                    shared_name: false,
                     asks_in: row.asks_in,
                 }
             );
         }
+        // Names a person may have another program under.
+        let shared = BUILTINS.iter().filter(|r| r.shared_name);
+        let shared: Vec<_> = shared.map(|r| r.key).collect();
+        assert_eq!(
+            shared,
+            ["bob", "cortex", "duo", "fx", "muse", "poolside", "sigit"]
+        );
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -786,7 +843,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[31].key, "vibe");
+        assert_eq!(BUILTINS[42].key, "vtcode");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -810,7 +867,8 @@ mod tests {
                     .chain(r.args.iter().copied())
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut command = format!("`{command}`");
+                let env = r.env.iter().map(|(k, v)| format!("{k}={v} "));
+                let mut command = format!("`{}{command}`", env.collect::<String>());
                 if let Some(f) = r.fallback {
                     let args = fallback_args(&f, "<prefix>").join(" ");
                     command += &format!(
@@ -820,6 +878,8 @@ mod tests {
                 }
                 let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
+                } else if r.key == "fx" {
+                    "[fx.sh](https://fx.sh)"
                 } else {
                     "ACP registry"
                 };
@@ -850,6 +910,8 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    env: &[],
+                    shared_name: false,
                     asks_in: &[],
                 })
                 .collect()
@@ -955,6 +1017,23 @@ mod tests {
         );
         assert_eq!(builtins(&s), vec!["k"]);
         assert!(!s.agents["mine"].builtin);
+    }
+
+    #[test]
+    fn a_row_s_variables_are_the_entry_s() {
+        let table = [Builtin {
+            env: &[("AGENT_SPEAKS_ACP", "on")],
+            ..row("muse", "Muse Code", "muse", &["acp"])
+        }];
+        let files = [found("muse", "/bin/muse", "/bin/muse")];
+        let raw = raw(json!({}));
+        let mut settings = parse(&raw);
+        merge(&mut settings, &raw, &table, &files, &[], &empty(), &|_| {
+            false
+        });
+        let entry = &settings.agents["muse"];
+        assert_eq!(entry.env["AGENT_SPEAKS_ACP"], "on");
+        assert!(!shares_name(&table, entry));
     }
 
     #[test]

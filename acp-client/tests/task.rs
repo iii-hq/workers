@@ -8,9 +8,9 @@ mod support;
 
 use std::sync::{Arc, Mutex, mpsc};
 
-use acp_client::task::{STOPPED, TASK_SCOPE};
+use acp_client::task::{DECLINED, STOPPED, TASK_SCOPE};
 use serde_json::{Value, json};
-use support::{Started, boot, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, eventually, fast_run};
 
 const TASK: &str = "acp-fake::task";
 
@@ -217,6 +217,45 @@ async fn a_stopped_turn_writes_an_error() {
     let outcome = outcome(&s, "s1");
     assert_eq!(outcome["status"], "error");
     assert_eq!(outcome["error"], STOPPED);
+    assert_eq!(outcome["result"], "partial");
+}
+
+/// The turn completes in the chat, but what was asked for isn't done.
+#[tokio::test]
+async fn a_task_the_agent_ends_at_a_no_is_not_done() {
+    let options = json!([{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]);
+    let permission =
+        json!({"toolCall": {"toolCallId": "c1", "title": "Run ls"}, "options": options});
+    let step =
+        json!({"updates": [msg("partial")], "permission": permission, "stop_reason": "cancelled"});
+    let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+    accepting(&s);
+    ask_open_echo(&s.host);
+    task(&s, json!({"task": "List", "session_id": "s1"}))
+        .await
+        .unwrap();
+    s.turn("s1", "t1", carries(&s, 0)).await.unwrap();
+    let card = |(id, _): &(String, Value)| id == "harness::ask::open";
+    eventually("the card is open", || async {
+        s.host.calls().iter().any(card)
+    })
+    .await;
+    let no = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+        "answers": [{"header": "Permission", "choice": "Reject"}]});
+    eventually("the no is taken", || async {
+        let answer = s.host.invoke("acp-fake::harness::answer", no.clone()).await;
+        answer.unwrap()["delivered"] == true
+    })
+    .await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    eventually("the outcome is written", || async {
+        !outcomes(&s).is_empty()
+    })
+    .await;
+    let outcome = outcome(&s, "s1");
+    assert_eq!(outcome["status"], "error");
+    assert_eq!(outcome["error"], DECLINED);
     assert_eq!(outcome["result"], "partial");
 }
 

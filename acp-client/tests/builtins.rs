@@ -14,6 +14,7 @@ use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
 use acp_client::builtin::{
     BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING, PI_ACP, PI_ACP_MISSING,
 };
+use acp_client::cache::SCOPE;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -32,6 +33,8 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    env: &[],
+    shared_name: false,
     asks_in: &[],
 }];
 
@@ -234,6 +237,73 @@ async fn a_builtin_not_on_the_path_registers_nothing() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
     assert!(agent.log().is_empty());
+}
+
+/// The row of a command whose name other programs have too.
+const SHARED_NAME: &[Builtin] = &[Builtin {
+    shared_name: true,
+    ..TABLE[0]
+}];
+
+fn shared_name(worker: String) -> ManagerOptions {
+    ManagerOptions {
+        builtins: SHARED_NAME,
+        ..options(worker)
+    }
+}
+
+#[tokio::test]
+async fn another_program_under_a_shared_name_is_no_agent() {
+    let (agent, dir) = installed(
+        json!({"answers": {"initialize": {"error": {"code": -32603, "message": "no such file"}}}}),
+    );
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]));
+    // Not started again while its file is the same.
+    let started = methods(&agent).len();
+    assert!(lab.manager.recheck().await);
+    assert_eq!(methods(&agent).len(), started);
+    assert!(lab.found_ids().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_under_a_shared_name_shows_once_it_answered_and_stays() {
+    let (agent, dir) = installed(says_ok());
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    eventually("the agent shows", || async { !lab.found_ids().is_empty() }).await;
+    assert_eq!(lab.row("found").await["state"], "ready");
+    lab.turn("s1", "t1").await;
+    prompted(&agent).await;
+    // A probe that fails later hides nothing: its chats stay reachable.
+    executable(&dir.path().join("fake-cli"), "exit 1");
+    let _ = lab.manager.probe("found").await;
+    assert_eq!(lab.row("found").await["state"], "soon");
+    assert!(!lab.found_ids().is_empty());
+    // Not after a restart of the worker either.
+    let kept = lab.host.state_value(SCOPE, "found").unwrap();
+    let host = FakeHost::new();
+    host.set_state_value(SCOPE, "found", kept);
+    let again = Manager::new(host, shared_name(path_of(&[dir.path()])));
+    let none = RawConfig::from_value(&json!({"agents": {}}));
+    again.apply_config(none).await;
+    let list = serde_json::to_value(again.list().await).unwrap();
+    assert_eq!(list["agents"][0]["agent"], "found", "{list}");
+}
+
+/// Its file is there and its interpreter is not: nothing answered.
+#[tokio::test]
+async fn a_program_that_cannot_start_is_no_agent_under_a_shared_name() {
+    let (_agent, dir) = installed(says_ok());
+    let file = dir.path().join("fake-cli");
+    std::fs::write(&file, "#!/nowhere/python2\n").unwrap();
+    let lab = Lab::new(shared_name(path_of(&[dir.path()])), json!({"agents": {}})).await;
+    lab.probed().await;
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+    let list = serde_json::to_value(lab.manager.list().await).unwrap();
+    assert_eq!(list["agents"], json!([]));
 }
 
 #[tokio::test]

@@ -63,6 +63,7 @@ const codex: AgentOptionsView = {
   asks: false,
   autoAllow: 'chat',
   modeFollows: true,
+  rulesFollow: false,
 }
 
 function withValue(
@@ -210,7 +211,7 @@ describe('AgentOptionsMenu', () => {
   it('says what happens to requests, and when a change applies', async () => {
     const menu = await open(handle())
     expect(menu?.textContent).toContain(
-      'This chat shows you each request. On Full, every request is allowed.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
     expect(menu?.textContent).not.toContain('Takes effect')
     expect(row("Use the settings' default")).toBeUndefined()
@@ -220,11 +221,11 @@ describe('AgentOptionsMenu', () => {
     const note = (view: AgentOptionsView, mode: PermissionMode | null) =>
       agentOptionsNotes(view, false, mode).at(-1)
     const asks =
-      'This chat shows you each request. On Full, every request is allowed.'
+      'This chat shows you each request. On Full, every approval is allowed.'
     expect(note(codex, 'manual')).toBe(asks)
     expect(note(codex, 'auto')).toBe(asks)
     expect(note(codex, 'full')).toBe(
-      'This chat is on Full, so every request is allowed. Switch to Manual to be asked.',
+      'This chat is on Full, so every approval is allowed. Switch to Manual to be asked.',
     )
     // No approval gate, so no mode to change.
     expect(note(codex, null)).toBe('This chat shows you each request.')
@@ -238,6 +239,11 @@ describe('AgentOptionsMenu', () => {
     )
     expect(first({ ...codex, modeFollows: false }, 'manual')).toBe(
       'What this agent asks about is up to its own mode.',
+    )
+    // OpenCode's modes say nothing about what it asks: its rules do.
+    const opencode = { ...codex, modeFollows: false, rulesFollow: true }
+    expect(first(opencode, 'manual')).toBe(
+      'On Manual and Auto, this agent asks before it changes a file or runs a command.',
     )
     // An option picked beside it, such as Plan: both count.
     expect(agentOptionsNotes({ ...codex, asks: true }, false, 'full')).toEqual([
@@ -258,7 +264,7 @@ describe('AgentOptionsMenu', () => {
     expect(requestsRule({ ...codex, autoAllow: false })).toBe('Shows requests')
     expect(requestsRule({ ...all, asks: true })).toBe('Shows requests')
     expect(agentOptionsNotes(all, false, 'manual')).toEqual([
-      'acp-client allows every request in this chat. Pick a mode to be asked.',
+      'acp-client allows every approval in this chat. Pick a mode to be asked.',
     ])
     await open(handle(all))
     expect(trigger()?.getAttribute('aria-label')).toBe(
@@ -363,7 +369,7 @@ describe('AgentOptionsMenu', () => {
       document.getElementById(pill?.getAttribute('aria-describedby') ?? '')
         ?.textContent,
     ).toBe(
-      'This chat shows you each request. On Full, every request is allowed.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
   })
 
@@ -438,6 +444,10 @@ describe('the composer', () => {
       })
       expect(mode(await composer({ agentOptions }))).toBeNull()
     }
+    // OpenCode's Plan picked: the permission mode still decides its rules.
+    const rules = { modeFollows: false, rulesFollow: true, asks: true }
+    const picked = handle({ ...codex, ...rules, chosen: true })
+    expect(mode(await composer({ agentOptions: picked }))).toBeTruthy()
     // Plan picked beside the mode: the permission mode still sets that.
     const plan = handle({ ...codex, asks: true, chosen: true })
     expect(mode(await composer({ agentOptions: plan }))).toBeTruthy()

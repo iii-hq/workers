@@ -29,6 +29,8 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
         asks_in: &["workspace-write", "read-only"],
     }
 }
@@ -258,7 +260,8 @@ async fn a_command_that_calls_iii_gets_what_the_limits_say() {
         assert_eq!(lab.got(3).await, "allow_once");
         assert_eq!(lab.ends("t1").await, "completed");
         assert!(lab.calls(ALWAYS).is_empty());
-        let refused = "Held may not run “iii call shop::wipe” here. Agents never call shop::wipe.";
+        // The chat is in another folder than the one the command would run in.
+        let refused = "Held may not run “iii call shop::wipe (folder: /work)” here. Agents never call shop::wipe.";
         assert!(lab.transcript().contains(refused), "{}", lab.transcript());
         assert_eq!(lab.modes(), ["workspace-write"]);
     }

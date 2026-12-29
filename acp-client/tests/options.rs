@@ -86,7 +86,8 @@ async fn get_shows_the_settings_default() {
     assert_eq!(
         view,
         json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
-            "auto_allow": true, "auto_allow_level": true, "mode_follows": false})
+            "auto_allow": true, "auto_allow_level": true, "mode_follows": false,
+            "rules_follow": false})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
@@ -177,7 +178,8 @@ async fn a_picked_mode_asks() {
     assert_eq!(
         view,
         json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
-            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false,
+            "rules_follow": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -263,7 +265,8 @@ async fn reset_goes_back_to_the_settings() {
     assert_eq!(
         view,
         json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
-            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false,
+            "rules_follow": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
@@ -2159,29 +2162,278 @@ async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
     }
 }
 
-/// From 0.0.14 on fx saves each mode it is given as the person's own, for
-/// their terminal too, and says itself which one counts.
+/// The options of a later fx that is in `now`.
+#[cfg(unix)]
+fn later_fx(now: &str) -> Value {
+    json!([select("mode", now, &["auto", "ask", "full-access"])])
+}
+
+/// A later fx whose new sessions start in `saved` by themselves.
+#[cfg(unix)]
+fn later_script(saved: &str) -> Value {
+    let mut script = fx(&FX);
+    script["answers"]["session/new"]["result"]["configOptions"] = later_fx(saved);
+    script["answers"]["session/load"] = json!({"result": {"configOptions": later_fx(saved)}});
+    script
+}
+
+/// That one, in chats on `chat`.
+#[cfg(unix)]
+async fn later(saved: &str, chat: &str) -> (tempfile::TempDir, Started) {
+    let (dir, entry) = as_program("fx");
+    let s = following(later_script(saved), entry, chat).await;
+    (dir, s)
+}
+
+/// The mode each process of a turn was started in, `-` for its own. A probe
+/// takes no prompt and is left out by its folder.
+#[cfg(unix)]
+fn begun(s: &Started) -> Vec<String> {
+    let given = |env: &Value| {
+        env["FX_PERMISSION_MODE"]
+            .as_str()
+            .unwrap_or("-")
+            .to_string()
+    };
+    s.agent.envs().iter().skip(1).map(given).collect()
+}
+
+/// From 0.0.14 on fx saves each mode it is given in a session as the person's
+/// own, for their terminal too. It gets one with its start, and none there.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_later_fx_keeps_the_mode_its_person_saved() {
-    for chat in ["manual", "auto", "full"] {
-        let (_dir, entry) = as_program("fx");
-        let mut script = fx(&FX);
-        let session = &mut script["answers"]["session/new"]["result"];
-        let later = select("mode", "auto", &["auto", "ask", "full-access"]);
-        session["configOptions"] = json!([later]);
-        let s = following(script, entry, chat).await;
-        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
-        assert_eq!(given(&s), Vec::<String>::new(), "{chat}");
+async fn a_later_fx_starts_in_what_the_chats_mode_needs_and_saves_nothing() {
+    for (chat, saved, start, runs_in) in [
+        ("manual", "ask", "ask", "ask"),
+        ("manual", "auto", "ask", "ask"),
+        ("manual", "full-access", "ask", "ask"),
+        ("auto", "ask", "-", "ask"),
+        ("auto", "auto", "-", "auto"),
+        ("auto", "full-access", "auto", "auto"),
+        ("full", "full-access", "-", "full-access"),
+        ("full", "ask", "-", "ask"),
+    ] {
+        let label = format!("{chat}, {saved}");
+        let (_dir, s) = later(saved, chat).await;
+        // Known from the probe on, before the first message.
+        assert!(told_to_follow(&s).await, "{label}");
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed", "{label}");
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed", "{label}");
+        assert_eq!(begun(&s), [start], "{label}");
         let view = get(&s, "s1").await;
-        assert_eq!(value(&view, "mode"), "auto");
-        assert_eq!(view["mode_follows"], false);
-        assert!(!told_to_follow(&s).await, "{chat}");
-        // What the person picks there is theirs to change.
-        set(&s, "s1", "mode", json!("ask")).await.unwrap();
-        run(&s, "s1", "t2").await;
-        assert_eq!(given(&s), ["ask"], "{chat}");
+        assert_eq!(value(&view, "mode"), runs_in, "{label}");
+        assert_eq!(view["mode_follows"], true, "{label}");
+        assert_eq!(given(&s), Vec::<String>::new(), "{label}");
+        // Another chat sees what fx itself starts in, not this process's mode.
+        on(&s, "full");
+        assert_eq!(value(&get(&s, "s2").await, "mode"), saved, "{label}");
     }
+}
+
+/// Each change of the chat's mode, or a pick, is a new process in the same
+/// session.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_starts_anew_when_the_chats_mode_or_a_pick_changes_it() {
+    let (_dir, s) = later("full-access", "manual").await;
+    let chat = &s;
+    let completed = |turn: &'static str| async move {
+        assert_eq!(run(chat, "s1", turn).await["status"], "completed", "{turn}");
+    };
+    completed("t1").await;
+    on(&s, "full");
+    completed("t2").await;
+    on(&s, "auto");
+    completed("t3").await;
+    on(&s, "manual");
+    completed("t4").await;
+    // A pick wins over the chat's mode, and goes the same way.
+    set(&s, "s1", "mode", json!("full-access")).await.unwrap();
+    completed("t5").await;
+    completed("t6").await;
+    let reset = json!({"session_id": "s1"});
+    s.host.invoke(RESET, reset).await.unwrap();
+    completed("t7").await;
+    let modes = ["ask", "-", "auto", "ask", "full-access", "ask"];
+    assert_eq!(begun(&s), modes);
+    assert_eq!(logged(&s, "session/load").len(), modes.len() - 1);
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_a_later_fx_leaves_by_itself_is_put_right_by_a_new_process() {
+    for by in ["chat", "pick", "entry"] {
+        let (_dir, mut entry) = as_program("fx");
+        if by == "entry" {
+            entry["mode"] = json!("ask");
+        }
+        let mut script = later_script("auto");
+        let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
+        script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
+        let s = following(script, entry, "manual").await;
+        if by == "pick" {
+            set(&s, "s1", "mode", json!("ask")).await.unwrap();
+        }
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed", "{by}");
+        assert_eq!(value(&get(&s, "s1").await, "mode"), "ask", "{by}");
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed", "{by}");
+        assert_eq!(begun(&s), ["ask", "ask"], "{by}");
+        assert_eq!(given(&s), Vec::<String>::new(), "{by}");
+    }
+}
+
+/// Set in the session, fx would save it for the person's terminal too.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_picked_while_a_later_fx_starts_is_never_set_in_its_session() {
+    let (_dir, s) = later("auto", "manual").await;
+    let mut script = later_script("auto");
+    script["wait_for"] = json!({"session/new": s.folder.path().join("go").to_str().unwrap()});
+    s.agent.rewrite(script);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("fx starts", || async { begun(&s) == ["ask"] }).await;
+    set(&s, "s1", "mode", json!("full-access")).await.unwrap();
+    std::fs::write(s.folder.path().join("go"), "").unwrap();
+    let end = s.completed("s1", "t1").await;
+    assert_eq!(end["status"], "failed", "{end}");
+    assert!(
+        end["reason"].to_string().contains("Send it again."),
+        "{end}"
+    );
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(begun(&s), ["ask", "full-access"]);
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// A mode of a version iii doesn't know yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_iii_cannot_start_fx_in_is_refused_and_never_saved() {
+    let lists = |now: &str| {
+        json!([select(
+            "mode",
+            now,
+            &["auto", "ask", "full-access", "newer"]
+        )])
+    };
+    let mut script = later_script("auto");
+    script["answers"]["session/new"]["result"]["configOptions"] = lists("auto");
+    let (_dir, entry) = as_program("fx");
+    let s = following(script, entry, "full").await;
+    set(&s, "s1", "mode", json!("newer")).await.unwrap();
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert!(
+        end["reason"].to_string().contains("for this chat alone"),
+        "{end}"
+    );
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// On Full nothing is refused, so the list is learned without that.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_saved_in_the_terminal_meanwhile_starts_no_fx_with_every_message() {
+    let (_dir, s) = later("auto", "full").await;
+    let mut script = later_script("auto");
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    s.agent.rewrite(script);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.agent.rewrite(later_script("full-access"));
+    for turn in ["t2", "t3", "t4"] {
+        assert_eq!(run(&s, "s1", turn).await["status"], "completed", "{turn}");
+    }
+    assert_eq!(begun(&s), ["-", "-"]);
+    assert_eq!(value(&get(&s, "s2").await, "mode"), "full-access");
+}
+
+/// The person saved another mode in their terminal since the last look.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_that_starts_in_less_than_known_is_started_right_the_next_time() {
+    let (_dir, s) = later("auto", "auto").await;
+    s.agent.rewrite(later_script("full-access"));
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    let why = end["reason"].to_string();
+    assert!(why.contains("work in its mode “full-access”"), "{end}");
+    assert!(why.contains("Send it again."), "{end}");
+    assert!(logged(&s, "session/prompt").is_empty());
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(begun(&s), ["-", "auto"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_gets_nothing_from_a_chat_put_on_manual_before_the_message_is_out() {
+    let (_dir, s) = later("auto", "full").await;
+    let late = Arc::new(AtomicBool::new(false));
+    let fetched = late.clone();
+    s.host.answer_with("harness::handoff::render", move |_| {
+        fetched.store(true, Ordering::SeqCst);
+        Ok(Value::Null)
+    });
+    s.host.answer_with(GATE, move |_| {
+        let mode = if late.load(Ordering::SeqCst) {
+            "manual"
+        } else {
+            "full"
+        };
+        Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+    });
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert!(
+        end["reason"].to_string().contains("Send it again."),
+        "{end}"
+    );
+    assert!(logged(&s, "session/prompt").is_empty());
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(begun(&s), ["-", "ask"]);
+}
+
+/// The list all chats share is still of fx 0.0.13, whose mode iii sets.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_fx_updated_meanwhile_is_judged_by_its_own_list() {
+    let (_dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    script["answers"]["session/load"] = json!({"result": {"configOptions": later_fx("auto")}});
+    let s = following(script, entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(given(&s), ["ask"]);
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+    // By then its list is known, and it starts right.
+    assert_eq!(run(&s, "s1", "t3").await["status"], "completed");
+    assert_eq!(begun(&s), ["-", "-", "ask"]);
+    assert_eq!(given(&s), ["ask"]);
+}
+
+/// Settings of the person's decide without the chat's mode, as for any agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_runs_in_a_mode_its_entry_names() {
+    let (_dir, mut entry) = as_program("fx");
+    entry["mode"] = json!("auto");
+    let s = following(later_script("full-access"), entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(begun(&s), ["auto"]);
+    assert!(!told_to_follow(&s).await);
+
+    // Its own variable stands, and no message goes to it where that asks less.
+    let (_dir, mut entry) = as_program("fx");
+    entry["env"]["FX_PERMISSION_MODE"] = json!("auto");
+    let s = following(later_script("auto"), entry, "manual").await;
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    let why = end["reason"].to_string();
+    assert!(why.contains("Pick a mode for it in the composer"), "{end}");
+    set(&s, "s1", "mode", json!("ask")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(begun(&s), ["auto", "ask"]);
 }
 
 /// An agent with Kiro's options: `mode` is its list of agents, and a switch,

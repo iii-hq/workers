@@ -136,9 +136,14 @@ const SPLIT_SENTENCE_CHARS = 160
  * question and follow it with a paragraph ("Build this? You get: ..."), so the
  * first `?` followed by more text ends the heading. Text with no `?` splits at
  * its first sentence end only when it is long; a short question stays whole.
+ *
+ * What a permission card asks about is a command or a file, not a paragraph
+ * (`whole`): it stays as it is, so nothing of it is folded away or put in
+ * another form before the person says yes.
  */
-export function splitQuestion(text: string): { lead: string; detail: string } {
+export function splitQuestion(text: string, whole = false): { lead: string; detail: string } {
   const trimmed = text.trim()
+  if (whole) return { lead: trimmed, detail: '' }
   const asked = /^([^?]*\?)\s+(\S[\s\S]*)$/.exec(trimmed)
   if (asked) return { lead: asked[1], detail: asked[2] }
   if (trimmed.length >= SPLIT_SENTENCE_CHARS) {

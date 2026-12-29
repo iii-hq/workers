@@ -8,8 +8,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::antigravity::{Checklist, Watch};
+use crate::builtin::names_package;
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
+use crate::opencode;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
 use crate::rpc::{Inbound, RpcError};
 
@@ -34,6 +36,15 @@ pub(crate) struct Habits {
     keeps_steps: bool,
     /// It sends its plan as calls of `update_steps`.
     update_steps: bool,
+    /// It has no mode that asks. In a chat that asks, its process starts with
+    /// something that does.
+    asks_at_start: Option<AsksBy>,
+    /// Its modes from the strictest on, where a client can't give it one for a
+    /// chat alone. Then a chat's mode only says which it may be in.
+    keeps_mode: &'static [&'static str],
+    /// The variable that gives one process its mode, and the modes it takes.
+    /// The agent saves nothing of it.
+    start_mode: Option<(&'static str, &'static [&'static str])>,
     pub(crate) modes: Modes,
     /// How this program can take a message on ACP version 1.
     pub(crate) steer: Option<Steer>,
@@ -47,6 +58,24 @@ pub(crate) enum AfterStop {
     Restart,
     /// fx stops waiting for reports on cancel. Close stops the sub-agents.
     CloseAndRestart,
+}
+
+/// The mode a process of an agent was started in, and with which variable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Begun {
+    pub(crate) variable: &'static str,
+    pub(crate) mode: &'static str,
+    /// The chat's permission mode gave it, and nobody picked it.
+    pub(crate) by_chat: bool,
+}
+
+/// What makes an agent without such a mode ask, from its start on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AsksBy {
+    /// Its own rules, turned to `ask` ([`crate::opencode`]).
+    Rules,
+    /// An extension of ours, as it has no rules ([`crate::pi`]).
+    Extension,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -95,6 +124,9 @@ const NONE: Habits = Habits {
     after_stop: AfterStop::Keep,
     keeps_steps: false,
     update_steps: false,
+    asks_at_start: None,
+    keeps_mode: &[],
+    start_mode: None,
     modes: CODEX,
 };
 
@@ -111,11 +143,14 @@ const ANTIGRAVITY: Habits = Habits {
 /// fx before 0.0.14, told by its `code`, needs its mode written in each
 /// session. Later ones have `auto`, and save each mode a client writes as the
 /// person's own for every new session, their terminal's included: those get
-/// only what the person picks.
+/// theirs with the start of the process, and none in a session.
 const FX: Habits = Habits {
     steer: Some(Steer::Fx),
     after_stop: AfterStop::CloseAndRestart,
     writes: &[OptionKind::Mode],
+    // In `auto` it reviews its own calls, in `full-access` nobody does.
+    keeps_mode: &["ask", "auto"],
+    start_mode: Some(("FX_PERMISSION_MODE", &["ask", "auto", "full-access"])),
     // `code` has fx review its own calls.
     modes: Modes {
         steps: &["ask", "code"],
@@ -134,6 +169,17 @@ const KIRO: Habits = Habits {
         mode_is_other: true,
         ..AUTOPILOT
     },
+    ..NONE
+};
+
+/// Its `mode` is one of its agents, such as Build and Plan.
+const OPENCODE: Habits = Habits {
+    asks_at_start: Some(AsksBy::Rules),
+    ..NONE
+};
+
+const PI: Habits = Habits {
+    asks_at_start: Some(AsksBy::Extension),
     ..NONE
 };
 
@@ -166,6 +212,10 @@ impl Habits {
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
+        // `npx`, or Node itself, runs the adapter named in its arguments.
+        if entry.args.iter().any(|arg| names_package(arg, "pi-acp")) {
+            return &PI;
+        }
         // On Windows a program from npm is a `.cmd`.
         let bare = [".exe", ".cmd"]
             .iter()
@@ -174,6 +224,8 @@ impl Habits {
             "agy" => &ANTIGRAVITY,
             "fx" => &FX,
             "kiro-cli" => &KIRO,
+            "opencode" => &OPENCODE,
+            "pi-acp" => &PI,
             _ => &NONE,
         }
     }
@@ -199,6 +251,66 @@ impl Habits {
             true => Some(Watch::begin(entry, session, grace, since).await),
             false => None,
         }
+    }
+
+    /// What the agent of `entry` starts with in a chat that asks. Settings the
+    /// entry gives it the same way are the person's word.
+    pub(crate) fn asks_by(entry: &AgentEntry) -> Option<AsksBy> {
+        let by = Habits::of(entry).asks_at_start;
+        by.filter(|by| *by != AsksBy::Rules || !entry.env.contains_key(opencode::SETTINGS))
+    }
+
+    /// The variable that gives the agent its mode at the start, for an entry
+    /// that doesn't set it itself, which is the person's word.
+    pub(crate) fn mode_variable(&self, entry: &AgentEntry) -> Option<&'static str> {
+        let (variable, _) = self.start_mode?;
+        (!entry.env.contains_key(variable)).then_some(variable)
+    }
+
+    /// That variable, whatever the entry says: for a mode somebody picked.
+    pub(crate) fn start_variable(&self) -> Option<&'static str> {
+        self.start_mode.map(|(variable, _)| variable)
+    }
+
+    /// `mode` as the variable takes it.
+    pub(crate) fn mode_at_start(&self, mode: &str) -> Option<&'static str> {
+        let (_, modes) = self.start_mode?;
+        modes.iter().find(|known| **known == mode).copied()
+    }
+
+    /// The mode a chat on `chat` starts the agent in, whose new sessions start
+    /// in `saved` by themselves. On Auto it is the agent's own, unless that is
+    /// known to ask less.
+    pub(crate) fn chat_starts_in(
+        &self,
+        chat: Option<ChatMode>,
+        saved: Option<&str>,
+    ) -> Option<&'static str> {
+        self.start_mode?;
+        match chat? {
+            ChatMode::Manual => self.keeps_mode.first().copied(),
+            ChatMode::Auto => {
+                let less = saved.is_some() && !self.asks_enough(ChatMode::Auto, saved);
+                self.keeps_mode.last().copied().filter(|_| less)
+            }
+            ChatMode::Full => None,
+        }
+    }
+
+    pub(crate) fn keeps_its_mode(&self) -> bool {
+        !self.keeps_mode.is_empty()
+    }
+
+    /// Whether an agent that keeps its own mode asks at least as much in `mode`
+    /// as a chat on `chat` shows. One it doesn't name counts as asking less.
+    pub(crate) fn asks_enough(&self, chat: ChatMode, mode: Option<&str>) -> bool {
+        let most = match chat {
+            ChatMode::Manual => 1,
+            ChatMode::Auto => 2,
+            ChatMode::Full => return true,
+        };
+        let mut known = self.keeps_mode.iter().take(most);
+        mode.is_some_and(|mode| known.any(|known| *known == mode))
     }
 
     /// The agent's own sentence about a model it can't use.
@@ -422,9 +534,23 @@ mod tests {
         assert_eq!(habits("/opt/kiro/bin/kiro-cli"), &KIRO);
         assert_eq!(habits("agy.exe"), &ANTIGRAVITY);
         assert_eq!(habits("fx.cmd"), &FX);
-        for other in ["opencode", "fx-agent", "/opt/fx/run"] {
+        assert_eq!(habits("/opt/bin/opencode"), &OPENCODE);
+        for other in ["opencode-next", "fx-agent", "/opt/fx/run"] {
             assert_eq!(habits(other), &NONE);
         }
+    }
+
+    #[test]
+    fn pi_is_told_by_its_adapter_whatever_runs_it() {
+        let runs = |command: &str, args: &[&str]| {
+            let entry = serde_json::json!({"command": command, "args": args});
+            let raw = serde_json::json!({"agents": {"k": entry}});
+            let settings = crate::config::parse(&crate::config::RawConfig::from_value(&raw));
+            Habits::of(&settings.agents["k"])
+        };
+        assert_eq!(runs("/opt/bin/pi-acp", &[]), &PI);
+        assert_eq!(runs("npx", &["-y", crate::builtin::PI_ACP]), &PI);
+        assert_eq!(runs("npx", &["-y", "other-acp"]), &NONE);
     }
 
     #[test]
