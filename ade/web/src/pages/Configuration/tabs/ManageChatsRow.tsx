@@ -25,9 +25,7 @@ export function ManageChatsRow() {
     try {
       await setAgentsManageChats(on)
     } catch (err) {
-      setError(
-        `Not saved: ${err instanceof Error ? err.message : String(err)}`,
-      )
+      setError(`Not saved: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setSaving(false)
     }

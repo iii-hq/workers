@@ -38,13 +38,13 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
   replaceHash,
   useWorkersConfigurationRoute,
 } from '@/hooks/use-hash-route'
-import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { getDefaultBackend } from '@/lib/backend'

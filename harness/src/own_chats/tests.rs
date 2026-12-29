@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::functions::observe::{agents_never_call, invoke};
-use crate::hooks::PreCallOutcome;
+use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::tests::{Fake, MAIN, main_record};
 use crate::types::turn::FunctionPolicy;
