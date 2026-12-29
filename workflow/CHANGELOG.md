@@ -10,5 +10,5 @@
 - **Workflows shows runs across chats.** Runs that need approval come first.
   Expand a run to see its steps or open its chat to review a request.
   If the approval check fails, the page says so and lets you try again.
-  The list updates on run and approval changes and checks once a minute
-  for anything it missed.
+  The list updates on run and approval changes. It checks once a minute
+  only while the run observer is unavailable or a read failed.

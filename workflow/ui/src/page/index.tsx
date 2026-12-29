@@ -16,10 +16,11 @@ import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ChevronRight, MessageSquare, Workflow } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { WorkflowSteps } from '../context-section/steps'
-import { readWorkflowDetails, WORKFLOW_DETAILS_MS, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
+import { readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
 import { isLiveRun, type WorkflowRunView } from '../lib/run-view'
+import { observeTurns } from './observe'
 import { type Summary, useChatNames, usePage, usePageVisible } from './use-page'
 
 function outcome(run: Summary): [BadgeVariant, string] {
@@ -46,31 +47,37 @@ function Retry({ headline, retry }: { headline: string; retry: () => void }) {
   )
 }
 
-type RowProps = { host: Host; active: boolean; run: Summary }
+type RowProps = { host: Host; active: boolean; run: Summary; revision: number }
 
-function Steps({ host, active, run }: RowProps) {
+function Steps({ host, active, run, revision }: RowProps) {
   const [view, setView] = useState<WorkflowRunView | null>()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const { run_id: runId, title, created_at: at } = run
   const ended = !isLiveRun(run.status)
+  const loaded = useRef<{ revision: number; attempt: number } | undefined>(undefined)
   useEffect(() => {
-    if (!active) return
+    if (!active || ended) return
+    return observeTurns(host.iii, runId, () => setAttempt((n) => n + 1))
+  }, [host.iii, active, ended, runId])
+  useEffect(() => {
+    if (!active || (loaded.current?.revision === revision && loaded.current.attempt === attempt)) return
     let disposed = false
     let timer: number | undefined
     const visible = () => !disposed && !document.hidden
     const read = async () => {
       const ref = { runId, at, title: title ?? undefined }
       try {
-        const next = await readWorkflowDetails(host.iii, ref, ended, visible)
+        const next = await readWorkflowDetails(host.iii, ref, visible)
         if (disposed) return
+        loaded.current = { revision, attempt }
         setView(next)
         setFailed(false)
-        // A detail read already in flight can predate the completion event.
-        if (next?.live) timer = window.setTimeout(read, ended ? WORKFLOW_REFRESH_MS : WORKFLOW_DETAILS_MS)
       } catch {
-        if (!disposed) setFailed(true)
+        if (disposed) return
+        setFailed(true)
+        timer = window.setTimeout(read, WORKFLOW_REFRESH_MS)
       }
     }
     void read()
@@ -78,7 +85,7 @@ function Steps({ host, active, run }: RowProps) {
       disposed = true
       window.clearTimeout(timer)
     }
-  }, [host.iii, active, ended, runId, at, title, attempt])
+  }, [host.iii, active, runId, at, title, revision, attempt])
 
   if (failed) return <Retry headline="Could not load steps" retry={() => setAttempt((n) => n + 1)} />
   if (view === undefined) return <p role="status">Loading steps…</p>
@@ -96,7 +103,7 @@ function Steps({ host, active, run }: RowProps) {
   )
 }
 
-function RunRow({ host, run, active, chatName }: RowProps & { chatName?: string }) {
+function RunRow({ host, run, active, chatName, revision }: RowProps & { chatName?: string }) {
   const [open, setOpen] = useState(false)
   const format = useDateTimeFormat()
   const [variant, label] = outcome(run)
@@ -137,7 +144,7 @@ function RunRow({ host, run, active, chatName }: RowProps & { chatName?: string 
           <span>{chatName || session || 'Started outside chat'}</span>
         )}
       </div>
-      {open && <Steps host={host} active={active} run={run} />}
+      {open && <Steps host={host} active={active} run={run} revision={revision} />}
     </div>
   )
 }
@@ -190,6 +197,7 @@ function RunList({
               host={host}
               active={active}
               run={run}
+              revision={page.details.get(run.run_id) ?? 0}
               chatName={names.get(run.caller_session_id ?? '')}
             />
           ))}

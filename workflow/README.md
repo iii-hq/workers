@@ -1370,14 +1370,13 @@ The page warns that runs needing approval may look like they're running and
 offers **Try again**. Without an approval gate, the field and warning stay absent.
 Only expanded runs request live step details.
 
-While visible, the list refreshes when a run ends, a node's turn starts or
-ends, or an approval is requested or settled. There are no separate events
-for a run starting, a step changing, or a pause or resume. The page also
-observes successful calls to `workflow::start`, `workflow::tick` (unless
-skipped), `workflow::skip`, `workflow::pause` and `workflow::resume`. It
-checks again on focus and after a minute without an update to catch missed
-changes. The order can change between pages. `workflow::list-all` is refused
-to agents and guests, like the other lists over all chats.
+While visible, the list observes `workflow::on-run-changed` and the approval
+gate's `approval::on-pending-created` and `approval::on-pending-resolved`.
+Only an expanded live run follows its steps' harness turns for usage and
+whether a step is parked. The page reads again when its observer becomes
+active, on focus and on reconnect. It checks once a minute while the run
+observer is unavailable (including on an older worker) or a list or approval
+read needs another try. The order can change between pages.
 
 The Workflow section in the chat's Context panel lists the chat's runs with
 `workflow::list` and follows each with `workflow::status`. The worker also

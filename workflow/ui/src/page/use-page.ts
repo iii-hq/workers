@@ -3,6 +3,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import { runStatusSchema, safeParseResponse } from '../lib/parsers'
+import { observeChanges } from './observe'
 
 const summary = z.object({
   run_id: z.string(),
@@ -22,7 +23,7 @@ const pageSchema = z.object({
   approvals_unknown: z.boolean().optional(),
 })
 export type Summary = z.infer<typeof summary>
-type Page = z.infer<typeof pageSchema>
+type Page = z.infer<typeof pageSchema> & { details: Map<string, number> }
 type Failure = 'missing' | 'error'
 
 function subscribe(change: () => void) {
@@ -36,51 +37,6 @@ export function usePageVisible(visible = true) {
 }
 
 const FALLBACK_MS = 60_000
-// Match the worker's node sessions and the direct children indexed by holds.
-const node = { 'input.session_id': { $prefix: 'wf_' } }
-const approval = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
-const changes = [
-  { function_id: 'workflow::on-run-completed' },
-  { function_id: 'workflow::start' },
-  { function_id: 'workflow::pause' },
-  { function_id: 'workflow::resume' },
-  { function_id: 'workflow::skip' },
-  { function_id: 'workflow::tick', filters: { 'output.skipped': { $eq: false } } },
-  { function_id: 'harness::on-turn-started', filters: node },
-  { function_id: 'harness::on-turn-completed', filters: node },
-  { function_id: 'approval::on-pending-created', filters: approval },
-  { function_id: 'approval::on-pending-resolved', filters: approval },
-]
-
-let instance = 0
-
-function observeChanges(iii: ExtensionIii, refresh: () => Promise<void>) {
-  const id = `iii::workflow_page_${++instance}`
-  const dispose: Array<() => void> = []
-  try {
-    dispose.push(iii.on(id, refresh))
-  } catch {
-    return
-  }
-  for (const change of changes) {
-    try {
-      // A successful call is enough. Leave turn results and approval details out.
-      const source = { ...change, capture: [] }
-      dispose.push(iii.observe(source, `${id}::${iii.browserId}`))
-    } catch {
-      // One unavailable source shouldn't stop the others.
-    }
-  }
-  return () => {
-    for (const off of dispose.reverse()) {
-      try {
-        off()
-      } catch {
-        // Keep releasing the other observers and the handler.
-      }
-    }
-  }
-}
 
 export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
   const [page, setPage] = useState<Page>()
@@ -91,52 +47,79 @@ export function usePage(iii: ExtensionIii, active: boolean, offset: number) {
     if (!active) return
     let disposed = false
     let reading = false
-    let again = false
     let timer: number | undefined
+    let all = false
+    let changed = new Set<string>()
+    let recovering = false
 
     // A change during a read may be newer than the reply. Coalesce a burst
     // into one more read, and start the next timer only after the reply.
-    const refresh = async () => {
+    const refresh = async (runId?: string): Promise<void> => {
+      if (disposed || document.hidden) return
+      if (runId) changed.add(runId)
+      else all = true
+      if (!reading) await read()
+    }
+    const read = async () => {
       if (disposed || document.hidden) return
       window.clearTimeout(timer)
-      if (reading) {
-        again = true
-        return
-      }
       reading = true
+      const updateAll = all || recovering
+      const updates = changed
+      all = false
+      changed = new Set()
       try {
         const reply = await iii.call('workflow::list-all', { offset }, { timeoutMs: 15_000 })
         if (disposed) return
         const next = safeParseResponse(pageSchema, reply)
         if (!next) throw new Error('Invalid workflow list')
-        setPage(next)
+        // Leave other unfolded runs alone when a single run changed.
+        setPage((prior) => {
+          const details = new Map<string, number>()
+          for (const run of next.runs) {
+            const previous = prior?.details.get(run.run_id) ?? 0
+            details.set(run.run_id, previous + (updateAll || updates.has(run.run_id) ? 1 : 0))
+          }
+          return { ...next, details }
+        })
         setFailure(undefined)
+        recovering = !!next.approvals_unknown
       } catch (error) {
         if (disposed) return
         const missing =
           errorCode(error)?.toLowerCase() === 'function_not_found' ||
           /function_not_found|function .*not (found|registered)|unknown function/i.test(errorMessage(error))
+        recovering = true
         setFailure(missing ? 'missing' : 'error')
         if (missing) return
       } finally {
         reading = false
       }
-      if (again) {
-        again = false
-        void refresh()
-      } else {
+      if (all || changed.size) {
+        void read()
+      } else if (recovering || !watch.live()) {
         timer = window.setTimeout(refresh, FALLBACK_MS)
       }
     }
 
-    const stopObserving = observeChanges(iii, refresh)
-    window.addEventListener('focus', refresh)
+    const watch = observeChanges(iii, refresh)
+    const focus = () => {
+      void refresh()
+    }
+    let mounted = false
+    const offConnection = iii.addConnectionStateListener?.((state) => {
+      // The SDK immediately reports the current state on registration.
+      if (mounted && state === 'connected') void watch.reconnect()
+    })
+    mounted = true
+    window.addEventListener('focus', focus)
     void refresh()
     return () => {
       disposed = true
       window.clearTimeout(timer)
-      window.removeEventListener('focus', refresh)
-      stopObserving?.()
+      window.removeEventListener('focus', focus)
+      offConnection?.()
+      watch.stop()
     }
   }, [iii, active, offset, attempt])
 

@@ -63,7 +63,10 @@ const offHandler = vi.fn()
 const observe = vi.fn(() => offObserver)
 const removePage = vi.fn()
 let target: string
-let refresh: () => Promise<void>
+let refresh: (event?: unknown) => Promise<void>
+let turn: () => void
+let connection: (state: string) => void
+const offConnection = vi.fn()
 let registration: PageRegistration
 let root: Root
 let container: HTMLElement
@@ -101,9 +104,17 @@ beforeEach(() => {
       observe,
       browserId: 'tab',
       on: (id: string, handler: typeof refresh) => {
-        target = `${id}::tab`
-        refresh = handler
+        if (id.startsWith('iii::workflow_steps_')) turn = handler
+        else {
+          target = `${id}::tab`
+          refresh = handler
+        }
         return offHandler
+      },
+      addConnectionStateListener: (handler: typeof connection) => {
+        connection = handler
+        connection('connected')
+        return offConnection
       },
     },
   } as unknown as Host)
@@ -247,24 +258,121 @@ it('opens shared steps read-only, including one step, and stops reading on colla
   expect(text()).not.toContain('Review draft')
 })
 
-it('observes changes across chats without asking for turn results or approval details', async () => {
+const observerState = (state: string) => act(async () => refresh({ observer_id: target, state }))
+
+it('observes stored changes and approvals, with turn events only for an unfolded run', async () => {
+  status.mockResolvedValue(LIVE)
   await render()
+  expect(observe).toHaveBeenCalledTimes(4)
+  expect(observe).toHaveBeenCalledWith('workflow::on-run-changed', target, { id: target })
+  expect(observe).toHaveBeenCalledWith(
+    { function_id: 'engine::on-observers-changed', filters: { 'input.observer_id': { $eq: target } } },
+    target,
+  )
   const node = { 'input.session_id': { $prefix: 'wf_' } }
-  const approval = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
-  for (const source of [
-    { function_id: 'workflow::on-run-completed' },
-    { function_id: 'workflow::start' },
-    { function_id: 'workflow::pause' },
-    { function_id: 'workflow::resume' },
-    { function_id: 'workflow::skip' },
-    { function_id: 'workflow::tick', filters: { 'output.skipped': { $eq: false } } },
-    { function_id: 'harness::on-turn-started', filters: node },
-    { function_id: 'harness::on-turn-completed', filters: node },
-    { function_id: 'approval::on-pending-created', filters: approval },
-    { function_id: 'approval::on-pending-resolved', filters: approval },
-  ]) {
-    expect(observe).toHaveBeenCalledWith({ ...source, capture: [] }, target)
+  const filters = { $or: [node, { 'input.session_metadata.parent_session_id': { $prefix: 'wf_' } }] }
+  for (const function_id of ['approval::on-pending-created', 'approval::on-pending-resolved']) {
+    expect(observe).toHaveBeenCalledWith({ function_id, filters, capture: [] }, target)
   }
+  await observerState('active')
+  await click('Check the report')
+  for (const function_id of ['harness::on-turn-started', 'harness::on-turn-completed']) {
+    expect(observe).toHaveBeenCalledWith(
+      { function_id, filters: { 'input.session_id': { $prefix: 'wf_r_live_' } }, capture: [] },
+      expect.stringMatching(/workflow_steps_.*::tab$/),
+    )
+  }
+  list.mockClear()
+  await advance(120_000)
+  expect(list).not.toHaveBeenCalled()
+  expect(status).toHaveBeenCalledOnce()
+  await act(async () => turn())
+  expect(list).not.toHaveBeenCalled()
+  expect(status).toHaveBeenCalledTimes(2)
+  await act(async () => refresh({ run_id: 'unrelated' }))
+  expect(status).toHaveBeenCalledTimes(2)
+  await act(async () => refresh({ run_id: live.run_id }))
+  expect(status).toHaveBeenCalledTimes(3)
+  await click('Check the report')
+  expect(offObserver).toHaveBeenCalledTimes(2)
+})
+
+it('stops fallback reads on activation and catches up on focus, reconnect and reactivation', async () => {
+  await render()
+  await observerState('pending')
+  expect(list).toHaveBeenCalledOnce()
+  await observerState('active')
+  expect(list).toHaveBeenCalledTimes(2)
+  await advance(120_000)
+  expect(list).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  expect(list).toHaveBeenCalledTimes(3)
+  await act(async () => {
+    connection('disconnected')
+    connection('connected')
+  })
+  expect(list).toHaveBeenCalledTimes(4)
+  await observerState('active')
+  expect(list).toHaveBeenCalledTimes(5)
+  await observerState('suspended')
+  await advance(60_000)
+  expect(list).toHaveBeenCalledTimes(7)
+  await render(false)
+  expect(offConnection).toHaveBeenCalledOnce()
+})
+
+it('retries failed reads with an active observer and stops after recovery', async () => {
+  await render()
+  list.mockRejectedValueOnce(new Error('unavailable'))
+  await observerState('active')
+  expect(text()).toContain('Could not load workflows')
+  await advance(60_000)
+  expect(text()).not.toContain('Could not load workflows')
+  await advance(120_000)
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('retries an incomplete approval check even while observing changes', async () => {
+  await render()
+  list.mockResolvedValueOnce({ runs: [live], total: 1, approvals_unknown: true })
+  await observerState('active')
+  expect(text()).toContain("Couldn't check")
+  await advance(60_000)
+  expect(text()).not.toContain("Couldn't check")
+  await advance(60_000)
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('retries a failed step read once and leaves a healthy unfolded run alone', async () => {
+  status.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(LIVE)
+  await render()
+  await observerState('active')
+  await click('Check the report')
+  expect(text()).toContain('Could not load steps')
+  await advance(WORKFLOW_REFRESH_MS)
+  expect(text()).not.toContain('Could not load steps')
+  await advance(120_000)
+  expect(status).toHaveBeenCalledTimes(2)
+})
+
+it('reads the steps again when a run changes during a detail read', async () => {
+  let finish!: (reply: unknown) => void
+  status.mockResolvedValue({ ...BATCH, run_id: live.run_id })
+  status.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  await render()
+  await click('Check the report')
+  await act(async () => refresh({ run_id: live.run_id }))
+  await act(async () => refresh({ run_id: live.run_id }))
+  expect(status).toHaveBeenCalledOnce()
+  await act(async () => finish(LIVE))
+  expect(status).toHaveBeenCalledTimes(2)
+  expect(container.querySelectorAll('[data-workflow-phase]')).toHaveLength(2)
 })
 
 it('coalesces changes during a read and waits a minute between fallback reads, live or idle', async () => {
@@ -313,7 +421,7 @@ it('refreshes on completion and reads the final steps once', async () => {
   await render()
   await click('Run tests')
   expect(text()).toContain('Running')
-  await act(async () => refresh())
+  await act(async () => refresh({ run_id: ended.run_id }))
   expect(text()).toContain('Completed')
   expect(text()).toContain('2 of 2 steps done')
   expect(container.querySelectorAll('[data-workflow-phase]')).toHaveLength(2)
@@ -329,7 +437,7 @@ it('does no reads in a hidden pane or document, including on focus or a stale ev
   await click('Check the report')
   await render(false)
   expect(offObserver).toHaveBeenCalledTimes(observe.mock.calls.length)
-  expect(offHandler).toHaveBeenCalledOnce()
+  expect(offHandler).toHaveBeenCalledTimes(2)
   call.mockClear()
   await act(async () => refresh())
   await advance(60_000)
