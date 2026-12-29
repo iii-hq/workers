@@ -493,6 +493,11 @@ impl Firing<'_> {
                 request["options"]["agent"] = json!(profile);
             }
         }
+        let before = if agent.quiet {
+            quiet::row::read(bus, &session_id, within(LAST_LOOK_TIMEOUT)).await
+        } else {
+            None
+        };
         let mut patience = within(SEND_TIMEOUT);
         // The engine counts in milliseconds.
         if patience.as_millis() == 0 {
@@ -567,6 +572,7 @@ impl Firing<'_> {
                             &sent,
                             &prompt,
                             time.waited,
+                            before.as_ref(),
                         )
                         .await =>
                 {
@@ -733,6 +739,7 @@ async fn found_nothing(
     sent: &Value,
     prompt: &str,
     waited: bool,
+    before: Option<&Value>,
 ) -> bool {
     let turn = &sent["turn_id"];
     if !turn.is_string() || sent["queued"] == true || sent["merged"] == true {
@@ -748,13 +755,58 @@ async fn found_nothing(
     if !its_own || ended(&status) != Some(Outcome::Ok) || !alone || !whole {
         return false;
     }
+    // Read the session clock before the answer: a later message must never
+    // be included in the time we say was quiet.
+    let mut after = if before.is_some() {
+        quiet::row::read(bus, session_id, LAST_LOOK_TIMEOUT).await
+    } else {
+        None
+    };
+    let mut chat = last_messages(bus, session_id).await;
+    // The harness finishes the turn before it writes the chat's status.
+    // Somebody can write while we wait, so read the answer again afterwards.
+    if after
+        .as_ref()
+        .is_some_and(|meta| meta["status"] == "working")
+    {
+        if !chat["messages"]
+            .as_array()
+            .is_some_and(|m| quiet::answered(m, prompt))
+        {
+            return false;
+        }
+        let wait = async {
+            for _ in 1..5 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let meta = quiet::row::read(bus, session_id, LAST_LOOK_TIMEOUT).await?;
+                if meta["status"] != "working" {
+                    return Some(meta);
+                }
+            }
+            None
+        };
+        after = tokio::time::timeout(LAST_LOOK_TIMEOUT, wait)
+            .await
+            .unwrap_or_default();
+        chat = last_messages(bus, session_id).await;
+    }
+    let Some(messages) = chat["messages"].as_array() else {
+        return false;
+    };
+    if !quiet::answered(messages, prompt) || !nobody_below_worked(bus, session_id, began).await {
+        return false;
+    }
+    if let (Some(before), Some(after)) = (before, after) {
+        quiet::row::remember(bus, before, &after, messages, LAST_LOOK_TIMEOUT).await;
+    }
+    true
+}
+
+async fn last_messages(bus: &dyn Bus, session_id: &str) -> Value {
     // As far back as it goes: another harness writes each step on its own.
     let request = json!({ "session_id": session_id, "limit": 500, "include_image_data": false });
     let call = Outgoing::new(MESSAGES_FN, request, LAST_LOOK_TIMEOUT);
-    let chat = bus.call(call).await.unwrap_or_default();
-    let messages = chat["messages"].as_array();
-    messages.is_some_and(|messages| quiet::answered(messages, prompt))
-        && nobody_below_worked(bus, session_id, began).await
+    bus.call(call).await.unwrap_or_default()
 }
 
 /// Whether no sub-agent of the chat worked since the run `began`. One of any
@@ -1048,7 +1100,7 @@ mod tests {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
         /// What `session::get` answers.
-        chat: Result<Value, Error>,
+        chat_answer: Option<Result<Value, Error>>,
         calls: Mutex<Vec<Outgoing>>,
         /// The harness the chat was moved to: a send that names one is refused.
         moved: bool,
@@ -1071,6 +1123,10 @@ mod tests {
         asks: Vec<Value>,
         /// What the chat has after the prompt.
         after: Vec<Value>,
+        /// Reads that still see a working chat after the turn ended.
+        still_working: usize,
+        /// A new message while the chat catches up.
+        wrote: bool,
         /// The chats of its sub-agents; `None`, an error.
         below: Option<Vec<Value>>,
     }
@@ -1090,7 +1146,7 @@ mod tests {
                 check_delay: Duration::ZERO,
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
-                chat: Ok(json!({ "meta": {} })),
+                chat_answer: None,
                 calls: Mutex::default(),
                 moved: false,
                 absent: Mutex::default(),
@@ -1102,6 +1158,8 @@ mod tests {
                 pending: Vec::new(),
                 asks: Vec::new(),
                 after: Vec::new(),
+                still_working: 0,
+                wrote: false,
                 below: Some(Vec::new()),
             }
         }
@@ -1164,8 +1222,6 @@ mod tests {
                     statuses.pop_front();
                 }
                 Ok(next)
-            } else if call.function_id == SESSION_GET_FN {
-                self.chat.clone()
             } else if call.function_id == HARNESSES_FN {
                 let mut absent = self.absent.lock().unwrap();
                 let there = *absent == 0;
@@ -1181,10 +1237,38 @@ mod tests {
                 let state = &call.payload["state"];
                 let asks = self.asks.iter().filter(|ask| ask["state"] == *state);
                 Ok(json!({ "entries": asks.collect::<Vec<_>>() }))
+            } else if call.function_id == SESSION_GET_FN
+                && let Some(answer) = &self.chat_answer
+            {
+                answer.clone()
+            } else if call.function_id == SESSION_GET_FN {
+                let calls = self.calls.lock().unwrap();
+                let sent = calls.iter().any(|c| c.function_id == HARNESS_SEND_FN);
+                let reads = calls
+                    .iter()
+                    .filter(|c| c.function_id == "session::get")
+                    .count();
+                let working = sent && reads <= self.still_working;
+                Ok(json!({ "meta": {
+                    "session_id": call.payload["session_id"], "metadata": { "cron_schedule": "s1" },
+                    "status": if working { "working" } else { "done" },
+                    "created_at": 1, "updated_at": if sent { 30 } else { 10 },
+                    "message_count": if sent { 2 + self.after.len() } else { 1 },
+                } }))
             } else if call.function_id == MESSAGES_FN {
                 let sent = self.sent()["message"].clone();
                 let mut messages = vec![says("user", sent.as_str().unwrap())];
                 messages.extend(self.after.iter().cloned());
+                if self.wrote
+                    && self
+                        .calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c.function_id == MESSAGES_FN)
+                {
+                    messages.push(says("user", "And the mail?"));
+                }
                 Ok(json!({ "messages": messages, "has_more": true }))
             } else if call.function_id == CHATS_FN {
                 let parent = &call.payload["metadata"]["parent_session_id"];
@@ -1627,6 +1711,26 @@ mod tests {
                 let harness = answering(json!({}), &done, after);
                 let outcome_of = run(&harness, &quietly(schedule.clone())).await;
                 assert_eq!(outcome_of, outcome, "{:?}", harness.after);
+                let patches: Vec<_> = harness
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|call| call.function_id == "session::patch-meta")
+                    .map(|call| call.payload.clone())
+                    .collect();
+                if outcome == Outcome::Quiet {
+                    assert_eq!(
+                        patches,
+                        [json!({
+                            "session_id": harness.sent()["session_id"],
+                            "set": { "cron_quiet": { "previous": 10, "through": 30 } },
+                            "touch": false,
+                        })]
+                    );
+                } else {
+                    assert!(patches.is_empty());
+                }
                 let sent = harness.sent();
                 let prompt = sent["message"].as_str().unwrap();
                 assert!(
@@ -1645,6 +1749,28 @@ mod tests {
         let harness = answering(json!({}), &failed, nothing());
         let outcome = run(&harness, &quietly(schedule(None, None))).await;
         assert_eq!(outcome, Outcome::Failed("no credit".to_string()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_run_waits_briefly_for_done_and_checks_the_answer_again() {
+        let done = json!({ "status": "completed", "turn_id": "t-1" });
+        for (still_working, wrote, outcome, patches) in [
+            (2, false, Outcome::Quiet, 1),
+            (2, true, Outcome::Ok, 0),
+            (10, false, Outcome::Quiet, 0),
+        ] {
+            let harness = Harness {
+                still_working,
+                wrote,
+                ..answering(json!({}), &done, nothing())
+            };
+            assert_eq!(run(&harness, &quietly(schedule(None, None))).await, outcome);
+            let calls = harness.calls.lock().unwrap();
+            let count = |id: &str| calls.iter().filter(|call| call.function_id == id).count();
+            assert_eq!(count("session::get"), 1 + (still_working + 1).min(5));
+            assert_eq!(count(MESSAGES_FN), 2);
+            assert_eq!(count("session::patch-meta"), patches);
+        }
     }
 
     /// Prevents: "nothing" said to another message taken for this run's answer,
@@ -2412,7 +2538,7 @@ mod tests {
         ] {
             let started = Instant::now();
             let harness = Harness {
-                chat,
+                chat_answer: Some(chat),
                 ..Harness::with(&[running.clone(), Value::Null])
             };
             let outcome = run(&harness, &schedule(Some("chat-7"), None)).await;

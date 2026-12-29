@@ -84,6 +84,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { chatListRow } from '@/lib/quiet-run'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -1477,9 +1478,16 @@ export function withServerUpdatedAt(
   conversation: Conversation,
   meta: Pick<SessionMeta, 'updated_at'>,
 ): Conversation {
-  return meta.updated_at > conversation.updatedAt
-    ? { ...conversation, updatedAt: meta.updated_at }
-    : conversation
+  const newer =
+    conversation.serverStatusUpdatedAt !== undefined &&
+    meta.updated_at > conversation.serverStatusUpdatedAt &&
+    meta.updated_at > (conversation.serverActivityAt ?? -Infinity)
+  if (!newer && meta.updated_at <= conversation.updatedAt) return conversation
+  return {
+    ...conversation,
+    updatedAt: Math.max(conversation.updatedAt, meta.updated_at),
+    ...(newer ? { serverActivityAt: meta.updated_at } : {}),
+  }
 }
 
 /** Apply one partial lifecycle event without letting an older delivery turn a
@@ -1675,6 +1683,7 @@ export function mergeConversationMeta(
       meta.updated_at,
     ),
     updatedAt: Math.max(existing.updatedAt, meta.updated_at),
+    serverActivityAt: existing.serverActivityAt,
   }
   if (metadataIsStale) {
     Object.assign(merged, {
@@ -3484,6 +3493,10 @@ export function useConversations(
                     parents,
                   ),
                   updatedAt: event.timestamp,
+                  serverActivityAt: Math.max(
+                    conversation.serverActivityAt ?? -Infinity,
+                    event.timestamp,
+                  ),
                 },
                 item.message?.role === 'assistant',
               ),
@@ -3517,6 +3530,10 @@ export function useConversations(
                     parents,
                   ),
                   updatedAt: event.timestamp,
+                  serverActivityAt: Math.max(
+                    conversation.serverActivityAt ?? -Infinity,
+                    event.timestamp,
+                  ),
                 },
                 item.message?.role === 'assistant',
               ),
@@ -3802,7 +3819,9 @@ export function useConversations(
      them (chat-archive §7). */
   const listedConversations = useMemo(() => {
     void archiveVersion
-    return visibleConversations(conversations, archiveRef.current)
+    return visibleConversations(conversations, archiveRef.current).map(
+      chatListRow,
+    )
   }, [conversations, archiveVersion])
 
   /* Ensure there's always a sensible "active" pointer at the start: a chat

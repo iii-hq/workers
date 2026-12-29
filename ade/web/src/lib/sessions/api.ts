@@ -86,7 +86,12 @@ export async function listSessions(): Promise<SessionMeta[]> {
     next_cursor?: string | null
   }>(
     'session::list',
-    { limit: LIST_PAGE_LIMIT, order: 'updated_desc', archived: 'exclude' },
+    {
+      limit: LIST_PAGE_LIMIT,
+      order: 'updated_desc',
+      archived: 'exclude',
+      chat_list: true,
+    },
     { timeoutMs: 10_000 },
   )
   setListHasMore(Boolean(resp?.next_cursor))
