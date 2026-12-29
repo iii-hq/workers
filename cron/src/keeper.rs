@@ -1126,8 +1126,7 @@ impl Keeper {
             if !entry.expects(&definition, &log, due) {
                 return;
             }
-            let on_time =
-                matches!(sleep_until(next).await, Woke::After(late) if late <= self.patience.grace);
+            let on_time = matches!(sleep_until(Utc::now, next).await, Woke::After(late) if late <= self.patience.grace);
             if !on_time {
                 // The computer slept through it, and maybe through others; or
                 // its clock was put back, and this one is hours away.
@@ -2373,23 +2372,25 @@ fn missed_between(
     })
 }
 
-enum Woke {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Woke {
     /// This long after the time.
     After(TimeDelta),
     /// The wall clock was put back meanwhile, by more than a moment.
     PutBack,
 }
 
-/// Sleeps until the wall clock reads `at`.
-async fn sleep_until(at: DateTime<Utc>) -> Woke {
+/// Sleeps until the wall clock, `now`, reads `at`.
+pub(crate) async fn sleep_until(now: impl Fn() -> DateTime<Utc>, at: DateTime<Utc>) -> Woke {
     loop {
-        let (slept, from) = (tokio::time::Instant::now(), Utc::now());
+        let (slept, from) = (tokio::time::Instant::now(), now());
         let left = at - from;
-        let Ok(left) = left.to_std() else {
+        // Zero is there too: a sleep of no time would look again and again.
+        let Some(left) = left.to_std().ok().filter(|left| !left.is_zero()) else {
             return Woke::After(-left);
         };
         tokio::time::sleep(left.min(LONGEST_SLEEP)).await;
-        if was_put_back(from, Utc::now(), slept.elapsed()) {
+        if was_put_back(from, now(), slept.elapsed()) {
             return Woke::PutBack;
         }
     }

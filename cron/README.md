@@ -130,8 +130,11 @@ The event, the function's input and what its observers observe:
   form the worker emits: RFC 3339 with `+00:00`.
 - **Metadata.** The observer's `metadata` arrives as each delivery's sidecar.
 - **Missed fires.** Fires while the worker is stopped, or disconnected from
-  the engine, are skipped; there is no catch-up replay. A saved schedule
-  records them, and may run once for them.
+  the engine, are skipped; there is no catch-up replay. After a
+  computer slept over a fire, its observers get that one within half a minute
+  of its return, with its own `scheduled_time`; the ones after it that passed
+  meanwhile are skipped. A saved schedule records what it missed, and may run
+  once for it.
 - **Day of week.** Write it as a name (`Mon` ... `Sun`). Numerically the crate
   counts Sunday as 1, so `0 0 9 * * 1` fires on Sunday, not Monday.
 - **Private.** Only this worker calls `cron::on-tick`; a call from another

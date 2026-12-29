@@ -224,7 +224,7 @@ async fn a_restart_keeps_the_wait_and_the_one_run_it_owes() {
         keeper.kill();
         // The harness comes back later than this worker.
         lock(&world.targets).remove(LIMITS);
-        let _ = sleep_until(instant(first + 5000)).await;
+        let _ = sleep_until(Utc::now, instant(first + 5000)).await;
         let keeper = start(&world).await;
         until("the rest is dealt with", || {
             log(&keeper, &id).last_scheduled_at == Some(first + 4000)

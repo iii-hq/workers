@@ -174,11 +174,45 @@ class SkillFileTests(unittest.TestCase):
         # A design guide: no block for the agent to run, so nothing for the discovery and shell checks to cover.
         self.assertEqual(blocks("iii-backend"), {})
 
+    def test_backend_splits_by_domain_and_takes_the_librarys_language(self):
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        rule = " ".join(text.split("\n## 4. The project's workers\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("One worker per domain, each in the language whose ecosystem has a ready library",
+                       "Each worker registers its own domain's functions and no other's",
+                       "Such a call is outside the caller's transaction",
+                       "A product whose function ids all share one prefix still has its domains",
+                       "Do not split existing code unasked", "a table, an entity or a technical layer is not one",
+                       "a row written in that transaction, enqueued (`queue`, section 5) after the commit and again on a "
+                       "`cron::on-tick`, until it is marked sent",
+                       "a library that exists only in Python makes that domain a Python worker",
+                       "When no library decides, see section 8"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, rule)
+        # What it said before 0.3.2: all of the project's code in one worker, in Rust by default.
+        for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker",
+                     "a module and a function prefix", "can all live in one worker",
+                     "the only reason for a worker besides the project's own", "workers/shop",
+                     # A topic reaches only a consumer that is back within the queue's retention.
+                     "or topics with", "fan-out by topic"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, text)
+        self.assertIn("`CallAction.Enqueue({ queue })` to a queue defined with `queue::define`", text)
+        readme = " ".join((KIT / "README.md").read_text().split())
+        for needed in ("the project's code as one worker per domain", "**One worker per domain:**",
+                       "the library that does a domain's own work when no registry worker does it",
+                       "a project worker too in production where no library decides",
+                       "existing code is not split unasked"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, readme)
+        self.assertNotIn("One worker for the project's code", readme)
+
     def test_backend_says_how_to_be_ready_for_iii_cloud(self):
         # A project built with 0.2.4 stopped on each of these at its first deploy.
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
         section = " ".join(text.split("\n## 10. Ready for iii cloud\n", 1)[1].split("\n## ", 1)[0].split())
         for needed in ("`cloud:` block", "`healthcheck`", "strip: false", "`worker-compose.lock`", "`Cargo.lock`",
+                       "one command for the whole project, run in each project worker's folder",
+                       "order them before the project's workers. When a worker starts",
                        "`secret://NAME` the code resolves is written in the `config_override`",
                        "environment's own `secrets` vault", "iii cloud replaces the whole connection", "IIICLOUD_URL"):
             with self.subTest(needed=needed):

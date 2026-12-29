@@ -56,6 +56,24 @@ const COALESCE: std::time::Duration = std::time::Duration::from_millis(50);
 /// masquerade as a valid future instant.
 pub const MAX_TIMER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+/// The longest sleep between two looks at the wall clock. A computer that slept
+/// wakes up to another time, and tokio's clock stood still meanwhile.
+const LONGEST_SLEEP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Sleeps until `now` (epoch ms) reaches `at_ms`, or for as long as that was
+/// away at the start: a clock put back meanwhile holds nothing up.
+async fn sleep_until(at_ms: i64, now: impl Fn() -> i64) {
+    let left = || std::time::Duration::from_millis((at_ms - now()).max(0) as u64);
+    let end = tokio::time::Instant::now() + left();
+    loop {
+        let wait = left().min(end.saturating_duration_since(tokio::time::Instant::now()));
+        if wait.is_zero() {
+            return;
+        }
+        tokio::time::sleep(wait.min(LONGEST_SLEEP)).await;
+    }
+}
+
 /// An observer's args: the instant it wants the call at.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -152,7 +170,25 @@ impl OneShots {
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        let id = id.into();
+        self.after(id.into(), sleep_until(at_ms, AgentMessage::now_ms), work);
+    }
+
+    /// [`arm`](Self::arm), but only the time this computer is awake counts from
+    /// now on: for how long another worker may be quiet, which slept as well.
+    pub fn arm_awake<F>(&self, id: impl Into<String>, at_ms: i64, work: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let left = (at_ms - AgentMessage::now_ms()).max(0) as u64;
+        let wait = tokio::time::sleep(std::time::Duration::from_millis(left));
+        self.after(id.into(), wait, work);
+    }
+
+    fn after<W, F>(&self, id: String, wait: W, work: F)
+    where
+        W: std::future::Future<Output = ()> + Send + 'static,
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let armed = self.armed.clone();
         let task_id = id.clone();
@@ -160,8 +196,7 @@ impl OneShots {
         // entry before the entry exists.
         let mut map = self.armed.lock().unwrap_or_else(|p| p.into_inner());
         let handle = tokio::spawn(async move {
-            let wait = (at_ms - AgentMessage::now_ms()).max(0) as u64;
-            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            wait.await;
             {
                 let mut map = armed.lock().unwrap_or_else(|p| p.into_inner());
                 if !map
@@ -569,6 +604,40 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err(), "the replaced arming must never run");
         assert!(timers.is_empty(), "a fired timer detaches itself");
+    }
+
+    /// How long `sleep_until` slept for an instant `ahead_ms` away, on a clock
+    /// that is moved by `moved_ms` right after the first look at it.
+    async fn slept(ahead_ms: i64, moved_ms: i64) -> std::time::Duration {
+        const BASE: i64 = 1_790_000_000_000;
+        let started = tokio::time::Instant::now();
+        let clock = move || {
+            let passed = started.elapsed().as_millis() as i64;
+            BASE + passed + if passed > 0 { moved_ms } else { 0 }
+        };
+        sleep_until(BASE + ahead_ms, clock).await;
+        started.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_is_not_late_by_the_time_the_computer_slept() {
+        const HOUR: i64 = 3_600_000;
+        assert_eq!(slept(9 * HOUR, 0).await.as_millis() as i64, 9 * HOUR);
+        assert_eq!(
+            slept(9 * HOUR, 8 * HOUR).await.as_millis() as i64,
+            HOUR,
+            "the hour that is left after eight asleep"
+        );
+        assert!(
+            slept(HOUR, 8 * HOUR).await <= LONGEST_SLEEP,
+            "an instant that passed meanwhile is due at the next look"
+        );
+        assert_eq!(
+            slept(HOUR, -8 * HOUR).await.as_millis() as i64,
+            HOUR,
+            "a clock put back holds nothing up"
+        );
+        assert_eq!(slept(-HOUR, 0).await, std::time::Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

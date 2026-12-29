@@ -18,6 +18,7 @@ use cron::{Schedule, TimeUnitSpec};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use crate::keeper::{Woke, sleep_until};
 use crate::on_tick::CronTick;
 
 /// Where each fire goes: the worker calls `cron::on-tick` with it
@@ -141,6 +142,7 @@ impl Scheduler {
             expression.to_string(),
             self.ticker.clone(),
             sent.clone(),
+            Utc::now,
         );
         jobs.by_expression.insert(
             expression.to_string(),
@@ -224,11 +226,9 @@ impl Scheduler {
 }
 
 /// The fire a job waits for: the first one after the current time and after
-/// the job's previous fire. The sleep runs on tokio's monotonic clock and the
-/// schedule on the wall clock, so a job can wake a little before the fire it
-/// slept for; counting from the previous fire keeps it from firing that time
-/// twice. Counting from the current time skips the fires missed while the
-/// job was not running (no catch-up).
+/// the job's previous fire. Counting from the previous fire keeps it from firing
+/// that time twice when the clock is put back; counting from the current time
+/// skips the fires missed while the job was not running (no catch-up).
 fn next_fire(
     schedule: &Schedule,
     current: DateTime<Utc>,
@@ -243,22 +243,24 @@ fn spawn_job(
     expression: String,
     ticker: Arc<dyn Ticker>,
     sent: SentTicks,
+    now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut previous = None;
         loop {
-            let current = Utc::now();
+            let current = now();
             let Some(next) = next_fire(&schedule, current, previous) else {
                 tracing::info!(expression = %expression, "schedule exhausted; stopping job");
                 break;
             };
-            let wait = (next - current)
-                .to_std()
-                .unwrap_or(std::time::Duration::ZERO);
-            tokio::time::sleep(wait).await;
+            // By the wall clock: one sleep for the whole time would be late by
+            // as long as the computer slept meanwhile.
+            if sleep_until(&now, next).await == Woke::PutBack && now() < next {
+                continue;
+            }
             previous = Some(next);
 
-            let at = Utc::now();
+            let at = now();
             let went = ticker.tick(CronTick {
                 expression: expression.clone(),
                 scheduled_time: next.to_rfc3339(),
@@ -361,6 +363,51 @@ pub(crate) mod tests {
             Some(previous + chrono::Duration::seconds(6)),
             "the next fire after the current time, with no catch-up"
         );
+    }
+
+    /// One tick of a daily job, on a clock that reads 14:00 at first and is
+    /// moved by `moved` right after the job's first look at it, and how long
+    /// the job waited for it on tokio's clock, which such a move leaves alone.
+    async fn tick_at_three(moved: Duration) -> (CronTick, Duration) {
+        let base = Utc.with_ymd_and_hms(2026, 10, 30, 14, 0, 0).unwrap();
+        let started = tokio::time::Instant::now();
+        let clock = move || {
+            let passed = Duration::from_std(started.elapsed()).unwrap();
+            base + passed + if passed.is_zero() { passed } else { moved }
+        };
+        let ticker = Arc::new(RecordingTicker::default());
+        let daily = "0 0 15 * * *";
+        let job = spawn_job(
+            Schedule::from_str(daily).unwrap(),
+            daily.to_string(),
+            ticker.clone(),
+            SentTicks::default(),
+            clock,
+        );
+        while ticker.count(daily) == 0 {
+            assert!(started.elapsed().as_secs() < 86_400, "no tick in a day");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let waited = Duration::from_std(started.elapsed()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
+        job.abort();
+        assert_eq!(ticker.count(daily), 1, "the fire comes once");
+        (ticker.of(daily)[0].clone(), waited)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_is_not_late_by_the_time_the_computer_slept() {
+        let (tick, waited) = tick_at_three(Duration::hours(8)).await;
+        assert_eq!(tick.scheduled_time, "2026-10-30T15:00:00+00:00");
+        assert!(waited <= Duration::seconds(31), "{waited}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_waits_for_its_time_on_a_clock_that_was_put_back() {
+        let (tick, waited) = tick_at_three(Duration::hours(-2)).await;
+        assert_eq!(tick.scheduled_time, "2026-10-30T15:00:00+00:00");
+        assert!(tick.actual_time >= tick.scheduled_time, "{tick:?}");
+        assert!(waited >= Duration::hours(3), "{waited}");
     }
 
     #[test]

@@ -35,7 +35,7 @@ async fn skip(keeper: &Arc<Keeper>, id: &str, at: i64) -> Outcomes<Kept> {
 }
 
 async fn gone_by(at: i64) {
-    let _ = sleep_until(instant(at + 400)).await;
+    let _ = sleep_until(Utc::now, instant(at + 400)).await;
 }
 
 /// The rows of the history for the fire at `at`.
@@ -367,7 +367,7 @@ async fn a_skip_and_the_run_of_the_same_time_never_both_win() {
         // From 30 ms before to 30 ms after.
         let ask_at = instant(at + n as i64 - 30);
         tokio::spawn(async move {
-            let _ = sleep_until(ask_at).await;
+            let _ = sleep_until(Utc::now, ask_at).await;
             let told = skip(&keeper, &id, at).await;
             (id, told.map(|_| ()).map_err(|refusal| refusal.code))
         })
