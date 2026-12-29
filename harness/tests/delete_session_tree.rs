@@ -2067,7 +2067,7 @@ async fn a_released_call_keeps_the_boundary_its_holder_reviewed() {
         }});
         store.put("harness_turn", "child1", turn);
     }
-    let resolved = harness::functions::function_resolve::handle(
+    let resolved = harness::deferred::resolve(
         &stack.deps,
         serde_json::from_value(json!({
             "session_id": "child1",
