@@ -257,11 +257,13 @@ it('takes a deleted chat out before it is known whose connection it is', async (
 it('writes nothing about a deleted chat once it is turned off', async () => {
   let say = (_: { id: string }) => {}
   answer = () => new Promise((resolve) => (say = resolve))
+  const moment = () => new Promise((resolve) => setTimeout(resolve, 20))
   await open()
   forgetSavedChats(['bean'])
+  await moment()
   await setSavedCopyOn(false)
   say({ id: 'garden' })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await moment()
   await setSavedCopyOn(true)
   const copy = openSavedCopy('garden', memory.factory)
   await copy.writeList([bean], Date.now())
