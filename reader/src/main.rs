@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 
 use reader::config::Live;
 use reader::worker::Reader;
-use reader::{configuration, functions};
+use reader::{configuration, functions, log_directives};
 
 #[derive(Parser)]
 #[command(
@@ -26,11 +26,9 @@ fn main() -> anyhow::Result<()> {
     // SAFETY: the first thing in a synchronous main, before the runtime or any thread exists.
     unsafe { reader::disable_trace_payloads() };
     let cli = Cli::parse();
-    // Below INFO the WebSocket crates print whole messages, links and texts among them.
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"))
-        .add_directive("tungstenite=info".parse()?)
-        .add_directive("tokio_tungstenite=info".parse()?);
+    let directives = log_directives(std::env::var("RUST_LOG").ok().as_deref());
+    let filter =
+        EnvFilter::try_new(directives).unwrap_or_else(|_| EnvFilter::new(log_directives(None)));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
