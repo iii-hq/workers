@@ -50,6 +50,13 @@ struct Cli {
     #[arg(long)]
     http_host: Option<String>,
 
+    /// Load the pages and forms of these workers only: `state,kanban@1.4.0`,
+    /// a name or name@version each. Empty: only the ADE's own. Without it every
+    /// connected worker's are loaded. Boot-time only, and in no stored
+    /// configuration.
+    #[arg(long, env = "III_CONSOLE_ALLOWED_UI_WORKERS")]
+    allowed_ui_workers: Option<ade::allowed_workers::AllowedWorkers>,
+
     /// Print the publish manifest as JSON and exit. Used by the
     /// registry publish pipeline; no engine connection.
     #[arg(long)]
@@ -196,7 +203,13 @@ async fn main() -> Result<()> {
     // before the console's own UI observes them. `None` = injectable UI
     // disabled via config.
     let (ui, ui_control) = if cfg.injectable_ui {
-        let (registry, control) = ui_assets::start(&iii);
+        if let Some(allowed) = &cli.allowed_ui_workers {
+            tracing::info!(
+                workers = ?allowed.entries(),
+                "loading the pages of these workers and the ADE's own only"
+            );
+        }
+        let (registry, control) = ui_assets::start(&iii, cli.allowed_ui_workers);
         (Some(registry), Some(control))
     } else {
         tracing::info!("injectable_ui disabled — skipping the ade::ui::* functions and /ui routes");

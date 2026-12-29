@@ -219,6 +219,11 @@ async fn engine_ready(client: &IIIClient, max: Duration) -> bool {
 }
 
 async fn boot() -> Option<Harness> {
+    boot_with(&[]).await
+}
+
+/// [`boot`] with `options` for the worker's command line.
+async fn boot_with(options: &[&str]) -> Option<Harness> {
     let source = match engine_source() {
         Ok(source) => source,
         Err(reason) => return skip(&reason),
@@ -254,6 +259,8 @@ async fn boot() -> Option<Harness> {
             "--http-host",
             "127.0.0.1",
         ])
+        .args(options)
+        .env_remove("III_CONSOLE_ALLOWED_UI_WORKERS")
         .current_dir(&dir)
         .env("III_CONFIG_NAME", &config_id)
         .env("III_COMPOSE_DIR", &dir)
@@ -1785,4 +1792,122 @@ async fn ws_channel_route_carries_a_real_engine_pipe() {
         other => panic!("expected the end of the stream, got {other:?}"),
     }
     harness.client.shutdown_async().await;
+}
+
+/// Started with a list, the console asks the engine whose an asset is, and
+/// loads those of the workers on it and its own. One that isn't allowed is
+/// rejected without a fetch, and takes nothing from one that is.
+#[tokio::test]
+async fn only_the_pages_of_allowed_workers_are_loaded() {
+    if !in_private_home("only_the_pages_of_allowed_workers_are_loaded") {
+        return;
+    }
+    const ALLOWED: &str = "integration-allowed,integration-pinned@1.0.0";
+    let Some(harness) = boot_with(&["--allowed-ui-workers", ALLOWED]).await else {
+        return;
+    };
+    let worker = |name: &str, version: &str| {
+        let metadata = WorkerMetadata {
+            name: name.to_string(),
+            version: version.to_string(),
+            ..WorkerMetadata::default()
+        };
+        register_worker(
+            &harness.engine_url,
+            InitOptions {
+                metadata: Some(metadata),
+                ..InitOptions::default()
+            },
+        )
+    };
+    let ship = |client: &IIIClient, name: &str, path: &str| {
+        let content_fn = format!("{name}::ui-content");
+        let fetches = recording_content(client, &content_fn, "1");
+        let args = json!({ "kind": "script", "path": path });
+        let observer = client.observe(
+            Source::function("ade::ui::asset").args(args),
+            content_fn.as_str(),
+        );
+        (observer, fetches)
+    };
+    let served = async |path: &str| {
+        let url = format!("http://127.0.0.1:{}/ui/{path}", harness.http_port);
+        reqwest::get(url).await.expect("GET an asset").status()
+    };
+
+    let allowed = worker("integration-allowed", "3.2.1");
+    let (first, mut fetches) = ship(
+        &allowed,
+        "integration-allowed",
+        "integration-allowed/page.js",
+    );
+    active(&first, "the allowed worker's observer").await;
+    next_event(&mut fetches, "the allowed worker's fetch").await;
+
+    let other = worker("integration-other", "1.0.0");
+    let newer = worker("integration-pinned", "1.0.1");
+    let pinned = worker("integration-pinned", "1.0.0");
+    for (client, name, path) in [
+        (&other, "integration-other", "integration-other/page.js"),
+        (&other, "integration-other", "integration-allowed/page.js"),
+        (&newer, "integration-pinned", "integration-pinned/page.js"),
+    ] {
+        let (refused, mut fetches) = ship(client, name, path);
+        assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
+        assert!(fetches.try_recv().is_err(), "{path} was fetched");
+    }
+    let (second, mut fetches) = ship(&pinned, "integration-pinned", "integration-pinned/page.js");
+    active(&second, "the pinned worker's observer").await;
+    next_event(&mut fetches, "the pinned worker's fetch").await;
+
+    assert_eq!(served("integration-allowed/page.js").await, 200);
+    assert_eq!(served("integration-pinned/page.js").await, 200);
+    assert_eq!(served("integration-other/page.js").await, 404);
+    console_assets_served(&harness.client).await;
+
+    let manifest = harness
+        .client
+        .call(CallRequest {
+            function_id: "ade::ui-manifest".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(2_000),
+        })
+        .await
+        .expect("read the manifest");
+    assert_eq!(
+        manifest["allowed_workers"],
+        json!(["integration-allowed", "integration-pinned@1.0.0"])
+    );
+    let workers = manifest["workers"].as_array().expect("workers");
+    let other_row = workers
+        .iter()
+        .find(|row| row["worker"] == "integration-other")
+        .expect("the refused worker is listed");
+    assert!(other_row["refused"].is_string(), "{other_row}");
+    for client in [allowed, other, newer, pinned] {
+        client.shutdown();
+    }
+}
+
+/// A list with a mistake in it is no reason to load everybody's pages.
+#[test]
+fn a_list_that_cannot_be_read_stops_the_start() {
+    for (option, variable) in [(Some("state;kanban"), None), (None, Some("state@latest"))] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ade"));
+        command
+            .args(["--url", "ws://127.0.0.1:9"])
+            .env_remove("III_CONSOLE_ALLOWED_UI_WORKERS")
+            .env_remove("III_URL");
+        if let Some(list) = option {
+            command.args(["--allowed-ui-workers", list]);
+        }
+        if let Some(list) = variable {
+            command.env("III_CONSOLE_ALLOWED_UI_WORKERS", list);
+        }
+        let output = command.output().expect("start the ade worker");
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("allowed-ui-workers"), "{said}");
+    }
 }
