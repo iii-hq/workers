@@ -9,7 +9,7 @@ import {
 interface Shown {
   chatId: string
   title: string
-  state: 'started' | 'draft'
+  state: 'started' | 'draft' | 'asks'
   text: string
   dismiss?: () => void
 }
@@ -24,8 +24,16 @@ export function BackgroundNotices({
   onOpen: (chatId: string) => void
 }) {
   const notices: Shown[] = useBackgroundNotices().map(
-    ({ chatId, title, reason, unsure }) =>
-      reason === undefined
+    ({ chatId, title, reason, unsure, asks, holds }) => {
+      if (asks !== undefined)
+        return {
+          chatId,
+          title,
+          state: 'asks' as const,
+          text: `${asks} waits for your answer there.${holds ? ' The message goes out after it.' : ''}`,
+          dismiss: () => dismissBackgroundNotice(chatId),
+        }
+      return reason === undefined
         ? {
             chatId,
             title,
@@ -38,7 +46,8 @@ export function BackgroundNotices({
             state: 'draft' as const,
             text: `${unsure ? 'May have been sent' : 'Not sent'}: ${reason}`,
             dismiss: () => dismissBackgroundNotice(chatId),
-          },
+          }
+    },
   )
   return (
     <div
@@ -59,7 +68,8 @@ export function BackgroundNotices({
             variant="ghost"
             size="sm"
             onClick={() => {
-              dismissBackgroundNotice(chatId)
+              // A question is there until somebody has answered it.
+              if (state !== 'asks') dismissBackgroundNotice(chatId)
               onOpen(chatId)
             }}
           >

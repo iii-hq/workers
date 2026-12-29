@@ -3417,6 +3417,8 @@ export function useConversations(
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
           releaseMessage(event.session_id)
+          // Its first message may still wait here, and would bring it back.
+          stopChatStart(event.session_id)
           dismissBackgroundNotice(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)

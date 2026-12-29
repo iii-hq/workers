@@ -88,6 +88,10 @@ export interface CreatedWorktree {
   commit?: string
   /** One sentence the person should read, such as an unreachable remote. */
   note?: string
+  /** False when the branch had this worktree already. */
+  created?: boolean
+  /** The folder the chat was started in, and its project. */
+  origin?: { dir: string; project: ChatProject | null }
 }
 
 /** The line in the chat that says where it works. */

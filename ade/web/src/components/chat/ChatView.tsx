@@ -60,6 +60,7 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useScriptHolds } from '@/hooks/use-script-runs'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -205,6 +206,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { setUpWorktree } from '@/lib/setup-script'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -342,6 +344,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { ScriptRuns } from './ScriptRuns'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   beginStop,
@@ -877,6 +880,13 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
+  // A script asks and reports above the composer, which a pane over the chat
+  // would hide. One beside the chat stays.
+  const [asideRevealSeq, setAsideRevealSeq] = useState(0)
+  const revealChat = useCallback(() => {
+    if (phoneViewport) setAsideSheetOpen(false)
+    else setAsideRevealSeq((seq) => seq + 1)
+  }, [phoneViewport])
   // The name and the description open Conversation details (§1.3.5).
   const canEditDetails =
     conversationsCtx !== null &&
@@ -1120,6 +1130,7 @@ export function ChatView({
   conversationNowRef.current = conversation
   // Its session was made by this view, also before the chat shows it.
   const sessionBegunRef = useRef(false)
+  const scriptHolds = useScriptHolds(conversation.id)
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -1136,7 +1147,8 @@ export function ChatView({
     harnessBlocked ||
     sessionHydrating ||
     workingDirResolving ||
-    chatStarting
+    chatStarting ||
+    scriptHolds
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -3192,7 +3204,13 @@ export function ChatView({
           if (start?.notice)
             onAppendMessage(conversationId, makeSystemNotice(start.notice))
           holdOn(conversationId)
-          // Stop came while the session was being created.
+          if (start?.worktree)
+            await Promise.race([
+              setUpWorktree(conversationId, start.worktree),
+              begun.stopped,
+            ])
+          // Stop came while the session was being created or set up. The
+          // script goes on: it has its own Stop.
           if (stopped() || movedOn()) return
         }
         goesOn = true
@@ -5861,6 +5879,9 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {workingDirEnabled ? (
+                <ScriptRuns chatId={conversation.id} />
+              ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />
               {checklistShown(checklists.list) ? (
                 <ChecklistDock
@@ -6061,6 +6082,7 @@ export function ChatView({
               onSheetOpenChange={setAsideSheetOpen}
               request={asideRequest}
               hideRequest={asideHideSeq}
+              revealRequest={asideRevealSeq}
               observers={mergedObservers}
               observerEvents={observerEvents}
               observersListed={observersSnapshotSessionId === conversation.id}
@@ -6084,6 +6106,7 @@ export function ChatView({
               }}
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
+              onScriptPicked={revealChat}
             />
           </>
         ) : null}

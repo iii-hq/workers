@@ -9,6 +9,7 @@
 
 import {
   CHAT_SETTINGS_GET_FUNCTION_ID,
+  type ChatProject,
   getChatSettings,
   listProjects,
   PROJECTS_CREATE_FUNCTION_ID,
@@ -220,6 +221,8 @@ async function takeBack(made: OwnStart[], why: unknown): Promise<never> {
 
 interface Wanted {
   dir: string
+  /** The project `dir` is in, whose scripts run in the worktree. */
+  project: ChatProject | null
   projectId?: string
   from: WorktreeStart
 }
@@ -259,6 +262,7 @@ async function wanted(
   const projectId = chat.projectId ?? project?.id
   return {
     dir,
+    project: project ?? null,
     from,
     ...(projectId ? { projectId } : {}),
   }
@@ -277,7 +281,7 @@ async function functions(prefix: string): Promise<Set<unknown>> {
 /** Make the worktree. Only "none can be made here" is an answer; any other
     failure throws, so that nothing runs in the person's own checkout. */
 async function make(
-  { dir, projectId, from }: Wanted,
+  { dir, project, projectId, from }: Wanted,
   /** Absent for several at once: none of them is on screen yet. */
   chatId?: string,
 ): Promise<ChatStart> {
@@ -309,7 +313,7 @@ async function make(
     )
     return {
       folder: made.folder,
-      worktree: made,
+      worktree: { ...made, origin: { dir, project } },
       ...(projectId ? { projectId } : {}),
       notice: worktreeNotice(made),
     }

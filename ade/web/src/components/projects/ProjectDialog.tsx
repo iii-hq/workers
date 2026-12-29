@@ -45,6 +45,15 @@ import {
   sentProjectWorktree,
 } from '@/lib/chat-worktree'
 import {
+  allowScripts,
+  forgetScripts,
+  type ProjectScript,
+  parseProjectScripts,
+  projectScriptsError,
+  sentProjectScripts,
+  typedScripts,
+} from '@/lib/project-scripts'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -57,6 +66,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectScriptsSection } from './ProjectScriptsSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
@@ -108,6 +118,8 @@ export async function saveProject(input: {
   skipPermissions?: ProjectSkipPermissions
   /** New chats in git worktrees; left out on a harness without the setting. */
   worktree?: ProjectWorktree
+  /** Its scripts, always the whole list; left out where `worktree` is. */
+  scripts?: ProjectScript[]
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -117,6 +129,7 @@ export async function saveProject(input: {
     autocompact?: boolean
     skipPermissions?: boolean
     worktree?: boolean
+    scripts?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -139,6 +152,9 @@ export async function saveProject(input: {
         ...(input.worktree && input.changed?.worktree !== false
           ? { worktree: input.worktree }
           : {}),
+        ...(input.scripts && input.changed?.scripts !== false
+          ? { scripts: input.scripts }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -154,6 +170,7 @@ export async function saveProject(input: {
           ? { skip_permissions: input.skipPermissions }
           : {}),
         ...(input.worktree ? { worktree: input.worktree } : {}),
+        ...(input.scripts?.length ? { scripts: input.scripts } : {}),
       })
   void refreshChatProjects()
   return result
@@ -174,6 +191,7 @@ interface Errors {
   autocompact?: string
   skipPermissions?: string
   worktree?: string
+  scripts?: string
   form?: string
 }
 
@@ -223,6 +241,11 @@ export function ProjectDialog({
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
   const worktrees = chatSettings.worktrees
   const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
+  const [scripts, setScripts] = useState<ProjectScript[]>([])
+  // As the dialog opened. The record can change behind it, and what somebody
+  // else put there or took away is nothing the person typed.
+  const [scriptsBefore, setScriptsBefore] = useState<ProjectScript[]>([])
+  const [foldersBefore, setFoldersBefore] = useState<string[]>([])
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -251,6 +274,9 @@ export function ProjectDialog({
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
     setWorktree(parseProjectWorktree(project?.worktree))
+    setScripts(parseProjectScripts(project?.scripts))
+    setScriptsBefore(parseProjectScripts(project?.scripts))
+    setFoldersBefore(project?.folders ?? [])
     setErrors({})
     setSaving(false)
   }, [open])
@@ -354,6 +380,12 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const sentScripts = sentProjectScripts(scripts)
+    const scriptsError = worktrees && projectScriptsError(sentScripts)
+    if (scriptsError) {
+      setErrors({ scripts: scriptsError })
+      return
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -367,7 +399,10 @@ export function ProjectDialog({
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
         ...(worktrees
-          ? { worktree: sentProjectWorktree(worktree, project?.worktree) }
+          ? {
+              worktree: sentProjectWorktree(worktree, project?.worktree),
+              scripts: sentScripts,
+            }
           : {}),
         changed: project
           ? {
@@ -404,11 +439,33 @@ export function ProjectDialog({
                     worktree:
                       JSON.stringify(worktree) !==
                       JSON.stringify(parseProjectWorktree(project.worktree)),
+                    scripts:
+                      JSON.stringify(sentScripts) !==
+                      JSON.stringify(scriptsBefore),
                   }
                 : {}),
             }
           : undefined,
       })
+      // Typed here, so seen here: they run without another question.
+      if (worktrees) {
+        const { id } = result.project
+        // With the folders as they were here: others that came back with the
+        // answer are nothing the person saw.
+        allowScripts(
+          { id, folders },
+          typedScripts(
+            { id, folders: foldersBefore },
+            scriptsBefore,
+            sentScripts,
+          ),
+        )
+        const sent = new Set(sentScripts.map((script) => script.id))
+        forgetScripts(
+          id,
+          scriptsBefore.filter((script) => !sent.has(script.id)),
+        )
+      }
       onSaved?.(result.project, result.moved)
       onOpenChange(false)
     } catch (err) {
@@ -611,6 +668,20 @@ export function ProjectDialog({
               }}
               global={worktrees}
               error={errors.worktree}
+            />
+          ) : null}
+
+          {worktrees ? (
+            <ProjectScriptsSection
+              project={project ?? undefined}
+              value={scripts}
+              onChange={(next) => {
+                setScripts(next)
+                if (errors.scripts) {
+                  setErrors((c) => ({ ...c, scripts: undefined }))
+                }
+              }}
+              error={errors.scripts}
             />
           ) : null}
 

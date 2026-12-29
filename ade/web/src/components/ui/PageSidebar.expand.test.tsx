@@ -171,3 +171,24 @@ describe('PageSidebar closeDrawerOnSelect', () => {
     expect(open(false)).toBe('open')
   })
 })
+
+describe('PageSidebar drawerCloseRequest', () => {
+  it('closes an open drawer, and leaves a column beside the content as it is', () => {
+    const narrow: PageSidebarProps = {
+      narrow: true,
+      narrowMode: 'drawer',
+      expandRequest: 0,
+      drawerCloseRequest: 0,
+    }
+    const drawer = mount(narrow)
+    drawer.render({ ...narrow, expandRequest: 1 })
+    expect(drawer.aside().getAttribute('data-drawer')).toBe('open')
+    drawer.render({ ...narrow, expandRequest: 1, drawerCloseRequest: 1 })
+    expect(drawer.aside().getAttribute('data-drawer')).toBe('closed')
+
+    const wide: PageSidebarProps = { collapsible: true, drawerCloseRequest: 0 }
+    const column = mount(wide)
+    column.render({ ...wide, drawerCloseRequest: 1 })
+    expect(column.aside().hasAttribute('data-collapsed')).toBe(false)
+  })
+})

@@ -42,7 +42,11 @@ import {
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { predictedUserEntryId } from '@/lib/backend/harness-send'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend/types'
-import { noticeInterrupted } from '@/lib/background-notices'
+import {
+  dismissBackgroundNotice,
+  noticeBackgroundStart,
+  noticeInterrupted,
+} from '@/lib/background-notices'
 import {
   beginChatStart,
   type ChatStart,
@@ -51,6 +55,7 @@ import {
   startChatsTogether,
   startNewChat,
 } from '@/lib/chat-start'
+import type { CreatedWorktree } from '@/lib/chat-worktree'
 import { refillComposers } from '@/lib/composer-refills'
 import { errText } from '@/lib/errors'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
@@ -67,7 +72,10 @@ import {
   returnMessage,
 } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
+import { readableCommand } from '@/lib/project-scripts'
+import { scriptRunsOf, subscribeScriptRuns } from '@/lib/script-runs'
 import { newMessageId } from '@/lib/session-id'
+import { setUpWorktree } from '@/lib/setup-script'
 import { expandSlashInvocations } from '@/lib/slash-commands'
 import { activateWorkingDir } from '@/lib/working-dir'
 import {
@@ -257,6 +265,8 @@ async function startOne(
         createdAt: Date.now(),
       })
     holdOn(id)
+    if (start?.worktree)
+      await orStop(setUp(id, message.text, start.worktree, stopped))
 
     const options: ChatStreamOptions = {
       ...choicesForSend(draft, model),
@@ -323,6 +333,35 @@ async function startOne(
   } finally {
     begun.end()
   }
+}
+
+/** The project's setup script, as for a chat on screen. When it asks first,
+    nobody would see that here: a notice says so until it is answered. */
+function setUp(
+  chatId: string,
+  title: string,
+  worktree: CreatedWorktree,
+  stopped: Promise<never>,
+): Promise<void> {
+  const ready = setUpWorktree(chatId, worktree)
+  const asking = () =>
+    scriptRunsOf(chatId).find((run) => run.state === 'asking')
+  const asks = asking()
+  if (!asks) return ready
+  noticeBackgroundStart({
+    chatId,
+    title,
+    asks: readableCommand(asks.name),
+    ...(asks.holds ? { holds: true } : {}),
+  })
+  const off = subscribeScriptRuns(() => {
+    if (asking()) return
+    off()
+    dismissBackgroundNotice(chatId)
+  })
+  // The chat has the message back then, and another notice says so.
+  if (asks.holds) stopped.catch(off)
+  return ready
 }
 
 /**

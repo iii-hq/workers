@@ -200,6 +200,8 @@ interface ChatAsideProps {
    * a narrow chat closes (the header's button, Mod+Alt+0, the palette).
    */
   hideRequest?: number
+  /** Each new value shows the chat beside a pane that lies over it. */
+  revealRequest?: number
   observers: readonly SessionObserverInfo[]
   /** This chat's observer events, for the Observers section. */
   observerEvents?: readonly SystemMessage[]
@@ -216,6 +218,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** Open a new chat in this chat's folder (see ChatContextPanel). */
   onNewChatHere?: () => void
+  /** A project's script was picked: its question and its row are in the chat. */
+  onScriptPicked?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -253,6 +257,7 @@ export function ChatAside({
   onSheetOpenChange,
   request,
   hideRequest,
+  revealRequest,
   observers,
   observerEvents,
   observersListed,
@@ -263,6 +268,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   onNewChatHere,
+  onScriptPicked,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -991,6 +997,7 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       onNewChatHere={onNewChatHere}
+      onScriptPicked={onScriptPicked}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {
@@ -1416,6 +1423,7 @@ export function ChatAside({
         closeDrawerOnSelect={false}
         expandRequest={expandSeq}
         collapseRequest={hideRequest}
+        drawerCloseRequest={revealRequest}
         // Beside a narrow chat the drawer opens under the chat's 44px header
         // (PageHeader beside a pane), so the pane button that opened it, now
         // "Hide context pane", stays in reach to close it.

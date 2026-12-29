@@ -12,6 +12,10 @@ import {
 } from '@/components/projects/AskProject'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import {
+  ArchiveChatHost,
+  projectsToArchiveBy,
+} from '@/components/sidebar/ArchiveChatHost'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -189,6 +193,7 @@ export function ChatPanel({
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
+  const knownProjects = projectsToArchiveBy(chatCaps.loaded, chatProjects)
   const chatSettings = useChatSettings(realBackend)
   const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
   // An unpinned workspace pane keeps its own chat: picking another chat in
@@ -748,6 +753,13 @@ export function ChatPanel({
         <ProjectDialogHost
           projects={chatProjects.projects}
           conversations={conversations}
+        />
+      ) : null}
+      {realBackend ? (
+        <ArchiveChatHost
+          chats={conversations}
+          projects={knownProjects}
+          onOpenChat={handleSelect}
         />
       ) : null}
       {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in

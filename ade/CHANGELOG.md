@@ -37,6 +37,21 @@
   not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
   the chat says so and waits for another folder. Needs a harness whose chat settings have
   `worktrees` and an IDE worker with `shell::worktree::create`.
+- **A project has scripts.** Its dialog edits them: a name, a command, and when one runs by itself:
+  in each new worktree, or in a chat's worktree when you archive the chat here. Any script also runs
+  from the menu of the folder row in a chat's side panel, in the chat's folder. With "Wait for it
+  before the agent starts", a new chat's first message goes out after the script; one that fails or
+  cannot start never keeps the message. Above the composer the chat shows what runs, with Stop, how
+  long it took, or the last lines of one that failed; after a reload the IDE worker is asked again.
+  A command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in
+  `III_WORKTREE_DIR`, such as `ln -s "$III_PROJECT_DIR/dev.env" .env && pnpm install`. Needs a
+  harness whose projects have `scripts`, and `sh` on the IDE worker's machine.
+- **No script runs before you have seen its command.** What you type in the dialog counts, and so
+  does turning on when it runs by itself, unless the command was there before and is too long to
+  see at once or has characters that can't be seen. Any other command is shown first, with the times
+  it would run by itself, and again when either or the project's folders change. The yes is for the
+  command, not for the files it starts. This browser keeps it, so another device asks once more, and
+  the dialog takes it back with "Ask again".
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **A reload no longer loses a new chat's first message.** While the chat was starting, its files

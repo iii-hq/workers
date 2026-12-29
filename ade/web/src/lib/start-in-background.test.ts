@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   startNewChat: vi.fn(),
@@ -58,6 +58,7 @@ import type { ChatProject } from './backend/projects'
 import {
   backgroundNotices,
   dismissBackgroundNotice,
+  noticeBackgroundStart,
 } from './background-notices'
 import { isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
@@ -71,6 +72,13 @@ import {
   releaseMessage,
   takeHeldMessage,
 } from './held-message'
+import { forgetAllowedHereForTests } from './project-scripts'
+import {
+  allowScript,
+  refuseScript,
+  scriptRunsOf,
+  seedScriptRunsForTests,
+} from './script-runs'
 import {
   type BackgroundDeps,
   draftLike,
@@ -192,6 +200,110 @@ describe('one chat', () => {
     })
     expect(texts.size).toBe(0)
     expect(isChatStarting(draft.id)).toBe(false)
+  })
+
+  describe('with a setup script nobody has allowed yet', () => {
+    const setup = {
+      id: 'setup',
+      name: 'Setup',
+      command: 'make',
+      on_worktree_create: true,
+      wait: true,
+    }
+    const withScript = (n: number, script: object = setup) => {
+      const project = { id: 'prj_a', folders: ['/w/acme'], scripts: [script] }
+      const made = place(n)
+      const origin = { dir: '/w/acme', project }
+      return { ...made, worktree: { ...made.worktree, origin } }
+    }
+    const asksIn = (id: string) => ({
+      chatId: id,
+      title: 'fix the build',
+      asks: 'Setup',
+      holds: true,
+    })
+    const states = (id: string) => scriptRunsOf(id).map(({ state }) => state)
+    beforeEach(() => {
+      localStorage.clear()
+      forgetAllowedHereForTests()
+      mocks.startNewChat.mockResolvedValue(withScript(1))
+      mocks.startChatsTogether.mockImplementation(
+        async (_chat, count: number) =>
+          Array.from({ length: count }, (_, at) => withScript(at + 1)),
+      )
+    })
+
+    afterEach(() => {
+      seedScriptRunsForTests([])
+      for (const { chatId } of backgroundNotices())
+        dismissBackgroundNotice(chatId)
+    })
+
+    it('holds the message, says so, and lets it go after a no', async () => {
+      const draft = chat()
+      const run = startInBackground(message, [draft], deps)
+      await vi.waitFor(() =>
+        expect(backgroundNotices()).toEqual([asksIn(draft.id)]),
+      )
+      expect(send).not.toHaveBeenCalled()
+      // Its words are only in this tab.
+      const leaving = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(leaving)
+      expect(leaving.defaultPrevented).toBe(true)
+      refuseScript(scriptRunsOf(draft.id)[0].jobId)
+      expect(backgroundNotices()).toEqual([])
+      await run
+      expect(send).toHaveBeenCalledTimes(1)
+      const later = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(later)
+      expect(later.defaultPrevented).toBe(false)
+    })
+
+    it('takes one yes for the same command in every chat', async () => {
+      const [one, two] = [chat(), chat()]
+      const run = startInBackground(message, [one, two], deps)
+      await vi.waitFor(() => expect(states(two.id)).toEqual(['asking']))
+      allowScript(scriptRunsOf(one.id)[0].jobId)
+      expect(states(one.id)).not.toContain('asking')
+      expect(states(two.id)).not.toContain('asking')
+      expect(backgroundNotices()).toEqual([])
+      // There is no engine here: neither starts, and that keeps no message.
+      await run
+      expect(send).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives the message back on Stop, and an answer later hides nothing', async () => {
+      const draft = chat()
+      const run = startInBackground(message, [draft], deps)
+      await vi.waitFor(() => expect(states(draft.id)).toEqual(['asking']))
+      stopChatStart(draft.id)
+      const [start] = await run
+      expect(start).toMatchObject({
+        state: 'draft',
+        reason: 'stopped before it was sent',
+      })
+      noticeBackgroundStart({
+        chatId: draft.id,
+        title: 'fix the build',
+        reason: 'stopped',
+      })
+      refuseScript(scriptRunsOf(draft.id)[0].jobId)
+      expect(backgroundNotices()).toMatchObject([{ reason: 'stopped' }])
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('says that it asks, also when nothing waits for it', async () => {
+      mocks.startNewChat.mockResolvedValue(
+        withScript(1, { ...setup, wait: undefined }),
+      )
+      const draft = chat()
+      await startInBackground(message, [draft], deps)
+      expect(send).toHaveBeenCalledTimes(1)
+      noticeBackgroundStart({ chatId: draft.id, title: 'fix the build' })
+      expect(backgroundNotices()).toEqual([
+        { chatId: draft.id, title: 'fix the build', asks: 'Setup' },
+      ])
+    })
   })
 
   it('shows the message while it starts, and in the chat as the same row', async () => {

@@ -65,3 +65,31 @@ it('keeps a reason until it is dismissed', async () => {
   await press('Dismiss notice')
   expect(words()).toBe('')
 })
+
+it('keeps a question that waits in the chat until it is answered', async () => {
+  vi.useFakeTimers()
+  try {
+    await render()
+    await act(async () =>
+      noticeBackgroundStart({
+        chatId: chat.id,
+        title: 'Fix it',
+        asks: 'Setup',
+        holds: true,
+      }),
+    )
+    await act(async () => vi.advanceTimersByTime(60_000))
+    // To look at it is no answer, and neither is that the chat has started.
+    await press('Open')
+    expect(onOpen).toHaveBeenCalledWith(chat.id)
+    await act(async () =>
+      noticeBackgroundStart({ chatId: chat.id, title: 'Fix it' }),
+    )
+    expect(words()).toContain('Setup waits for your answer there')
+    expect(words()).toContain('The message goes out after it')
+    await act(async () => dismissBackgroundNotice(chat.id))
+    expect(words()).toBe('')
+  } finally {
+    vi.useRealTimers()
+  }
+})

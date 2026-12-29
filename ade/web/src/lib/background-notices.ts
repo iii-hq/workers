@@ -13,6 +13,10 @@ export interface BackgroundNotice {
   reason?: string
   /** It may have gone out after all. */
   unsure?: boolean
+  /** What asks the person something in the chat; it stays until the answer. */
+  asks?: string
+  /** The message waits for that answer. */
+  holds?: boolean
 }
 
 let notices: readonly BackgroundNotice[] = []
@@ -32,9 +36,13 @@ export function dismissBackgroundNotice(chatId: string): void {
 }
 
 export function noticeBackgroundStart(notice: BackgroundNotice): void {
+  // That it started says less than that something waits there.
+  const before = notices.find(({ chatId }) => chatId === notice.chatId)
+  if (before?.asks && notice.asks === undefined && notice.reason === undefined)
+    return
   dismissBackgroundNotice(notice.chatId)
   show([...notices, notice])
-  if (notice.reason !== undefined) return
+  if (notice.reason !== undefined || notice.asks !== undefined) return
   timers.set(
     notice.chatId,
     setTimeout(() => dismissBackgroundNotice(notice.chatId), STARTED_MS),

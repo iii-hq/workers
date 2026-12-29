@@ -22,6 +22,7 @@ import {
 import type { ProjectWorktree } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import type { ProjectScript } from '@/lib/project-scripts'
 import {
   type ProjectSkipPermissions,
   SKIP_REJECTED,
@@ -134,6 +135,8 @@ export interface ChatProject {
    * with `parseProjectWorktree`; absent is `inherit`).
    */
   worktree?: unknown
+  /** Its scripts, as the engine sent them (read them with `parseProjectScripts`). */
+  scripts?: unknown
 }
 
 export interface ProjectList {
@@ -219,6 +222,7 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
   if ('worktree' in record) project.worktree = record.worktree
+  if ('scripts' in record) project.scripts = record.scripts
   return project
 }
 
@@ -269,6 +273,7 @@ export async function createProject(input: {
   skip_permissions?: ProjectSkipPermissions
   /** New chats in git worktrees; the harness stores `inherit` without it. */
   worktree?: ProjectWorktree
+  scripts?: ProjectScript[]
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -285,6 +290,8 @@ export async function updateProject(input: {
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
   worktree?: ProjectWorktree
+  /** The whole list: it replaces the stored one. */
+  scripts?: ProjectScript[]
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -298,6 +305,7 @@ export async function updateProject(input: {
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
   if (input.worktree !== undefined) payload.worktree = input.worktree
+  if (input.scripts !== undefined) payload.scripts = input.scripts
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -448,6 +456,7 @@ export interface ProjectErrorDisplay {
     | 'autocompact'
     | 'skipPermissions'
     | 'worktree'
+    | 'scripts'
     | 'form'
   message: string
 }
@@ -530,6 +539,9 @@ export function describeProjectError(
       }
       if (parsed.field?.startsWith('worktree')) {
         return { field: 'worktree', message: said ?? errText(err) }
+      }
+      if (parsed.field === 'scripts') {
+        return { field: 'scripts', message: said ?? errText(err) }
       }
       return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':

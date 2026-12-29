@@ -131,6 +131,22 @@ export function moveBeside(
 const toggled = (list: readonly string[], id: string): string[] =>
   list.includes(id) ? list.filter((x) => x !== id) : [id, ...list]
 
+/** Heard by the lists of this page: `storage` tells only the other windows. */
+const CHANGED = 'iii-chat-arrangement-changed'
+
+export function isChatArchived(id: string): boolean {
+  return load().archivedChats.includes(id)
+}
+
+/** Archive a root chat, whether or not a list is on screen. Never takes one
+    back that is archived already. */
+export function archiveChat(id: string): void {
+  const now = load()
+  if (now.archivedChats.includes(id)) return
+  save({ ...now, archivedChats: [id, ...now.archivedChats] })
+  window.dispatchEvent(new Event(CHANGED))
+}
+
 export function useChatListArrangement(): {
   arrangement: ChatListArrangement
   archivedChats: ReadonlySet<string>
@@ -159,8 +175,13 @@ export function useChatListArrangement(): {
       if (event.key !== CHAT_LIST_ARRANGEMENT_KEY) return
       setArrangement(load())
     }
+    const onChanged = () => setArrangement(load())
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
+    window.addEventListener(CHANGED, onChanged)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener(CHANGED, onChanged)
+    }
   }, [])
   const update = useCallback(
     (change: (current: ChatListArrangement) => ChatListArrangement) => {

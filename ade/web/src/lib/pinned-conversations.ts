@@ -60,6 +60,16 @@ export function movePinnedId(
   return next.every((x, i) => x === ids[i]) ? ids : next
 }
 
+const UNPINNED = 'iii-chat-unpinned'
+
+/** Take a chat out of Pinned, whether or not the list is on screen. */
+export function unpinConversation(id: string): void {
+  savePinnedConversationIds(
+    loadPinnedConversationIds().filter((pinned) => pinned !== id),
+  )
+  window.dispatchEvent(new CustomEvent(UNPINNED, { detail: id }))
+}
+
 export function usePinnedConversations(): {
   pinnedIds: readonly string[]
   pinned: ReadonlySet<string>
@@ -72,6 +82,18 @@ export function usePinnedConversations(): {
   useEffect(() => {
     savePinnedConversationIds(pinnedIds)
   }, [pinnedIds])
+  useEffect(() => {
+    const onUnpinned = (event: Event) => {
+      const { detail } = event as CustomEvent<string>
+      setPinnedIds((current) =>
+        current.includes(detail)
+          ? current.filter((id) => id !== detail)
+          : current,
+      )
+    }
+    window.addEventListener(UNPINNED, onUnpinned)
+    return () => window.removeEventListener(UNPINNED, onUnpinned)
+  }, [])
   const togglePin = useCallback((id: string) => {
     setPinnedIds((current) => togglePinnedId(current, id))
   }, [])

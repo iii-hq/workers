@@ -77,6 +77,7 @@ import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
+import { requestArchiveChat } from './archive-chat-request'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
@@ -932,12 +933,10 @@ export function ConversationSidebar({
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
         onToggleArchive={
           depth === 0
-            ? () => {
-                // An archived chat leaves Pinned too: it is out of the way.
-                if (!archivedChats.has(c.id) && pinned.has(c.id))
-                  togglePin(c.id)
-                toggleArchiveChat(c.id)
-              }
+            ? () =>
+                archivedChats.has(c.id)
+                  ? toggleArchiveChat(c.id)
+                  : requestArchiveChat(c.id)
             : undefined
         }
         reorder={
