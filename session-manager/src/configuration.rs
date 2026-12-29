@@ -679,6 +679,7 @@ mod tests {
             status_reason: None,
             kind: SessionKind::User,
             harness: None,
+            earlier_harnesses: None,
             metadata: metadata.map(|m| m.as_object().unwrap().clone()),
             forked_from: None,
             draft: None,
