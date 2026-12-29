@@ -356,9 +356,11 @@ export async function stopTurn(
 export function getTurnStatus(
   client: Pick<IiiClient, 'call'>,
   sessionId: string,
+  options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
-  return client.call<HarnessStatusReport | null>('harness::status', {
-    session_id: sessionId,
-    verbose: true,
-  })
+  return client.call<HarnessStatusReport | null>(
+    'harness::status',
+    { session_id: sessionId, verbose: true },
+    ...(options ? [options] : []),
+  )
 }
