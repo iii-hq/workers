@@ -782,19 +782,63 @@ async fn an_answer_about_another_target_counts_for_nothing() {
     keeper.shutdown();
 }
 
-/// Prevents: a run owed from before a pause, when State was away both at the
-/// pause and at the resume.
+/// Prevents: a run owed from before a pause, when its end could not be written
+/// at the pause, nor at the resume, nor before the worker stopped.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wait_that_a_pause_could_not_end_is_ended_by_the_next_look() {
+async fn a_pause_ends_the_wait_also_when_only_the_schedule_could_be_written() {
+    for (restarted, other_times) in [(false, false), (true, false), (true, true)] {
+        let world = with_limits(used_up(in_an_hour()));
+        let (mut keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
+        world.refuses_runs.store(true, Ordering::SeqCst);
+        keeper.pause(&id).await.ok().unwrap();
+        let on = Wanted {
+            enabled: Some(true),
+            expression: other_times.then(|| HOURLY.to_string()),
+            ..Wanted::default()
+        };
+        keeper.update(&id, None, on).await.ok().unwrap();
+        let stored = || !world.record(&runs_of(&id), &id)["waiting"].is_null();
+        assert!(stored(), "State still has it");
+        assert_eq!(waiting(&keeper, &id), None, "and it counts no more");
+        if restarted {
+            keeper.kill();
+            keeper = start(&world).await;
+        }
+        lifted(&world);
+        world.refuses_runs.store(false, Ordering::SeqCst);
+        until("that is written down", || !stored()).await;
+        a_while().await;
+        assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
+        keeper.shutdown();
+    }
+}
+
+/// Prevents: the run a schedule owes lost to a new name, after a change of its
+/// times whose answer was lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_after_one_whose_answer_was_lost_is_no_pause() {
     let world = with_limits(used_up(in_an_hour()));
-    let (keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
-    let entry = keeper.entry(&id).ok().unwrap();
-    entry.unowed.store(true, Ordering::SeqCst);
-    lifted(&world);
-    until("the wait is over", || waiting(&keeper, &id).is_none()).await;
+    let (keeper, id, at) = one_that_waits(&world, Wanted::default()).await;
+    *lock(&world.state) = StateIs::MuteToWrites;
+    let times = Wanted {
+        expression: Some(HOURLY.to_string()),
+        ..Wanted::default()
+    };
+    assert!(keeper.update(&id, None, times).await.is_err());
+    *lock(&world.state) = StateIs::Up;
+    until("the new times are known", || {
+        keeper.get(&id).ok().unwrap().definition.expression == HOURLY
+    })
+    .await;
+    let name = Wanted {
+        name: Some("Other".to_string()),
+        ..Wanted::default()
+    };
+    keeper.update(&id, None, name).await.ok().unwrap();
     a_while().await;
-    assert_eq!((sent(&world), log(&keeper, &id).totals.skipped), (0, 1));
-    assert!(!entry.unowed.load(Ordering::SeqCst));
+    assert_eq!(waiting(&keeper, &id).map(|waiting| waiting.at), Some(at));
+    lifted(&world);
+    until("the run it owes is made", || sent(&world) == 1).await;
     keeper.shutdown();
 }
 
