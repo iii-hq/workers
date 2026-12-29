@@ -256,7 +256,7 @@ const PERMISSION_FIELDS: SettingsSearchField[] = [
     label: 'Default permission mode',
     trail: ['Permissions'],
     description:
-      "Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Full still asks about what you list under Always ask me, and about a worker's marks.",
+      "Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me.",
     keywords: ['manual', 'auto', 'full', 'approval', 'approve'],
     anchor: A.defaultMode,
   },

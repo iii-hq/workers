@@ -592,7 +592,7 @@ export function ConsoleSettingsTab({
             <SettingsRow
               id={GENERAL_ANCHOR.defaultMode}
               label="Default mode"
-              description="Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Full still asks about what you list under Always ask me, and about a worker's marks."
+              description="Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Both ask when a function's worker wants a person. Full still asks about what you list under Always ask me."
               meta={
                 loaded ? null : loadError ? (
                   <span role="alert" className="text-destructive">
