@@ -59,7 +59,8 @@ interface ChatSettingsSheetProps {
   model: ModelId | null
   modelOptions: ModelOption[]
   catalogLoading?: boolean
-  permissionMode: PermissionMode
+  /** Absent while it isn't known: then none is shown. */
+  permissionMode: PermissionMode | undefined
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
@@ -261,7 +262,12 @@ export function ChatSettingsSheet({
                 {showPermissionMode ? (
                   <SheetMenuRow
                     label="Permissions"
-                    value={<span className="capitalize">{permissionMode}</span>}
+                    value={
+                      <span className="capitalize">
+                        {permissionMode ??
+                          (permissionModeLoading ? '…' : 'Unknown')}
+                      </span>
+                    }
                     icon={<ShieldCheck className="size-4.5" aria-hidden />}
                     disabled={disabled || permissionModeLoading}
                     onClick={() => navigation.push('permissions')}

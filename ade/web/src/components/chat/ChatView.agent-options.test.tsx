@@ -24,6 +24,14 @@ const hook = vi.hoisted(() => ({
   }>,
   handle: null as AgentOptionsHandle | null,
   changes: null as Promise<void> | null,
+  mode: null as Promise<void> | null,
+}))
+vi.mock('@/hooks/use-approval-settings', () => ({
+  useApprovalSettings: () => ({
+    mode: undefined,
+    loading: true,
+    settled: () => hook.mode,
+  }),
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
@@ -140,6 +148,7 @@ beforeEach(() => {
   hook.args = []
   hook.handle = null
   hook.changes = null
+  hook.mode = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -190,6 +199,104 @@ describe("a send and the agent's options", () => {
       'acp-codex/gpt',
       expect.anything(),
     )
+  })
+
+  it('a_send_waits_for_the_permission_mode', async () => {
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const sending = render().onSubmit({ text: 'Go', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(stream).not.toHaveBeenCalled()
+    answer()
+    await sending
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a_permission_mode_that_cannot_be_read_keeps_the_message', async () => {
+    hook.mode = Promise.reject(new Error('the gate is away'))
+    await render().onSubmit({ text: 'Keep me', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_1',
+      expect.objectContaining({
+        tone: 'error',
+        content:
+          "this chat's permission mode could not be read or set, so nothing was sent — the gate is away",
+      }),
+    )
+  })
+
+  it('a_new_chat_says_after_a_reload_that_its_files_are_gone', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    ctx.value = { ...(ctx.value as object), getDraftText: () => 'Look' }
+    const file = { id: 'f', name: 'a.png', type: 'image/png', size: 1 }
+    const sending = render({ ...chat, draft: true }).onSubmit({
+      text: 'Look',
+      attachments: [file as never],
+    })
+    window.dispatchEvent(new Event('pagehide'))
+    answer()
+    await sending
+    appended.mockClear()
+    // After the reload the draft has another id.
+    const root = createRoot(document.createElement('div'))
+    const again = { ...chat, id: 's_2', draft: true }
+    await act(async () => root.render(view(again, 'mock')))
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_2',
+      expect.objectContaining({
+        content: expect.stringContaining('Add its files again'),
+      }),
+    )
+    await act(async () => root.unmount())
+  })
+
+  it('a_reload_during_the_wait_keeps_the_text', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const leave = () => window.dispatchEvent(new Event('pagehide'))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    // A new chat's draft is kept in the browser as it is.
+    const fresh = render({ ...chat, draft: true })
+    const first = fresh.onSubmit({ text: 'New', attachments: [] })
+    leave()
+    expect(setDraftText).toHaveBeenCalledExactlyOnceWith('s_1', 'New')
+    answer()
+    await first
+    leave()
+    expect(setDraftText).toHaveBeenCalledOnce()
+    // Another chat takes its text back when it opens again, once.
+    setDraftText.mockClear()
+    hook.mode = new Promise<void>(() => {})
+    void render().onSubmit({ text: 'Old', attachments: [] })
+    leave()
+    expect(setDraftText).not.toHaveBeenCalled()
+    for (const times of [1, 1]) {
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(view(chat, 'mock')))
+      expect(setDraftText).toHaveBeenCalledTimes(times)
+      expect(setDraftText).toHaveBeenCalledWith('s_1', 'Old')
+      await act(async () => root.unmount())
+    }
   })
 
   it('a_change_that_fails_keeps_the_message', async () => {

@@ -206,6 +206,13 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  keepLostFiles,
+  keepWaitingText,
+  keptOverReload,
+  takeLostFiles,
+  takeWaitingText,
+} from '@/lib/waiting-text'
+import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
@@ -2232,6 +2239,7 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  const { settled: modeSettled } = approvalSettings
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2677,6 +2685,55 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // The page goes away while a message still waits: it is in no draft then.
+  // A new chat's draft is this browser's; another chat takes its text back
+  // below.
+  const keepText = useCallback(
+    (payload: ComposerSubmitPayload, isNew: boolean) => {
+      const prefix = sendingQuoteRef.current?.prefix
+      const text =
+        prefix && payload.text.startsWith(prefix)
+          ? payload.text.slice(prefix.length)
+          : payload.text
+      const files = payload.attachments.length > 0
+      if (!isNew) return keepWaitingText(conversation.id, { text, files })
+      putBack(conversation.id, [{ id: 'not-sent', text }])
+      const draft = conversationsCtx?.getDraftText(conversation.id)
+      keepLostFiles(conversation.id, draft, files)
+    },
+    [conversationsCtx, putBack, conversation.id],
+  )
+  const lookedForText = useRef<string | null>(null)
+  useEffect(() => {
+    if (!conversationsCtx) return
+    if (lookedForText.current === conversation.id) return
+    lookedForText.current = conversation.id
+    const draft = conversationsCtx.getDraftText(conversation.id)
+    const isKnown = (id: string) =>
+      conversationsCtx.conversations.some((chat) => chat.id === id)
+    const back = conversation.draft
+      ? { text: '', files: takeLostFiles(conversation.id, draft, isKnown) }
+      : takeWaitingText(conversation.id, draft)
+    if (!back) return
+    // Not in the effect itself: the composer is replaced at once.
+    queueMicrotask(() => {
+      if (back.text) restoreDraft({ text: back.text, attachments: [] })
+      if (back.files)
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            'the page was reloaded before your message went out. Add its files again.',
+            'warn',
+          ),
+        )
+    })
+  }, [
+    conversationsCtx,
+    conversation.id,
+    conversation.draft,
+    restoreDraft,
+    onAppendMessage,
+  ])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2706,10 +2763,11 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
+      const isNew = Boolean(conversation.draft)
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
-          await optionsChange
+          await keptOverReload(optionsChange, () => keepText(payload, isNew))
         } catch (err) {
           restoreDraft(payload)
           onAppendMessage(
@@ -2721,6 +2779,26 @@ export function ChatView({
           )
           return
         }
+      }
+      // Nor in one that is not read yet, or still on its way to the gate. Asked
+      // only now: another one may have been picked during the wait before.
+      const modeHolds = modeSettled()
+      if (modeHolds) {
+        try {
+          await keptOverReload(modeHolds, () => keepText(payload, isNew))
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `this chat's permission mode could not be read or set, so nothing was sent — ${errText(err)}`,
+              'error',
+            ),
+          )
+          return
+        }
+      }
+      if (optionsChange || modeHolds) {
         if (stopped()) return
         // The rest of this send has the model of the harness it started in.
         if (harnessSendRef.current.harness !== harnessBefore) {
@@ -3667,6 +3745,9 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      modeSettled,
+      keepText,
+      conversation.draft,
     ],
   )
 
@@ -5343,8 +5424,8 @@ export function ChatView({
                 onOpenFileMention={
                   workingDirEnabled ? handleOpenFileMention : undefined
                 }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
+                permissionMode={approvalSettings.mode}
+                permissionModeLoading={approvalSettings.loading}
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
