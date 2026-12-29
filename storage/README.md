@@ -639,13 +639,27 @@ What this worker writes, copies, moves or deletes enters at once, and so does
 what a [notifications source](#wiring-notifications) reports, by the time it
 happened: a message that comes late, or twice, changes nothing newer. What
 somebody else sends straight to a cloud bucket without one, a signed upload
-included, shows at the next reading. So does the end of a file whose last
-version was deleted by its id: a delete of an old version looks the same.
+included, shows at the next reading. A bucket whose entry changes is forgotten,
+and so is one whose `secret://` or `env://` references come to hold other
+values: they may name another account.
+
+The next reading also puts right:
+
+- a file whose last version was deleted by its id, which stays: a delete of an
+  old version looks the same;
+- a file of an S3 bucket with versions whose `null` version, the one from before
+  it had versions, is deleted by its id: it goes, though a newer version is
+  there. The notification may look like that of a bucket without versions;
+- two writes of one key at the same time, which enter in the order the provider
+  answered them: the `size` and `etag` may be those of the one that lost.
 
 **Runs.** More than 24 pictures and videos in a row from one folder, or more
 than 4 of anything else, become the first 23 (or 3) and one more whose `rest`
 counts the older ones behind it: list them with `listObjects` and
 `rest.prefix`. A page may end inside a run; the next one goes on with it.
+Between two pages a folder may receive more files than the 40 kept of it: the
+older ones then leave the pages that follow, and `rest` counts them again when
+asked from the newest.
 
 **Failures.** A bucket that cannot be read is an entry with `state: "failed"`
 and an `error`, never a failed call. What was known of it stays, unless the
@@ -683,7 +697,8 @@ or 1280, and never more than the picture's own.
   over 4 MB, a frame larger than its picture) is refused.
 - Two are made at a time. A call that waited 8 seconds for its turn is
   `THUMBNAIL_BUSY {retry_after_seconds}`; one that took over 20 seconds is
-  `THUMBNAIL_TIMEOUT`. The same picture asked for by many is made once.
+  `THUMBNAIL_TIMEOUT`. The same picture asked for by many is made once, and
+  asking again after a timeout waits for the same work.
 - They are kept in `data/storage/thumbnails` under the engine's directory, up to
   256 MB, the ones used longest ago leaving first. Each belongs to one version of
   the object, and the object is asked for (a HEAD) before a kept one is answered.
