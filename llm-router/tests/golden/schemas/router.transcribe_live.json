@@ -84,6 +84,14 @@
           "integer",
           "null"
         ]
+      },
+      "terms": {
+        "default": [],
+        "description": "As in `router::transcribe`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

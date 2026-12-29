@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Words to listen for.** `router::transcribe` and `router::transcribe_live`
+  take `terms`, names and terms the speaker may say, and pass them on to a
+  provider whose recogniser can listen for them: ElevenLabs, and Sarvam's
+  `saaras:v4`. A provider that can't ignores them. Without `terms` a request
+  goes out as before.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
