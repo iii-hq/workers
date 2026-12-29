@@ -353,13 +353,15 @@ const APPROVE_ALWAYS_FN = 'approval::approve-always'
 const LIST_PENDING_FN = 'approval::list-pending'
 const RESOLVE_FN = 'approval::resolve'
 
-/** Whether every one of `functionIds` is registered. A call to a missing
+/** Whether every one of `functionIds`, all of one worker, is registered. A call to a missing
     function is logged by the engine as an error, and Sentinel turns each into
     an issue: a new user's stack without the approval gate was filling up with
     "approval::approve-always: Function not found". */
 export async function functionsRegistered(host: Host, functionIds: readonly string[]): Promise<boolean> {
   try {
+    // Only their worker's: all functions of an engine can be megabytes.
     const response = await host.iii.call('engine::functions::list', {
+      prefix: `${functionIds[0].split('::')[0]}::`,
       include_internal: true,
     })
     const present = new Set(
