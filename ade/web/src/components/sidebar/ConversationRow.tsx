@@ -366,6 +366,7 @@ export function ConversationRow({
       <SidebarThreadRow
         thread={thread}
         variant={view.variant}
+        signOnly={depth > 0}
         layout={view.layout}
         touch={view.touch}
         project={project}

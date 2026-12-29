@@ -43,6 +43,20 @@ tmux/src/accounts/background.rs:woken|wakes the session after the swap
 tmux/README.md:woken by `claude attach`|wake the session after the
 tmux/CHANGELOG.md:woken by `claude attach`
 
+# ade: a chat the person snoozed sleeps, and is woken at its time or by hand
+# ("Woke", "Wake now"). A person's snooze, not an observer.
+ade/web/src/components/chat/ChatPanel.placement.test.tsx:Chat woken
+ade/web/src/components/chat/ChatPanel.tsx:useWokenChats|woken=\{woken\}
+ade/web/src/components/chat/use-snooze-actions.ts:'woken'|snoozed or woken elsewhere|Woken in the same moment
+ade/web/src/components/chat/use-snooze-commands.test.tsx:a sleeping chat only to be woken
+ade/web/src/components/sidebar/ConversationRow.tsx:hasWoken=\{woke\}
+ade/web/src/components/sidebar/ConversationSidebar.snooze.test.tsx:\bwoken\b
+ade/web/src/components/sidebar/ConversationSidebar.tsx:woken\?: ReadonlySet<string>|woken\?\.has\(|  woken,$
+ade/web/src/components/sidebar/thread-row/:\bhasWoken\b
+ade/web/src/lib/only-moved.ts:woken
+ade/web/src/lib/seen-wakes.ts:useWokenChats
+ade/web/src/lib/seen-wakes.test.tsx:\bwoken\b|useWokenChats
+
 # --- Compatibility and history -----------------------------------------------
 
 # The 2026-06 harness design record: `harness::status` still emits the
