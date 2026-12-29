@@ -344,6 +344,8 @@ async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
 fn denying(paths: &[&Path]) -> Arc<ShellConfig> {
     let mut cfg = ShellConfig::default();
     cfg.fs.denylist_paths = paths.iter().map(|path| path.to_path_buf()).collect();
+    // Nobody knows how full the disk is a test runs on.
+    cfg.worktrees.keep_free_mb = 0;
     Arc::new(cfg)
 }
 
