@@ -63,13 +63,16 @@ describe('the note after undoing a turn', () => {
 })
 
 describe('the question before undoing a turn', () => {
-  it('says how many files go back, and that what is not listed stays', () => {
-    expect(describeTurnRevert(1)).toMatch(/before it: 1 file\. New files that a command/)
-    expect(describeTurnRevert(400, 'the turn changed more files than its list holds')).toBe(
-      'The files this turn changed go back to how they were before it: 400 files. ' +
-        'It may have changed more, and that stays as it is now: the turn changed more files than its list holds. ' +
-        'New files that a command made or changed stay, and are named afterwards. ' +
-        'Edits made after the turn to the same files are lost.',
+  it('gives no number, and says what stays', () => {
+    const plain = describeTurnRevert()
+    expect(plain).toBe(
+      'The files this turn changed go back to how they were before it. ' +
+        'New files go only if they still hold exactly what a file function wrote; the others stay and are named afterwards. ' +
+        'Later edits to files that go back are lost.',
+    )
+    expect(describeTurnRevert(null)).toBe(plain)
+    expect(describeTurnRevert('the turn changed more files than its list holds')).toMatch(
+      /The turn may have changed more, and that stays as it is now: the turn changed more files than its list holds\. Later edits/,
     )
   })
 })

@@ -63,7 +63,7 @@ function kindStatus(kind: string): string {
 const VIEW_STORAGE_KEY = 'iii::ide::timeline-view-mode'
 
 type PendingRevert =
-  | { kind: 'turn'; turnId: string; title: string; count: number; unlisted?: string | null }
+  | { kind: 'turn'; turnId: string; title: string; unlisted?: string | null }
   | { kind: 'file'; turnId: string; path: string }
 
 function TimelineTabView({
@@ -179,7 +179,7 @@ function TimelineTabView({
         title={pending?.kind === 'turn' ? `Revert "${pending.title}"?` : `Revert ${pending ? basename(pending.path) : ''}?`}
         description={
           pending?.kind === 'turn'
-            ? describeTurnRevert(pending.count, pending.unlisted)
+            ? describeTurnRevert(pending.unlisted)
             : 'The file goes back to how it was before this turn, and later edits to it are lost. A new file that a command made or changed stays.'
         }
         confirmLabel={pending?.kind === 'turn' ? 'Revert turn' : 'Revert file'}
@@ -254,15 +254,7 @@ const TurnSection = memo(function TurnSection({
           <IconButton
             label="Revert this turn"
             disabled={locked || running || turn.file_count === 0}
-            onClick={() =>
-              onRevert({
-                kind: 'turn',
-                turnId: turn.turn_id,
-                title,
-                count: turn.file_count,
-                unlisted: turn.unlisted,
-              })
-            }
+            onClick={() => onRevert({ kind: 'turn', turnId: turn.turn_id, title, unlisted: turn.unlisted })}
           >
             <Undo2 aria-hidden />
           </IconButton>
