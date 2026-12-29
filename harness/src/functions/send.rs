@@ -3201,6 +3201,7 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    r.asked_now |= written_at.is_some() && !options.carry_on;
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);

@@ -1995,6 +1995,13 @@ pub(crate) async fn finalize_locked(
     started.map(|()| true)
 }
 
+/// Whether somebody sits in front of a message that waits: not news, and not one whose
+/// send said that nobody does.
+fn wants_an_answer_now(row: &QueuedMessage) -> bool {
+    let nobody = row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on);
+    row.channel != Some(DeliveryChannel::Notification) && !nobody
+}
+
 /// Start the messages queued behind the `finished` turn, until one runs.
 async fn start_queued(
     deps: &Deps,
@@ -2020,13 +2027,10 @@ async fn start_queued(
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
         // Nobody sits in front of news.
-        let news = |row: &QueuedMessage| row.channel == Some(DeliveryChannel::Notification);
-        opts.carry_on |=
-            news(&row) && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
+        opts.carry_on |= row.channel == Some(DeliveryChannel::Notification)
+            && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
         // Held, it would hold what somebody wrote after it too.
-        opts.asked_now = queued
-            .iter()
-            .any(|row| !news(row) && !row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on));
+        opts.asked_now = queued.iter().any(wants_an_answer_now);
         let (next, failed) = launch(
             deps,
             &target,
@@ -2234,6 +2238,11 @@ async fn wait_behind(
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
         return Ok(None);
     };
+    let asked_now = !news || {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+        queued.iter().any(wants_an_answer_now)
+    };
     relaunch_locked(
         deps,
         target,
@@ -2241,7 +2250,7 @@ async fn wait_behind(
         &record,
         Some(&message),
         Trier::Person,
-        !news,
+        asked_now,
     )
     .await?;
     *last = get_record(deps, session_id).await?;

@@ -2235,6 +2235,52 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
     assert_eq!(phases(&calls), ["stopping", "harness::turn", "stopped"]);
 }
 
+// Prevents: a person's message held behind a usage limit because news came with it, and
+// news sent into one because a person wrote earlier, and had their answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
+    for person in [false, true] {
+        let (result, _, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let timeout = deps.cfg().await.session_timeout_ms;
+                let news = crate::functions::send::DeliveryChannel::Notification;
+                let written = crate::functions::send::DeliveryChannel::Direct;
+                for (n, channel, written_at) in [(1, news, None), (2, written, Some(9))] {
+                    if n == 2 && !person {
+                        continue;
+                    }
+                    let row = crate::state::QueuedMessage {
+                        id: format!("q_{n}"),
+                        session_id: "s".into(),
+                        message: AgentMessage::user_text("[notification] fired"),
+                        entry_id: format!("e_{n}"),
+                        origin: None,
+                        channel: Some(channel),
+                        written_at,
+                        turn_opts: None,
+                        voice: None,
+                        carry_on: false,
+                        queued_at: n,
+                    };
+                    crate::state::enqueue_message(&deps.iii, &row, timeout)
+                        .await
+                        .unwrap();
+                }
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (record.asked_now, record.written_at) = (true, Some(5));
+                finalize_completed(&deps, &deps.session().await, &mut record, None).await
+            })
+            .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        assert_ne!(turn["turn_id"], "t1", "{turn}");
+        assert_eq!(turn["asked_now"] == true, person, "{turn}");
+        assert_eq!(turn["options"]["carry_on"] == true, !person, "{turn}");
+    }
+}
+
 /// A notification queued during a parking turn's final step reseeds the session once
 /// the turn finishes. The parking turn is not the run's outcome: a consumer
 /// that settled on it lost the reseeded turn.

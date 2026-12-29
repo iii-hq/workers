@@ -39,14 +39,14 @@ pub use control::{
     WaitingForProvider, WaitsFor, carry_on, dont_wait, list,
 };
 pub(crate) use control::{
-    EndNoted, end_noted, for_a_send, may_wait, setting_changed, sign_in_changed, stopped, waiting,
+    EndNoted, end_noted, for_a_send, setting_changed, sign_in_changed, stopped, waiting,
     waiting_after,
 };
 pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
 pub(crate) use turns::{
-    consults, foreign_turn_ended, forget, holds_report, is_sign_in, starting, turn_ended,
+    consults, foreign_turn_ended, forget, holds_report, is_sign_in, may_wait, starting, turn_ended,
 };
 
 pub const LIST_ID: &str = "harness::usage-limits::list";

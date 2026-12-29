@@ -110,7 +110,7 @@ fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
     }
     wait.shown.turn_id = ended.turn_id.clone();
     wait.shown.trying = None;
-    wait.shown.last_tried_at_ms = Some(now);
+    wait.shown.last_tried_at_ms = ended.known_since.or(Some(now));
     match limit.and_then(|limit| waits_until(ended, limit, now)) {
         // One that moves on each time is a refusal like any other, or it never ends.
         Some(at) if at > was.due_at_ms && ended.known_since.is_none() => {

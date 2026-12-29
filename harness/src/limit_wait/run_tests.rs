@@ -1112,6 +1112,13 @@ async fn news_does_not_undo_a_stop() {
     let turn = stack.record("s2").await.turn_id;
     let resets = AgentMessage::now_ms() + HOUR;
     end(&stack, "s2", &turn, at_limit(resets)).await;
+    // The second one, which waited behind the first.
+    assert_eq!(stack.calls(TURN).len(), 3);
+    let turn = stack.record("s2").await.turn_id;
+    end(&stack, "s2", &turn, at_limit(resets)).await;
     let wait = stored(&stack, "s2").await.unwrap().shown;
-    assert_eq!(wait.state, WaitState::Off);
+    assert_eq!((wait.state, wait.trying), (WaitState::Off, None));
+    news(&stack, "e_third").await;
+    assert_eq!(stack.calls(TURN).len(), 4, "to an idle chat");
+    assert!(!stack.record("s2").await.carry_on);
 }

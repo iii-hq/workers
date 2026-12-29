@@ -672,9 +672,9 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
-    /// Somebody asks for this turn now: they started the last answer again, or it
-    /// begins with what they wrote as the last turn ended. It goes to the provider
-    /// whatever is known of a usage limit.
+    /// Somebody asks for this turn now: they started the last answer again, or wrote
+    /// into it. It goes to the provider whatever is known of a usage limit. Once it
+    /// ends, whether that holds for the turn that follows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with

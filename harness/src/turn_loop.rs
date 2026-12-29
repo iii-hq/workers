@@ -3784,6 +3784,8 @@ async fn drain_rows(
 /// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
+    record.asked_now |= rows.iter().any(somebodys);
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
         | record
@@ -3825,8 +3827,10 @@ async fn drain_queued_best_effort(
         &mut rows,
     )
     .await;
-    // What the turn answered already asked nothing of the one these start.
+    // What the turn answered already asked nothing of the one these start. A second
+    // sweep adds to the first.
     let unanswered = failure.is_some() || record.continues;
+    record.asked_now &= unanswered || record.status.is_terminal();
     record.options.carry_on &= rows.is_empty() || unanswered;
     note_delivered(record, &rows);
     // Nobody sits in front of a turn that only news starts.
@@ -3899,7 +3903,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
-            asked_now: record.written_at > record.opened_at,
+            asked_now: record.asked_now,
             ..Default::default()
         },
         &lineage,
@@ -4376,9 +4380,9 @@ struct FailurePresentation {
 /// message: it waits for that one without asking the provider.
 async fn known_limit(deps: &Deps, record: &TurnRecord) -> Option<ErrorDetails> {
     let session_id = &record.session_id;
-    // Somebody who writes into it wants an answer now.
-    let asked_now = record.asked_now || record.written_at > record.opened_at;
-    if asked_now || !record.options.carry_on || crate::limit_wait::consults(deps, session_id).await
+    if record.asked_now
+        || !record.options.carry_on
+        || crate::limit_wait::consults(deps, session_id).await
     {
         return None;
     }
@@ -9322,6 +9326,26 @@ mod tests {
             record.options.metadata.unwrap()[VOICE_KEY],
             serde_json::json!({ "entry_id": "e_said", "heard": "The wait doubles" })
         );
+    }
+
+    // Prevents: a person's message held with the news it joins, and a schedule's sent
+    // into a limit that is known.
+    #[test]
+    fn only_what_somebody_wrote_asks_for_the_turn_now() {
+        for (written_at, carry_on, expected) in [
+            (Some(5), false, true),
+            (Some(5), true, false),
+            (None, false, false),
+        ] {
+            let mut record = crate::types::turn::tests::record();
+            let row = crate::state::QueuedMessage {
+                written_at,
+                carry_on,
+                ..queued(AgentMessage::user_text("And now?"))
+            };
+            super::note_delivered(&mut record, &[row]);
+            assert_eq!(record.asked_now, expected, "{written_at:?}, {carry_on}");
+        }
     }
 
     fn custom_notice(text: &str) -> AgentMessage {
