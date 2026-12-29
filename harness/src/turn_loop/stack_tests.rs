@@ -6276,6 +6276,28 @@ fn tool_names(tools: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// Every request of an agent without a profile carries this prompt, one of any agent
+/// these tools, and a model reads them all each time.
+/// A text that grew on purpose raises its number here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_every_agent_is_sent_does_not_grow_unseen() {
+    const PROMPT: usize = 27_040;
+    const TOOLS: usize = 4_260;
+    let functions = json!({"allow": ["*"], "deny": [], "expose": "agent_call"});
+    let tools = offered_tools(functions).await;
+    let sizes: Vec<(&str, usize)> = tool_names(&tools)
+        .into_iter()
+        .zip(tools.iter().map(|tool| tool.to_string().len()))
+        .collect();
+    let all: usize = sizes.iter().map(|(_, bytes)| bytes).sum();
+    let prompt = crate::prompt::DEFAULT.len();
+    assert!(
+        prompt <= PROMPT && all <= TOOLS,
+        "the prompt has {prompt} bytes of at most {PROMPT}, the tools have {all} of at most \
+         {TOOLS}: {sizes:?}. Say it shorter, or raise the number on purpose."
+    );
+}
+
 /// Every turn that may call something is offered the list tool, once, in
 /// both exposure modes, whether or not its allow list names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
