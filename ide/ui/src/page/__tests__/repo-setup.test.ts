@@ -106,7 +106,7 @@ describe('gitInitialCommit', () => {
 
   it('asks for an identity when git has none', async () => {
     const { host } = hostWith((_c, args) =>
-      args[0] === 'diff' ? fail('', 1) : args[0] === 'commit' ? fail('*** Please tell me who you are.', 128) : ok(),
+      args.includes('diff') ? fail('', 1) : args[0] === 'commit' ? fail('*** Please tell me who you are.', 128) : ok(),
     )
     await expect(gitInitialCommit(host, '/p')).rejects.toBeInstanceOf(IdentityMissingError)
   })

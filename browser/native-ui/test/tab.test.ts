@@ -3,8 +3,33 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { callsOf, exists, FakeBrowser, shown, start, subsOf, TABS, tabObserver } from './fake'
 
-/** The RemoteScreen wire of the browser, as design §6.7 writes it. */
+/** The RemoteScreen wire of the browser, as design §6.7 and the live view's contract write it. */
 const WIRE = {
+  stream: {
+    start: {
+      fn: 'browser::stream::start',
+      args: {
+        session_id: '$session',
+        viewer_id: '$viewer',
+        scale: '$scale',
+        lease_ms: 20000,
+        screen_width: '$sw',
+        screen_height: '$sh',
+      },
+      renewMs: 6000,
+    },
+    answer: { fn: 'browser::stream::answer', args: { session_id: '$session', viewer_id: '$viewer', sdp: '$sdp' } },
+    renew: {
+      fn: 'browser::stream::renew',
+      args: { session_id: '$session', viewer_id: '$viewer', scale: '$scale', lease_ms: 20000 },
+    },
+    stop: { fn: 'browser::stream::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
+  },
+  pull: {
+    fn: 'browser::frame',
+    args: { session_id: '$session', viewer_id: '$viewer', since_frame: '$seq', wait_ms: 10000 },
+    window: 2,
+  },
   frames: { fn: 'browser::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'browser::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
