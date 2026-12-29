@@ -20,6 +20,15 @@ import { GateListRows } from './GateListRows'
 const gate = vi.hoisted(() => ({
   load: vi.fn<() => Promise<GateListsView>>(),
   save: vi.fn<typeof saveGateListChanges>(),
+  /** The entry was written, by whomever. */
+  changed: [] as (() => void)[],
+}))
+
+vi.mock('@/lib/backend/approval-gate-watch', () => ({
+  watchApprovalGateEntry: (onChange: () => void) => {
+    gate.changed.push(onChange)
+    return () => {}
+  },
 }))
 
 vi.mock('@/lib/backend/approval-gate-lists', async (original) => ({
@@ -94,9 +103,15 @@ async function click(element: HTMLElement | null | undefined) {
 
 const manage = (id: string) => click(button(row(id), 'Manage'))
 
+const written = () =>
+  act(async () => {
+    for (const changed of gate.changed) changed()
+  })
+
 beforeEach(() => {
   gate.load.mockReset()
   gate.save.mockReset()
+  gate.changed = []
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -176,29 +191,36 @@ describe('a change', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('that got no answer is looked for again: it may arrive later', async () => {
-    vi.useFakeTimers()
-    try {
-      gate.load.mockResolvedValue(gateWith({ always_ask: ['mail::*'] }))
-      gate.save.mockResolvedValue({
-        ...savedAs({ always_ask: ['mail::*'] }),
-        known: false,
-        notSaved: 'timed out',
-        missing: [{ list: 'always_ask', entry: 'bank::pay', listed: true }],
-      })
-      await render()
-      await manage(GENERAL_ANCHOR.alwaysAsk)
-      await click(labelled('toggle bank::pay'))
-      expect(ticked('toggle bank::pay')).toBe('false')
-      expect(host.textContent).toContain('Not known to be saved: bank::pay')
-      gate.load.mockResolvedValue(
-        gateWith({ always_ask: ['mail::*', 'bank::pay'] }),
-      )
-      await act(async () => vi.advanceTimersByTimeAsync(5_000))
-      expect(ticked('toggle bank::pay')).toBe('true')
-    } finally {
-      vi.useRealTimers()
-    }
+  it('that got no answer shows once it arrives', async () => {
+    gate.load.mockResolvedValue(gateWith({ always_ask: ['mail::*'] }))
+    gate.save.mockResolvedValue({
+      ...savedAs({ always_ask: ['mail::*'] }),
+      known: false,
+      notSaved: 'timed out',
+      missing: [{ list: 'always_ask', entry: 'bank::pay', listed: true }],
+    })
+    await render()
+    await manage(GENERAL_ANCHOR.alwaysAsk)
+    await click(labelled('toggle bank::pay'))
+    expect(ticked('toggle bank::pay')).toBe('false')
+    expect(host.textContent).toContain('Not known to be saved: bank::pay')
+    gate.load.mockResolvedValue(
+      gateWith({ always_ask: ['mail::*', 'bank::pay'] }),
+    )
+    await written()
+    expect(ticked('toggle bank::pay')).toBe('true')
+  })
+
+  it('stays on the page while somebody else changes the lists', async () => {
+    gate.load.mockResolvedValue(gateWith({}))
+    gate.save.mockReturnValue(new Promise(() => {}))
+    await render()
+    await manage(GENERAL_ANCHOR.alwaysAsk)
+    await click(labelled('toggle bank::pay'))
+    gate.load.mockResolvedValue(gateWith({ always_ask: ['bank::balance'] }))
+    await written()
+    expect(ticked('toggle bank::balance')).toBe('true')
+    expect(ticked('toggle bank::pay')).toBe('true')
   })
 })
 

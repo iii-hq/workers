@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { LOOK_AGAIN_MS, reasonOf } from '@/lib/backend/approval-gate-config'
+import { reasonOf } from '@/lib/backend/approval-gate-config'
 import {
   GATE_LIST_LABEL,
   type GateListChange,
@@ -8,6 +8,7 @@ import {
   saveGateListChanges,
   withGateListChanges,
 } from '@/lib/backend/approval-gate-lists'
+import { watchApprovalGateEntry } from '@/lib/backend/approval-gate-watch'
 import { noteSave } from '@/lib/save-notices'
 
 export interface GateListsState {
@@ -34,7 +35,7 @@ function named(changes: readonly GateListChange[]): string {
  * The person's lists on the approval gate. A change shows at once and goes
  * to the gate's stored entry; one that isn't in it afterwards is taken back
  * and named, with the reason (`save-notices`). Changes made while a save runs
- * go together in the next one.
+ * go together in the next one. A change somebody else makes shows by itself.
  */
 export function useGateLists(): GateListsState {
   const [stored, setStored] = useState<GateListsView | null>(null)
@@ -42,8 +43,6 @@ export function useGateLists(): GateListsState {
   const [unsaved, setUnsaved] = useState<readonly GateListChange[]>([])
   const waiting = useRef<GateListChange[]>([])
   const running = useRef(false)
-  const lookAgain = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(lookAgain.current), [])
 
   const reload = useCallback(async () => {
     setLoadError(null)
@@ -57,6 +56,7 @@ export function useGateLists(): GateListsState {
 
   useEffect(() => {
     void reload()
+    return watchApprovalGateEntry(() => void reload())
   }, [reload])
 
   const saveWaiting = async () => {
@@ -78,10 +78,6 @@ export function useGateLists(): GateListsState {
         setLoadError(result.notSaved ?? "The lists can't be read")
       }
       noteSave(result, named(lists ? missing : batch))
-      if (!result.known) {
-        clearTimeout(lookAgain.current)
-        lookAgain.current = setTimeout(() => void reload(), LOOK_AGAIN_MS)
-      }
       setUnsaved((changes) => changes.filter((item) => !batch.includes(item)))
     }
     running.current = false

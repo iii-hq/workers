@@ -38,11 +38,11 @@ import {
 import { getDefaultBackend } from '@/lib/backend'
 import {
   autoAllowSeedFromRules,
-  LOOK_AGAIN_MS,
   loadStoredDefaults,
   reasonOf,
   saveApprovalGateDefaults,
 } from '@/lib/backend/approval-gate-config'
+import { watchApprovalGateEntry } from '@/lib/backend/approval-gate-watch'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
@@ -220,10 +220,17 @@ export function ConsoleSettingsTab({
     if (enabled) playUiSound('switch')
   }, [])
 
+  // Clicks made while a save runs go together in the next one, and only the
+  // last save's answer sets the page.
+  const unsaved = useRef<{ mode: PermissionMode; list: string[] } | null>(null)
+  const saving = useRef(false)
+
   const loadDefaults = useCallback(async () => {
     setLoadError(null)
     try {
       const stored = await loadStoredDefaults()
+      // A click made meanwhile is newer than this.
+      if (saving.current) return
       setDefaultMode(stored.defaultMode)
       setAllowlist(stored.allowlist)
       setLoaded(true)
@@ -233,15 +240,11 @@ export function ConsoleSettingsTab({
   }, [])
 
   useEffect(() => {
-    if (approvalGateAvailable) void loadDefaults()
+    if (!approvalGateAvailable) return
+    void loadDefaults()
+    return watchApprovalGateEntry(() => void loadDefaults())
   }, [approvalGateAvailable, loadDefaults])
 
-  // Clicks made while a save runs go together in the next one, and only the
-  // last save's answer sets the page.
-  const unsaved = useRef<{ mode: PermissionMode; list: string[] } | null>(null)
-  const saving = useRef(false)
-  const lookAgain = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(lookAgain.current), [])
   const persistDefaults = useCallback(
     async (mode: PermissionMode, list: string[]) => {
       unsaved.current = { mode, list }
@@ -252,13 +255,6 @@ export function ConsoleSettingsTab({
         unsaved.current = null
         const result = await saveApprovalGateDefaults(now.mode, now.list)
         noteSave(result, 'the default mode and allowlist')
-        if (!result.known) {
-          clearTimeout(lookAgain.current)
-          lookAgain.current = setTimeout(
-            () => void loadDefaults(),
-            LOOK_AGAIN_MS,
-          )
-        }
         if (unsaved.current) continue
         if (result.view) {
           setDefaultMode(result.view.default_mode)
@@ -270,7 +266,7 @@ export function ConsoleSettingsTab({
       }
       saving.current = false
     },
-    [loadDefaults],
+    [],
   )
 
   const commitMode = useCallback(

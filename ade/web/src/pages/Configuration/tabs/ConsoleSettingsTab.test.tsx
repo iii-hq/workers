@@ -35,6 +35,14 @@ const gate = vi.hoisted(() => ({
   load: vi.fn(),
   save: vi.fn(),
   lists: vi.fn(),
+  /** The entry was written, by whomever. */
+  changed: [] as (() => void)[],
+}))
+vi.mock('@/lib/backend/approval-gate-watch', () => ({
+  watchApprovalGateEntry: (onChange: () => void) => {
+    gate.changed.push(onChange)
+    return () => {}
+  },
 }))
 vi.mock('@/lib/backend/approval-gate-config', async (original) => ({
   ...(await original<typeof import('@/lib/backend/approval-gate-config')>()),
@@ -60,6 +68,7 @@ beforeEach(async () => {
     .mockReset()
     .mockResolvedValue({ defaultMode: 'auto', allowlist: ['engine::echo'] })
   gate.save.mockReset()
+  gate.changed = []
   gate.lists.mockReset().mockResolvedValue({
     lists: { never: [], always_ask: ['mail::send'], needs_no_human: [] },
     known: { always_ask: true, needs_no_human: true },
@@ -337,25 +346,38 @@ describe('Settings › Permissions', () => {
     expect(alert?.textContent).toContain('Crossed.')
   })
 
-  it('looks again after a save without an answer, which may arrive later', async () => {
-    vi.useFakeTimers()
-    try {
-      gate.save.mockResolvedValue(
-        savedAs(['engine::echo'], { notSaved: 'timed out', known: false }),
-      )
-      await manage()
-      await click(box('context::compact'))
-      expect(ticked('context::compact')).toBe('false')
-      expect(host?.textContent).toContain('Not known to be saved')
-      gate.load.mockResolvedValue({
-        defaultMode: 'auto',
-        allowlist: ['engine::echo', 'context::compact'],
-      })
-      await act(async () => vi.advanceTimersByTimeAsync(5_000))
-      expect(ticked('context::compact')).toBe('true')
-    } finally {
-      vi.useRealTimers()
-    }
+  const written = () =>
+    act(async () => {
+      for (const changed of gate.changed) changed()
+    })
+
+  it('shows a save without an answer once it arrives', async () => {
+    gate.save.mockResolvedValue(
+      savedAs(['engine::echo'], { notSaved: 'timed out', known: false }),
+    )
+    await manage()
+    await click(box('context::compact'))
+    expect(ticked('context::compact')).toBe('false')
+    expect(host?.textContent).toContain('Not known to be saved')
+    gate.load.mockResolvedValue({
+      defaultMode: 'auto',
+      allowlist: ['engine::echo', 'context::compact'],
+    })
+    await written()
+    expect(ticked('context::compact')).toBe('true')
+  })
+
+  it('keeps a click that is newer than what was just read', async () => {
+    let answer = (_: unknown) => {}
+    gate.load.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    gate.save.mockReturnValue(new Promise(() => {}))
+    await manage()
+    await written()
+    await click(box('context::compact'))
+    await act(async () =>
+      answer({ defaultMode: 'manual', allowlist: ['engine::echo'] }),
+    )
+    expect(ticked('context::compact')).toBe('true')
   })
 
   it('offers nothing to change when nobody knows what is stored', async () => {

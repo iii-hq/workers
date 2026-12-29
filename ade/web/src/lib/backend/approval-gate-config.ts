@@ -190,9 +190,6 @@ export interface SaveOptions {
   holds?: (entry: GateEntry) => boolean
 }
 
-/** How long after a save without an answer a page reads again. */
-export const LOOK_AGAIN_MS = 5_000
-
 let lastTurn: Promise<unknown> = Promise.resolve()
 
 /** Reads and writes of the gate's entry from this page take turns, so that a
