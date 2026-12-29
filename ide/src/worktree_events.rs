@@ -161,24 +161,23 @@ fn read_entry(dir: &Path) -> Option<Entry> {
 }
 
 /// The directories in which git keeps a repository's linked worktrees, by name.
-/// `None` when they can't be read.
-fn entries(common_dir: &Path) -> Option<BTreeMap<String, PathBuf>> {
+fn entries(common_dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
     let dirs = match std::fs::read_dir(common_dir.join("worktrees")) {
         Ok(dirs) => dirs,
         // Git removes `worktrees/` with the last one.
         Err(e) if e.kind() == ErrorKind::NotFound && common_dir.is_dir() => {
-            return Some(BTreeMap::new());
+            return Ok(BTreeMap::new());
         }
-        Err(_) => return None,
+        Err(e) => return Err(e),
     };
     let mut out = BTreeMap::new();
     for dir in dirs {
-        let dir = dir.ok()?;
+        let dir = dir?;
         if dir.path().is_dir() {
             out.insert(dir.file_name().to_string_lossy().into_owned(), dir.path());
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The worktrees one watch knows of.
@@ -187,8 +186,9 @@ pub(crate) struct Worktrees {
     path: String,
     common_dir: Option<PathBuf>,
     known: BTreeMap<String, Entry>,
-    /// The repository that isn't followed, because it has more than [`MOST`].
-    too_many_in: Option<PathBuf>,
+    /// The repository that isn't followed, and why: it has more than [`MOST`],
+    /// or its list can't be read.
+    not_followed: Option<(PathBuf, String)>,
 }
 
 impl Worktrees {
@@ -196,7 +196,8 @@ impl Worktrees {
     /// the watch opened, so that whatever comes later raises an event. One
     /// still being made is left out and told once it is complete. A list that
     /// can't be read leaves `common_dir` empty, so the next look starts anew
-    /// instead of telling every worktree as created.
+    /// instead of telling every worktree as created, and [`Self::follow`]
+    /// refuses an observer until then.
     pub(crate) fn open(path: String, layout: Option<&Layout>) -> Self {
         Self::start(path, layout.map(|layout| layout.common_dir.clone()), MOST)
     }
@@ -206,18 +207,33 @@ impl Worktrees {
             path,
             common_dir: None,
             known: BTreeMap::new(),
-            too_many_in: None,
+            not_followed: None,
         };
         let Some(common_dir) = common_dir else {
             return worktrees;
         };
-        let Some(entries) = entries(&common_dir) else {
-            return worktrees;
+        let shown = |dir: &Path| written_out(&dir.to_string_lossy());
+        let entries = match entries(&common_dir) {
+            Ok(entries) if entries.len() > most => {
+                let why = format!(
+                    "{} lists more than {MOST} linked worktrees. Remove some with `git worktree \
+                     remove`, or run `git worktree prune` when their folders are gone already",
+                    shown(&common_dir)
+                );
+                worktrees.not_followed = Some((common_dir, why));
+                return worktrees;
+            }
+            Ok(entries) => entries,
+            Err(error) => {
+                let why = format!(
+                    "git's list of worktrees in {} can't be read ({error}). Let this worker read \
+                     that folder, then observe again",
+                    shown(&common_dir.join("worktrees"))
+                );
+                worktrees.not_followed = Some((common_dir, why));
+                return worktrees;
+            }
         };
-        if entries.len() > most {
-            worktrees.too_many_in = Some(common_dir);
-            return worktrees;
-        }
         worktrees.known = entries
             .into_iter()
             .filter_map(|(name, dir)| Some((name, read_entry(&dir).filter(|entry| entry.ready)?)))
@@ -229,17 +245,13 @@ impl Worktrees {
     /// Blocking: whether an observer will be told what happens from now on.
     /// `Err` says why not and what helps.
     pub(crate) fn follow(&mut self) -> Result<(), String> {
-        // It may have fewer by now.
-        if let Some(common_dir) = self.too_many_in.take() {
+        // It may have fewer by now, or be readable again.
+        if let Some((common_dir, _)) = self.not_followed.take() {
             *self = Self::start(std::mem::take(&mut self.path), Some(common_dir), MOST);
         }
-        match &self.too_many_in {
+        match &self.not_followed {
             None => Ok(()),
-            Some(common_dir) => Err(format!(
-                "{} lists more than {MOST} linked worktrees. Remove some with `git worktree \
-                 remove`, or run `git worktree prune` when their folders are gone already",
-                written_out(&common_dir.to_string_lossy())
-            )),
+            Some((_, why)) => Err(why.clone()),
         }
     }
 
@@ -264,7 +276,8 @@ impl Worktrees {
         let Some(common_dir) = self.common_dir.as_deref() else {
             return Vec::new();
         };
-        let Some(entries) = entries(common_dir) else {
+        // What is known stays, so the next look tells what happened meanwhile.
+        let Ok(entries) = entries(common_dir) else {
             return Vec::new();
         };
         // `None` for one that can't be read right now.
@@ -356,8 +369,8 @@ pub(crate) fn register(iii: &IIIClient) {
                  path, change, name, folder, previous_folder?, branch?, head?, repository }, one \
                  call per worktree. Observe with args { path } naming any directory in the \
                  repository (jail-checked like every coder::* path; INVALID_PATH otherwise, \
-                 WATCH_FAILED when the watcher does not start or the repository has more than \
-                 500 linked worktrees). `change` is created (its checkout \
+                 WATCH_FAILED when the watcher does not start, git's list can't be read or has more \
+                 than 500 linked worktrees). `change` is created (its checkout \
                  is complete, so a setup finds the files), moved or removed (git no longer lists \
                  it: a folder deleted by hand counts once git worktree prune ran). Worktrees made \
                  before the watch opened and changes while the worker is away are not told: git \
@@ -415,6 +428,23 @@ mod tests {
         let events = worktrees.compare();
         assert_eq!(events.len(), 3, "past the limit too");
         assert!(events.iter().all(|e| e.change == WorktreeChange::Created));
+        assert_eq!(worktrees.follow(), Ok(()));
+    }
+
+    /// Prevents: an observer accepted while git's list can't be read, whose
+    /// changes until it can are lost without a word.
+    #[test]
+    fn a_list_that_cannot_be_read_is_refused_until_it_can() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path().join(".git");
+        std::fs::create_dir(&common).unwrap();
+        // No folder, so reading it fails for every user.
+        std::fs::write(common.join("worktrees"), "").unwrap();
+        let mut worktrees = Worktrees::start("repo".into(), Some(common.clone()), MOST);
+        let why = worktrees.follow().unwrap_err();
+        assert!(why.contains("can't be read"), "{why}");
+        assert!(why.contains("worktrees"), "{why}");
+        std::fs::remove_file(common.join("worktrees")).unwrap();
         assert_eq!(worktrees.follow(), Ok(()));
     }
 }

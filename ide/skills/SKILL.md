@@ -180,12 +180,8 @@ them. An agent observes through `harness::observe`
   the repository `path` sits in changes state, with
   `{ path, worktree?, git_dir?, common_dir?, changes }` (`head`, `index`,
   `refs`, `worktrees`, `repository`).
-- `shell::on-worktree-changed`, args `{ path }` (any folder in the
-  repository): one call per git worktree that was made, moved or removed, by
-  whatever way, with `{ event_id, path, change, name, folder,
-  previous_folder?, branch?, head?, repository }` (`change`: `created`, once
-  the files are there, `moved`, `removed`). Observe it to set up or clean up
-  worktrees.
+- `shell::on-worktree-changed`: observe it to set up or clean up git worktrees,
+  whoever makes or removes them.
 - `shell::turns::on-changed`, no args (filter on `input.session_id`):
   `{ session_id }` when a session's change history (`shell::turns::list`)
   changes.
