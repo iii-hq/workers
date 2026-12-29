@@ -615,7 +615,7 @@ function EditorPaneView({
           ) : null
         ) : null}
         {host.chat?.compose ? (
-          <IconButton label="Add file to chat" disabled={attaching} onClick={() => void addFileToChat()}>
+          <IconButton label="Add to message" disabled={attaching} onClick={() => void addFileToChat()}>
             <MessageSquarePlus aria-hidden />
           </IconButton>
         ) : null}
