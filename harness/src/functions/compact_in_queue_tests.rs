@@ -136,6 +136,48 @@ async fn what_the_person_writes_after_that_stop_goes_on() {
     assert_eq!(queue(&stack).await, ["[b]"]);
 }
 
+// Prevents: a second Stop that does nothing, because the one before ended the automatic
+// compaction of the same turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_it_also_behind_an_automatic_one_that_was_stopped() {
+    let stack = waiting(&[("/compact", "compact"), ("after", "b")]).await;
+    let mut running = turn(&stack).await;
+    running.compaction_stopped = true;
+    crate::state::put_turn(&stack.deps.iii, &running, 1000)
+        .await
+        .unwrap();
+    compacts_for_long(&stack).await;
+
+    assert!(after_a_stop::stop(&stack).await);
+    over(&stack).await;
+
+    assert_eq!(queue(&stack).await, ["[b]"]);
+    assert!(after_a_stop::started(&stack).is_empty());
+}
+
+// Prevents: a stopped chat that starts again because an observer it left behind expires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_quiets_the_chat_quiets_it_during_a_compaction_too() {
+    let stack = waiting(&[("/compact", "compact")]).await;
+    let observer = json!({
+        "id": "sub_1", "observer_id": "sub_1", "owner": { "session_id": "s" },
+        "target": { "function_id": "harness::send" }, "lifecycle": { "once": true },
+        "created_at": 1,
+    });
+    let observer: crate::bindings::Binding = serde_json::from_value(observer).unwrap();
+    crate::state::cas_binding(&stack.deps.iii, None, &observer, 1000)
+        .await
+        .unwrap();
+    compacts_for_long(&stack).await;
+
+    let stop = json!({ "session_id": "s" });
+    let stop: StopAndHoldRequest = serde_json::from_value(stop).unwrap();
+    assert!(stop_and_hold(&stack.deps, stop).await.unwrap().stopping);
+    over(&stack).await;
+
+    assert!(turn(&stack).await.abort);
+}
+
 // Prevents: a queue that stands still because the harness died during the compaction, or
 // because the end of it went unheard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -149,9 +191,11 @@ async fn a_compaction_nobody_runs_any_more_holds_nothing_up() {
         .await
         .unwrap();
 
-    step(&stack, after_a_stop::FIRST).await;
+    // Also the next message finds that out, long before the harness looks by itself.
+    assert_eq!(write(&stack, "later", "c").await.queued, Some(true));
+    starts_a_turn(&stack).await;
 
-    assert_eq!(said(&stack), ["old", "b"]);
+    assert_eq!(said(&stack), ["old", "b", "c"]);
     let next = turn(&stack).await;
     assert_eq!(next.status, TurnStatus::Running);
     assert!(next.compacting.is_none());

@@ -54,7 +54,10 @@ pub(super) fn go_on<'a>(
                 let began = crate::stands_alone::begin(deps, None, &row).await?;
                 // The fresh session changed the stored turn.
                 match crate::state::get_turn(&deps.iii, &record.session_id, timeout).await? {
-                    Some(stored) if stored.turn_id == record.turn_id => *record = stored,
+                    Some(stored) if stored.turn_id == record.turn_id => {
+                        *record = stored;
+                        record.compacting = None;
+                    }
                     _ => return Ok(()),
                 }
                 // Let go after a Stop: so is what follows, and that Stop is not about it.
@@ -158,6 +161,10 @@ pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), H
     let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
         return Ok(());
     };
+    if last.compacting.is_some() {
+        // The harness that compacted died before it went on. While it lives, this waits.
+        return go_on_after_compaction(deps, session_id).await;
+    }
     let over = last.status.is_terminal() && !last.continues;
     if !over
         || crate::stands_alone::list_due(deps, session_id)

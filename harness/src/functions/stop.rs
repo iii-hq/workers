@@ -328,7 +328,7 @@ pub(crate) async fn stop_one_at(
         // it keep their continuation. The turn it seeds finds this stop, when
         // it is one more, and starts stopped.
         // Neither does this stop reach a message a person sent after it.
-        if continues && (record.compaction_stopped || record.written_since(asked_at)) {
+        if continues && keeps_what_follows(&record, asked_at) {
             crate::session_status::spawn_project(deps, record);
             return Ok(StopOutcome {
                 stopping: true,
@@ -346,8 +346,8 @@ pub(crate) async fn stop_one_at(
             .await?
             {
                 Some(mut record) if record.turn_id == turn_id && record.status.is_terminal() => {
-                    if record.continues && record.compacting.is_some() {
-                        stop_compaction(deps, &record, asked_at).await?;
+                    if waits_for_compaction(&record) {
+                        stop_compaction(deps, record, asked_at, req.quiet_deadlines).await?;
                         return Ok(StopOutcome {
                             stopping: true,
                             ..Default::default()
@@ -454,12 +454,13 @@ pub(crate) async fn stop_one_at(
         if record.continues {
             // Unless the stop abandoned the turn's compaction, or a person
             // wrote after it: their messages keep their continuation.
-            if record.compaction_stopped || record.written_since(asked_at) {
+            if keeps_what_follows(&record, asked_at) {
                 return Ok(outcome);
             }
-            match record.compacting {
-                Some(_) => stop_compaction(deps, &record, asked_at).await?,
-                None => cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?,
+            if waits_for_compaction(&record) {
+                stop_compaction(deps, record, asked_at, req.quiet_deadlines).await?;
+            } else {
+                cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
             }
         } else if req.quiet_deadlines {
             flag_parked_turn(deps, &mut record, cfg.session_timeout_ms).await?;
@@ -569,14 +570,31 @@ pub(crate) async fn cancel_continuation(
     ended.map(|_| ())
 }
 
+/// Whether a stop asked for at `asked_at` leaves what follows the ended turn `record`
+/// alone: the person wrote it since, or a stop before ended only the compaction at the
+/// turn's end. Not once the queue went on after that one, to a `/compact` of its own.
+fn keeps_what_follows(record: &crate::types::turn::TurnRecord, asked_at: i64) -> bool {
+    (record.compaction_stopped && !waits_for_compaction(record)) || record.written_since(asked_at)
+}
+
+/// Whether the queue behind the ended turn `record` waits for a `/compact`.
+fn waits_for_compaction(record: &crate::types::turn::TurnRecord) -> bool {
+    record.continues && record.queue_next && record.compacting.is_some()
+}
+
 /// A stop while the queue behind the ended turn `record` waits for a `/compact`: it ends
 /// that one and holds what waited then. The turn had its answer and stays as it is, and
 /// what the person wrote after the stop goes on. The caller holds the session lock.
 async fn stop_compaction(
     deps: &Deps,
-    record: &crate::types::turn::TurnRecord,
+    mut record: crate::types::turn::TurnRecord,
     asked_at: i64,
+    quiet_deadlines: bool,
 ) -> Result<(), HarnessError> {
+    if quiet_deadlines {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        flag_parked_turn(deps, &mut record, timeout).await?;
+    }
     let session_id = record.session_id.as_str();
     crate::held_queue::hold_all(deps, session_id, asked_at).await?;
     // The one that runs goes on with the queue when it is through, after this stop.

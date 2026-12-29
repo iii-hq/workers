@@ -3330,6 +3330,8 @@ export function ChatView({
             sendCompactCommand(sessionId, model, trimmed, messageId)
           // It takes no files, here or in the queue.
           if (willQueue) {
+            // Also a Stop pressed while this send was prepared.
+            if (stopped()) return
             await queueDraft({ ...userMsg, attachments: undefined }, sendIt)
             return
           }

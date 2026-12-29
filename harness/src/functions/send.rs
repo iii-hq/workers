@@ -2436,8 +2436,14 @@ async fn try_enqueue(
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
             merged(r.turn_id)
         }
-        // It goes on with the queue, and looks once more when it is through.
-        Some(r) if r.queue_next => merged(r.turn_id),
+        // It goes on with the queue, and looks once more when it is through. Not a
+        // compaction that a restart cut off: nobody goes on after that one.
+        Some(r) if r.queue_next => {
+            if r.compacting.is_some() {
+                crate::stands_alone::go_on_later(deps, session_id, false);
+            }
+            merged(r.turn_id)
+        }
         _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d)
             .await
             .and_then(|seeded| match seeded {
