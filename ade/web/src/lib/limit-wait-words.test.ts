@@ -15,6 +15,7 @@ const style: TimeStyle = { now, timeZone: 'UTC', locale: 'en-US', hour24: true }
 function wait(patch: Partial<LimitWait>): LimitWait {
   return {
     sessionId: 's1',
+    reason: 'limit',
     turnId: 't1',
     state: 'waiting',
     resetsAtMs: null,
@@ -55,6 +56,32 @@ describe('limitWaitWords', () => {
     expect(until(now)?.[0]).toBe(
       'Usage limit reached. Carries on as soon as it can',
     )
+  })
+
+  // Prevents: a schedule's chat that says it failed, or that it is at a limit, while
+  // the harness is about to run it again.
+  it('says why a chat waits for its provider, and when it tries again', () => {
+    const away = { reason: 'provider_away', dueAtMs: tonight } as const
+    const buttons = ["Don't wait", 'Try now']
+    expect(says(away)).toEqual([
+      'The provider gave no answer. Tries again at 23:00',
+      ...buttons,
+    ])
+    expect(says({ ...away, dueAtMs: now })?.[0]).toBe(
+      'The provider gave no answer. Tries again as soon as it can',
+    )
+    const signIn = { ...away, reason: 'signed_out' } as const
+    expect(says(signIn)).toEqual([
+      'A new sign-in is needed. Tries again at 23:00',
+      ...buttons,
+    ])
+    const waits = (patch: Partial<LimitWait>) =>
+      limitWaitWords(wait(patch), style)?.waits
+    // That one is the person's to do.
+    expect([waits(away), waits(signIn)]).toEqual([true, false])
+    // Ended, or a try runs.
+    expect(says({ ...away, state: 'off', dueAtMs: null })).toBeNull()
+    expect(says({ ...away, trying: true })).toBeNull()
   })
 
   it('offers to carry on only while there is a time to wait for', () => {

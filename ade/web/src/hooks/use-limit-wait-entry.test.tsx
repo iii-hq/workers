@@ -17,6 +17,7 @@ vi.mock('./use-limit-waits', async (original) => ({
 const HOUR = 3_600_000
 const waiting = (patch: Partial<LimitWait> = {}): LimitWait => ({
   sessionId: 's1',
+  reason: 'limit',
   turnId: 't1',
   state: 'waiting',
   resetsAtMs: Date.now() + HOUR,

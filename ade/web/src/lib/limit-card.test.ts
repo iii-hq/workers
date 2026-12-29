@@ -250,7 +250,13 @@ describe('limitStands', () => {
     const now = 1_000
     const record = (patch: Partial<Parameters<typeof limitStands>[0]>) =>
       limitStands(
-        { trying: false, state: 'off', resetsAtMs: null, ...patch },
+        {
+          reason: 'limit',
+          trying: false,
+          state: 'off',
+          resetsAtMs: null,
+          ...patch,
+        },
         now,
       )
     expect(limitStands(null, now)).toBe('holds')
@@ -262,5 +268,9 @@ describe('limitStands', () => {
     // It carries on by itself: that counts, not the time.
     expect(record({ state: 'waiting', resetsAtMs: now - 1 })).toBe('waits')
     expect(record({ state: 'waiting', trying: true })).toBe('past')
+    // Its provider is away, which passes; or a sign-in, which is the person's.
+    expect(record({ reason: 'provider_away', state: 'waiting' })).toBe('tries')
+    expect(record({ reason: 'provider_away' })).toBe('holds')
+    expect(record({ reason: 'signed_out', state: 'waiting' })).toBe('holds')
   })
 })

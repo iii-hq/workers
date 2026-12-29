@@ -52,12 +52,14 @@ export const TRIES_AGAIN = 'iii tries again by itself.'
 
 /** What the harness's record says of the limit the chat ends with. */
 export function limitStands(
-  record: Pick<LimitWait, 'trying' | 'state' | 'resetsAtMs'> | null,
+  record: Pick<LimitWait, 'reason' | 'trying' | 'state' | 'resetsAtMs'> | null,
   now: number,
 ): LimitStands {
   if (!record) return 'holds'
   if (record.trying) return 'past'
-  if (record.state === 'waiting') return 'waits'
+  if (record.reason === 'signed_out') return 'holds'
+  if (record.state === 'waiting')
+    return record.reason === 'limit' ? 'waits' : 'tries'
   const { resetsAtMs } = record
   return resetsAtMs !== null && resetsAtMs <= now ? 'back' : 'holds'
 }

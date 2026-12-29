@@ -87,6 +87,7 @@ const failed: Conversation = {
 
 const waiting: LimitWait = {
   sessionId: failed.id,
+  reason: 'limit',
   turnId: 't1',
   state: 'waiting',
   resetsAtMs: NOW + HOUR,
@@ -169,6 +170,18 @@ it('waits at its limit: the line, the header and the failure say so', async () =
 it('stays a failure where the chat does not carry on by itself', async () => {
   await open(true, { ...waiting, state: 'off', dueAtMs: null })
   expect(line()).toContain('Back')
+  expect(header()).toContain('error')
+  expect(told()).toEqual({ id: 'f1', stands: 'holds' })
+})
+
+it('waits for its provider: nothing to do but where a sign-in is needed', async () => {
+  await open(true, { ...waiting, reason: 'provider_away' })
+  expect(line()).toContain('The provider gave no answer')
+  expect(header()).toContain('waiting')
+  expect(told()).toEqual({ id: 'f1', stands: 'tries' })
+
+  await open(true, { ...waiting, reason: 'signed_out' })
+  expect(line()).toContain('A new sign-in is needed')
   expect(header()).toContain('error')
   expect(told()).toEqual({ id: 'f1', stands: 'holds' })
 })

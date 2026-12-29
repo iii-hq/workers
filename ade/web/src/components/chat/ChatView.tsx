@@ -55,7 +55,6 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
-import { useProviderWait } from '@/hooks/use-provider-wait'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -1164,13 +1163,8 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
-  const limitRecord = useLimitWait(conversation.id, realBackend)
-  const atLimit = useLimitWaitEntry(limitRecord)
-  const forProvider = useProviderWait(
-    conversation.id,
-    realBackend && conversation.status === 'error' && !streamingIndicator,
-  )
-  const limitWait = atLimit ?? forProvider
+  const waitRecord = useLimitWait(conversation.id, realBackend)
+  const limitWait = useLimitWaitEntry(waitRecord)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1862,7 +1856,7 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
-        record: limitRecord,
+        record: waitRecord?.reason === 'limit' ? waitRecord : null,
       })
     : null
   // At its limit, but it carries on by itself: no failure, and no error.
@@ -5066,11 +5060,9 @@ export function ChatView({
                     account={lockedAccount}
                     lastFailureId={lastFailure?.id ?? null}
                     stands={
-                      forProvider?.waits
-                        ? 'tries'
-                        : chatCaps.limits
-                          ? limitStands(limitRecord, Date.now())
-                          : null
+                      chatCaps.limits
+                        ? limitStands(waitRecord, Date.now())
+                        : null
                     }
                   >
                     <ReplyHarnessContext.Provider value={replyHarness}>
