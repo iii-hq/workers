@@ -103,11 +103,12 @@ Under every mode sits the deployment's **floor**, two optional lists of function
 call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
 matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
 `allow` rule or policy answer lifts either. A third list, **`needs_no_human`**, makes the gate ignore
-a worker's own mark and allows nothing by itself. The mark is `metadata.needs_human`: `true` is held
-in every mode unless an `approved_always` grant covers it, `"each_time"` also past such a grant, and
-any other value but `false` and `null` counts as `"each_time"`. The pending record of a function
-with the `"each_time"` mark carries `each_time: true`, so a surface offers no "always", and `summary`,
-the first paragraph of the function's description. The metadata of `approval::gate` lists the marks
+a worker's own mark and allows nothing by itself. The mark is `metadata.needs_human`, and `full`
+does not read it. In `manual` and `auto`, `true` is held unless an `approved_always` grant covers
+it, `"each_time"` also past such a grant, and any other value but `false` and `null` counts as
+`"each_time"`. The pending record of a function with the `"each_time"` mark carries
+`each_time: true`, so a surface offers no "always", and `summary`, the first paragraph of the
+function's description. The metadata of `approval::gate` lists the marks
 it heeds (`marks`). While any of the three is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
