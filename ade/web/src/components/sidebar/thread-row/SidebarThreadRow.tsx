@@ -139,7 +139,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       iconOnly={props.signOnly}
     />
   ) : props.hasWoken ? (
-    <WokeLabel iconOnly={variant !== 'card'} />
+    <WokeLabel iconOnly={props.signOnly} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
