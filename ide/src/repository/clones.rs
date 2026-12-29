@@ -16,6 +16,7 @@ use super::address::Address;
 use super::event::Feed;
 use super::follow::Stop;
 use super::guard::Through;
+use super::hosts;
 use super::note::{self, Record};
 use super::place;
 use super::status::{
@@ -97,6 +98,7 @@ impl Clones {
         through: Option<Through>,
     ) -> Result<CloneResponse, FsError> {
         let address = Address::parse(&req.url)?;
+        hosts::typed(&address, &cfg).map_err(refuse)?;
         // First of all: the folder is taken by the very clone a second call
         // asks for.
         if let Some(clone) = same_key(&self.entries(), &req)? {
@@ -223,6 +225,7 @@ impl Clones {
     ) -> Result<CloneStatus, FsError> {
         let status = self.one(id)?;
         let address = Address::parse(&status.url)?;
+        hosts::typed(&address, &cfg).map_err(refuse)?;
         let target = place::target(&status.path, &cfg, &self.0.own)?;
         if !status.state.is_active() && status.state != State::Done {
             place::check(&address, &target, &cfg).await?;

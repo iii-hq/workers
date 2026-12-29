@@ -192,6 +192,10 @@ pub struct RepositoriesConfig {
     /// The longest a clone may take altogether, in seconds. `0` turns this
     /// off. Default 86400 (a day).
     pub max_secs: u64,
+    /// The hosts a clone may go to: `github.com` for https, with a port when it
+    /// is not the usual one, and `ssh://git.example.com` for ssh. Empty (the
+    /// default) allows every host.
+    pub hosts: Vec<String>,
 }
 
 impl Default for RepositoriesConfig {
@@ -201,6 +205,7 @@ impl Default for RepositoriesConfig {
             max_files: 1_000_000,
             stall_secs: 600,
             max_secs: 86_400,
+            hosts: Vec::new(),
         }
     }
 }

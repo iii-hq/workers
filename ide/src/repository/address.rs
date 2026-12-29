@@ -56,6 +56,31 @@ impl fmt::Display for Address {
     }
 }
 
+/// Where a repository's server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Or ssh.
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// As somebody writes it into the setting for this.
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, usual) = if self.https {
+            ("", 443)
+        } else {
+            ("ssh://", 22)
+        };
+        write!(f, "{kind}{}", self.host)?;
+        match self.port == usual {
+            true => Ok(()),
+            false => write!(f, ":{}", self.port),
+        }
+    }
+}
+
 impl Address {
     /// The errors never repeat the text: it can hold a login.
     pub fn parse(text: &str) -> Result<Self, FsError> {
@@ -222,6 +247,15 @@ impl Address {
 
     pub fn is_https(&self) -> bool {
         self.form == Form::Https
+    }
+
+    pub fn place(&self) -> Place {
+        let https = self.is_https();
+        Place {
+            https,
+            host: lower(&self.host),
+            port: self.port.unwrap_or(if https { 443 } else { 22 }),
+        }
     }
 
     pub fn same_host(&self, other: &Self) -> bool {

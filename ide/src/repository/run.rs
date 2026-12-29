@@ -75,8 +75,11 @@ pub async fn run(
     // which count from now on. And files are written without anything of a
     // relay's around.
     let mut guard = Guard::new(at, job.address, None).await?;
-    // Files of older versions can still come from there.
+    // Files can still come from there, when older ones come later.
     guard.goal(at, &from.address).await;
+    if job.through.is_none() {
+        guard.may_go(at, &from.address).await?;
+    }
     let whole = guard.command(at, &["rev-parse", "--git-dir"])?;
     if !is_here(follow.answer(whole).await?.as_deref()) {
         return Err(Failure::failed("what git made cannot be read"));
@@ -158,6 +161,10 @@ async fn fetch(
             args.push("--filter=blob:none");
         }
         args.extend(["--", &address, "."]);
+        // A relay is on this computer. The typed address was looked at before.
+        if job.through.is_none() {
+            guard.may_go(at, &from.address).await?;
+        }
         let goal = guard.goal(at, &from.address).await;
         let clone = guard.command(at, &args)?;
         let ended = follow.counters(clone, tell, goal.is_some()).await?;

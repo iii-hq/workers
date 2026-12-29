@@ -14,6 +14,9 @@
   Three run at once. New settings `repositories.max_size_mb`, `max_files`,
   `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
   Code's (MIT).
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
