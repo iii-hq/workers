@@ -39,8 +39,8 @@ pub const RESUME_DESC: &str = "Internal: the person's Resume. A chat whose last 
 pub(crate) const GO_ON: &str = "Continue where you left off. Your last turn was cut short, so a \
      command or other action it started may have finished or may still be running. Check before \
      you repeat one. The end of your history may be missing too: a commit you don't remember that \
-     fits your task, branch and time is probably your own, so go on from it. Leave other commits \
-     and uncommitted changes alone.";
+     fits your task, branch and time is probably your own, so go on from it. Leave commits and \
+     uncommitted changes that aren't part of your task alone.";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
