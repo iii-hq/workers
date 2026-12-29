@@ -1,24 +1,53 @@
+import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
 import type { Conversation } from '@/types/chat'
 
-/** Only the list goes back in time. Keep the actual session clock in the
- * store so that an older snapshot cannot undo a later message. */
-export function chatListRow(c: Conversation): Conversation {
+type Row = Pick<Conversation, 'sessionMetadata' | 'serverStatusUpdatedAt'> & {
+  createdAt?: number
+}
+
+/** A verdict can arrive after the next answer. Its interval still tells us
+ * which finishes to forget, but only the latest verdict moves the row. */
+export function quietRun(c: Row) {
   const mark = c.sessionMetadata?.cron_quiet
   if (
-    c.status !== 'done' ||
-    c.statusReason === 'stopped' ||
     typeof c.sessionMetadata?.cron_schedule !== 'string' ||
     !mark ||
     typeof mark !== 'object' ||
     !('through' in mark) ||
-    mark.through !== c.updatedAt ||
+    typeof mark.through !== 'number' ||
+    !Number.isSafeInteger(mark.through) ||
+    c.serverStatusUpdatedAt === undefined ||
+    mark.through > c.serverStatusUpdatedAt ||
     !('previous' in mark) ||
     typeof mark.previous !== 'number' ||
     !Number.isSafeInteger(mark.previous) ||
-    mark.previous < c.createdAt ||
-    mark.previous > c.updatedAt
+    mark.previous < (c.createdAt ?? 0) ||
+    mark.previous > mark.through
+  )
+    return null
+
+  return {
+    previous: mark.previous,
+    through: mark.through,
+    awaiting: 'awaiting_answer' in mark && mark.awaiting_answer === true,
+  }
+}
+
+/** Only the list goes back in time. Keep the session clock in the store. */
+export function chatListRow(c: Conversation): Conversation {
+  const mark = quietRun(c)
+  if (
+    !mark ||
+    c.status !== 'done' ||
+    c.statusReason === 'stopped' ||
+    mark.through !== c.serverStatusUpdatedAt ||
+    (c.serverActivityAt ?? -Infinity) > mark.through
   )
     return c
 
-  return { ...c, quietThrough: c.updatedAt, updatedAt: mark.previous }
+  return {
+    ...c,
+    updatedAt: mark.previous,
+    statusReason: mark.awaiting ? AWAITING_ANSWER_REASON : c.statusReason,
+  }
 }

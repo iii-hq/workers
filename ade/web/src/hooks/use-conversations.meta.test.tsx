@@ -4,7 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rowActivity } from '@/lib/chat-row-activity'
 import { buildConversationTree } from '@/lib/conversation-tree'
-import { FINISHED_UNSEEN_KEY, useFinishedUnseen } from '@/lib/finished-unseen'
+import {
+  FINISHED_UNSEEN_KEY,
+  SCHEDULED_UNSEEN_KEY,
+  useFinishedUnseen,
+} from '@/lib/finished-unseen'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -327,7 +331,7 @@ describe('a scheduled check in the chat list', () => {
   const patch = (metadata: Record<string, unknown>, timestamp: number) =>
     act(async () => handlers.onMetaUpdated?.({ ...meta, metadata, timestamp }))
 
-  it('returns to its old place without Done, also on a second device', async () => {
+  it('keeps its place without Done, also on a second device', async () => {
     await load(initial)
     const before = host.textContent
     expect(before).toBe(`other ${id} 2 idle`)
@@ -342,28 +346,54 @@ describe('a scheduled check in the chat list', () => {
     expect(host.textContent).toBe(before)
   })
 
+  it('a later write moves the row without a status change', async () => {
+    await load(finished)
+    expect(host.textContent).toBe(`other ${id} 2 idle`)
+    vi.mocked(getSession).mockResolvedValue({ ...finished, updated_at: 40 })
+    await patch(quiet, 40)
+    await vi.waitFor(() => expect(host.textContent).toBe(`${id} other 40 idle`))
+  })
+
   it('removes a new mark even when reloaded before cron answered', async () => {
     await load(initial)
     await status('working', 20)
     await status('done', 30)
     await load(finished)
     expect(host.textContent).toBe(`other ${id} 2 idle`)
-    expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
+    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
   })
 
-  it('ignores a late unread mark from a tab that missed the verdict', async () => {
+  it('keeps a question visible after a check and reload', async () => {
+    const metadata = {
+      ...schedule,
+      cron_quiet: { ...quiet.cron_quiet, awaiting_answer: true },
+    }
+    await load({ ...initial, status_reason: 'awaiting answer' })
+    expect(host.textContent).toBe(`other ${id} 2 question`)
+    await status('working', 20)
+    await status('done', 30)
+    await patch(metadata, 35)
+    expect(host.textContent).toBe(`other ${id} 2 question`)
+    await load({ ...finished, metadata })
+    expect(host.textContent).toBe(`other ${id} 2 question`)
+    await status('working', 40)
+    await status('done', 50)
+    expect(host.textContent).toBe(`${id} other 50 finished`)
+  })
+
+  it('ignores a late unread mark from a tab missing the verdict', async () => {
     await load(finished)
-    localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify([[id, 30]]))
+    localStorage.setItem(SCHEDULED_UNSEEN_KEY, JSON.stringify({ [id]: [30] }))
     await act(async () => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key: FINISHED_UNSEEN_KEY }),
+        new StorageEvent('storage', { key: SCHEDULED_UNSEEN_KEY }),
       )
     })
     expect(host.textContent).toBe(`other ${id} 2 idle`)
-    expect(localStorage.getItem(FINISHED_UNSEEN_KEY)).toBeNull()
+    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
   })
 
-  it('keeps an older unread answer until opened, even across a reload', async () => {
+  it('keeps unread answers across reloads until opened', async () => {
     localStorage.setItem(FINISHED_UNSEEN_KEY, JSON.stringify([id]))
     await load(initial)
     expect(host.textContent).toBe(`other ${id} 2 finished`)
@@ -385,16 +415,22 @@ describe('a scheduled check in the chat list', () => {
     expect(host.textContent).toBe(`${id} other 30 finished`)
   })
 
-  it('treats a missing mark, an invalid one and a later reply as usual', async () => {
+  it('ignores missing, invalid and late marks on a finding', async () => {
     await load(initial)
     await status('working', 20)
     await status('done', 30)
     expect(host.textContent).toBe(`${id} other 30 finished`)
     await patch({ ...schedule, cron_quiet: { previous: '2', through: 30 } }, 35)
     expect(host.textContent).toBe(`${id} other 30 finished`)
+    await act(async () => root.render(<List open />))
+    await act(async () => root.render(<List />))
+    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBeNull()
     await status('working', 40)
     await status('done', 50)
+    const latest = JSON.stringify({ [id]: [50] })
+    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBe(latest)
     await patch(quiet, 55)
+    expect(localStorage.getItem(SCHEDULED_UNSEEN_KEY)).toBe(latest)
     expect(host.textContent).toBe(`${id} other 50 finished`)
   })
 })
