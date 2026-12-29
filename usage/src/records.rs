@@ -46,10 +46,12 @@ impl Records {
     pub async fn set_closed(&self, day: i64, row: Option<&Day>) -> Result<(), Error> {
         let (key, row) = (label(day), json!(row));
         let stored = self.get(DAYS, &key).await?;
-        if stored == row || self.swap(DAYS, &key, &stored, row).await? {
-            return Ok(());
+        // Also when it is stored already: State has it in memory before it is on
+        // disk, and a write that failed in between is only made good by another.
+        match self.swap(DAYS, &key, &stored, row).await? {
+            true => Ok(()),
+            false => Err(failed("another worker wrote a day meanwhile")),
         }
-        Err(failed("another worker wrote a day meanwhile"))
     }
 
     async fn get(&self, scope: &str, key: &str) -> Result<Value, Error> {
