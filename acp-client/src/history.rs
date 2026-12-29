@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout_at};
 
-use crate::builtin::{iii_cli_env, missing_adapter};
+use crate::builtin::iii_cli_env;
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::{MAX_DETAIL_CHARS, with_stderr};
-use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::process::{AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
@@ -558,11 +558,10 @@ impl Manager {
         agent_session_id: &str,
         cwd: &str,
     ) -> Loaded {
-        if let Some(missing) = missing_adapter(self.options.builtins, entry) {
+        let mut route = self.route(entry);
+        if let Some(missing) = route.blocked() {
             return Loaded::Failed(missing.to_string());
         }
-        // As for a turn: cleared where this computer's Codex can't do it.
-        let mut direct = self.app_server_of(entry);
         let timings = &self.options.probe;
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
@@ -580,9 +579,12 @@ impl Manager {
         let (budget, grace) = (timings.history, timings.stop_grace);
         let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));
         let (mut agent, replay, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn_direct(&spec, direct) {
+            let (agent, mut inbound) = match route.spawn(&spec) {
                 Ok(started) => started,
-                Err(_) if direct.take().is_some() => continue,
+                Err(_) if route.direct.is_some() => match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Loaded::Failed(missing.to_string()),
+                },
                 Err(SpawnError::NotFound(_)) => {
                     return Loaded::Failed(format!(
                         "`{}` was not found on the worker's PATH.",
@@ -594,7 +596,7 @@ impl Manager {
             let mut replay = Replay::default();
             let outcome = async {
                 let (session, replay) = (agent_session_id, &mut replay);
-                let params = wire::initialize_params(direct.map_or(offer, |_| Wire::V2));
+                let params = wire::initialize_params(route.offer(offer));
                 let init = fenced(
                     &agent,
                     &mut inbound,
@@ -631,12 +633,14 @@ impl Manager {
                 Ok(true)
             }
             .await;
-            if direct.is_some() {
-                if outcome.is_err() && agent.rpc.wire() != Wire::V2 {
-                    agent.stop(grace).await;
-                    direct = None;
-                    continue;
+            if outcome.is_err() && route.is_no_app_server(&agent) {
+                agent.stop(grace).await;
+                match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Loaded::Failed(missing.to_string()),
                 }
+            }
+            if route.direct.is_some() {
                 break (agent, replay, outcome);
             }
             if outcome.is_err() && agent.rpc.refused_v2() {

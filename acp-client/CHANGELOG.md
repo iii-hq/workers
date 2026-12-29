@@ -62,6 +62,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **Codex without its adapter needs no adapter.** With `codex_app_server` on,
+  the probe and signing in and out ask Codex itself too, so with Codex 0.156.0
+  or newer neither `codex-acp` nor `npx` has to be installed, and nothing is
+  downloaded.
 - **Old Codex sessions without the adapter.** With `codex_app_server` on, the
   import dialog's list and a session's earlier messages come from Codex itself.
   A session that is open elsewhere can be read too.

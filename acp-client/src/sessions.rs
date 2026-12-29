@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
-use crate::builtin::{iii_cli_env, missing_adapter};
+use crate::builtin::iii_cli_env;
 use crate::cache::{AgentCache, field};
 use crate::manager::Manager;
 use crate::probe::{
     Failure, MAX_DETAIL_CHARS, TEMP_PREFIX, call, no_answer, refuse, temp_folder, with_stderr,
 };
-use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::process::{AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 use crate::runtime::{cannot_resume, is_folder, is_session_id};
 use crate::wire::{self, Wire};
@@ -102,12 +102,10 @@ impl Manager {
             }
             None => None,
         };
-        // The probe still needs it, and nobody could go on in what is listed.
-        if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
+        let mut route = self.route(&entry);
+        if let Some(missing) = route.blocked() {
             return Ok(failed(missing));
         }
-        // As for a turn: cleared where this computer's Codex can't do it.
-        let mut direct = self.app_server_of(&entry);
         let deadline = Instant::now() + self.options.probe.list;
         // Lives to the end of the call, after the stop.
         let tmp;
@@ -137,9 +135,12 @@ impl Manager {
         let stop_grace = self.options.probe.stop_grace;
         let mut offer = wire::offer(entry.protocol, cache.v2_refused);
         let (mut agent, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn_direct(&spec, direct) {
+            let (agent, mut inbound) = match route.spawn(&spec) {
                 Ok(started) => started,
-                Err(_) if direct.take().is_some() => continue,
+                Err(_) if route.direct.is_some() => match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Ok(failed(missing)),
+                },
                 Err(SpawnError::NotFound(_)) => {
                     return Ok(failed(format!(
                         "`{}` was not found on the worker's PATH.",
@@ -155,15 +156,17 @@ impl Manager {
                 asked.as_deref(),
                 deadline,
                 &mut cache,
-                direct.map_or(offer, |_| Wire::V2),
+                route.offer(offer),
             )
             .await;
-            if direct.is_some() {
-                if outcome.is_err() && agent.rpc.wire() != Wire::V2 {
-                    agent.stop(stop_grace).await;
-                    direct = None;
-                    continue;
+            if outcome.is_err() && route.is_no_app_server(&agent) {
+                agent.stop(stop_grace).await;
+                match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Ok(failed(missing)),
                 }
+            }
+            if route.direct.is_some() {
                 break (agent, outcome);
             }
             if outcome.is_err() && agent.rpc.refused_v2() {
