@@ -233,6 +233,7 @@ export function FilesTab({
     onSelect: select,
   }
   // Not when only the next part failed: that is said at the end.
+  const place = JSON.stringify([worker, item.id, commit?.sha ?? null])
   const isOldCode = problem !== null && !query.isFetchNextPageError
   const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
   const allFolded = items.every(({ collapsed }) => collapsed)
@@ -249,7 +250,10 @@ export function FilesTab({
           treeOpen={treeOpen}
           onTreeOpen={setTreeOpen}
           allFolded={allFolded}
-          onFoldAll={(all) => setFolds({ all, own: new Map() })}
+          onFoldAll={(all) => {
+            view.current?.forgetPlace()
+            setFolds({ all, own: new Map() })
+          }}
           wrap={wrap}
           onWrap={setWrap}
           hideWhitespace={hideWhitespace}
@@ -288,7 +292,9 @@ export function FilesTab({
         <LostThreads threads={lost} missing={said.missing} />
         <div className="flex min-h-0 flex-1">
           <DiffView
+            key={place}
             ref={view}
+            place={place}
             items={items}
             wrap={wrap}
             canComment={context.canComment}
