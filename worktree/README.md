@@ -129,9 +129,14 @@ filters and merge drivers set up in the repository, and fetch nothing. In a
 partial clone `diffstat` is empty when it needs a file the clone does not
 have. A branch that only merges with a merge driver of the repository's own
 does not read as integrated. A submodule with changes in it counts as one
-unstaged path, whatever its `ignore` setting says. Creating and landing a
-worktree keep the repository's filters, merge drivers and remotes, but run
-none of its hooks (`post-checkout`, `pre-rebase` and the like).
+unstaged path, unless its `ignore` setting passes them over. A file that goes
+through a filter, as with Git LFS, counts as changed once it was written again,
+even with the same content, until an ordinary `git status` has run in the
+worktree. The names of filters, merge drivers and hooks are looked up right
+before each git call, so one that is added in between is not switched off.
+Creating and landing a worktree keep the repository's filters, merge drivers
+and remotes, but run none of its hooks (`post-checkout`, `pre-rebase` and the
+like).
 
 ### Removal and trash
 

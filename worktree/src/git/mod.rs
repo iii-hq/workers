@@ -64,6 +64,9 @@ enum Programs {
 
 /// Filters, merge drivers and hooks have names of their own in a repository,
 /// so git is asked for them before it runs `args`.
+///
+/// shortcut: one that is added between the two still runs, until git has a
+/// setting that switches all of them off at once.
 async fn run_git_inner(
     dir: &Path,
     args: &[&str],
@@ -138,9 +141,11 @@ async fn spawn_git(
     let mut cmd = Command::new("git");
     if programs == Programs::None {
         // Nothing is fetched to answer a read. git before 2.45 does not know
-        // the first; no transport is called `none`.
+        // the first; no transport is called `none`. Nor is the index written:
+        // with the filters off git would put their files down as changed.
         cmd.env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "none");
+            .env("GIT_ALLOW_PROTOCOL", "none")
+            .env("GIT_OPTIONAL_LOCKS", "0");
     }
     cmd.args(QUIET)
         .args(off)

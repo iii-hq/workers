@@ -580,7 +580,6 @@ fn coder_scaffold_worker_needs_approval() {
     ));
 }
 
-/// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn worktree_reads_ask_first() {
     let permissions = repository_permissions();
@@ -594,6 +593,7 @@ fn worktree_reads_ask_first() {
     ));
 }
 
+/// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn kanban_ticket_links_is_allowed() {
     assert!(matches!(

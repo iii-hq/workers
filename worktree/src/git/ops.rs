@@ -1,6 +1,8 @@
 //! Git operations composed from the hardened runner. Every caller-supplied
 //! value is validated before it reaches an argv.
 
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -159,26 +161,58 @@ pub async fn branch_delete(repo: &Path, branch: &str, force: bool, timeout_ms: u
 
 /// The checked-out submodules are asked one by one: `git status` would go by
 /// each one's own settings in there. One with changes counts as an unstaged
-/// path, as it does for git.
+/// path, as it does for git, unless its `ignore` setting passes them over.
 pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
-    let args = [
+    status_in(dir, true, timeout_ms).await
+}
+
+async fn status_in(dir: &Path, untracked: bool, timeout_ms: u64) -> Result<StatusV2, WError> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
         "status",
         "--porcelain=v2",
         "--branch",
         "--ignore-submodules=dirty",
     ];
+    if !untracked {
+        args.push("--untracked-files=no");
+    }
     let out = run_git_ok(dir, &args, timeout_ms).await?;
     let mut st = parse_status_v2(&out.stdout);
+    #[cfg(unix)]
+    if st.unstaged > 0 {
+        let unwritten = filtered_unwritten(dir, timeout_ms).await?;
+        st.unstaged = st.unstaged.saturating_sub(unwritten);
+    }
     let index = run_git_ok(dir, &["ls-files", "--stage", "-z"], timeout_ms).await?;
-    for entry in index.stdout.split('\0') {
-        // `160000 <commit> 0<TAB><path>`; any stage but 0 is a conflict,
-        // counted already.
-        let Some((commit, path)) = entry
-            .strip_prefix("160000 ")
-            .and_then(|entry| entry.split_once(" 0\t"))
-        else {
+    // `160000 <commit> 0<TAB><path>`; any stage but 0 is a conflict, counted
+    // already.
+    let submodules: Vec<_> = index
+        .stdout
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once(" 0\t"))
+        .collect();
+    if submodules.is_empty() {
+        return Ok(st);
+    }
+    let ignores = submodule_ignores(dir, timeout_ms).await?;
+    for (commit, path) in submodules {
+        let ignore = ignores.get(path).map_or("none", String::as_str);
+        if ignore == "all" {
+            // At another commit, or gone, it was counted as unstaged above:
+            // `1 <X><Y> <six more fields> <path>`.
+            let counted = out.stdout.lines().any(|line| {
+                let mut fields = line.splitn(9, ' ');
+                fields.next() == Some("1")
+                    && fields.next().is_some_and(|xy| !xy.ends_with('.'))
+                    && fields.nth(6) == Some(path)
+            });
+            st.unstaged -= u64::from(counted);
+        }
+        if matches!(ignore, "all" | "dirty") {
             continue;
-        };
+        }
         if path.contains('\u{FFFD}') {
             return Err(WError::new(
                 codes::BAD_PATH,
@@ -188,8 +222,10 @@ pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
         let submodule = dir.join(path);
         match std::fs::symlink_metadata(submodule.join(".git")) {
             Ok(_) => {}
-            // Not checked out.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Not checked out, or a file has its place and was counted above.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue;
+            }
             Err(e) => {
                 return Err(WError::new(
                     codes::BAD_PATH,
@@ -197,7 +233,8 @@ pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
                 ));
             }
         }
-        let inside = Box::pin(status(&submodule, timeout_ms)).await?;
+        let untracked = untracked && ignore != "untracked";
+        let inside = Box::pin(status_in(&submodule, untracked, timeout_ms)).await?;
         // At another commit it is in the first status already.
         if !inside.clean() && inside.oid.as_deref().is_none_or(|oid| oid == commit) {
             st.unstaged += 1;
@@ -206,9 +243,65 @@ pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
     Ok(st)
 }
 
+/// The `ignore` setting of each submodule that has one, by path. git takes it
+/// from the repository's own settings before `.gitmodules`, and
+/// `diff.ignoreSubmodules` where neither has one.
+async fn submodule_ignores(dir: &Path, timeout_ms: u64) -> Result<HashMap<String, String>, WError> {
+    let modules = r"^submodule\..*\.(path|ignore)$";
+    let own = r"^(submodule\..*\.ignore|diff\.ignoresubmodules)$";
+    let mut settings = HashMap::new();
+    for (file, names) in [(&["--file", ".gitmodules"][..], modules), (&[], own)] {
+        let args = [&["config"], file, &["-z", "--get-regexp", names]].concat();
+        // It exits 1 when there are none.
+        let out = run_git(dir, &args, timeout_ms).await?;
+        let pairs = out.stdout.split('\0').filter_map(|e| e.split_once('\n'));
+        settings.extend(pairs.map(|(key, value)| (key.to_string(), value.to_string())));
+    }
+    let ignore_of = |key: &str| {
+        let own = format!("{}.ignore", key.strip_suffix(".path")?);
+        settings.get(&own).or(settings.get("diff.ignoresubmodules"))
+    };
+    Ok(settings
+        .iter()
+        .filter_map(|(key, path)| Some((path.clone(), ignore_of(key)?.clone())))
+        .collect())
+}
+
+/// How many files git takes for modified only because their filter is off. It
+/// compares a file again that was written in the second its index was, and on
+/// disk a filtered one is not what is committed. The size and times the index
+/// has for it, to the nanosecond, say that nobody wrote it since.
+#[cfg(unix)]
+async fn filtered_unwritten(dir: &Path, timeout_ms: u64) -> Result<u64, WError> {
+    use std::os::unix::fs::MetadataExt;
+    let with_filter = ":(exclude,attr:!filter)";
+    let args = ["ls-files", "-m", "--debug", "-z", "--", with_filter];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
+    let mut unwritten = 0;
+    let mut rest = out.stdout.as_str();
+    // After each path come five lines: ctime, mtime, two more, and the size.
+    while let Some((path, noted)) = rest.split_once('\0') {
+        let lines: Vec<&str> = noted.splitn(6, '\n').collect();
+        let [ctime, mtime, _, _, size, next] = lines[..] else {
+            break;
+        };
+        rest = next;
+        let Ok(file) = std::fs::symlink_metadata(dir.join(path)) else {
+            continue;
+        };
+        // A submodule's folder keeps its dates when its commit changes.
+        let same = file.is_file()
+            && ctime == format!("  ctime: {}:{}", file.ctime(), file.ctime_nsec())
+            && mtime == format!("  mtime: {}:{}", file.mtime(), file.mtime_nsec())
+            && size.starts_with(&format!("  size: {}\t", file.size()));
+        unwritten += u64::from(same);
+    }
+    Ok(unwritten)
+}
+
 /// [`status`] around a git that may run the repository's filters. With them
-/// off a file they changed shows as modified, until git has noted in the
-/// index that it is as checked out; so that is seen to first.
+/// off a file written since shows as modified even when it holds the same,
+/// until git has noted that in the index; so that is seen to first.
 pub async fn settled_status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
     let st = status(dir, timeout_ms).await?;
     let filters = ["config", "--name-only", "--get-regexp", r"^filter\."];

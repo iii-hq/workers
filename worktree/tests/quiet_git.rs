@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use support::{
     TestEnv, commit_file, create_request, git, head_sha, init_repo, make_env, test_config,
 };
-use worktree::error::codes;
-use worktree::functions::{create, get, land, list, remove, status};
+use worktree::error::{WError, codes};
+use worktree::functions::{create, get, land, list, prune, remove, status};
 use worktree::land::run_step;
 use worktree::state;
 use worktree::types::{LandPhase, WorktreeStatus};
@@ -96,6 +96,32 @@ async fn land(env: &TestEnv, worktree_id: &str) -> (LandPhase, Option<String>) {
     run_step(&env.deps.land_deps(&cfg), &job).await.unwrap();
     let job = state::get_job(env.state.as_ref(), &job).await.unwrap();
     job.map(|job| (job.phase, job.blocked_code)).unwrap()
+}
+
+async fn remove(env: &TestEnv, worktree_id: &str) -> Result<remove::Response, WError> {
+    let request = remove::Request {
+        worktree_id: worktree_id.to_string(),
+        force: false,
+        delete_branch: false,
+    };
+    remove::handle(&env.deps, request).await
+}
+
+/// A repository with one submodule, and a worktree of it with `sub` checked
+/// out.
+async fn with_submodule(tmp: &Path, env: &TestEnv) -> (PathBuf, create::Response) {
+    let (lib, repo) = (tmp.join("lib"), tmp.join("repo"));
+    init_repo(&lib);
+    init_repo(&repo);
+    let file = "protocol.file.allow=always";
+    let url = lib.to_str().unwrap();
+    git(&repo, &["-c", file, "submodule", "add", "-q", url, "sub"]);
+    git(&repo, &["commit", "-q", "-m", "sub"]);
+    let made = create::handle(&env.deps, create_request(&repo)).await;
+    let made = made.unwrap();
+    let update = ["-c", file, "submodule", "update", "-q", "--init"];
+    git(Path::new(&made.path), &update);
+    (repo, made)
 }
 
 #[tokio::test]
@@ -273,12 +299,7 @@ async fn work_in_a_submodule_keeps_its_worktree() {
         std::fs::write(&path, "work\n").unwrap();
         let seen = status_of(&env, &made.worktree_id).await;
         assert_eq!((seen.clean, seen.unstaged), (false, 1), "{work}: {seen:?}");
-        let request = remove::Request {
-            worktree_id: made.worktree_id.clone(),
-            force: false,
-            delete_branch: false,
-        };
-        let refused = remove::handle(&env.deps, request).await.unwrap_err();
+        let refused = remove(&env, &made.worktree_id).await.unwrap_err();
         assert_eq!(refused.code, codes::DIRTY, "{work}");
         match before {
             Some(body) => std::fs::write(&path, body).unwrap(),
@@ -289,6 +310,120 @@ async fn work_in_a_submodule_keeps_its_worktree() {
     commit_file(&wt.join("sub"), "new.txt", "work\n", "work");
     std::fs::write(wt.join("sub/README.md"), "work\n").unwrap();
     assert_eq!(status_of(&env, &made.worktree_id).await.unstaged, 1);
+
+    // Another commit counts where every path has a filter too, and the
+    // folder's own dates stay as they were.
+    commit_file(&wt.join("sub"), "README.md", "work\n", "more work");
+    git(wt, &["add", "sub"]);
+    commit_file(wt, ".gitattributes", "* filter=f\n", "all filtered");
+    let sub = wt.join("sub");
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    assert_eq!(status_of(&env, &made.worktree_id).await.unstaged, 1);
+}
+
+/// What a submodule is set to have ignored is not in the way of a land or a
+/// removal. The repository's own settings go before `.gitmodules`.
+#[tokio::test]
+async fn a_submodule_counts_as_far_as_its_ignore_setting_says() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = make_env(tmp.path(), test_config(tmp.path()));
+    let (repo, made) = with_submodule(tmp.path(), &env).await;
+    let (wt, id) = (Path::new(&made.path), &made.worktree_id);
+    let sub = wt.join("sub");
+    let recorded = head_sha(&sub);
+    let ignore = "submodule.sub.ignore";
+
+    // A new file, an edit, another commit; and whether each counts.
+    for (key, value, counts) in [
+        (ignore, "none", [1, 1, 1]),
+        (ignore, "untracked", [0, 1, 1]),
+        (ignore, "dirty", [0, 0, 1]),
+        (ignore, "all", [0, 0, 0]),
+        ("diff.ignoreSubmodules", "all", [0, 0, 0]),
+    ] {
+        git(&repo, &["config", key, value]);
+        let mut seen = Vec::new();
+        std::fs::write(sub.join("build.o"), "built\n").unwrap();
+        seen.push(status_of(&env, id).await.unstaged);
+        std::fs::remove_file(sub.join("build.o")).unwrap();
+        std::fs::write(sub.join("README.md"), "edit\n").unwrap();
+        seen.push(status_of(&env, id).await.unstaged);
+        git(&sub, &["checkout", "-q", "README.md"]);
+        commit_file(&sub, "new.txt", "new\n", "new");
+        seen.push(status_of(&env, id).await.unstaged);
+        git(&sub, &["checkout", "-q", &recorded]);
+        assert_eq!(seen, counts, "{key}={value}");
+        git(&repo, &["config", "--unset", key]);
+    }
+
+    git(wt, &["config", "--file", ".gitmodules", ignore, "all"]);
+    git(wt, &["commit", "-q", "-m", "ignore", ".gitmodules"]);
+    commit_file(&sub, "new.txt", "new\n", "new");
+    git(&repo, &["config", ignore, "none"]);
+    assert_eq!(status_of(&env, id).await.unstaged, 1);
+    git(&repo, &["config", "--unset", ignore]);
+    // Staged, the other commit is to go into the next one here.
+    let staged = format!("160000,{},sub", head_sha(&sub));
+    git(wt, &["update-index", "--cacheinfo", &staged]);
+    assert_eq!(status_of(&env, id).await.staged, 1);
+    git(wt, &["reset", "-q"]);
+
+    assert!(status_of(&env, id).await.clean);
+    assert_eq!(land(&env, id).await, (LandPhase::Done, None));
+    assert!(remove(&env, id).await.unwrap().removed);
+}
+
+#[tokio::test]
+async fn a_file_in_place_of_a_submodule_is_a_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = make_env(tmp.path(), test_config(tmp.path()));
+    let (_, made) = with_submodule(tmp.path(), &env).await;
+    let (sub, id) = (Path::new(&made.path).join("sub"), &made.worktree_id);
+    std::fs::remove_dir_all(&sub).unwrap();
+    std::fs::write(&sub, "a file\n").unwrap();
+    assert_eq!(status_of(&env, id).await.unstaged, 1);
+    let (phase, blocked) = land(&env, id).await;
+    assert_eq!(phase, LandPhase::Preflight);
+    assert_eq!(blocked.as_deref(), Some(codes::DIRTY));
+    assert_eq!(remove(&env, id).await.unwrap_err().code, codes::DIRTY);
+}
+
+/// git compares a file again that was committed in the second it was written,
+/// and with the filter off it is not what was committed.
+#[tokio::test]
+async fn a_merged_worktree_with_a_filtered_file_is_pruned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let programs = Programs::new();
+    let mut cfg = test_config(tmp.path());
+    cfg.prune_expire_hours = 0;
+    let env = make_env(tmp.path(), cfg);
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    add_filter(&repo, &programs);
+    commit_file(&repo, ".gitattributes", "*.f filter=f\n", "attributes");
+    let made = create::handle(&env.deps, create_request(&repo)).await;
+    let made = made.unwrap();
+    let (wt, id) = (Path::new(&made.path), &made.worktree_id);
+    commit_file(wt, "b.f", "shown 1\n", "b.f");
+    git(&repo, &["merge", "-q", "--squash", &made.branch]);
+    git(&repo, &["commit", "-q", "-m", "b.f"]);
+    programs.ran();
+    let sweep = async || {
+        let request = prune::Request {
+            repo_path: None,
+            dry_run: true,
+        };
+        prune::handle(&env.deps, request).await.unwrap()
+    };
+
+    let swept = sweep().await;
+    assert_eq!(swept.pruned, [id.as_str()], "{:?}", swept.skipped);
+    assert!(status_of(&env, id).await.clean);
+    // Written right after the commit, and as long as it was.
+    std::fs::write(wt.join("b.f"), "shown 2\n").unwrap();
+    assert_eq!(status_of(&env, id).await.unstaged, 1);
+    assert_eq!(sweep().await.skipped[0].reason, "dirty");
+    assert_eq!(programs.ran(), Vec::<String>::new());
 }
 
 #[tokio::test]
