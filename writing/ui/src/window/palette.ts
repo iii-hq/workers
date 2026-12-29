@@ -4,24 +4,23 @@ import { choices } from './kinds'
 import { openWindow } from './open'
 
 /** Other words people type for these. */
-const ALSO: Record<string, string[]> = {
-  email: ['mail', 'gmail', 'outlook', 'reply'],
-  message: ['slack', 'teams', 'chat', 'reply'],
-  invitation: ['calendar', 'meeting', 'event', 'invite'],
-  ticket: ['jira', 'linear', 'issue', 'bug'],
-  'release-notes': ['changelog', 'version'],
-}
+const ALSO = new Map([
+  ['email', ['mail', 'gmail', 'outlook', 'reply']],
+  ['message', ['slack', 'teams', 'chat', 'reply']],
+  ['invitation', ['calendar', 'meeting', 'event', 'invite']],
+  ['ticket', ['jira', 'linear', 'issue', 'bug']],
+  ['release-notes', ['changelog', 'version']],
+])
 
 /** "Write a text", and a row for each kind the query fits. */
 export function rowsFor(query: string, kinds: readonly Kind[]): PaletteSourceRow[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const { everyday, more } = choices(kinds)
   const rows = [
     { id: 'write', title: 'Write a text', keywords: ['draft', 'generate', 'writing'], run: () => openWindow(null) },
-    ...[...everyday, ...more].map(({ id, label }) => ({
+    ...choices(kinds).map(({ id, label }) => ({
       id: `write-${id}`,
       title: `Write: ${label}`,
-      keywords: [id, ...(ALSO[id] ?? [])],
+      keywords: [id, ...(ALSO.get(id) ?? [])],
       run: () => openWindow(id),
     })),
   ]

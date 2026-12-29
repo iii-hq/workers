@@ -166,7 +166,7 @@
   flex-shrink: 0;
 }
 
-[data-iii-ui='writing'] :is(.writing-ui-window-choices, .writing-ui-window-row) {
+[data-iii-ui='writing'] .writing-ui-window-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

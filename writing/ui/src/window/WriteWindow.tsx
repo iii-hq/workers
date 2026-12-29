@@ -9,76 +9,67 @@ import {
   ShadcnTextarea,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
+import { copyText, errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useId, useRef, useState } from 'react'
-import type { Kind, Project } from '../live'
-import { placeOf } from '../places'
-import { choices } from './kinds'
+import { type Found, find } from './find'
 import { onOpenWindow } from './open'
 import { useDraft } from './use-draft'
 
-interface Found {
-  kinds: Kind[]
-  /** The places that have settings of their own. */
-  places: string[]
-  projects: Project[]
-}
-
-async function find(iii: Host['iii']): Promise<Found> {
-  const answer = await iii.call<{ kinds: Kind[]; places?: string[] }>('writing::kinds', {}, { timeoutMs: 15_000 })
-  const places = answer.places ?? []
-  // Only for the names of projects, so without a harness their ids stand there.
-  const projects = places.some((scope) => scope.startsWith('project:'))
-    ? await iii
-        .call<{ projects: Project[] }>('harness::projects::list', { version: 2 }, { timeoutMs: 5_000 })
-        .then((listed) => listed.projects)
-        .catch(() => [])
-    : []
-  return { kinds: answer.kinds, places, projects }
-}
-
-/** Writes any kind of text from a note. It sends nothing: the text goes to the
-    clipboard or into the chat's message box. */
-export function WriteWindow({ host }: { host: Host }) {
+/** Writes a text from a note. It sends nothing: the text goes to the clipboard
+    or into the message box of the open chat. */
+export function WriteWindow({ host, conversationId }: { host: Host; conversationId?: string | null }) {
   const [isOpen, setIsOpen] = useState(false)
   const [found, setFound] = useState<Found | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [kind, setKind] = useState('email')
-  const [scope, setScope] = useState<string>()
+  const [chosenScope, setScope] = useState<string>()
   const [note, setNote] = useState('')
   const [answering, setAnswering] = useState<string | null>(null)
-  const [handed, setHanded] = useState<string | null>(null)
-  const draft = useDraft(host.iii)
   const noteField = useRef<HTMLTextAreaElement>(null)
+  const lookup = useRef(0)
   const ids = useId()
+  // One whose settings were removed meanwhile must not count unseen.
+  const scope = found?.places.some(({ value }) => value === chosenScope) ? chosenScope : undefined
+  const draft = useDraft(host.iii, { kind, scope, note, answering: answering ?? '' })
 
   useEffect(
     () =>
       onOpenWindow((wanted) => {
         if (wanted) setKind(wanted)
-        setHanded(null)
         setFailure(null)
         setIsOpen(true)
-        find(host.iii).then(setFound, (error: unknown) => setFailure(errorMessage(error)))
+        const mine = ++lookup.current
+        const last = (show: () => void) => {
+          if (lookup.current === mine) show()
+        }
+        find(host.iii).then(
+          (next) => last(() => setFound(next)),
+          (error: unknown) => last(() => setFailure(errorMessage(error))),
+        )
       }),
     [host],
   )
 
-  const { everyday, more } = choices(found?.kinds ?? [])
-  const isKnown = [...everyday, ...more].some(({ id }) => id === kind)
+  const isKnown = found?.kinds.some(({ id }) => id === kind) ?? false
   const canWrite = note.trim() !== '' && isKnown && !draft.isWriting
-  const request = { kind, note, answering: answering ?? '', scope }
-  const option = ({ id, label }: { id: string; label: string }) => ({ value: id, label })
+  const text = draft.text ?? ''
+  const hasText = text.trim() !== ''
 
-  const copy = () => {
-    navigator.clipboard.writeText(draft.text).then(
-      () => setHanded('Copied'),
-      () => setHanded("The browser didn't allow copying. Select the text and copy it yourself."),
-    )
+  const latest = useRef(text)
+  latest.current = text
+  const copy = async () => {
+    const isCopied = await copyText(text)
+    // The clipboard has another text than the screen by now.
+    if (latest.current !== text) return
+    draft.say(isCopied ? 'Copied' : "The browser didn't allow it. Select the text and copy it yourself.")
   }
   const compose = host.chat?.compose
   const intoTheChat = () => {
-    if (compose?.({ text: draft.text }) === 'unavailable') return setHanded('No chat is open. Open one, then try again.')
+    // Without the chat's id, the console would keep the text for whichever chat opens next.
+    if (!conversationId || compose?.({ text, sessionId: conversationId }) === 'unavailable') {
+      draft.say('No chat is open. Open one and try again, or copy the text.')
+      return
+    }
     setIsOpen(false)
   }
 
@@ -87,27 +78,28 @@ export function WriteWindow({ host }: { host: Host }) {
       <DialogContent className="writing-ui-window" initialFocus={noteField}>
         <DialogTitle>Write a text</DialogTitle>
         <DialogDescription>Say in a few words what it should say. Nothing is sent.</DialogDescription>
-        {failure ? <StatusPanel variant="warn" headline="The kinds of text couldn't be loaded" detail={failure} /> : null}
-        <div className="writing-ui-window-choices">
+        {failure ? (
+          <StatusPanel variant="warn" headline="The kinds of text couldn't be loaded" detail={failure} />
+        ) : null}
+        <div className="writing-ui-window-row">
           <Select
             aria-label="Kind of text"
             value={isKnown ? kind : undefined}
             placeholder={found ? 'Choose a kind' : 'Loading…'}
-            groups={[
-              { label: 'Everyday', options: everyday.map(option) },
-              ...(more.length > 0 ? [{ label: 'From your workers', options: more.map(option) }] : []),
-            ]}
+            options={found?.kinds.map(({ id, label }) => ({ value: id, label }))}
+            disabled={draft.isWriting}
             onChange={setKind}
           />
           {found && found.places.length > 0 ? (
             <Select
-              aria-label="Where it belongs"
+              aria-label="Whose settings count"
               value={scope}
               placeholder="Your usual settings"
               allowEmpty
               emptyLabel="Your usual settings"
               onClear={() => setScope(undefined)}
-              options={found.places.map((place) => ({ value: place, label: placeOf(place, found.projects).name }))}
+              options={found.places}
+              disabled={draft.isWriting}
               onChange={setScope}
             />
           ) : null}
@@ -122,7 +114,7 @@ export function WriteWindow({ host }: { host: Host }) {
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || !canWrite) return
             event.preventDefault()
-            void draft.generate(request)
+            void draft.generate()
           }}
         />
         {answering === null ? (
@@ -135,53 +127,61 @@ export function WriteWindow({ host }: { host: Host }) {
             <ShadcnTextarea
               id={`${ids}-answering`}
               rows={3}
+              // The button that opened it is gone.
+              autoFocus
               value={answering}
               onChange={({ target }) => setAnswering(target.value)}
             />
           </>
         )}
-        {draft.text || draft.canUndo ? (
+        {draft.text === null ? null : (
           <>
             <label htmlFor={`${ids}-text`}>The text</label>
             <ShadcnTextarea
               id={`${ids}-text`}
               rows={8}
-              value={draft.text}
-              // Typing now would be lost with the answer.
+              value={text}
+              // What is typed while it is written anew would stay in the version before.
               readOnly={draft.isWriting}
-              onChange={({ target }) => {
-                draft.type(target.value)
-                setHanded(null)
-              }}
+              onChange={({ target }) => draft.type(target.value)}
             />
           </>
-        ) : null}
+        )}
         <div className="writing-ui-window-row">
-          {draft.isWriting ? (
-            <Button type="button" variant="secondary" onClick={draft.stop}>
-              Stop
-            </Button>
-          ) : draft.text ? (
-            <>
-              <Button type="button" variant="secondary" disabled={!canWrite} onClick={() => void draft.generate(request, 'again')}>
-                Try again
-              </Button>
-              <Button type="button" variant="secondary" disabled={!canWrite} onClick={() => void draft.generate(request, 'shorter')}>
-                Shorter
-              </Button>
-            </>
-          ) : (
-            <Button type="button" variant="primary" disabled={!canWrite} onClick={() => void draft.generate(request)}>
-              Generate
-            </Button>
-          )}
-          {draft.canUndo ? (
-            <Button type="button" variant="ghost" disabled={draft.isWriting} onClick={draft.undo}>
-              Undo
+          {/* One button in all its states, so that it keeps the focus. */}
+          <Button
+            type="button"
+            variant={hasText || draft.isWriting ? 'secondary' : 'primary'}
+            disabled={!canWrite && !draft.isWriting}
+            onClick={() => {
+              if (draft.isWriting) draft.stop()
+              else void draft.generate(draft.isCurrent && hasText ? 'again' : undefined)
+            }}
+          >
+            {draft.isWriting ? 'Stop' : draft.isCurrent && hasText ? 'Try again' : 'Generate'}
+          </Button>
+          {draft.isCurrent && hasText ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canWrite}
+              onClick={() => void draft.generate('shorter')}
+            >
+              Shorter
             </Button>
           ) : null}
+          {draft.canUndo || draft.canRedo ? (
+            <>
+              <Button type="button" variant="ghost" disabled={draft.isWriting || !draft.canUndo} onClick={draft.undo}>
+                Undo
+              </Button>
+              <Button type="button" variant="ghost" disabled={draft.isWriting || !draft.canRedo} onClick={draft.redo}>
+                Redo
+              </Button>
+            </>
+          ) : null}
           <span className="writing-ui-window-said" role="status">
-            {draft.isWriting ? 'Writing…' : (handed ?? (draft.model ? `Written by ${draft.model}` : draft.said))}
+            {draft.isWriting ? 'Writing…' : draft.said}
           </span>
         </div>
         {draft.error ? (
@@ -189,14 +189,14 @@ export function WriteWindow({ host }: { host: Host }) {
             {draft.error}
           </p>
         ) : null}
-        {draft.text && !draft.isWriting ? (
+        {hasText && !draft.isWriting ? (
           <div className="writing-ui-window-row">
             {compose ? (
               <Button type="button" variant="primary" onClick={intoTheChat}>
                 Into the chat
               </Button>
             ) : null}
-            <Button type="button" variant={compose ? 'secondary' : 'primary'} onClick={copy}>
+            <Button type="button" variant={compose ? 'secondary' : 'primary'} onClick={() => void copy()}>
               Copy
             </Button>
             <Button
@@ -206,7 +206,6 @@ export function WriteWindow({ host }: { host: Host }) {
                 draft.clear()
                 setNote('')
                 setAnswering(null)
-                setHanded(null)
                 noteField.current?.focus()
               }}
             >
