@@ -7,7 +7,7 @@ import type { Host } from '@iii-dev/console-ui'
 export interface RevertFileResult {
   path: string
   kind: string
-  action: 'restored' | 'removed' | 'moved-back' | 'skipped' | 'unavailable' | string
+  action: 'restored' | 'removed' | 'moved-back' | 'skipped' | 'left' | 'unavailable' | string
   success: boolean
   error?: string | null
 }
@@ -18,6 +18,8 @@ export interface RevertResult {
   results: RevertFileResult[]
   reverted: number
   failed: number
+  /** New files that stay, by path: no tool of the worker made them as they are. */
+  left?: string[]
   /** Why changes of the turn may still be there that `results` doesn't name. */
   unlisted?: string | null
 }
@@ -37,11 +39,20 @@ export async function revertTurn(
 
 /** How many files a status note names. */
 const NAMED = 3
+/** How many of the new files that stay, for whoever wants to delete them. */
+const LEFT_NAMED = 20
 
-/** A one-line account of a revert for a status note. */
-export function describeRevert(result: RevertResult): string {
-  const note = describeListed(result)
-  return result.unlisted ? `${note}. Other changes may still be there: ${result.unlisted}` : note
+/** A one-line account of a revert for a status note; `pathOf` shortens a path. */
+export function describeRevert(result: RevertResult, pathOf = (path: string) => path): string {
+  const parts = [describeListed(result)]
+  const left = result.left ?? []
+  if (left.length > 0) {
+    const names = left.slice(0, LEFT_NAMED).map(pathOf)
+    if (left.length > LEFT_NAMED) names.push(`${left.length - LEFT_NAMED} more`)
+    parts.push(`New files that stay: ${names.join(', ')}`)
+  }
+  if (result.unlisted) parts.push(`Other changes may still be there: ${result.unlisted}`)
+  return parts.join('. ')
 }
 
 function describeListed(result: RevertResult): string {
@@ -51,7 +62,7 @@ function describeListed(result: RevertResult): string {
       ? 'nothing to revert'
       : `reverted ${restored} ${restored === 1 ? 'file' : 'files'}`
   }
-  const left = result.results.filter((r) => !r.success)
+  const left = result.results.filter((r) => !r.success && r.action !== 'left')
   const names = left.slice(0, NAMED).map((r) => r.path.split('/').pop())
   if (left.length > NAMED) names.push(`${left.length - NAMED} more`)
   const detail = left[0]?.error ? `: ${left[0].error}` : ''

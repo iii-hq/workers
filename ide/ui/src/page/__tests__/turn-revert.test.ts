@@ -38,6 +38,19 @@ describe('the note after undoing a turn', () => {
     expect(note([done('/w/a.md')])).toBe('reverted 1 file')
   })
 
+  it('names the new files that stay, and calls that no failure', () => {
+    const stays = (path: string): RevertFileResult => ({ path, kind: 'created', action: 'left', success: false })
+    const results = [done('/w/a.md'), stays('/w/new.md'), stays('/w/src/b.md')]
+    const result = { session_id: 's', turn_id: 't', results, reverted: 1, failed: 0 }
+    const left = ['/w/new.md', '/w/src/b.md']
+    const short = (path: string) => path.replace('/w/', '')
+    expect(describeRevert({ ...result, left }, short)).toBe(
+      'reverted 1 file. New files that stay: new.md, src/b.md',
+    )
+    const many = Array.from({ length: 22 }, (_, n) => `/w/${n}`)
+    expect(describeRevert({ ...result, left: many }, short)).toMatch(/: 0, 1, .*, 19, 2 more$/)
+  })
+
   it('says when the turn changed more than its list names', () => {
     expect(note([done('/w/a.md')], 'the list was full')).toBe(
       'reverted 1 file. Other changes may still be there: the list was full',

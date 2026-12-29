@@ -183,7 +183,9 @@ async fn links_come_back_as_links() {
     assert_eq!(out.failed, 0, "{:?}", out.results);
     assert_eq!(leads_to(&work.at("gone")), "a.txt");
     assert_eq!(leads_to(&work.at("folder")), "deep");
-    assert!(fs::symlink_metadata(work.at("made")).is_err());
+    // No tool made that one, so it stays.
+    assert_eq!(out.left, [work.at("made").to_string_lossy()]);
+    assert_eq!(leads_to(&work.at("made")), "nowhere");
     assert_eq!(fs::read_to_string(work.at("b.txt")).unwrap(), "b\n");
 }
 
@@ -544,7 +546,8 @@ async fn a_text_counts_as_back_only_where_it_is() {
     work.write("run.sh", "mine\n");
 
     let out = work.undo(None).await;
-    assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+    assert_eq!((out.reverted, out.failed), (1, 0), "{:?}", out.results);
+    assert_eq!(out.left.len(), 1);
     assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
     assert_eq!(fs::read_to_string(work.at("copy.txt")).unwrap(), "text\n");
 }
@@ -570,7 +573,8 @@ async fn a_link_and_a_file_with_the_same_text_are_two_things() {
             .await;
 
         let out = work.undo(None).await;
-        assert_eq!((out.reverted, out.failed), (1, 1), "{:?}", out.results);
+        assert_eq!((out.reverted, out.failed), (1, 0), "{:?}", out.results);
+        assert_eq!(out.left.len(), 1);
         let is_link = |rel: &str| fs::symlink_metadata(work.at(rel)).unwrap().is_symlink();
         assert_eq!(is_link("ours"), !theirs_is_link);
         assert_eq!(is_link("theirs"), theirs_is_link);
@@ -589,7 +593,8 @@ async fn a_folder_that_a_command_moved_is_said_not_undone() {
         .await;
 
     let out = work.undo(None).await;
-    assert_eq!((out.reverted, out.failed), (0, 2), "{:?}", out.results);
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(out.left, [work.at("lib").to_string_lossy()]);
     assert_eq!(fs::read_to_string(work.at("lib/a.txt")).unwrap(), "a\n");
 }
 
@@ -826,7 +831,7 @@ async fn a_link_that_the_turn_made_again_is_the_old_one() {
 }
 
 #[tokio::test]
-async fn a_link_comes_back_where_a_folder_is_now() {
+async fn a_link_does_not_come_back_over_a_new_file() {
     let work = Work::new().await;
     symlink("deep", work.at("folder")).unwrap();
     let act = || {
@@ -838,13 +843,21 @@ async fn a_link_comes_back_where_a_folder_is_now() {
     work.turn(act, &seen).await;
 
     let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    let new = work.at("folder/new.txt");
+    assert_eq!(out.left, [new.to_string_lossy()]);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "new\n");
+
+    // Once somebody has deleted it, there is room.
+    fs::remove_file(&new).unwrap();
+    let out = work.undo(None).await;
     assert_eq!(out.failed, 0, "{:?}", out.results);
     assert_eq!(leads_to(&work.at("folder")), "deep");
 }
 
-/// Made by a command, then edited by a tool, which saw it there: it is the turn's.
+/// Made by a command, then edited by a tool, which saw it there: no tool made it.
 #[tokio::test]
-async fn a_file_the_turn_made_and_edited_goes() {
+async fn a_file_that_a_command_made_and_a_tool_edited_stays() {
     let work = Work::new().await;
     work.begin("t").await;
     let (root, file) = (work.root(), work.at("made.py"));
@@ -860,7 +873,8 @@ async fn a_file_the_turn_made_and_edited_goes() {
 
     let out = work.undo(None).await;
     assert_eq!(out.failed, 0, "{:?}", out.results);
-    assert!(!file.exists());
+    assert_eq!(out.left, [file.to_string_lossy()]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "2\n");
 }
 
 /// The turn changed the permission and nothing else: what is written there later stays.

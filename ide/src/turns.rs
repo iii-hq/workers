@@ -680,7 +680,10 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         if !adopted {
             existing.cause = change.cause;
         }
-        existing.after_revision = change.after_revision;
+        // What an adopted folder holds now is no word on what the tool had left.
+        if !(adopted && existing.is_a_tools()) {
+            existing.after_revision = change.after_revision;
+        }
         existing.kind = match (existing.kind.as_str(), change.kind.as_str()) {
             (_, "deleted") => "deleted".to_string(),
             ("created", _) => "created".to_string(),
@@ -727,21 +730,9 @@ impl TurnRecord {
 }
 
 impl FileRecord {
-    /// What is there now is from before the turn, or may be. So that a tool saw nothing
-    /// there, before a command put it there, says nothing about it.
-    fn is_no_new_one(&mut self) {
-        if self.before.as_ref().is_none_or(|before| before.missing) {
-            self.before = Some(UNKNOWN);
-        }
-    }
-
-    /// Whether something from before the turn was seen here that isn't what `step` puts
-    /// back.
-    fn held_another(&self, step: &RevertStep) -> bool {
-        self.older.as_ref().is_some_and(|older| match step {
-            RevertStep::Restore { revision } => revision != older,
-            _ => true,
-        })
+    /// A tool saw that nothing was here, and made it.
+    fn is_a_tools(&self) -> bool {
+        self.before.as_ref().is_some_and(|before| before.missing)
     }
 }
 
@@ -1776,11 +1767,10 @@ impl TurnLog {
         );
         let look = move || {
             let looked_at = changes.into_iter().enumerate().map(|(n, (path, kind))| {
-                let age = Times::of(&path).map(|times| times.file(start));
                 // No list holds more.
                 let is_read = n < MAX_FILES_PER_TURN;
                 let older = is_read.then(|| older_text(&path, start)).flatten();
-                (path, kind, age, older)
+                (path, kind, older)
             });
             looked_at.collect::<Vec<_>>()
         };
@@ -1790,14 +1780,14 @@ impl TurnLog {
         let result = self
             .update(&target.session_id, |record| {
                 let turn = turn_mut(record, &target.turn_id, at);
-                for (path, kind, age, older) in changes {
+                for (path, kind, older) in changes {
                     record_observed(turn, path.clone(), root, kind, at, agent.clone());
                     // Now it can be seen, later it may have been replaced.
-                    if age.is_some_and(|age| age < Age::Turn)
+                    if older.is_some()
                         && let Some(file) = turn.files.iter_mut().find(|file| file.path == path)
                     {
-                        file.is_no_new_one();
-                        file.older = older.or(file.older.take());
+                        file.before.get_or_insert(UNKNOWN);
+                        file.older = older;
                     }
                 }
             })
@@ -2009,29 +1999,32 @@ impl TurnLog {
                         .and_then(|(_, times)| times)
                         .map(|times| times.text(start));
                     let found = change.older.take();
-                    if text.is_some_and(|age| age < Age::Turn) {
+                    // Through a link a tool reads another file.
+                    let is_link = look
+                        .and_then(|(_, times)| times)
+                        .is_some_and(|it| it.is_link);
+                    if text.is_some_and(|age| age < Age::Turn) && !is_link {
                         change.older = found.clone();
                     }
                     let known = turn.files.iter_mut().find(|file| file.path == change.path);
                     if let Some(known) = known
-                        && known.before.as_ref().is_none_or(|before| !before.stored)
                         && let Some((looked_at, times)) = look
                     {
-                        // Something of the turn was at the file before the look: what the
-                        // look found is only how it was before the turn when nobody had
-                        // written into it.
-                        let first =
-                            has_no_text(known.before.as_ref()) && looked_at < known.first_seen;
-                        if first || text == Some(Age::Before) {
-                            known.before = change.before.take().or(known.before.take());
-                        } else {
-                            change.before = None;
-                            // Without a birth it is new only as the last tool left it.
-                            let as_left = found == known.after_revision;
-                            if times.is_some_and(|times| {
-                                times.file(start) < Age::Turn || !(times.knows_birth() || as_left)
-                            }) {
-                                known.is_no_new_one();
+                        if known.is_a_tools() {
+                            // Something else came between: what is written into it from
+                            // now on is no proof any more.
+                            if times.is_some() && found != known.after_revision {
+                                known.before = Some(UNKNOWN);
+                            }
+                        } else if has_no_text(known.before.as_ref()) {
+                            // Something of the turn was at the file before the look: what
+                            // the look found is only how it was before the turn when nobody
+                            // had written into it.
+                            let first = looked_at < known.first_seen;
+                            if first || text == Some(Age::Before) {
+                                known.before = change.before.take().or(known.before.take());
+                            } else {
+                                change.before = None;
                             }
                         }
                     }
@@ -2435,10 +2428,11 @@ pub fn register(
             })
             .description(
                 "Undo the file changes one turn made, from the pre-images kept in the change \
-                 history: files the turn is known to have made are removed, modified and \
-                 deleted files get their earlier body back, moved files return to their \
-                 original path, anything else stays as it is. Pass `paths` to \
-                 revert a subset. Per-file results say what happened; bodies that were never \
+                 history: a file that a file function made is removed while it is exactly as \
+                 that left it, modified and deleted files get their earlier body back, moved \
+                 files return to their original path, anything else stays as it is. New files \
+                 that a command made always stay: `left` names them, and that is no failure. \
+                 Pass `paths` to revert a subset. Per-file results say what happened; bodies that were never \
                  stored are reported, not guessed.",
             ),
         );
@@ -2452,7 +2446,8 @@ pub fn register(
 // ── shell::turns::revert ──────────────────────────────────────────────
 //
 // Roll a turn back file by file from the pre-images the hooks kept. A file
-// is removed only with proof that the turn made it, a modified or deleted one
+// is removed only when a tool made it and it holds exactly what that wrote: a time
+// is no proof, as a copy from another disk has new ones. A modified or deleted one
 // gets its stored body back, a moved one goes back where it came from. Files
 // whose body was never stored (over the cap, binary, unreadable at the time)
 // or that may have been there before are reported, never guessed at; the
@@ -2473,10 +2468,12 @@ pub struct RevertFileResult {
     pub path: String,
     /// The recorded change kind that was undone.
     pub kind: String,
-    /// `restored` (body written back), `removed`, `moved-back`, or
-    /// `skipped` (nothing to undo, e.g. a delete of a file that never
-    /// existed).
+    /// `restored` (body written back), `removed`, `moved-back`, `skipped`
+    /// (nothing to undo, e.g. a delete of a file that never existed), `left`
+    /// (a new file that stays, see `left` of the answer) or `unavailable`.
     pub action: String,
+    /// Whether it is as before the turn. A file that is `left` isn't, and that is no
+    /// failure.
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -2489,8 +2486,12 @@ pub struct RevertOutput {
     pub results: Vec<RevertFileResult>,
     /// Files whose revert succeeded (skips included).
     pub reverted: usize,
-    /// Files whose revert failed; their `error` says why.
+    /// Files whose revert failed; their `error` says why. Without those in `left`.
     pub failed: usize,
+    /// The new files that stay, by path: nothing proves that they are only what a tool
+    /// made. Whoever doesn't need them deletes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
     /// Why changes of the turn may still be there that `results` doesn't name: the
     /// turn's list lacks them. Only when the whole turn was to be undone.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2567,25 +2568,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
 
 const LINK: u32 = 0o120000;
 
-/// Whose what is at the file's place now is, for its undo. What isn't there is nobody's.
-async fn age_now(file: &FileRecord, start: Start) -> Age {
-    let Some(times) = Times::of(&file.path) else {
-        return Age::Turn;
-    };
-    // A file that gets its text back can be older itself: then only the text counts.
-    if revert_step(file) != RevertStep::Remove {
-        return times.text(start);
-    }
-    // Without a birth it is certain only as the tool left it. A folder goes when it is
-    // empty.
-    if !times.knows_birth() && !Path::new(&file.path).is_dir() {
-        let now = disk::held(&file.path).await.map(|(_, revision)| revision);
-        if now.is_none() || now != file.after_revision {
-            return Age::Unsure;
-        }
-    }
-    times.file(start)
-}
+const NEW_AND_STAYS: &str = "it is new, but a command made it or it was changed after a tool \
+                             wrote it, so it stays: delete it when it isn't needed";
 
 /// What an undo knows of the turn's files besides their old bodies.
 #[derive(Default)]
@@ -2609,9 +2593,8 @@ struct Before {
     /// Files behind such a link that the turn led elsewhere or took away, with the link.
     /// Which of the files it led to was changed isn't known.
     behind: HashMap<String, String>,
-    /// The paths that weren't there before and may be the new name of a file that a
-    /// command only moved.
-    new_names: HashSet<String>,
+    /// The files of which it is known that there was none.
+    new: HashSet<String>,
 }
 
 impl Before {
@@ -2658,14 +2641,42 @@ impl Before {
         }
     }
 
-    /// Whether something from before the turn is at the file's place that a command put
-    /// there, or may be. Where git holds the same before and after, nothing was moved.
-    async fn is_moved(&self, file: &FileRecord, start: Start) -> bool {
-        file.from.is_none()
-            && !self.same.contains_key(&file.path)
-            && (self.new_names.contains(&file.path)
-                || file.held_another(&revert_step(file))
-                || age_now(file, start).await < Age::Turn)
+    /// Whether the file holds exactly what a tool wrote that saw nothing there before. Only
+    /// then is it known to be the turn's. An empty folder is nobody's loss.
+    async fn is_as_a_tool_left_it(file: &FileRecord) -> bool {
+        match tokio::fs::symlink_metadata(&file.path).await {
+            Ok(meta) if meta.is_dir() => file.is_a_tools(),
+            Ok(meta) if meta.is_file() => {
+                let now = disk::held(&file.path).await.map(|(_, revision)| revision);
+                file.is_a_tools() && now.is_some() && now == file.after_revision
+            }
+            Ok(_) => false,
+            // Nothing is there to lose.
+            Err(_) => true,
+        }
+    }
+
+    /// Whether something from before the turn is at the file's place, or may be, that
+    /// isn't what `step` puts back. Where git holds the same before and after, nothing
+    /// came there.
+    async fn holds_another(&self, file: &FileRecord, step: &RevertStep, start: Start) -> bool {
+        let RevertStep::Restore { revision } = step else {
+            return false;
+        };
+        if self.same.contains_key(&file.path) {
+            return false;
+        }
+        // It was seen here once: what was written into it since doesn't change that.
+        if file.older.as_ref().is_some_and(|older| older != revision) {
+            return true;
+        }
+        let is_older = Times::of(&file.path).is_some_and(|times| times.text(start) < Age::Turn);
+        if !is_older {
+            return false;
+        }
+        // Whatever its time says, what a tool wrote is known.
+        let now = disk::held(&file.path).await.map(|(_, revision)| revision);
+        now.is_none() || now != file.after_revision
     }
 
     /// The link above `path` that the turn made, or can have made: what is behind it is
@@ -2725,24 +2736,29 @@ impl TurnLog {
         // a link goes back into the folder, not to where the link leads. What is a
         // folder now goes last, when it is empty again, but not one that was moved: what
         // was in it before goes back into it.
-        // What a command moved here comes last: it goes once it is back at its old name.
+        // Where another file of the project came to stand comes last: by then that one is
+        // back at its own place.
         let mut files = Vec::new();
         for file in turn.files {
             let turn = match file.from {
                 Some(_) => 1,
                 None => disk::turn_to_undo(&file.path).await,
             };
-            files.push((before.is_moved(&file, start).await, turn, file));
+            let is_last = before
+                .holds_another(&file, &revert_step(&file), start)
+                .await;
+            files.push((is_last, turn, file));
         }
         // Of one moment, what goes makes room for what comes back.
-        files.sort_by_cached_key(|(is_moved, turn, file)| {
+        files.sort_by_cached_key(|(is_last, turn, file)| {
             let comes_back = revert_step(file) != RevertStep::Remove;
             let last_seen = std::cmp::Reverse(file.last_seen);
-            (*is_moved, *turn, last_seen, comes_back)
+            (*is_last, *turn, last_seen, comes_back)
         });
         // What is back, and whether as a link ([`disk::held`]).
         let mut back: HashSet<(bool, String)> = HashSet::new();
         let mut results: Vec<RevertFileResult> = Vec::new();
+        let mut left: Vec<String> = Vec::new();
         for (_, _, file) in files {
             if !is_wanted(&file.path) {
                 continue;
@@ -2767,26 +2783,35 @@ impl TurnLog {
                     "the snapshot from before the turn can't be read now, so the file stays as it is",
                 );
             }
-            if before.is_moved(&file, start).await {
-                let on_disk = disk::held(&file.path).await;
-                let was_link = before.modes.get(&file.path) == Some(&LINK);
-                let is_safe = on_disk.is_some_and(|now| {
+            if step == RevertStep::Remove && !Before::is_as_a_tool_left_it(&file).await {
+                step = RevertStep::Unavailable(NEW_AND_STAYS);
+            }
+            if before.holds_another(&file, &step, start).await {
+                let is_safe = disk::held(&file.path).await.is_some_and(|now| {
+                    let was_link = before.modes.get(&file.path) == Some(&LINK);
                     let same =
                         matches!(&step, RevertStep::Restore { revision } if (was_link, revision) == (now.0, &now.1));
                     // Changed since, but what it was is back where it came from.
-                    let was_changed = matches!(&step, RevertStep::Restore { .. })
-                        && back.iter().any(|(_, text)| Some(text) == file.older.as_ref());
-                    same || back.contains(&now) || was_changed
+                    let was = back.iter().any(|(_, text)| Some(text) == file.older.as_ref());
+                    same || was || back.contains(&now)
                 });
-                let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
-                if is_safe && before.new_names.contains(&file.path) {
-                    step = RevertStep::Remove;
-                } else if !is_safe && ends_it && Times::of(&file.path).is_some() {
+                if !is_safe {
                     step = RevertStep::Unavailable(
                         "a file from before the turn is here now or may be, and this can be \
                          the only one, so it stays",
                     );
                 }
+            }
+            let is_new = matches!(step, RevertStep::Unavailable(_))
+                && (step == RevertStep::Unavailable(NEW_AND_STAYS)
+                    || (knows_before && before.new.contains(&file.path)));
+            let is_left = is_new && tokio::fs::symlink_metadata(&file.path).await.is_ok();
+            if is_left {
+                step = RevertStep::Unavailable(NEW_AND_STAYS);
+                left.push(file.path.clone());
+            } else if is_new {
+                // Gone again, so it is as before.
+                step = RevertStep::Skip;
             }
             let ends_it = matches!(step, RevertStep::Remove | RevertStep::Restore { .. });
             let link = match ends_it {
@@ -2814,6 +2839,7 @@ impl TurnLog {
                 RevertStep::Restore { .. } => "restored",
                 RevertStep::MoveBack { .. } => "moved-back",
                 RevertStep::Skip => "skipped",
+                RevertStep::Unavailable(_) if is_left => "left",
                 RevertStep::Unavailable(_) => "unavailable",
             };
             results.push(RevertFileResult {
@@ -2825,13 +2851,14 @@ impl TurnLog {
             });
         }
         let reverted = results.iter().filter(|r| r.success).count();
-        let failed = results.len() - reverted;
+        let failed = results.len() - reverted - left.len();
         Ok(RevertOutput {
             session_id: session_id.to_string(),
             turn_id: turn_id.to_string(),
             results,
             reverted,
             failed,
+            left,
             unlisted,
         })
     }
@@ -3006,7 +3033,6 @@ impl TurnLog {
             .filter_map(|(_, rel)| rel.strip_suffix(".gitignore"))
             .filter(|folder| folder.is_empty() || folder.ends_with('/'))
             .collect();
-        let start = turn.start();
         // It held a file that isn't on the turn's list, so nobody brings that one back.
         // What a tool moved goes back with all that is in it.
         let undone = || turn.files.iter().filter(|file| is_wanted(&file.path));
@@ -3057,15 +3083,6 @@ impl TurnLog {
                 // A folder that a command moved away: a tree names only what was in it.
                 Some(Body::Missing) if file.kind == "deleted" && is_moved_folder(rel) => UNKNOWN,
                 Some(Body::Missing) if file.kind == "deleted" => MISSING,
-                // It has to be new on the disk too. "modified" can be a rename, and what
-                // a command moved here may have been replaced since.
-                Some(Body::Missing)
-                    if file.kind == "created"
-                        && !untold.iter().any(|folder| rel.starts_with(folder))
-                        && Times::of(&file.path).is_none_or(|times| times.is_new(start)) =>
-                {
-                    MISSING
-                }
                 _ => UNKNOWN,
             });
         }
@@ -3104,15 +3121,14 @@ impl TurnLog {
                 before.same.insert(file.path.clone(), runs_changed);
             }
         }
-        // Wasn't there before, and may be only the new name of another file.
-        before.new_names = rels
+        before.new = rels
             .iter()
             .filter(|(_, rel)| {
                 matches!(bodies.get(rel), Some(Body::Missing))
                     && !untold.iter().any(|folder| rel.starts_with(folder))
             })
             .map(|(index, _)| &turn.files[*index])
-            .filter(|file| file.kind != "deleted" && has_no_text(file.before.as_ref()))
+            .filter(|file| file.kind != "deleted" && file.cause != ADOPTED)
             .map(|file| file.path.clone())
             .collect();
         (turn, before)
@@ -3779,8 +3795,12 @@ mod tests {
         let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
         assert_eq!(out.failed, 0, "{:?}", out.results);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1\n");
-        assert!(!born.exists());
-        assert!(!late.exists());
+        // No tool made these two, so they are named, and whoever wants to deletes them.
+        let mut left = out.left;
+        left.sort();
+        assert_eq!(left, [late.to_string_lossy(), born.to_string_lossy()]);
+        std::fs::remove_file(&born).unwrap();
+        std::fs::remove_file(&late).unwrap();
 
         // The developer's repository was only read: a clean status, no refs.
         assert_eq!(
@@ -4145,7 +4165,10 @@ mod tests {
                     ready_at: None,
                     files: vec![
                         record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2),
-                        record(&p("b.txt"), "created", Some(missing.clone()), None, 3),
+                        FileRecord {
+                            after_revision: Some(content_revision(b"created")),
+                            ..record(&p("b.txt"), "created", Some(missing.clone()), None, 3)
+                        },
                         record(&p("c.txt"), "deleted", Some(stored(&rc)), None, 4),
                         record(
                             &p("e.txt"),

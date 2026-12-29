@@ -1162,7 +1162,8 @@ export function ShellExplorerPage({
       setTimelineNote(null)
       try {
         const result = await revertTurn(host, conversationId, turnId, paths)
-        setTimelineNote(describeRevert(result))
+        const pathOf = (path: string) => relativeToRoot(path, rootRef.current ?? '') ?? path
+        setTimelineNote(describeRevert(result, pathOf))
       } catch (error: unknown) {
         setTimelineNote(`revert failed: ${errorMessage(error)}`)
       } finally {

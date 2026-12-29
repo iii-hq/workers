@@ -1,10 +1,8 @@
-//! What a file on the disk says about a turn: whether it was there before.
+//! What a file on the disk says about a turn: whether it holds something from before.
 //!
-//! A file keeps when it was born and when it was last written. One that a command
-//! only moved has both from before, one it wrote into was born before. What it
-//! replaces by a new one of the same name has neither, so whoever sees a change
-//! looks at once ([`super::TurnLog::fold_observed`], [`super::read_pre_image`]):
-//! at the end of the turn it can be too late.
+//! No time proves that something is the turn's: a copy from another disk has new ones
+//! only. So a time may keep a file as it is, and undo removes only what a tool wrote and
+//! nobody changed since ([`super::Before::is_as_a_tool_left_it`]).
 
 use super::{PreImage, TurnRecord, system_time_ms};
 
@@ -28,11 +26,12 @@ pub(super) const MISSING: PreImage = PreImage {
     binary: false,
 };
 
-/// The two times of a file, unix ms. Not every file system knows a birth.
+/// When a file was last written, unix ms. A command that moves one keeps that, also to
+/// another disk.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Times {
-    born: Option<u64>,
     written: Option<u64>,
+    pub is_link: bool,
 }
 
 /// Whose something is, by its time. The order counts: of two answers the more careful
@@ -43,7 +42,7 @@ pub(super) enum Age {
     Before,
     /// The time can't tell. It is treated as from before, but never as proof of it.
     Unsure,
-    /// From the turn. Only that may be removed.
+    /// From the turn, as far as a time can say it.
     Turn,
 }
 
@@ -81,35 +80,15 @@ impl Times {
     /// Of what is at `path` itself, also of a link. `None` when there is nothing.
     pub(super) fn of(path: &str) -> Option<Self> {
         let meta = std::fs::symlink_metadata(path).ok()?;
-        let born = meta.created().ok().and_then(system_time_ms);
-        // As on a disk that keeps none.
-        #[cfg(test)]
-        let born = born.filter(|_| !path.contains(super::undo_tests::NO_BIRTH));
         Some(Self {
-            born,
             written: meta.modified().ok().and_then(system_time_ms),
+            is_link: meta.is_symlink(),
         })
     }
 
     /// Whose text it holds.
     pub(super) fn text(self, start: Start) -> Age {
         self.written.map_or(Age::Unsure, |at| Age::of(at, start))
-    }
-
-    /// Whose file it is: one that was moved here and then written into is older than its
-    /// text. Where no birth is known ([`Self::knows_birth`]), only the text says it.
-    pub(super) fn file(self, start: Start) -> Age {
-        let text = self.text(start);
-        self.born.map_or(text, |at| text.min(Age::of(at, start)))
-    }
-
-    pub(super) fn knows_birth(self) -> bool {
-        self.born.is_some()
-    }
-
-    /// Whether it is known to be the turn's.
-    pub(super) fn is_new(self, start: Start) -> bool {
-        self.knows_birth() && self.file(start) == Age::Turn
     }
 }
 
@@ -165,24 +144,6 @@ mod tests {
             (begun - BEHIND - 1, Age::Before),
         ] {
             assert_eq!(Age::of(at, Start { begun, ready }), age, "{at}");
-        }
-    }
-
-    #[test]
-    fn a_file_is_as_old_as_the_older_of_its_times() {
-        let since = Start {
-            begun: 10_000,
-            ready: 10_000,
-        };
-        let of = |born, written| Times { born, written };
-        let (old, close, new) = (Some(1), Some(9_990), Some(10_001));
-        assert_eq!(of(old, new).file(since), Age::Before);
-        assert_eq!(of(close, new).file(since), Age::Unsure);
-        assert_eq!(of(new, old).file(since), Age::Before);
-        assert_eq!(of(new, None).file(since), Age::Unsure);
-        assert!(of(new, new).is_new(since));
-        for times in [of(close, new), of(new, close), of(None, new)] {
-            assert!(!times.is_new(since), "{times:?}");
         }
     }
 }

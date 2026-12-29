@@ -301,19 +301,15 @@
   removed. But a snapshot has nothing of files in a repository inside the folder
   (also a submodule or a worktree), of ignored ones and of those over the size cap,
   a file a command moved is there under its old name only, and with less than 2 GiB
-  free there is no snapshot. Undo now removes a file only when a file function saw
-  that there was none, or when it was seen to be created, wasn't in the snapshot,
-  nothing had left it out there, and it is certainly from after the turn began: one
-  from about that moment, or saved before the agent's first step, stays, and so does
-  what was seen here from before the turn, whatever was written into it since. The
-  answer says so. It puts back the
-  text a file function had kept, and leaves the rest as it is and names it. A file
-  that a command only renamed goes back to its old name, and what it moved here from
-  elsewhere stays. So can a file the turn did make, for example one that a command
-  wrote under another name first, or where the system doesn't tell when a file was
-  made (the musl builds) any that a command made, or changed after a tool made it. One
-  thing can't be told: a command that moves a file from elsewhere over one of the
-  project and changes it at once; that gets the project's text back. In a turn that an older
+  free there is no snapshot. Undo now removes a file only when a file function made it
+  and it holds exactly what that wrote. **New files that a command made always stay,**
+  also the new name of one that it only moved: a copy from another disk looks as new as
+  what the agent wrote, and can be the only one. `left` in the answer and the note under
+  the turn name them, and that counts as no failure. An older text only replaces what
+  isn't from before the turn: what was last written before the agent's first step or about
+  then stays, and so does what was seen there from before, whatever was written into it
+  since. One thing can't be told: a command that moves a file from elsewhere over one of
+  the project and changes it at once. That gets the project's text back. In a turn that an older
   version recorded, texts go back and nothing is removed.
 - **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
   With Git LFS set up, undoing a turn could write a pointer into the file.

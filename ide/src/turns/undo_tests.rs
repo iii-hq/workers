@@ -184,7 +184,11 @@ impl Turn {
 
     /// Undoes the turn: `rel` stays as it is, with `text`, and the answer says so.
     async fn leaves(&self, rel: &str, text: &str, case: &str) {
-        assert_eq!(self.undo(rel).await, "unavailable", "{case}");
+        let action = self.undo(rel).await;
+        assert!(
+            ["left", "unavailable"].contains(&action.as_str()),
+            "{case}: {action}"
+        );
         assert_eq!(self.read(rel).as_deref(), Some(text), "{case}");
     }
 
@@ -217,9 +221,6 @@ fn is_old(file: &Path, ms: u64) {
 const SAVED: [u64; 3] = [10, 1_000, 2_500];
 
 const PRECIOUS: &str = "../precious.txt";
-
-/// A file with this in its path has no birth, as on disks and systems that tell none.
-pub(super) const NO_BIRTH: &str = "no-birth.txt";
 
 /// A turn in a repository, and beside its folder a file somebody saved `ms` before it.
 async fn beside(ms: u64) -> Turn {
@@ -462,7 +463,7 @@ async fn a_file_that_was_only_moved_stays() {
             let root = turn.root.to_string_lossy();
             turn.log.fold_observed("s", "t", &root, seen).await;
         }
-        assert_eq!(turn.undo("env.txt").await, "unavailable", "{kind}");
+        assert_eq!(turn.undo("env.txt").await, "left", "{kind}");
         for to in ["env.txt", "spec.md"] {
             assert_eq!(turn.read(to).as_deref(), Some("old\n"), "{to}, {kind}");
         }
@@ -487,13 +488,13 @@ async fn a_file_that_was_moved_and_then_changed_stays() {
     turn.seen("spec.md", "created").await;
     turn.replace("spec.md", "new\n");
     turn.seen("spec.md", "modified").await;
-    assert_eq!(turn.undo("spec.md").await, "unavailable");
+    assert_eq!(turn.undo("spec.md").await, "left");
     assert_eq!(turn.read("spec.md").as_deref(), Some("new\n"));
     // By one: nothing was seen in between, and a rename is no proof of a new file.
     let turn = moved().await;
     turn.replace("spec.md", "new\n");
     turn.seen("spec.md", "modified").await;
-    assert_eq!(turn.undo("spec.md").await, "unavailable");
+    assert_eq!(turn.undo("spec.md").await, "left");
     assert_eq!(turn.read("spec.md").as_deref(), Some("new\n"));
     // By a tool, which had looked at the old text.
     let turn = moved().await;
@@ -503,32 +504,22 @@ async fn a_file_that_was_moved_and_then_changed_stays() {
     assert_eq!(turn.read("spec.md").as_deref(), Some("old\n"));
 }
 
-/// A file of the project that was only moved goes back to its old name, and there is
-/// one of it.
+/// A file of the project that a command only moved is back under its old name. The new
+/// one stays: no tool made it, and undo removes nothing else.
 #[tokio::test]
-async fn a_moved_file_goes_back_and_leaves_no_copy() {
+async fn a_file_that_a_command_renamed_is_back_and_its_new_name_stays() {
     let turn = Turn::starts(0, |root| {
         repository(root);
         an_hour_old(&root.join("notes.md"));
     })
     .await;
-    std::fs::rename(turn.root.join("notes.md"), turn.root.join("renamed.md")).unwrap();
+    turn.moves("notes.md", "renamed.md");
     turn.seen("notes.md", "deleted").await;
     turn.seen("renamed.md", "modified").await;
-    let new_only = vec![turn.path("renamed.md")];
-    let out = turn
-        .log
-        .revert("s", "t", Some(&new_only), &|_| Ok(()))
-        .await;
-    assert_eq!(
-        out.unwrap().results[0].action,
-        "unavailable",
-        "the only one"
-    );
-    assert_eq!(turn.read("renamed.md").as_deref(), Some("old\n"));
-    assert_eq!(turn.undo("renamed.md").await, "removed");
-    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
-    assert_eq!(turn.read("renamed.md"), None);
+    assert_eq!(turn.undo("renamed.md").await, "left");
+    for name in ["notes.md", "renamed.md"] {
+        assert_eq!(turn.read(name).as_deref(), Some("old\n"), "{name}");
+    }
 }
 
 /// Edited, then moved by a tool of this worker: it goes back first, and then gets its
@@ -574,8 +565,7 @@ async fn a_file_that_was_moved_over_another_one_stays() {
         }
         std::fs::rename(turn.root.join("../theirs.md"), turn.root.join(rel)).unwrap();
         turn.seen(rel, "modified").await;
-        assert_eq!(turn.undo(rel).await, "unavailable", "{rel}");
-        assert_eq!(turn.read(rel).as_deref(), Some("theirs\n"), "{rel}");
+        turn.leaves(rel, "theirs\n", rel).await;
     }
     // Both of the project: each comes back.
     let turn = Turn::starts(0, |root| {
@@ -759,8 +749,7 @@ async fn adopting_a_folder_makes_no_moved_file_new() {
     turn.seen("app/theirs.md", "modified").await;
     let app = turn.path("app");
     turn.log.adopt_root("s", "t", &app).await.unwrap();
-    assert_eq!(turn.undo("app/theirs.md").await, "unavailable");
-    assert_eq!(turn.read("app/theirs.md").as_deref(), Some("new\n"));
+    turn.leaves("app/theirs.md", "new\n", "").await;
 }
 
 /// Moved into the folder and replaced there without the watch seeing it. That a file
@@ -776,14 +765,13 @@ async fn editing_an_adopted_file_makes_it_no_new_one() {
     assert_eq!(turn.log.adopt_root("s", "t", &app).await.unwrap(), 1);
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     turn.tool("app/theirs.md", "new\n").await;
-    assert_eq!(turn.undo("app/theirs.md").await, "unavailable");
-    assert_eq!(turn.read("app/theirs.md").as_deref(), Some("new\n"));
+    turn.leaves("app/theirs.md", "new\n", "").await;
 }
 
-/// A new project brings its own ignore file. Everything goes, and what the rules of
-/// before the turn left out stays.
+/// A new project brings its own ignore file. What is known to be new is named so, and what
+/// the rules of before the turn left out isn't.
 #[tokio::test]
-async fn new_ignore_rules_keep_nothing_the_turn_made() {
+async fn new_ignore_rules_dont_change_what_is_known_to_be_new() {
     let turn = Turn::starts(0, |root| {
         repository(root);
         std::fs::write(root.join(".gitignore"), "secret.txt\n").unwrap();
@@ -798,34 +786,90 @@ async fn new_ignore_rules_keep_nothing_the_turn_made() {
     turn.log.on_turn_completed("s", "t").await.unwrap();
     let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
     assert_eq!(turn.read(".gitignore").as_deref(), Some("secret.txt\n"));
-    assert_eq!(turn.read("site/index.html"), None, "{:?}", out.results);
-    assert_eq!(turn.read("site/.gitignore"), None, "{:?}", out.results);
-    assert_eq!(turn.read("secret.txt").as_deref(), Some("new\n"));
+    let mut left = out.left;
+    left.sort();
+    let new = ["site/.gitignore", "site/index.html"].map(|name| turn.path(name));
+    assert_eq!(left, new, "{:?}", out.results);
+    for name in ["site/index.html", "secret.txt"] {
+        assert_eq!(turn.read(name).as_deref(), Some("new\n"), "{name}");
+    }
 }
 
-/// What the turn made goes, with inner repositories and a file over the cap beside it.
+/// What a tool made goes, with inner repositories and a file over the cap beside it: it
+/// looks before it writes, so it knows without a snapshot.
 #[tokio::test]
-async fn what_the_turn_made_goes() {
+async fn what_a_tool_made_goes() {
     let prepare = |root: &Path| {
         repository(root);
         repository(&root.join("inner"));
-        std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::write(root.join("app/.gitignore"), "*.tmp\n").unwrap();
         std::fs::write(root.join("big.log"), "old\n".repeat(CAP as usize)).unwrap();
     };
-    for rel in ["app/new.md", "new.md"] {
-        let turn = Turn::starts(0, prepare).await;
-        turn.command(rel, "created", "new\n").await;
-        assert_eq!(turn.undo(rel).await, "removed", "{rel}");
-        assert_eq!(turn.read(rel), None, "{rel}");
-    }
-    // A tool looks before it writes, so it knows without a snapshot.
     for (rel, min_free) in [("new.md", 0), ("new.md", u64::MAX), ("inner/new.md", 0)] {
         let turn = Turn::starts(min_free, prepare).await;
         turn.tool(rel, "new\n").await;
+        // Written again by a tool, and told of by the watch.
+        turn.tool(rel, "newer\n").await;
+        turn.seen(rel, "modified").await;
         assert_eq!(turn.undo(rel).await, "removed", "{rel}");
         assert_eq!(turn.read(rel), None, "{rel}");
     }
+}
+
+// Prevents: a file removed because everything about it looks new. A command that copies
+// one from another disk leaves no trace, and the original can be gone.
+#[tokio::test]
+async fn a_new_file_that_a_command_made_stays_and_is_named() {
+    let turn = Turn::starts(0, |root| {
+        repository(root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+    })
+    .await;
+    turn.command("notes.md", "modified", "new\n").await;
+    turn.command("new.md", "created", "a command's\n").await;
+    turn.command("app/new.md", "created", "a command's\n").await;
+    turn.tool("made.md", "a tool's\n").await;
+    turn.tool("over.md", "a tool's\n").await;
+    turn.command("over.md", "modified", "a command's\n").await;
+    turn.log.on_post_turn(turn.hook(None)).await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+
+    // Such an undo is done: what it left is named, and is no failure.
+    assert_eq!((out.reverted, out.failed), (2, 0), "{:?}", out.results);
+    let mut left = out.left.clone();
+    left.sort();
+    let new = ["app/new.md", "new.md", "over.md"].map(|name| turn.path(name));
+    assert_eq!(left, new);
+    for path in &left {
+        assert_eq!(std::fs::read(path).unwrap(), b"a command's\n", "{path}");
+        let result = out.results.iter().find(|result| result.path == *path);
+        assert_eq!(result.unwrap().action, "left", "{path}");
+    }
+    assert_eq!(turn.read("made.md"), None);
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+}
+
+// Prevents: a proof that comes back: something else came to the place of what a tool had
+// made, and then a tool wrote there again, or its folder was adopted.
+#[tokio::test]
+async fn what_a_tool_wrote_over_something_else_is_no_proof() {
+    let came = async || {
+        let turn = beside(3_600_000).await;
+        std::fs::create_dir_all(turn.root.join("app")).unwrap();
+        turn.tool("app/made.md", "made\n").await;
+        // As `mv` does it from another disk, with a write behind it: all its times are new.
+        turn.replace("app/made.md", "precious\n");
+        std::fs::remove_file(turn.root.join(PRECIOUS)).unwrap();
+        turn
+    };
+    let turn = came().await;
+    turn.tool("app/made.md", "a tool's\n").await;
+    turn.leaves("app/made.md", "a tool's\n", "a tool").await;
+
+    let turn = came().await;
+    let app = turn.path("app");
+    turn.log.adopt_root("s", "t", &app).await.unwrap();
+    turn.leaves("app/made.md", "precious\n", "adopted").await;
 }
 
 /// The watch's word alone removes nothing.
@@ -879,77 +923,26 @@ async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
 }
 
 // Prevents: the same when something was written into it since, by the same command, a
-// second one or a tool after it: its text is new, and only its birth is old. Where no
-// birth is known, that it isn't as a tool left it.
+// second one or a tool after it: its text is new.
 #[tokio::test]
 async fn a_file_from_before_the_turn_that_was_moved_here_and_added_to_stays() {
-    for (ms, made) in [10, 3_600, 3_600_000]
-        .into_iter()
-        .flat_map(|ms| [(ms, "made.txt"), (ms, NO_BIRTH)])
-    {
+    for ms in [10, 3_600, 3_600_000] {
         for (is_seen, is_by_tool) in [(false, false), (true, false), (false, true)] {
             let turn = beside(ms).await;
-            turn.tool(made, "made\n").await;
-            turn.moves(PRECIOUS, made);
+            turn.tool("made.txt", "made\n").await;
+            turn.moves(PRECIOUS, "made.txt");
             if is_seen {
-                turn.seen(made, "modified").await;
+                turn.seen("made.txt", "modified").await;
             }
-            turn.adds(made);
-            turn.seen(made, "modified").await;
+            turn.adds("made.txt");
+            turn.seen("made.txt", "modified").await;
             let mut text = "precious\nmore\n";
             if is_by_tool {
                 text = "a tool's\n";
-                turn.tool(made, text).await;
+                turn.tool("made.txt", text).await;
             }
-            let case = format!("{ms} ms, {made}, {is_seen}, {is_by_tool}");
-            turn.leaves(made, text, &case).await;
-        }
-    }
-}
-
-// Prevents: files that stay without need where no birth is known.
-#[tokio::test]
-async fn without_a_birth_what_only_tools_wrote_goes() {
-    let turn = beside(3_600).await;
-    turn.tool(NO_BIRTH, "made\n").await;
-    turn.tool(NO_BIRTH, "again\n").await;
-    turn.seen(NO_BIRTH, "modified").await;
-    assert_eq!(turn.undo(NO_BIRTH).await, "removed");
-    assert_eq!(turn.read(NO_BIRTH), None);
-}
-
-// Prevents: that such a file came forgotten once it is written again and has new times:
-// by a command, and by a tool, which has the old text.
-#[tokio::test]
-async fn a_file_that_was_seen_here_from_before_the_turn_stays_whatever_came_later() {
-    for (ms, is_made) in SAVED.into_iter().flat_map(|ms| [(ms, false), (ms, true)]) {
-        let came = async || {
-            let turn = beside(ms).await;
-            if is_made {
-                turn.tool("here.txt", "made\n").await;
-            }
-            turn.moves(PRECIOUS, "here.txt");
-            turn
-        };
-        let case = format!("{ms} ms, {is_made}");
-        let turn = came().await;
-        turn.seen("here.txt", "created").await;
-        turn.replace("here.txt", "new\n");
-        turn.seen("here.txt", "modified").await;
-        turn.leaves("here.txt", "new\n", &case).await;
-
-        // The watch had not seen it yet, and the tool made the first one too.
-        if !is_made {
-            continue;
-        }
-        let turn = came().await;
-        turn.tool("here.txt", "a tool's\n").await;
-        if ms > 2_000 {
-            assert_eq!(turn.undo("here.txt").await, "restored", "{case}");
-            let text = turn.read("here.txt");
-            assert_eq!(text.as_deref(), Some("precious\n"), "{case}");
-        } else {
-            turn.leaves("here.txt", "a tool's\n", &case).await;
+            let case = format!("{ms} ms, {is_seen}, {is_by_tool}");
+            turn.leaves("made.txt", text, &case).await;
         }
     }
 }
