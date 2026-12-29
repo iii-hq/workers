@@ -17,6 +17,9 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **"Scroll to end" in a chat you've scrolled up.** The button that said "latest" is a small round
+  pill now, and the command palette calls it the same. Pressing it no longer takes the caret out of
+  the message box, so a phone's keyboard stays open.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

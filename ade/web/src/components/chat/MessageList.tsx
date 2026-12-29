@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronDown } from '@iii-workers/icons'
+import { ChevronDown } from '@iii-workers/icons'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AnimatePresence, motion } from 'motion/react'
 import {
@@ -259,6 +259,7 @@ interface MessageListProps {
 
 const ACTIVITY_RESULT_DWELL_MS = 250
 const NO_QUESTIONS: readonly string[] = []
+const TEXT_BOX = '[contenteditable="true"], textarea, input'
 
 /**
  * How far above the viewport the top sentinel counts as "reached". A page is
@@ -1466,7 +1467,11 @@ export function MessageList({
     transitionTailState('following')
     const container = containerRef.current
     if (!container) return
-    container.focus({ preventScroll: true })
+    // Somebody who is writing goes on writing; from anywhere else the arrow
+    // keys scroll the transcript now.
+    if (!document.activeElement?.closest(TEXT_BOX)) {
+      container.focus({ preventScroll: true })
+    }
     landingUntilRef.current = performance.now() + JUMP_LANDING_MS
     container.style.overflowY = 'hidden'
     writeScrollTop(container, tailScrollTarget(container))
@@ -1974,13 +1979,11 @@ export function MessageList({
               hasPendingApproval ? handleJumpToAction : handleJumpToLatest
             }
             aria-label={
-              hasPendingApproval
-                ? 'jump to action required'
-                : 'jump to latest message'
+              hasPendingApproval ? 'jump to action required' : undefined
             }
-            icon={<ArrowDown aria-hidden="true" className="text-current" />}
+            icon={<ChevronDown aria-hidden="true" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval ? 'action required' : 'Scroll to end'}
           </JumpPill>
         </div>
       ) : null}

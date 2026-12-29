@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowDownToLine,
+  ChevronDown,
   Copy,
   LoaderCircle,
   Square,
@@ -719,7 +720,7 @@ function MonitorFeed({
         {fresh > 0 ? (
           <JumpPill
             className="absolute bottom-2 left-1/2 -translate-x-1/2"
-            icon={<ArrowDown aria-hidden="true" className="size-4" />}
+            icon={<ChevronDown aria-hidden="true" />}
             onClick={() => setFollowing(true)}
           >
             {fresh} new · jump to latest

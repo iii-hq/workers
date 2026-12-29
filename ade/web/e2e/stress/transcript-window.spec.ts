@@ -313,7 +313,7 @@ test.describe('transcript window', () => {
       await settle(page)
     }
     const worst = await worstCoverage(page, async () => {
-      await page.getByRole('button', { name: 'jump to latest message' }).click()
+      await page.getByRole('button', { name: 'Scroll to end' }).click()
       await page.waitForTimeout(800)
     })
     expect(worst).toBeGreaterThan(0.5)
