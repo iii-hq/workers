@@ -115,6 +115,9 @@ export function ReviewPanel({
       },
       () => {},
     )
+    return () => {
+      seq.current += 1
+    }
   }, [api, server.name, text])
   return (
     <StatusPanel
@@ -216,7 +219,7 @@ export function ConnectionView({
         label={label}
         value={value}
         onChange={onChange}
-        disabled={draft.name === ''}
+        disabled={blocked !== null || draft.name === ''}
       />
     )
     if (!SecretKeyField) return field(path, label, control)
@@ -234,6 +237,7 @@ export function ConnectionView({
     field(path, label, () => (
       <KeyValueRows
         kind={kind}
+        blocked={blocked !== null}
         rows={draft[path]}
         onChange={(rows) => set(path === 'headers' ? { headers: rows } : { env: rows })}
         server={draft.name}

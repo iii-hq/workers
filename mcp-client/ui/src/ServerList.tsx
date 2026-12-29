@@ -4,7 +4,7 @@ import { Download, Plus } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'
-import { byName, pageState, presentServer, type RowActionId, type Tone } from './presentation'
+import { byName, pageState, presentServer, type RowActionId, STATE_WORD, type Tone } from './presentation'
 import type { Selection } from './types'
 import type { ServersData } from './use-servers'
 
@@ -98,6 +98,7 @@ export function ServerList({
                   variant="secondary"
                   size="sm"
                   aria-label={`Remove rules for ${orphan.server}`}
+                  disabled={!data.fresh}
                   onClick={() => onRemoveOrphan(orphan.server)}
                 >
                   Remove rules
@@ -115,7 +116,11 @@ export function ServerList({
             ) : null}
           </Fragment>
         ))}
-        {state === 'loading'
+        {!data.list && data.overview && !data.fresh
+          ? [...data.overview]
+              .sort((a, b) => byName(a.name, b.name))
+              .map(({ name, state }) => row(name, 'ghost', false, STATE_WORD[state]))
+          : state === 'loading'
           ? SKELETON_ROWS.map((n) => (
               <ListItem
                 key={n}
@@ -154,6 +159,7 @@ export function ServerList({
                         size="sm"
                         className="mcp-ui-fix"
                         aria-label={`${action.label} ${server.name}`}
+                        disabled={!data.fresh}
                         onClick={() => onAction(server.name, action.id)}
                       >
                         {action.label}

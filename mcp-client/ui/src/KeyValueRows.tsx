@@ -80,6 +80,7 @@ export function SecretValue({
  * position; any other value is a plain input. */
 export function KeyValueRows({
   kind,
+  blocked,
   rows,
   onChange,
   server,
@@ -87,6 +88,7 @@ export function KeyValueRows({
   errors,
 }: {
   kind: 'header' | 'env'
+  blocked: boolean
   rows: KV[]
   onChange: (rows: KV[]) => void
   server: string
@@ -122,7 +124,7 @@ export function KeyValueRows({
                 SecretKeyField={SecretKeyField}
                 vault={secretVaultName(server, row.name)}
                 label={row.name}
-                disabled={server === ''}
+                disabled={blocked || server === ''}
               />
             ) : (
               <Input {...value} />

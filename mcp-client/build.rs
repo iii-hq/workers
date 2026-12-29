@@ -8,5 +8,5 @@
 mod ui_build;
 
 fn main() {
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
 }

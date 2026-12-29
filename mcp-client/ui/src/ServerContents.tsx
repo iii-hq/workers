@@ -46,7 +46,7 @@ export function ServerContents({
   accessRow: { tone: Tone; text: string } | null
   /** An agent can write without a person: said above Connection. */
   accessAlert: string | null
-  onRetryLists: () => void
+  onRetryLists?: () => void
 }) {
   const [query, setQuery] = useState('')
   const now = Date.now()
@@ -141,7 +141,7 @@ export function ServerContents({
                 headline={group.failed.headline}
                 detail={group.failed.detail}
                 action={
-                  <Button variant="secondary" size="sm" onClick={onRetryLists}>
+                  <Button variant="secondary" size="sm" disabled={!onRetryLists} onClick={onRetryLists}>
                     Retry
                   </Button>
                 }

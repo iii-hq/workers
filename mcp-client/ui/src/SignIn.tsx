@@ -24,11 +24,13 @@ export function SignIn({
   api,
   server,
   startSignal,
+  fresh,
   quiet = false,
 }: {
   api: Api
   server: Server
   startSignal: number
+  fresh: boolean
   quiet?: boolean
 }) {
   const login = useLogin(api, server)
@@ -54,9 +56,9 @@ export function SignIn({
     start()
   }, [start])
   useEffect(() => {
-    if (startSignal > 0 && startSignal !== seen.current) begin()
+    if (fresh && startSignal > 0 && startSignal !== seen.current) begin()
     seen.current = startSignal
-  }, [startSignal, begin])
+  }, [fresh, startSignal, begin])
   useEffect(() => {
     if (!login.paste) setPasted('')
   }, [login.paste])
@@ -104,7 +106,9 @@ export function SignIn({
     <section
       className="mcp-ui-signin"
       aria-label="Sign-in"
+      inert={!fresh}
       data-phase={phase}
+      data-unmount-when-left={busy || login.timer || login.redirectUri || link ? '' : undefined}
       // Only Sign in or Sign out: it sits beside the stage track; anything more takes the row under it.
       data-inline={((phase === 'idle' || phase === 'starting') && !signOutError) || undefined}
     >

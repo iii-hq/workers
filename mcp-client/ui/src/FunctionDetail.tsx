@@ -66,12 +66,14 @@ export function FunctionDetail({
   server,
   row,
   commands,
+  fresh,
 }: {
   api: Api
   server: Server
   row: FunctionRow
   host: Host
   commands: PageRenderProps['commands']
+  fresh: boolean
 }) {
   const { functionId } = row
   const access = serverAccess(server).find((fn) => fn.functionId === functionId)
@@ -95,6 +97,9 @@ export function FunctionDetail({
         )
       },
     )
+    return () => {
+      seq.current += 1
+    }
   }, [api, functionId, server, attempt])
 
   // What is held for another function never shows, not even for the first frame after a switch.
@@ -155,6 +160,7 @@ export function FunctionDetail({
                 schema={held.info.request_schema}
                 access={access}
                 commands={commands}
+                fresh={fresh}
                 runLabel={reads ? 'Read resource' : access.kind === 'prompt' ? 'Get prompt' : undefined}
                 input={
                   reads
