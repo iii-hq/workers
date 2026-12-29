@@ -559,9 +559,7 @@ it('nests the selected items with Tab, and leaves code between them alone', asyn
 it('copies a line with its break, but without the next marker', async () => {
   const handle = await open('- one\n- two')
   const editor = handle.editor()!
-  await act(async () =>
-    editor.commands.setTextSelection({ from: 3, to: 10 }),
-  )
+  await act(async () => editor.commands.setTextSelection({ from: 3, to: 10 }))
   const setData = vi.fn()
   await act(async () => {
     const event = new Event('copy', { cancelable: true }) as ClipboardEvent
