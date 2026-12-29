@@ -5208,6 +5208,69 @@ async fn a_message_waits_behind_the_compaction_it_asked_for() {
     }
 }
 
+// Prevents: a page that was behind costing a conversation its history that
+// the agent answered in a moment ago, or compacted since; and a long one that
+// went cold, or whose last turn failed, no longer compacting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_conversation_somebody_went_on_with_is_not_compacted() {
+    let hours = 3 * 3_600_000;
+    let cases = [
+        ("answered a moment ago", 216_000, 0, "completed", false),
+        ("compacted since", 34_000, hours, "completed", false),
+        ("cold", 216_000, hours, "completed", true),
+        ("failed a moment ago", 216_000, 0, "failed", true),
+    ];
+    for (case, used, ago, end, compacts) in cases {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().describe.insert(
+            "acp-fake".into(),
+            json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"compact":true}}),
+        );
+        let first = send_text(&stack, "hello").await;
+        report(
+            &stack.deps,
+            report_req(json!({
+                "session_id": "s1", "turn_id": first.turn_id, "kind": "progress",
+                "context": { "used": used, "size": 1_000_000 }
+            })),
+        )
+        .await
+        .unwrap();
+        report(
+            &stack.deps,
+            report_req(json!({
+                "session_id": "s1", "turn_id": first.turn_id, "kind": "completed", "status": end
+            })),
+        )
+        .await
+        .unwrap();
+        {
+            let key = (SCOPE.to_string(), "s1".to_string());
+            let mut data = stack.data.lock().unwrap();
+            let record = data.state.get_mut(&key).unwrap();
+            record["ended_at"] = json!(record["ended_at"].as_i64().unwrap() - ago);
+        }
+        let sent = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "And the docs.",
+                "options": { "compact_first": true } })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.queued, compacts.then_some(true), "{case}");
+        let turns = stack.calls("acp-fake::harness::turn");
+        assert_eq!(turns.len(), 2, "{case}");
+        let ran = if compacts {
+            "/compact"
+        } else {
+            "And the docs."
+        };
+        assert_eq!(turns[1]["message"]["content"][0]["text"], ran, "{case}");
+    }
+}
+
 // Prevents: the agent compacting twice when the message is `/compact` itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_typed_compact_is_the_compaction_it_asks_for() {

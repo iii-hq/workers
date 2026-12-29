@@ -987,7 +987,10 @@ that has passed (the console an hour after the last answer at the earliest, so
 that a short pause costs no history), and sends `options.compact_first: true`. The turn's first step
 then compacts with `trigger: "return"` ("Compacted before sending · 216k → 34k
 tokens") and runs the message, which stays word for word; when no summary
-comes, the message runs on the whole conversation. A harness that takes
+comes, the message runs on the whole conversation. A client's copy can be
+behind, so the harness checks once more: a conversation that is under 200,000
+tokens by now, that was answered within the last hour, or that the same model
+still has cached, stays whole and the message just runs. A harness that takes
 `/compact` gets it as a turn of its own, with the message queued behind it
 (the send answers `queued: true`): it waits, is taken back and is held there
 like any queued message.
@@ -1624,7 +1627,8 @@ naming it (`claude_code`, `claude_code.<key>` or
 
 `compaction.idle` is `"on_return"` or `"never"` (see
 [Autocompact](#autocompact)); `null` goes back to the default, which is not
-stored. The key is always in the answer: a harness whose answer has no
+stored. A stored value nobody can read (a typo by hand, a later harness's) counts
+as `"never"`. The key is always in the answer: a harness whose answer has no
 `compaction` does not know `options.compact_first` either.
 `compaction.background` is `true` or `false`; `false` and `null` are the
 default, which is not stored.
