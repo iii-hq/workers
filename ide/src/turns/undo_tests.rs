@@ -1239,6 +1239,28 @@ async fn a_backup_goes_back_to_its_place() {
     }
 }
 
+// Prevents: a file named as one that stays though undo removed it, or named twice: the
+// tool was told another spelling of its path than the watch tells.
+#[tokio::test]
+async fn a_file_with_two_spellings_is_named_once_or_not_at_all() {
+    for is_changed in [false, true] {
+        let turn = beside(3_600_000).await;
+        std::fs::create_dir_all(turn.root.join("src")).unwrap();
+        turn.tool("src/./made.md", "a tool's\n").await;
+        turn.seen("src/made.md", "created").await;
+        if is_changed {
+            turn.command("src/made.md", "modified", "a command's\n")
+                .await;
+        }
+        turn.log.on_post_turn(turn.hook(None)).await;
+        turn.log.on_turn_completed("s", "t").await.unwrap();
+        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        assert_eq!(out.failed, 0, "{out:?}");
+        assert_eq!(turn.read("src/made.md").is_some(), is_changed, "{out:?}");
+        assert_eq!(out.left.len(), usize::from(is_changed), "{out:?}");
+    }
+}
+
 // Prevents: the only copy of a file written over where the watch tells nothing: a command
 // moved it over an ignored one that a tool had edited, and added to it.
 #[tokio::test]

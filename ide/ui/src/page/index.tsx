@@ -1168,6 +1168,9 @@ export function ShellExplorerPage({
         setTimelineNote(`revert failed: ${errorMessage(error)}`)
       } finally {
         setReverting(null)
+        // Only the timeline shows the note, and an undo can start elsewhere.
+        setSideTab('timeline')
+        setCollapsed(false)
         // Reverted files may be open: drop their buffers so the reload
         // shows the restored body instead of the draft.
         if (paths === undefined) {
@@ -2315,7 +2318,7 @@ export function ShellExplorerPage({
         {
           id: 'revert-last-turn',
           title: 'Revert the last turn',
-          detail: 'Put every file the last turn changed back',
+          detail: 'Put the files the last turn changed back. New files from commands stay',
           keywords: ['rollback', 'undo', 'turn', 'timeline'],
           enabled: () => !!verbsRef.current.conversationId && verbsRef.current.sessionTurns.length > 0,
           run: () => {

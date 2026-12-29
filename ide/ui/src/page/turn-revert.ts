@@ -44,8 +44,9 @@ const LEFT_NAMED = 20
 
 /** A one-line account of a revert for a status note; `pathOf` shortens a path. */
 export function describeRevert(result: RevertResult, pathOf = (path: string) => path): string {
-  const parts = [describeListed(result)]
   const left = result.left ?? []
+  const isDone = result.results.some((r) => r.success && r.action !== 'skipped') || result.failed > 0
+  const parts = isDone || left.length === 0 ? [describeListed(result)] : []
   if (left.length > 0) {
     const names = left.slice(0, LEFT_NAMED).map(pathOf)
     if (left.length > LEFT_NAMED) names.push(`${left.length - LEFT_NAMED} more`)

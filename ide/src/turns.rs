@@ -2559,6 +2559,8 @@ pub fn register(
                  files return to their original path, anything else stays as it is. New files \
                  that a command made, changed or moved there always stay, and so do those that \
                  `shell::fs::sed` or a stream wrote: `left` names them, and that is no failure. \
+                 Without a snapshot from before the turn nobody knows that they are new: then \
+                 they are `unavailable`. \
                  Pass `paths` to revert a subset. Per-file results say what happened; bodies that were never \
                  stored are reported, not guessed.",
             ),
@@ -2617,6 +2619,8 @@ pub struct RevertOutput {
     pub failed: usize,
     /// The new files that stay, by path: nothing proves that only file functions wrote
     /// them, so they can be the only copies. Whoever doesn't need them deletes them.
+    /// Without a snapshot from before the turn nobody knows that a file is new: then it is
+    /// `unavailable` in `results`. An ignored one that a command made is on no list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
     /// Why changes of the turn may still be there that `results` doesn't name: the
@@ -2699,6 +2703,26 @@ const LINK: u32 = 0o120000;
 
 const NEW_AND_STAYS: &str = "it is new here, and nothing proves that only file functions \
                              wrote it, so it can be the only copy and stays";
+
+/// Those of `paths` where something is, each file once, however its path was written.
+async fn still_there(paths: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut there = Vec::new();
+    for path in paths {
+        let at = Path::new(&path);
+        let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+            continue;
+        };
+        let Ok(folder) = tokio::fs::canonicalize(folder).await else {
+            continue;
+        };
+        let place = folder.join(name);
+        if tokio::fs::symlink_metadata(&place).await.is_ok() && seen.insert(place) {
+            there.push(path);
+        }
+    }
+    there
+}
 
 /// What an undo knows of the turn's files besides their old bodies.
 #[derive(Default)]
@@ -3038,15 +3062,20 @@ impl TurnLog {
                 error: outcome.err(),
             });
         }
+        // Whatever came back to such a place, as one that was moved to and fro.
+        left.append(&mut undone);
+        let left = still_there(left).await;
+        // The same file can be on the list under two names, and be gone by the other one.
+        for result in results.iter_mut().filter(|result| result.action == "left") {
+            if tokio::fs::symlink_metadata(&result.path).await.is_err() {
+                result.action = "skipped".to_string();
+                result.success = true;
+                result.error = None;
+            }
+        }
         let reverted = results.iter().filter(|r| r.success).count();
         let is_failure = |r: &&RevertFileResult| !r.success && r.action != "left";
         let failed = results.iter().filter(is_failure).count();
-        // Whatever came back to such a place, as one that was moved to and fro.
-        for path in undone {
-            if !left.contains(&path) && tokio::fs::symlink_metadata(&path).await.is_ok() {
-                left.push(path);
-            }
-        }
         Ok(RevertOutput {
             session_id: session_id.to_string(),
             turn_id: turn_id.to_string(),

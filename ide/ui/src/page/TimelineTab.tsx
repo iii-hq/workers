@@ -178,8 +178,8 @@ function TimelineTabView({
         title={pending?.kind === 'turn' ? `Revert "${pending.title}"?` : `Revert ${pending ? basename(pending.path) : ''}?`}
         description={
           pending?.kind === 'turn'
-            ? `Every file this turn changed goes back to how it was before the turn: ${pending.count} ${pending.count === 1 ? 'file' : 'files'}. Edits made after the turn to the same files are lost.`
-            : 'The file goes back to how it was before this turn. Later edits to it are lost.'
+            ? `The files this turn changed go back to how they were before it: ${pending.count} ${pending.count === 1 ? 'file' : 'files'}. New files that a command made or changed stay, and are named afterwards. Edits made after the turn to the same files are lost.`
+            : 'The file goes back to how it was before this turn, and later edits to it are lost. A new file that a command made or changed stays.'
         }
         confirmLabel={pending?.kind === 'turn' ? 'Revert turn' : 'Revert file'}
         onConfirm={() => {

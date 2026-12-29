@@ -2,7 +2,7 @@
 //!
 //! No time proves that something is the turn's: a copy from another disk has new ones
 //! only. So a time may keep a file as it is, and undo removes only what a tool wrote and
-//! nobody changed since ([`super::Before::is_as_a_tool_left_it`]).
+//! nobody changed since ([`super::Before::is_as_tools_left_it`]).
 
 use super::{PreImage, TurnRecord, system_time_ms};
 

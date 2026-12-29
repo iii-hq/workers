@@ -305,8 +305,10 @@
   where there was none, and it holds exactly what the last of them says it wrote. **New
   files that a command made, changed or moved there always stay,** also the new name of
   one that it only renamed: a copy from another disk looks as new as what the agent wrote,
-  and can be the only one. So do new files that `shell::fs::sed` or a stream wrote last. `left` in the answer and the note under the turn name them,
-  and that counts as no failure. An older text doesn't replace what was last written
+  and can be the only one. So do new files that `shell::fs::sed` or a stream wrote last.
+  `left` in the answer and the note on the timeline name them, and that counts as no
+  failure. Without a snapshot from before the turn nobody knows that they are new, and they
+  are listed as not undone; an ignored one that a command made is on no list. An older text doesn't replace what was last written
   before the agent's first step or about then, nor what came after something like that was
   seen there. Files that a snapshot leaves out only get their old text back while they are
   as the file function left them. What still can't be told is a file from elsewhere over
