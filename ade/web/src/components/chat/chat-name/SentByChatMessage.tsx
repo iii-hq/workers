@@ -108,9 +108,15 @@ export function SentByChatMessage({
     (view.status === 'ready'
       ? view.view.label
       : view.status === 'missing' && view.label) || sender.title?.trim()
-  const senderLabel = self
-    ? 'This chat wrote to itself'
-    : senderTitle || 'Another chat'
+  // Said, not only drawn: a chat may be called anything.
+  const [label, heading] = self
+    ? ['This chat wrote to itself', 'This chat wrote to itself']
+    : senderTitle
+      ? [`Chat “${senderTitle}”`, `From the chat “${senderTitle}”`]
+      : ['Another chat', 'From another chat']
+  const name = (
+    <ChatName sessionId={sender.sessionId} fallbackTitle={sender.title} />
+  )
 
   const blockRenderers = useExtMessageBlockRenderers()
   const { prose, blocks } = useMemo(
@@ -145,10 +151,10 @@ export function SentByChatMessage({
         )}
       >
         {/* Outside the fold so a folded message still has a heading. */}
-        <h3 className="sr-only select-none">{senderLabel}</h3>
+        <h3 className="sr-only select-none">{heading}</h3>
         <FoldedMessageHeader
           icon={MessagesSquare}
-          label={senderLabel}
+          label={label}
           fitLabel={self || !senderTitle}
           summary={foldedSummary(message, prose)}
           expanded={expanded}
@@ -157,11 +163,17 @@ export function SentByChatMessage({
             show(!expanded)
           }}
           labelLink={
-            self ? undefined : (
-              <ChatName
-                sessionId={sender.sessionId}
-                fallbackTitle={sender.title}
-              />
+            self ? undefined : senderTitle ? (
+              // The word stays whole when a long name is cut.
+              <>
+                <span className="shrink-0 whitespace-pre" title={heading}>
+                  Chat “
+                </span>
+                {name}
+                <span className="shrink-0">”</span>
+              </>
+            ) : (
+              name
             )
           }
           trailing={

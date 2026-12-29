@@ -172,7 +172,25 @@ describe('a message another chat sent', () => {
 
   it('keeps a heading while folded, for a reader that moves by headings', async () => {
     await render()
-    expect(row()?.querySelector('h3')?.textContent).toBe('Fix login bug')
+    expect(row()?.querySelector('h3')?.textContent).toBe(
+      'From the chat “Fix login bug”',
+    )
+  })
+
+  it('says that it is from a chat, whatever the chat is called', async () => {
+    publishLiveMentionViews(
+      'session',
+      chatMentionViews([{ id: 's_login', title: 'iii' }]),
+    )
+    await render()
+    const heading = 'From the chat “iii”'
+    expect(row()?.querySelector('h3')?.textContent).toBe(heading)
+    const name = row()?.querySelector('[data-chat-name]')
+    expect(name?.textContent).toBe('iii')
+    expect(name?.getAttribute('aria-label')).toBe('Open chat iii')
+    // On the row, and in full under the pointer.
+    expect(name?.closest('.truncate.flex')?.textContent).toBe('Chat “iii”')
+    expect(row()?.querySelector(`[title="${heading}"]`)).not.toBeNull()
   })
 
   it('sums up the words, not a block a worker draws', () => {
@@ -202,6 +220,6 @@ describe('a message another chat sent', () => {
       ],
     })
     expect(toggle()?.textContent).toBe('report.pdf')
-    expect(row()?.querySelector('h3')?.textContent).toBe('Another chat')
+    expect(row()?.querySelector('h3')?.textContent).toBe('From another chat')
   })
 })
