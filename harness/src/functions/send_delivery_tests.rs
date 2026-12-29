@@ -5930,6 +5930,65 @@ async fn when_free_checks_the_turn_queue_compaction_and_lock() {
     );
     stack.reset("chosen", TurnStatus::Completed).await;
     busy(&stack, "morning", 0).await;
+    crate::state::delete_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap();
+    busy(&stack, "morning", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_a_card_without_an_ask_entry_until_dismissed() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let mut turn = crate::state::get_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    turn.ask_step = Some(turn.step);
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    busy(&stack, "morning", 1).await;
+    let dismissed = serde_json::from_value(json!({
+        "session_id":"chosen","turn_id":turn.turn_id,"question_id":"legacy","outcome":"dismissed"
+    }))
+    .unwrap();
+    crate::functions::ask_settle::settle(&stack.deps, dismissed)
+        .await
+        .unwrap();
+    assert!(
+        handle(&stack.deps, when_free("morning"))
+            .await
+            .unwrap()
+            .accepted
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_with_a_key_answers_no_card() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let mut req = when_free("morning");
+    req.idempotency_key = Some("once".into());
+    let (sent, settle) = Box::pin(send_and_settle(&stack.deps, req)).await.unwrap();
+    assert!(sent.accepted && settle.is_none());
+    let turn = crate::state::get_turn(&stack.deps.iii, "chosen", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.written_at, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_compact_loses_the_start_to_another_compaction() {
+    let stack = Stack::new().await;
+    stack.reset("chosen", TurnStatus::Completed).await;
+    let req = when_free("/compact");
+    let command = command_of(&req).unwrap();
+    let _running = stack.deps.compactions.begin("chosen", "c").unwrap();
+    let reply = start_compaction(&stack.deps, req, command).await.unwrap();
+    assert!(reply.busy && !reply.accepted && reply.compaction.is_none());
+    assert!(stack.data.lock().unwrap().messages.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

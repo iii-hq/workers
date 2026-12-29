@@ -175,9 +175,9 @@ iii call cron::schedules::create --json '{
 |---|---|
 | `cron::schedules::create { … }` | `{ schedule, durable }` |
 | `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. With `revision`, refused if the schedule changed since it was read. |
-| `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but for one that waits for its model: that one ends. |
+| `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but one waiting for its model or a free chat ends. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
-| `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but for one that waits for its model: that one ends. |
+| `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but one waiting for its model or a free chat ends. |
 | `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not, and also while it [waits for its model](#a-model-that-cannot-work). |
 | `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
 | `cron::runs::list { id, limit?, before? }` | `{ id, origin, owner, totals?, hours?, runs, before? }`, the newest first. |
@@ -413,6 +413,9 @@ A scheduled message waits until its chat is free, including a chat you chose.
 While a question or approval is open, the run says `waiting.reason: "answer"`.
 Cron asks again every five seconds within the run's `timeout_ms`. With
 `overlap: "queue"` a newer run takes the place of one waiting for an answer.
+If you delete, pause or change the schedule while its message waits for a free
+chat, the run ends without sending it. A run by hand can start while paused.
+The message gives the time it goes through.
 
 A run whose agent asks for a permission or an answer is `failed` if its time
 runs out waiting. The agent goes on when somebody answers. A timer set before

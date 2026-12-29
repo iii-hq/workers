@@ -5417,8 +5417,14 @@ async fn still_busy(stack: &Stack, text: &str, open: usize) {
 async fn when_free_waits_for_the_other_harness_and_its_approval() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
-    let first = send_when_free(&stack, "first").await;
+    let req = request(
+        json!({"session_id":"s1","message":"first","options":{"when_free":true},"idempotency_key":"once"}),
+    );
+    let first = Box::pin(crate::functions::send::handle_call(&stack.deps, req))
+        .await
+        .unwrap();
     assert!(first.accepted);
+    assert!(!stack.record("s1").await.person);
     still_busy(&stack, "morning", 0).await;
     ask_open(&stack.deps, ask_open_req(&first.turn_id, json!({})))
         .await
@@ -5447,6 +5453,17 @@ async fn when_free_waits_for_the_queue_and_a_turn_awaiting_retry() {
     assert!(queued_entries(&stack).await.is_empty());
     stack.data.lock().unwrap().tmux = tmux_accounts();
     still_busy(&stack, "morning", 0).await;
+    let missing = stack.record("s1").await.undelivered_entry_id.unwrap();
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .messages
+        .get_mut("s1")
+        .unwrap()
+        .retain(|row| row["entry_id"] != missing);
+    let sent = send_when_free(&stack, "morning").await;
+    assert!(sent.accepted && !sent.busy && sent.queued.is_none());
 
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);

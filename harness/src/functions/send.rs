@@ -404,8 +404,7 @@ pub(crate) async fn send_and_settle(
     let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
-    let written_at = (person && !req.options.as_ref().is_some_and(|o| o.when_free))
-        .then(|| deps.cancels.tick(None));
+    let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
@@ -496,7 +495,10 @@ fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated && written && req.idempotency_key.is_some()
+    !automated
+        && written
+        && req.idempotency_key.is_some()
+        && !req.options.as_ref().is_some_and(|o| o.when_free)
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -563,23 +565,49 @@ pub(super) async fn chat_busy(
     deps: &Deps,
     id: &str,
     route: &super::harnesses::Route,
-) -> Result<bool, HarnessError> {
+) -> Result<(bool, usize), HarnessError> {
+    use crate::session_status::{AWAITING_ANSWER_REASON, projection};
+    use crate::types::turn::CallState;
     let timeout = deps.cfg().await.session_timeout_ms;
+    let mut open = crate::ask_store::open_count(deps, id).await?;
     let working = match route {
         super::harnesses::Route::Iii => crate::state::get_turn_unhydrated(&deps.iii, id, timeout)
             .await?
             .is_some_and(|turn| {
+                // An older card may have only the turn's status to show for it.
+                if open == 0 && projection(&turn) == Some(("done", Some(AWAITING_ANSWER_REASON))) {
+                    open = 1;
+                }
+                if !turn.status.is_terminal() {
+                    open += turn
+                        .calls
+                        .values()
+                        .filter(|call| {
+                            call.state == CallState::Pending
+                                && call.held_by.as_deref() == Some(crate::hooks::APPROVAL_GATE_ID)
+                        })
+                        .count();
+                }
                 !turn.status.is_terminal() || turn.continues || turn.owes_completion
             }),
-        super::harnesses::Route::Foreign(_) => super::ext_turn::get_record(deps, id)
-            .await?
-            .is_some_and(|turn| !turn.status.is_terminal() || super::ext_turn::holds_queue(&turn)),
+        super::harnesses::Route::Foreign(_) => super::ext_turn::busy(deps, id).await?,
     };
-    Ok(working
+    let busy = working
+        || open > 0
         || deps.compactions.is_running(id)
         || !crate::state::list_queued(&deps.iii, id, timeout)
             .await?
-            .is_empty())
+            .is_empty();
+    Ok((busy, open))
+}
+
+fn busy_reply(session_id: String, open_asks: usize) -> SendResponse {
+    SendResponse {
+        session_id,
+        busy: true,
+        open_asks: Some(open_asks),
+        ..Default::default()
+    }
 }
 
 async fn handle_with_delivery_lock(
@@ -617,14 +645,9 @@ async fn handle_with_delivery_lock(
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
     if let Some(id) = when_free {
-        let open_asks = crate::ask_store::open_count(deps, id).await?;
-        if guard.is_none() || open_asks > 0 || chat_busy(deps, id, &route).await? {
-            return Ok(SendResponse {
-                session_id: id.into(),
-                busy: true,
-                open_asks: Some(open_asks),
-                ..Default::default()
-            });
+        let (busy, open) = chat_busy(deps, id, &route).await?;
+        if guard.is_none() || busy {
+            return Ok(busy_reply(id.into(), open));
         }
     }
     if let super::harnesses::Route::Foreign(target) = route {
@@ -658,11 +681,6 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
-    let written_at = if guard.is_some() && is_person(iii_sdk::current_invocation().as_ref(), &req) {
-        Some(deps.cancels.tick(None))
-    } else {
-        written_at
-    };
     let (out, queued_entry_id) = start_with_delivery_lock(
         deps,
         req,
@@ -859,6 +877,9 @@ async fn start_compaction(
                 let request = request.on_conversation_account(&background).await;
                 crate::compaction::run_claimed(&background, request, id, running).await;
             });
+        }
+        None if req.options.as_ref().is_some_and(|o| o.when_free) => {
+            return Ok(busy_reply(session_id, 0));
         }
         None => {
             remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;

@@ -43,7 +43,7 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
-     A scheduled message waits for the last open question or approval in its chat. This counts toward timeout_ms. \
+     A scheduled message waits until its chat is free, including while a question or approval is open. This counts toward timeout_ms. \
      With overlap queue, a newer run replaces one waiting for an answer. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
@@ -54,10 +54,10 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
      the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
-     since it was read.";
+     since it was read. A message still waiting for a free chat is not sent.";
 
 pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
-     progress goes on, but for one that waits for its model: that one ends.";
+     progress goes on, but one waiting for its model or a free chat ends.";
 
 pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id, revision? } -> { schedule, \
      durable }. What passed while it was paused was not missed. With revision, it fails with \
@@ -70,7 +70,7 @@ pub const SKIP_DESCRIPTION: &str = "Have a saved schedule not run at its next ti
      schedule is paused, TOO_LATE once it has come.";
 
 pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: { id } -> { deleted: true, id }. A run in progress \
-     goes on, but for one that waits for its model: that one ends.";
+     goes on, but one waiting for its model or a free chat ends.";
 
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
      starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \

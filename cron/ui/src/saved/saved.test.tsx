@@ -20,11 +20,14 @@ vi.mock('@iii-dev/console-ui', async () => {
     uiClasses: (await import('@iii-dev/console-ui/ui-classes')).default,
     Badge: ({ children }: Props) => <span>{children}</span>,
     Button: ({ variant: _variant, size: _size, ...props }: Props) => <button {...props} />,
-    ConfirmDialog: ({ open, title, onConfirm }: Props) =>
+    ConfirmDialog: ({ open, title, description, onConfirm }: Props) =>
       open ? (
-        <button type="button" onClick={onConfirm as () => void}>
-          {`Yes: ${title}`}
-        </button>
+        <>
+          <p>{description as string}</p>
+          <button type="button" onClick={onConfirm as () => void}>
+            {`Yes: ${title}`}
+          </button>
+        </>
       ) : null,
     Input: ({ onChange, ...props }: Props) => (
       <input {...props} onChange={(event) => (onChange as (text: string) => void)(event.target.value)} />
@@ -280,6 +283,7 @@ describe('the list of saved schedules', () => {
     await render()
     await press('Delete')
     expect(sent('cron::schedules::delete')).toEqual([])
+    expect(view.textContent).toContain('A run at work goes on, one that waits ends')
     await press('Yes: Delete Schedule a?')
     expect(sent('cron::schedules::delete')).toEqual([{ id: 'a' }])
   })

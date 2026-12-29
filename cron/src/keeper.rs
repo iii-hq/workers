@@ -440,19 +440,34 @@ impl Entry {
         Some(Due::new(self, at.timestamp_millis()))
     }
 
-    /// A later fire that will take the place of a message waiting for an answer.
-    fn newer(&self, at: i64) -> bool {
+    /// Until the harness takes the message, it still belongs to this revision.
+    fn newer(&self, started: &Definition, at: i64, answering: bool) -> Option<&'static str> {
         let definition = self.definition();
-        if definition.overlap != Overlap::Queue {
-            return false;
+        if self.is_deleted() {
+            return Some("the schedule was deleted before its message was sent");
+        }
+        if started.enabled && !definition.enabled {
+            return Some("the schedule was paused before its message was sent");
+        }
+        if definition.revision != started.revision {
+            return Some("the schedule was changed before its message was sent");
+        }
+        if !answering || definition.overlap != Overlap::Queue {
+            return None;
         }
         let log = self.log();
-        lock(&self.due).iter().any(|&due| {
-            due > at
-                && due > since(&definition, &log)
-                && !log.skips(due)
-                && self.expects(&definition, &log, due)
-        })
+        let waiting = current(&definition, &log)
+            .waiting
+            .as_ref()
+            .is_some_and(|wait| wait.at > at);
+        let newer = waiting
+            || lock(&self.due).iter().any(|&due| {
+                due > at
+                    && due > since(&definition, &log)
+                    && !log.skips(due)
+                    && self.expects(&definition, &log, due)
+            });
+        newer.then_some("a newer run took its place")
     }
 
     /// The fires up to `until` that were not dealt with. One on its way to be
@@ -1566,7 +1581,7 @@ impl Keeper {
                 authority,
                 run_id: &run.id,
                 scheduled_at,
-                newer: &|| entry.newer(scheduled_at),
+                newer: &|answering| entry.newer(&definition, scheduled_at, answering),
                 waited: matches!(cause, Cause::Owed),
                 on_carried: &|carried| {
                     self.note_carried(entry, carried.map(|carried| (run.id.clone(), carried)));

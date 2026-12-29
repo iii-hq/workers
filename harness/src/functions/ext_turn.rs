@@ -2149,6 +2149,14 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && !record.drop_if_refused
 }
 
+pub(super) async fn busy(deps: &Deps, id: &str) -> Result<bool, HarnessError> {
+    let Some(turn) = get_record(deps, id).await? else {
+        return Ok(false);
+    };
+    Ok(!turn.status.is_terminal()
+        || (holds_queue(&turn) && undelivered_message(deps, id, &turn).await?.is_some()))
+}
+
 /// The turn new work queues behind, under the session lock: the running
 /// one, or one that holds the queue ([`holds_queue`]). That one is handed
 /// its refused message again first, as `harness::retry` does, so the new

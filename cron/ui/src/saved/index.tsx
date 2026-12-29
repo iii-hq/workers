@@ -300,7 +300,7 @@ function SavedRow({
         open={deleting}
         onOpenChange={setDeleting}
         title={`Delete ${schedule.name}?`}
-        description="Its history goes too, and this cannot be undone. A run at work goes on, one waiting for its model ends, and its chats stay."
+        description="Its history goes too, and this cannot be undone. A run at work goes on, one that waits ends, and its chats stay."
         confirmLabel="Delete"
         tone="danger"
         onConfirm={async () => {
