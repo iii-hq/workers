@@ -20,6 +20,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CallFn } from './attachments/shared'
 import { findChatFile } from './find-chat-file'
 
+// Every step of a lookup is a program of its own here.
+vi.setConfig({ testTimeout: 30_000 })
+
 const { III_BIN = '', III_IDE_BIN = '', III_E2E_REQUIRE } = process.env
 
 it.runIf(III_E2E_REQUIRE)('has the programs it needs', () => {
@@ -47,6 +50,7 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
     for (const file of [
       'repo/.git/HEAD',
       'repo/src/both.ts',
+      'repo/.wt/1/.git',
       'repo/api/gate.ts',
       'repo/web/gate.ts',
       'repo/web/app/[id].tsx',
@@ -76,6 +80,7 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
       ...Object.fromEntries(inherited),
       HOME: home,
       III_URL: url,
+      III_TELEMETRY_ENABLED: 'false',
       III_ENGINE_WS_URL: url,
     }
     const start = (program: string, args: string[]) =>
@@ -150,8 +155,10 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
     })
   })
 
-  it('looks in the rest of the chat’s own checkout when its folder has none', async () => {
-    expect(await find('both.ts', [], 'repo/web')).toBe(at('repo/src/both.ts'))
+  it('counts the rest of the chat’s own checkout before another one’s opens', async () => {
+    expect(await find('both.ts', ['repo'], 'repo/web')).toBe(
+      at('repo/src/both.ts'),
+    )
     expect(await find('gate.ts', ['repo'], 'repo/web')).toBe(
       at('repo/web/gate.ts'),
     )
@@ -161,6 +168,16 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
     ).rejects.toMatchObject({
       files: [at('other/src/both.ts'), at('repo/src/both.ts')],
     })
+    // Nobody was anywhere else: nothing beyond the chat's folder is searched.
+    expect(await find('both.ts', [], 'repo/web')).toBe(at('repo/web/both.ts'))
+  })
+
+  it('knows a worktree inside the folder where the agent was', async () => {
+    const chat = 'repo/.wt/1'
+    expect(await find('only.ts', ['repo'], chat)).toBe(at('repo/web/only.ts'))
+    await expect(find('both.ts', ['repo', 'other'], chat)).rejects.toThrow(
+      'Several files fit',
+    )
   })
 
   it('passes over a folder that is gone, and is careful with a closed one', async () => {

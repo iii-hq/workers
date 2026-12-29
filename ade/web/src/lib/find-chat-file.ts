@@ -160,12 +160,20 @@ export async function findChatFile(
     const outside = looked.flatMap(({ where, top }) => {
       if (top === undefined) return []
       if (!inside(home, top)) return top
-      return inside(where, home) || inside(home, where) ? [] : where
+      if (inside(where, home)) return []
+      return inFolder.files.length === 0 || !inside(home, where) ? where : []
     })
-    if (inFolder.files.length === 0) {
-      const { top } = await lookWhereItWorked(home)
-      if (top !== undefined && top !== home) outside.push(top)
-    }
+    // Before a file from elsewhere opens alone: the chat's own checkout may have
+    // one too.
+    let chats = { unclear: false } as Awaited<
+      ReturnType<typeof lookWhereItWorked>
+    >
+    if (
+      inFolder.files.length === 0 &&
+      (outside.length > 0 || looked.some((at) => at.hit))
+    )
+      chats = await lookWhereItWorked(home)
+    if (chats.top !== undefined && chats.top !== home) outside.push(chats.top)
     const others = await Promise.all(
       [...new Set(outside)].map((folder) =>
         search(folder).catch(() => ({ files: [], cut: true })),
@@ -175,7 +183,8 @@ export async function findChatFile(
     const all = [hits, inFolder.files, ...others.map((at) => at.files)].flat()
     found = [...new Set(all)]
     cut = inFolder.cut || others.some((at) => at.cut)
-    const unclear = !complete || cut || looked.some((at) => at.unclear)
+    const unclear =
+      !complete || cut || chats.unclear || looked.some((at) => at.unclear)
     // One in the chat's folder is enough, unless even that isn't searched whole.
     doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
     // Where it stood, then the rest of those checkouts, then the chat's folder.
