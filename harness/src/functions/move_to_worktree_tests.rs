@@ -228,8 +228,8 @@ async fn foreign(follows_folder: bool) -> Yard {
                 "capabilities": { "follows_folder": follows_folder } }),
         );
     }
-    let send = json!({ "session_id": "s1", "message": "hello", "options": { "metadata":
-        { "fs_scope": { "root": "/w/shop" } } } });
+    yard.stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/w/shop" } });
+    let send = json!({ "session_id": "s1", "message": "hello" });
     let send = serde_json::from_value(send).unwrap();
     crate::functions::send::handle(&yard.stack.deps, send)
         .await
@@ -251,6 +251,24 @@ async fn another_harnesss_chat_goes_there_with_its_next_message() {
     let named = yard.stack.calls("session::set-meta").pop().unwrap();
     let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
     assert_eq!(named["metadata"]["fs_scope"], scope);
+
+    // A message that waits since before the move goes there too, and so does
+    // what comes after it.
+    let send = |text: &str| {
+        let send = json!({ "session_id": "s1", "message": text });
+        crate::functions::send::handle(&yard.stack.deps, serde_json::from_value(send).unwrap())
+    };
+    yard.stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/w/shop" } });
+    assert_eq!(send("it waits").await.unwrap().queued, Some(true));
+    yard.stack.data.lock().unwrap().metadata = json!({ "fs_scope": scope });
+    let turn = yard.stack.record("s1").await.turn_id;
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    crate::functions::ext_turn::report(&yard.stack.deps, serde_json::from_value(ended).unwrap())
+        .await
+        .unwrap();
+    let next = yard.stack.calls("acp-fake::harness::turn").pop().unwrap();
+    assert_eq!(next["cwd"], "/w/shop.fix");
+    assert_eq!(next["follow_folder"], true);
 }
 
 // Prevents: a chat that shows a folder its agent never works in.

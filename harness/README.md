@@ -2973,7 +2973,8 @@ it from its next call on, and so does every later one.
 ```
 
 - In another harness's chat, `after_this_turn` is `true`: its agent stays in the
-  old folder until the turn ends, and the next message starts in the new one. Only
+  old folder until the turn ends, and the next message starts in the new one, also one
+  that waits already. Only
   where the harness declares `follows_folder`.
 - Changes that are not committed stay in the old folder, and so do files git
   ignores. `left_behind` names the first 20 of the changed ones.

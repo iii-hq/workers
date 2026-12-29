@@ -142,6 +142,22 @@ impl TurnOpts {
         self.limits = in_force(last.limits.as_ref(), self.limits.as_ref()).cloned();
     }
 
+    /// A turn meant for the folder its chat has left meanwhile
+    /// (`turn_loop::name_folder`) goes on in the new one. One for any other
+    /// folder stays as it was sent.
+    fn go_along(&mut self, stored: Option<&StoredSession>) {
+        let scope = stored.and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY));
+        let named = |key: &str| scope?.get(key)?.as_str();
+        let Some(root) = named(crate::types::turn::FS_SCOPE_ROOT_KEY) else {
+            return;
+        };
+        let left = named("moved_from").is_some_and(|left| self.cwd.as_deref() == Some(left));
+        if left && self.parent_session_id.is_none() {
+            self.cwd = Some(root.to_string());
+            self.follow_folder = true;
+        }
+    }
+
     /// As the worker gets them.
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
@@ -1074,7 +1090,12 @@ pub(crate) async fn inject(
     let entry_id = entry_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-    let opts = previous.map(|record| record.opts()).unwrap_or_else(|| {
+    let opts = previous.map(|record| {
+        let mut opts = record.opts();
+        opts.go_along(stored.as_ref());
+        opts
+    });
+    let opts = opts.unwrap_or_else(|| {
         let root = stored
             .as_ref()
             .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY))
@@ -1931,7 +1952,14 @@ pub(crate) async fn finalize_locked(
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        // The agent can have moved its chat while this one waited.
+        match deps.session().await.stored(session_id).await {
+            Ok(stored) => opts.go_along(stored.as_ref()),
+            Err(error) => {
+                tracing::warn!(session_id, %error, "a waiting message keeps the folder it was sent in")
+            }
+        }
         let (next, failed) = launch(
             deps,
             &target,
