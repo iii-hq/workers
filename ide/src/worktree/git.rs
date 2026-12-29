@@ -155,7 +155,7 @@ pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
 /// What git printed. A hook can leave a process behind that holds the pipe
 /// open for hours, so nobody waits for its end: the rest is read and dropped,
 /// which keeps that process from failing on a closed pipe.
-struct Pipe {
+pub(super) struct Pipe {
     /// `None` once the text was taken.
     read: Arc<Mutex<Option<Said>>>,
     task: tokio::task::JoinHandle<()>,
@@ -173,7 +173,7 @@ struct Said {
 }
 
 /// For stderr, where hooks print, also what they print on their stdout.
-const PART: usize = 1024 * 1024;
+pub(super) const PART: usize = 1024 * 1024;
 /// For git's own answer on stdout: far more than the longest list needs. A
 /// longer one is an error.
 const ANSWER: usize = 64 * 1024 * 1024;
@@ -211,7 +211,7 @@ impl Said {
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 impl Pipe {
-    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>, part: usize) -> Self {
+    pub(super) fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>, part: usize) -> Self {
         let read = Arc::new(Mutex::new(Some(Said::new(part))));
         let into = read.clone();
         let task = tokio::spawn(async move {
@@ -234,7 +234,7 @@ impl Pipe {
         (said, matches!(ended, Ok(Ok(()))))
     }
 
-    async fn text(self) -> String {
+    pub(super) async fn text(self) -> String {
         self.said().await.0.text()
     }
 

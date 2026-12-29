@@ -25,7 +25,7 @@ use super::clone_dir::{
     seal, stage, tidy, touch,
 };
 use super::disk::on_disk;
-use super::git::{At, command, hooks_of};
+use super::git::{At, PART, Pipe, command, hooks_of};
 use super::index_stat::{Index, os_path};
 use super::list::listed;
 use crate::config::ShellConfig;
@@ -463,26 +463,64 @@ async fn git<S: AsRef<OsStr>>(
     index: Option<&Path>,
     input: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let (code, answer) = run(at, args, index, input).await?;
-    (code == 0).then_some(answer)
+    let (code, answer, said) = run(at, args, index, input).await?;
+    if code != 0 {
+        let step = step(args);
+        tracing::warn!(code, said = %printable(&said), "fast checkout: git {step} failed");
+        return None;
+    }
+    Some(answer)
 }
 
 /// For a question that git may have no answer to, which it says with 1:
-/// `Some(None)`. `None` when it could not be asked.
+/// `Some(None)`. `None` when it could not be asked, as an older git does not
+/// know every question.
 async fn asked(at: At<'_>, args: &[&str]) -> Option<Option<Vec<u8>>> {
     match run(at, args, None, None).await? {
-        (0, answer) => Some(Some(answer)),
-        (1, _) => Some(None),
-        _ => None,
+        (0, answer, _) => Some(Some(answer)),
+        (1, ..) => Some(None),
+        (code, _, said) => {
+            let step = step(args);
+            tracing::debug!(code, said = %printable(&said), "fast checkout: git {step} has no answer");
+            None
+        }
     }
 }
 
+/// Git's own name for what it was told to do.
+fn step<S: AsRef<OsStr>>(args: &[S]) -> String {
+    let words = args.iter().map(|arg| arg.as_ref().to_string_lossy());
+    let mut words = words.filter(|word| !word.starts_with('-') && !word.contains('='));
+    words.next().unwrap_or_default().into_owned()
+}
+
+/// What git said, for the log. A line with an address stays out: that can hold
+/// a password, and a partial clone asks its remote for files. The rest can hold
+/// a file's name, which can be anything.
+fn printable(said: &str) -> String {
+    let lines = said.lines().map(str::trim);
+    let lines =
+        lines.filter(|line| !line.is_empty() && !line.contains("://") && !line.contains('@'));
+    let shown = |line: &str| {
+        let mut shown = String::new();
+        for c in line.chars().take(300) {
+            match c {
+                '\'' | '"' => shown.push(c),
+                c => shown.extend(c.escape_debug()),
+            }
+        }
+        shown
+    };
+    lines.take(5).map(shown).collect::<Vec<_>>().join("; ")
+}
+
+/// Git's exit code and answer, and what it said when it failed.
 async fn run<S: AsRef<OsStr>>(
     at: At<'_>,
     args: &[S],
     index: Option<&Path>,
     input: Option<&[u8]>,
-) -> Option<(i32, Vec<u8>)> {
+) -> Option<(i32, Vec<u8>, String)> {
     let mut command = command(at).ok()?;
     command.args(args);
     run_for(GIT_LIMIT, command, index, input).await
@@ -493,8 +531,10 @@ async fn run_for(
     mut command: Command,
     index: Option<&Path>,
     input: Option<&[u8]>,
-) -> Option<(i32, Vec<u8>)> {
-    command.env("GIT_OPTIONAL_LOCKS", "0").stderr(Stdio::null());
+) -> Option<(i32, Vec<u8>, String)> {
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stderr(Stdio::piped());
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -504,27 +544,38 @@ async fn run_for(
     let mut child = command.spawn().ok()?;
     let pid = child.id();
     let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
+    // Nobody waits for its end: an ssh that git started for a partial clone can
+    // stay for the next connection, and holds it open.
+    let said = Pipe::read(child.stderr.take(), PART);
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             let _ = stdin.write_all(input).await;
         }
     };
     let answer = async {
-        let mut said = Vec::new();
+        let mut answer = Vec::new();
         // Both at once: git answers while it still reads.
-        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut said));
+        let (_, read) = tokio::join!(feed, stdout.read_to_end(&mut answer));
         read.ok()?;
         // Only now: the number of a git that was waited for can be another's.
-        Some((child.wait().await.ok()?.code()?, said))
+        Some((child.wait().await.ok()?.code()?, answer))
     };
     if let Ok(answer) = tokio::time::timeout(limit, answer).await {
-        return answer;
+        let (code, answer) = answer?;
+        let said = match code {
+            0 => String::new(),
+            _ => said.text().await,
+        };
+        return Some((code, answer, said));
     }
     // With what git started, such as a file watcher.
     kill_process_group(pid);
     // Where there are no groups, at least git itself.
     let _ = child.start_kill();
-    let _ = child.wait().await;
+    // One that hangs in the system, on a drive that is gone, never ends.
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    let args: Vec<&OsStr> = command.as_std().get_args().collect();
+    tracing::warn!("fast checkout: git {} took too long", step(&args));
     None
 }
 
@@ -570,6 +621,44 @@ mod tests {
         ] {
             assert_eq!(new_enough(version), enough, "{version}");
         }
+    }
+
+    #[test]
+    fn a_failure_is_named_without_any_address() {
+        let args = ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u"];
+        assert_eq!(step(&args), "read-tree");
+        let said = "warning: one\n\nfatal: unable to access 'https://me:secret@example.com/r.git/': no\ngit@example.com: denied\nerror: 'two'\n";
+        assert_eq!(printable(said), "warning: one; error: 'two'");
+        assert_eq!(
+            printable("a\u{1b}[31mred\u{202e}b"),
+            r"a\u{1b}[31mred\u{202e}b"
+        );
+        let many = "fatal: again\n".repeat(1000);
+        assert_eq!(printable(&many).matches("again").count(), 5);
+        assert_eq!(printable(&"x".repeat(1000)).len(), 300);
+    }
+
+    // Prevents: ten minutes of waiting for a stream that what git started keeps.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_git_leaves_behind_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let began = std::time::Instant::now();
+        for code in [0, 3] {
+            // Only the error stream stays open.
+            let left = format!(
+                "alias.left=!sleep 60 </dev/null >/dev/null & echo answer; echo said >&2; exit {code}"
+            );
+            let (ended, answer, said) = run(at, &["-c", &left, "left"], None, None).await.unwrap();
+            assert_eq!((ended, &answer[..]), (code, &b"answer\n"[..]));
+            assert_eq!(said.trim(), if code == 0 { "" } else { "said" });
+        }
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

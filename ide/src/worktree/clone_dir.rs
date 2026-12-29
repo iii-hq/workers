@@ -354,6 +354,8 @@ mod tests {
     fn a_clone_has_the_same_files_modes_links_and_times() {
         let dir = tempfile::tempdir().unwrap();
         if probe(dir.path()).is_none() {
+            let must = std::env::var_os("III_TEST_MUST_CLONE").is_some();
+            assert!(!must, "no copy-on-write here");
             eprintln!("skipped: no copy-on-write in {}", dir.path().display());
             return;
         }
