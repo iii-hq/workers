@@ -18,7 +18,7 @@ export interface RevertResult {
   results: RevertFileResult[]
   reverted: number
   failed: number
-  /** New files that stay, by path: no tool of the worker made them as they are. */
+  /** New files that stay, by path: commands made, changed or moved them. */
   left?: string[]
   /** Why changes of the turn may still be there that `results` doesn't name. */
   unlisted?: string | null
@@ -49,7 +49,7 @@ export function describeRevert(result: RevertResult, pathOf = (path: string) => 
   if (left.length > 0) {
     const names = left.slice(0, LEFT_NAMED).map(pathOf)
     if (left.length > LEFT_NAMED) names.push(`${left.length - LEFT_NAMED} more`)
-    parts.push(`New files that stay: ${names.join(', ')}`)
+    parts.push(`New files that stay, as they can be the only copies: ${names.join(', ')}`)
   }
   if (result.unlisted) parts.push(`Other changes may still be there: ${result.unlisted}`)
   return parts.join('. ')

@@ -45,7 +45,7 @@ describe('the note after undoing a turn', () => {
     const left = ['/w/new.md', '/w/src/b.md']
     const short = (path: string) => path.replace('/w/', '')
     expect(describeRevert({ ...result, left }, short)).toBe(
-      'reverted 1 file. New files that stay: new.md, src/b.md',
+      'reverted 1 file. New files that stay, as they can be the only copies: new.md, src/b.md',
     )
     const many = Array.from({ length: 22 }, (_, n) => `/w/${n}`)
     expect(describeRevert({ ...result, left: many }, short)).toMatch(/: 0, 1, .*, 19, 2 more$/)

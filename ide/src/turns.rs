@@ -159,6 +159,10 @@ pub struct FileRecord {
     /// it here, and it can be the only one, whatever was written into it since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<String>,
+    /// A tool made the file where there was none, and only tools wrote to it since: the
+    /// revision that the last of them says it wrote. Undo removes nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -401,7 +405,10 @@ pub fn touches(call: &HookCall, details: Option<&Value>) -> Vec<Touch> {
             .unwrap_or_default()
     };
     match call.function_id.as_str() {
-        "shell::fs::write" => one("modified", str_at(args, "path"), None),
+        "shell::fs::write" => match args.get("files") {
+            Some(files) => file_paths(Some(files), "modified"),
+            None => one("modified", str_at(args, "path"), None),
+        },
         "shell::fs::rm" => one("deleted", str_at(args, "path"), None),
         "shell::fs::mv" => one(
             "moved",
@@ -437,6 +444,81 @@ pub fn touches(call: &HookCall, details: Option<&Value>) -> Vec<Touch> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// What a tool says of a file that it wrote. Never what is on the disk by the time that
+/// its call is recorded: something else can be there by then.
+#[derive(Debug, PartialEq, Eq)]
+enum Wrote {
+    /// It doesn't say what.
+    Something,
+    /// The revision of all that is in the file.
+    All(String),
+    /// It read one revision, and wrote another one over it.
+    Over { read: String, revision: String },
+}
+
+impl Wrote {
+    fn revision(self) -> Option<String> {
+        match self {
+            Self::Something => None,
+            Self::All(revision) | Self::Over { revision, .. } => Some(revision),
+        }
+    }
+}
+
+/// What the call wrote into its touch number `index` ([`touches`]). `None` when it says
+/// that it didn't.
+fn wrote(call: &HookCall, details: Option<&Value>, index: usize) -> Option<Wrote> {
+    let answer = |list: &str| details?.get(list)?.get(index);
+    let text =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let done = answer("results").and_then(|result| result.get("success"));
+    if call.function_id.starts_with("coder::") && done == Some(&Value::Bool(false)) {
+        return None;
+    }
+    let said = match call.function_id.as_str() {
+        "coder::scaffold-worker" => answer("files")
+            .and_then(|file| text(file, "revision"))
+            .map(Wrote::All),
+        "coder::create-file" | "coder::update-file" => {
+            let said = |key: &str| answer("results").and_then(|result| text(result, key));
+            match (said("read_revision"), said("revision")) {
+                (Some(read), Some(revision)) => Some(Wrote::Over { read, revision }),
+                (None, Some(revision)) if call.function_id == "coder::create-file" => {
+                    Some(Wrote::All(revision))
+                }
+                _ => None,
+            }
+        }
+        // It writes a text as it got it. A stream it doesn't.
+        "shell::fs::write" => {
+            let args = &call.arguments;
+            let is_here = match args.get("target") {
+                None | Some(Value::Null) => true,
+                Some(target) => target.get("kind").is_some_and(|kind| kind == "host"),
+            };
+            let file = match args.get("files") {
+                Some(files) => files.get(index),
+                None => Some(args),
+            };
+            let content = file.and_then(|file| text(file, "content"));
+            content
+                .filter(|_| is_here)
+                .map(|content| Wrote::All(content_revision(content.as_bytes())))
+        }
+        _ => None,
+    };
+    Some(said.unwrap_or(Wrote::Something))
+}
+
+/// A change by a tool, and what it found there.
+struct Seen {
+    change: FileRecord,
+    look: Option<Look>,
+    /// There was nothing at all, not even a link that leads nowhere.
+    was_empty: bool,
+    wrote: Wrote,
 }
 
 pub fn session_root(metadata: Option<&Value>) -> Option<String> {
@@ -680,9 +762,10 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         if !adopted {
             existing.cause = change.cause;
         }
-        // What an adopted folder holds now is no word on what the tool had left.
-        if !(adopted && existing.is_a_tools()) {
+        // What an adopted folder holds by now is no word on what the turn left there.
+        if !adopted {
             existing.after_revision = change.after_revision;
+            existing.made = change.made;
         }
         existing.kind = match (existing.kind.as_str(), change.kind.as_str()) {
             (_, "deleted") => "deleted".to_string(),
@@ -707,6 +790,10 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         if change.older.is_some() {
             existing.older = change.older;
         }
+        if existing.older == existing.after_revision {
+            // What a tool moved here keeps its time, and is known.
+            existing.older = None;
+        }
         return;
     }
     if turn.files.len() >= MAX_FILES_PER_TURN {
@@ -726,13 +813,6 @@ impl TurnRecord {
     /// Note that `files` lacks something. The first reason stays.
     fn leaves_out(&mut self, why: &str) {
         self.unlisted.get_or_insert_with(|| why.to_string());
-    }
-}
-
-impl FileRecord {
-    /// A tool saw that nothing was here, and made it.
-    fn is_a_tools(&self) -> bool {
-        self.before.as_ref().is_some_and(|before| before.missing)
     }
 }
 
@@ -789,6 +869,7 @@ pub fn record_observed(
         agent,
         after: None,
         older: None,
+        made: None,
     });
 }
 
@@ -1540,7 +1621,10 @@ impl TurnLog {
         let note = |record: &mut SessionRecord| {
             let mut turns = record.turns.iter_mut();
             // A sub-agent comes later, and is of the same turn.
-            if let Some(turn) = turns.find(|turn| turn.turn_id == target.turn_id) {
+            // Nor is it the first step where there are changes already.
+            if let Some(turn) = turns.find(|turn| turn.turn_id == target.turn_id)
+                && turn.files.is_empty()
+            {
                 turn.ready_at.get_or_insert(at);
             }
         };
@@ -1757,6 +1841,8 @@ impl TurnLog {
             .unwrap_or_default();
         let mut turns = record.turns.iter();
         let turn = turns.find(|turn| turn.turn_id == target.turn_id);
+        let known = turn.map(|turn| turn.files.iter().map(|file| file.path.clone()));
+        let known: HashSet<String> = known.into_iter().flatten().collect();
         // One that isn't recorded yet begins now.
         let start = turn.map_or(
             Start {
@@ -1768,7 +1854,7 @@ impl TurnLog {
         let look = move || {
             let looked_at = changes.into_iter().enumerate().map(|(n, (path, kind))| {
                 // No list holds more.
-                let is_read = n < MAX_FILES_PER_TURN;
+                let is_read = n < MAX_FILES_PER_TURN || known.contains(&path);
                 let older = is_read.then(|| older_text(&path, start)).flatten();
                 (path, kind, older)
             });
@@ -1785,6 +1871,7 @@ impl TurnLog {
                     // Now it can be seen, later it may have been replaced.
                     if older.is_some()
                         && let Some(file) = turn.files.iter_mut().find(|file| file.path == path)
+                        && older != file.after_revision
                     {
                         file.before.get_or_insert(UNKNOWN);
                         file.older = older;
@@ -1859,6 +1946,7 @@ impl TurnLog {
                         agent: None,
                         after: None,
                         older: None,
+                        made: None,
                     },
                 );
             }
@@ -1928,8 +2016,9 @@ impl TurnLog {
             name: agent_name(input.metadata.as_ref()),
         });
         let at = now_ms();
-        let mut changes: Vec<(FileRecord, Option<Look>)> = Vec::new();
-        for touch in touches {
+        let details = input.result.as_ref().map(|result| &result.details);
+        let mut changes: Vec<Seen> = Vec::new();
+        for (index, touch) in touches.into_iter().enumerate() {
             let path = absolute_path(&touch.path, root.as_deref());
             // The write is done and another session's watch has yet to see
             // it: the claim runs from here.
@@ -1944,9 +2033,17 @@ impl TurnLog {
             let found = pending
                 .as_ref()
                 .and_then(|read| read.image.revision.clone());
-            if failed {
+            // It only writes into a folder that is empty or not there, and says what it
+            // made afterwards.
+            let scaffolds = call.function_id == SCAFFOLD;
+            let was_empty = match &pending {
+                Some(read) => read.image.missing && read.times.is_none(),
+                None => scaffolds,
+            };
+            let Some(wrote) = wrote(&call, details, index).filter(|_| !failed) else {
+                // The tool changed nothing here.
                 continue;
-            }
+            };
             let before = match pending {
                 Some(ReadImage {
                     mut image,
@@ -1961,9 +2058,7 @@ impl TurnLog {
                 Some(ReadImage {
                     image, body: None, ..
                 }) => Some(image),
-                // It only writes into a folder that is empty or not there, and says what
-                // it made afterwards.
-                None if call.function_id == SCAFFOLD => Some(MISSING),
+                None if scaffolds => Some(MISSING),
                 None => None,
             };
             let after_revision = if touch.kind == "deleted" {
@@ -1984,8 +2079,14 @@ impl TurnLog {
                 agent: agent.clone(),
                 after: None,
                 older: found,
+                made: None,
             };
-            changes.push((change, look));
+            changes.push(Seen {
+                change,
+                look,
+                was_empty,
+                wrote,
+            });
         }
         if changes.is_empty() {
             return;
@@ -1994,7 +2095,13 @@ impl TurnLog {
             .update(&target.session_id, |record| {
                 let turn = turn_mut(record, &target.turn_id, at);
                 let start = turn.start();
-                for (mut change, look) in changes {
+                for seen in changes {
+                    let Seen {
+                        mut change,
+                        look,
+                        was_empty,
+                        wrote,
+                    } = seen;
                     let text = look
                         .and_then(|(_, times)| times)
                         .map(|times| times.text(start));
@@ -2007,16 +2114,26 @@ impl TurnLog {
                         change.older = found.clone();
                     }
                     let known = turn.files.iter_mut().find(|file| file.path == change.path);
+                    // The chain of what tools wrote has no gap: it starts where there was
+                    // nothing, and each found what the last one had left.
+                    let is_ours = match known.as_ref() {
+                        None => was_empty,
+                        Some(known) => match (&known.made, look) {
+                            (Some(made), _) => was_empty || found.as_ref() == Some(made),
+                            // The watch told of what this tool wrote before the tool did.
+                            (None, Some((at, _))) => was_empty && at < known.first_seen,
+                            (None, None) => false,
+                        },
+                    };
+                    let is_read = match &wrote {
+                        Wrote::Over { read, .. } => found.as_ref() == Some(read),
+                        _ => true,
+                    };
+                    change.made = wrote.revision().filter(|_| is_ours && is_read);
                     if let Some(known) = known
-                        && let Some((looked_at, times)) = look
+                        && let Some((looked_at, _)) = look
                     {
-                        if known.is_a_tools() {
-                            // Something else came between: what is written into it from
-                            // now on is no proof any more.
-                            if times.is_some() && found != known.after_revision {
-                                known.before = Some(UNKNOWN);
-                            }
-                        } else if has_no_text(known.before.as_ref()) {
+                        if has_no_text(known.before.as_ref()) {
                             // Something of the turn was at the file before the look: what
                             // the look found is only how it was before the turn when nobody
                             // had written into it.
@@ -2488,8 +2605,8 @@ pub struct RevertOutput {
     pub reverted: usize,
     /// Files whose revert failed; their `error` says why. Without those in `left`.
     pub failed: usize,
-    /// The new files that stay, by path: nothing proves that they are only what a tool
-    /// made. Whoever doesn't need them deletes them.
+    /// The new files that stay, by path: commands made, changed or moved them, so they can
+    /// be the only copies. Whoever doesn't need them deletes them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
     /// Why changes of the turn may still be there that `results` doesn't name: the
@@ -2568,8 +2685,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
 
 const LINK: u32 = 0o120000;
 
-const NEW_AND_STAYS: &str = "it is new, but a command made it or it was changed after a tool \
-                             wrote it, so it stays: delete it when it isn't needed";
+const NEW_AND_STAYS: &str = "it is new here, but a command made it, changed it or moved it \
+                             here, so it can be the only copy and stays";
 
 /// What an undo knows of the turn's files besides their old bodies.
 #[derive(Default)]
@@ -2641,42 +2758,51 @@ impl Before {
         }
     }
 
-    /// Whether the file holds exactly what a tool wrote that saw nothing there before. Only
-    /// then is it known to be the turn's. An empty folder is nobody's loss.
-    async fn is_as_a_tool_left_it(file: &FileRecord) -> bool {
-        match tokio::fs::symlink_metadata(&file.path).await {
-            Ok(meta) if meta.is_dir() => file.is_a_tools(),
-            Ok(meta) if meta.is_file() => {
-                let now = disk::held(&file.path).await.map(|(_, revision)| revision);
-                file.is_a_tools() && now.is_some() && now == file.after_revision
-            }
-            Ok(_) => false,
+    /// Whether the file holds exactly what tools of ours wrote, where there had been none.
+    /// Only then is it known to be the turn's.
+    async fn is_as_tools_left_it(file: &FileRecord) -> bool {
+        match disk::held(&file.path).await {
+            Some((is_link, now)) => !is_link && Some(now) == file.made,
             // Nothing is there to lose.
-            Err(_) => true,
+            None => tokio::fs::symlink_metadata(&file.path).await.is_err(),
         }
     }
 
-    /// Whether something from before the turn is at the file's place, or may be, that
-    /// isn't what `step` puts back. Where git holds the same before and after, nothing
-    /// came there.
+    /// Whether what is at the file's place is from before the turn, or may be, and isn't
+    /// what `step` puts back or takes away from there.
     async fn holds_another(&self, file: &FileRecord, step: &RevertStep, start: Start) -> bool {
-        let RevertStep::Restore { revision } = step else {
-            return false;
+        let revision = match step {
+            RevertStep::Restore { revision } => Some(revision),
+            RevertStep::MoveBack { .. } => None,
+            _ => return false,
         };
+        // Where git holds the same before and after, nothing came there.
         if self.same.contains_key(&file.path) {
             return false;
         }
         // It was seen here once: what was written into it since doesn't change that.
-        if file.older.as_ref().is_some_and(|older| older != revision) {
+        if file
+            .older
+            .as_ref()
+            .is_some_and(|older| Some(older) != revision)
+        {
             return true;
         }
-        let is_older = Times::of(&file.path).is_some_and(|times| times.text(start) < Age::Turn);
-        if !is_older {
+        let Some(times) = Times::of(&file.path) else {
+            return false;
+        };
+        // A folder that a tool moved goes back whole, with all that is in it.
+        if revision.is_none() && Path::new(&file.path).is_dir() {
             return false;
         }
-        // Whatever its time says, what a tool wrote is known.
+        // The watch tells nothing of what the snapshot leaves out, so there only the text
+        // can say it.
+        let is_watched = self.modes.contains_key(&file.path) || revision.is_none();
+        if is_watched && times.text(start) == Age::Turn {
+            return false;
+        }
         let now = disk::held(&file.path).await.map(|(_, revision)| revision);
-        now.is_none() || now != file.after_revision
+        now.is_none() || (now != file.after_revision && now.as_ref() != revision)
     }
 
     /// The link above `path` that the turn made, or can have made: what is behind it is
@@ -2783,8 +2909,14 @@ impl TurnLog {
                     "the snapshot from before the turn can't be read now, so the file stays as it is",
                 );
             }
-            if step == RevertStep::Remove && !Before::is_as_a_tool_left_it(&file).await {
+            if step == RevertStep::Remove && !Before::is_as_tools_left_it(&file).await {
                 step = RevertStep::Unavailable(NEW_AND_STAYS);
+            }
+            let is_there = tokio::fs::symlink_metadata(&file.path).await.is_ok();
+            if step == RevertStep::Skip && is_there {
+                step = RevertStep::Unavailable(
+                    "it was deleted, and something is there again, which stays",
+                );
             }
             if before.holds_another(&file, &step, start).await {
                 let is_safe = disk::held(&file.path).await.is_some_and(|now| {
@@ -2795,17 +2927,21 @@ impl TurnLog {
                     let was = back.iter().any(|(_, text)| Some(text) == file.older.as_ref());
                     same || was || back.contains(&now)
                 });
-                if !is_safe {
+                if !is_safe || matches!(step, RevertStep::MoveBack { .. }) {
                     step = RevertStep::Unavailable(
                         "a file from before the turn is here now or may be, and this can be \
                          the only one, so it stays",
                     );
                 }
             }
+            // Behind a link that was changed it can be anybody's: `apply_revert` says so.
+            let is_behind = before.behind.contains_key(&file.path)
+                || before.new_link_above(&file.path).await.is_some();
             let is_new = matches!(step, RevertStep::Unavailable(_))
+                && !is_behind
                 && (step == RevertStep::Unavailable(NEW_AND_STAYS)
                     || (knows_before && before.new.contains(&file.path)));
-            let is_left = is_new && tokio::fs::symlink_metadata(&file.path).await.is_ok();
+            let is_left = is_new && is_there;
             if is_left {
                 step = RevertStep::Unavailable(NEW_AND_STAYS);
                 left.push(file.path.clone());
@@ -3266,6 +3402,7 @@ mod tests {
                 agent: None,
                 after: None,
                 older: None,
+                made: None,
             }],
         };
         record_observed(&mut turn, "/w/a.txt".into(), "/w", "modified", 9, None);
@@ -3410,6 +3547,7 @@ mod tests {
             agent: None,
             after: None,
             older: None,
+            made: None,
         };
         record_file(&mut turn, change("created", None, 1));
         record_file(&mut turn, change("modified", Some(before.clone()), 2));
@@ -4038,6 +4176,7 @@ mod tests {
             agent: None,
             after: None,
             older: None,
+            made: None,
         }
     }
 
@@ -4164,9 +4303,12 @@ mod tests {
                     unlisted: None,
                     ready_at: None,
                     files: vec![
-                        record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2),
                         FileRecord {
-                            after_revision: Some(content_revision(b"created")),
+                            after_revision: Some(content_revision(b"new a")),
+                            ..record(&p("a.txt"), "modified", Some(stored(&ra)), None, 2)
+                        },
+                        FileRecord {
+                            made: Some(content_revision(b"created")),
                             ..record(&p("b.txt"), "created", Some(missing.clone()), None, 3)
                         },
                         record(&p("c.txt"), "deleted", Some(stored(&rc)), None, 4),
@@ -4207,7 +4349,7 @@ mod tests {
 
         // A subset revert touches only the named paths; a denied path fails
         // without touching disk.
-        std::fs::write(ws.join("a.txt"), "new again").unwrap();
+        std::fs::write(ws.join("a.txt"), "new a").unwrap();
         let deny = |path: &str| {
             if path.ends_with("a.txt") {
                 Err("denied".to_string())
@@ -4221,16 +4363,22 @@ mod tests {
             .unwrap();
         assert_eq!(out.results.len(), 1);
         assert_eq!(out.failed, 1);
-        assert_eq!(
-            std::fs::read_to_string(ws.join("a.txt")).unwrap(),
-            "new again"
-        );
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "new a");
         let out = log
             .revert("s", "t1", Some(&[p("a.txt")]), &allow)
             .await
             .unwrap();
         assert_eq!(out.reverted, 1);
         assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "old a");
+
+        // No snapshot knows it: what isn't what the turn left can be anybody's.
+        std::fs::write(ws.join("a.txt"), "theirs").unwrap();
+        let out = log
+            .revert("s", "t1", Some(&[p("a.txt")]), &allow)
+            .await
+            .unwrap();
+        assert_eq!(out.failed, 1);
+        assert_eq!(std::fs::read_to_string(ws.join("a.txt")).unwrap(), "theirs");
     }
 
     #[tokio::test]

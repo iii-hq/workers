@@ -302,14 +302,17 @@
   (also a submodule or a worktree), of ignored ones and of those over the size cap,
   a file a command moved is there under its old name only, and with less than 2 GiB
   free there is no snapshot. Undo now removes a file only when a file function made it
-  and it holds exactly what that wrote. **New files that a command made always stay,**
-  also the new name of one that it only moved: a copy from another disk looks as new as
-  what the agent wrote, and can be the only one. `left` in the answer and the note under
-  the turn name them, and that counts as no failure. An older text only replaces what
-  isn't from before the turn: what was last written before the agent's first step or about
-  then stays, and so does what was seen there from before, whatever was written into it
-  since. One thing can't be told: a command that moves a file from elsewhere over one of
-  the project and changes it at once. That gets the project's text back. In a turn that an older
+  where there was none, and it holds exactly what the last of them says it wrote. **New
+  files that a command made, changed or moved there always stay,** also the new name of
+  one that it only renamed: a copy from another disk looks as new as what the agent wrote,
+  and can be the only one. `left` in the answer and the note under the turn name them,
+  and that counts as no failure. An older text doesn't replace what was last written
+  before the agent's first step or about then, nor what came after something like that was
+  seen there. Files that a snapshot leaves out only get their old text back while they are
+  as the file function left them. What still can't be told is a file from elsewhere over
+  one of the project when it has a new time by the time it is looked at: copied there
+  without its times, or moved and changed at once. The project's text is written over it.
+  In a turn that an older
   version recorded, texts go back and nothing is removed.
 - **A turn's snapshot holds what is in a file**, not what a git filter makes of it.
   With Git LFS set up, undoing a turn could write a pointer into the file.

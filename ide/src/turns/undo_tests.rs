@@ -123,20 +123,46 @@ impl Turn {
 
     /// This worker's own tool writes `rel`, so it has read it before.
     async fn tool(&self, rel: &str, text: &str) {
-        self.tool_named("coder::update-file", rel, text).await;
+        let function = match self.root.join(rel).exists() {
+            true => "coder::update-file",
+            false => "coder::create-file",
+        };
+        self.tool_named(function, rel, text).await;
     }
 
     async fn tool_named(&self, function_id: &str, rel: &str, text: &str) {
-        let call = || {
-            self.hook(Some(HookCall {
-                id: "c".into(),
-                function_id: function_id.into(),
-                arguments: json!({ "files": [{ "path": self.path(rel) }] }),
-            }))
-        };
-        self.log.on_pre_call(call()).await;
+        self.log.on_pre_call(self.call(function_id, rel)).await;
+        let read = std::fs::read(self.root.join(rel)).unwrap_or_default();
         self.replace(rel, text);
-        self.log.on_post_call(call()).await;
+        self.answers(function_id, rel, &read, text).await;
+    }
+
+    fn call(&self, function_id: &str, rel: &str) -> HookInput {
+        self.hook(Some(HookCall {
+            id: "c".into(),
+            function_id: function_id.into(),
+            arguments: json!({ "files": [{ "path": self.path(rel) }] }),
+        }))
+    }
+
+    /// The tool says that it read `read` and wrote `text`.
+    async fn answers(&self, function_id: &str, rel: &str, read: &[u8], text: &str) {
+        let mut result = json!({ "success": true, "revision": content_revision(text.as_bytes()) });
+        if function_id == "coder::update-file" {
+            result["read_revision"] = json!(content_revision(read));
+        }
+        self.answers_with(function_id, rel, result).await;
+    }
+
+    async fn answers_with(&self, function_id: &str, rel: &str, result: Value) {
+        let input = HookInput {
+            result: Some(HookResult {
+                is_error: false,
+                details: json!({ "results": [result] }),
+            }),
+            ..self.call(function_id, rel)
+        };
+        self.log.on_post_call(input).await;
     }
 
     /// A new file in the place of `rel`, as the tools and `sed -i` write one.
@@ -184,11 +210,9 @@ impl Turn {
 
     /// Undoes the turn: `rel` stays as it is, with `text`, and the answer says so.
     async fn leaves(&self, rel: &str, text: &str, case: &str) {
-        let action = self.undo(rel).await;
-        assert!(
-            ["left", "unavailable"].contains(&action.as_str()),
-            "{case}: {action}"
-        );
+        let is_new = !["notes.md", ".env"].contains(&rel);
+        let action = if is_new { "left" } else { "unavailable" };
+        assert_eq!(self.undo(rel).await, action, "{case}");
         assert_eq!(self.read(rel).as_deref(), Some(text), "{case}");
     }
 
@@ -516,6 +540,9 @@ async fn a_file_that_a_command_renamed_is_back_and_its_new_name_stays() {
     turn.moves("notes.md", "renamed.md");
     turn.seen("notes.md", "deleted").await;
     turn.seen("renamed.md", "modified").await;
+    let new_only = vec![turn.path("renamed.md")];
+    let undo = turn.log.revert("s", "t", Some(&new_only), &|_| Ok(()));
+    assert_eq!(undo.await.unwrap().left, new_only, "the only one");
     assert_eq!(turn.undo("renamed.md").await, "left");
     for name in ["notes.md", "renamed.md"] {
         assert_eq!(turn.read(name).as_deref(), Some("old\n"), "{name}");
@@ -1015,21 +1042,185 @@ async fn a_file_that_was_seen_as_it_was_gets_its_text_back() {
 }
 
 // Prevents: what somebody saves while the first snapshot is still being taken, which can
-// be seconds in a large folder, removed as the turn's.
+// be seconds in a large folder, taken for the turn's and written over.
 #[tokio::test]
 async fn a_file_saved_before_the_agents_first_step_stays() {
     let turn = beside(0).await;
-    let noted = turn.log.load("s").await.unwrap().turns[0].ready_at;
-    assert!(noted.is_some_and(|at| at >= turn.start().await.begun));
+    let (start, record) = (turn.start().await, turn.log.load("s").await.unwrap());
+    assert!(record.turns[0].ready_at.is_some_and(|at| at >= start.begun));
     let took_long = |record: &mut SessionRecord| {
-        let turn = &mut record.turns[0];
-        turn.ready_at = Some(turn.start().begun + 60_000);
+        record.turns[0].ready_at = Some(start.begun + 60_000);
     };
     turn.log.update("s", took_long).await.unwrap();
-    turn.tool("made.txt", "made\n").await;
     // It has the time of now, and is no older in any other way.
     turn.replace(PRECIOUS, "precious\n");
-    turn.moves(PRECIOUS, "made.txt");
-    turn.seen("made.txt", "modified").await;
-    turn.leaves("made.txt", "precious\n", "").await;
+    turn.moves(PRECIOUS, "notes.md");
+    turn.seen("notes.md", "modified").await;
+    turn.leaves("notes.md", "precious\n", "").await;
+}
+
+// Prevents: somebody else's file removed because it lay there when the tool's call was
+// recorded: the tool had refused to write, or it came right after the tool.
+#[tokio::test]
+async fn what_lies_there_after_a_tool_is_not_what_it_wrote() {
+    const CREATE: &str = "coder::create-file";
+    let turn = beside(3_600_000).await;
+    turn.log.on_pre_call(turn.call(CREATE, "made.txt")).await;
+    turn.replace("made.txt", "theirs\n");
+    let refused = json!({ "success": false, "error": { "code": "C213" } });
+    turn.answers_with(CREATE, "made.txt", refused).await;
+    turn.seen("made.txt", "created").await;
+    turn.leaves("made.txt", "theirs\n", "refused").await;
+
+    let turn = beside(3_600_000).await;
+    turn.log.on_pre_call(turn.call(CREATE, "made.txt")).await;
+    turn.replace("made.txt", "theirs\n");
+    turn.answers(CREATE, "made.txt", b"", "a tool's\n").await;
+    turn.leaves("made.txt", "theirs\n", "right after it").await;
+}
+
+// Prevents: a file that came to the place of what a tool had made taken for the tool's,
+// because nobody had looked before the next tool wrote, or it came after that look.
+#[tokio::test]
+async fn a_gap_between_two_tools_ends_the_proof() {
+    const UPDATE: &str = "coder::update-file";
+    for is_looked_at in [false, true] {
+        let turn = beside(3_600_000).await;
+        turn.tool("made.txt", "made\n").await;
+        if is_looked_at {
+            turn.log.on_pre_call(turn.call(UPDATE, "made.txt")).await;
+        }
+        turn.moves(PRECIOUS, "made.txt");
+        turn.replace("made.txt", "precious, edited\n");
+        turn.answers(UPDATE, "made.txt", b"precious\n", "precious, edited\n")
+            .await;
+        let case = format!("{is_looked_at}");
+        turn.leaves("made.txt", "precious, edited\n", &case).await;
+    }
+}
+
+// Prevents: a file moved to where a tool had moved one of the project, and then moved
+// back in its place, where the old text is written over it.
+#[tokio::test]
+async fn a_file_that_came_to_where_a_tool_had_moved_one_stays() {
+    for is_added_to in [false, true] {
+        let turn = beside(3_600_000).await;
+        turn.saved("notes.md", 3_600_000).await;
+        let call = || {
+            turn.hook(Some(HookCall {
+                id: "m".into(),
+                function_id: "shell::fs::mv".into(),
+                arguments: json!({ "src": turn.path("notes.md"), "dst": turn.path("moved.md") }),
+            }))
+        };
+        turn.log.on_pre_call(call()).await;
+        turn.moves("notes.md", "moved.md");
+        turn.log.on_post_call(call()).await;
+        turn.seen("moved.md", "created").await;
+        turn.moves(PRECIOUS, "moved.md");
+        turn.seen("moved.md", "modified").await;
+        let mut text = "precious\n";
+        if is_added_to {
+            turn.adds("moved.md");
+            text = "precious\nmore\n";
+        }
+        turn.leaves("moved.md", text, &format!("{is_added_to}"))
+            .await;
+    }
+}
+
+// Prevents: the only copy of a file written over where the watch tells nothing: a command
+// moved it over an ignored one that a tool had edited, and added to it.
+#[tokio::test]
+async fn a_file_that_was_moved_over_an_ignored_one_stays() {
+    let ignored = || {
+        Turn::starts(0, |root| {
+            std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+            std::fs::write(root.join(".env"), "old\n").unwrap();
+            std::fs::write(root.join(PRECIOUS), "precious\n").unwrap();
+        })
+    };
+    let turn = ignored().await;
+    turn.tool(".env", "a tool's\n").await;
+    turn.moves(PRECIOUS, ".env");
+    turn.adds(".env");
+    turn.leaves(".env", "precious\nmore\n", "").await;
+    // As the tool left it, it goes back.
+    let turn = ignored().await;
+    turn.tool(".env", "a tool's\n").await;
+    assert_eq!(turn.undo(".env").await, "restored");
+    assert_eq!(turn.read(".env").as_deref(), Some("old\n"));
+}
+
+// Prevents: a file that came forgotten because many others changed at the same moment.
+#[tokio::test]
+async fn a_file_is_seen_among_very_many() {
+    let turn = beside(3_600_000).await;
+    turn.tool("notes.md", "a tool's\n").await;
+    turn.moves(PRECIOUS, "notes.md");
+    let many = (0..MAX_FILES_PER_TURN + 1).map(|n| turn.path(&format!("gone/{n}")));
+    let many = many.chain([turn.path("notes.md")]);
+    let seen = many.map(|path| (path, "modified")).collect();
+    let root = turn.root.to_string_lossy();
+    turn.log.fold_observed("s", "t", &root, seen).await;
+    turn.adds("notes.md");
+    turn.seen("notes.md", "modified").await;
+    turn.leaves("notes.md", "precious\nmore\n", "").await;
+}
+
+/// What a tool's answer proves, and what it leaves open.
+#[test]
+fn a_tools_own_word_counts() {
+    let said = |function_id: &str, arguments: Value, details: Value| {
+        let call = HookCall {
+            id: "c".into(),
+            function_id: function_id.into(),
+            arguments,
+        };
+        wrote(&call, Some(&details), 1)
+    };
+    let two = |second: Value| json!({ "results": [{ "success": true, "revision": "no" }, second] });
+    let files =
+        json!({ "files": [{ "path": "a", "content": "a" }, { "path": "b", "content": "b" }] });
+    let all = |text: &str| Some(Wrote::All(content_revision(text.as_bytes())));
+
+    let result = json!({ "success": true, "revision": content_revision(b"b") });
+    assert_eq!(
+        said("coder::create-file", files.clone(), two(result)),
+        all("b")
+    );
+    let refused = json!({ "success": false });
+    for function in ["coder::create-file", "coder::update-file", "coder::move"] {
+        assert_eq!(said(function, files.clone(), two(refused.clone())), None);
+    }
+    let result = json!({ "success": true, "read_revision": "r", "revision": "w" });
+    let over = Wrote::Over {
+        read: "r".into(),
+        revision: "w".into(),
+    };
+    assert_eq!(
+        said("coder::update-file", files.clone(), two(result)),
+        Some(over)
+    );
+    // Without what it read there can be a gap before it.
+    let result = json!({ "success": true, "revision": "w" });
+    let said_so = said("coder::update-file", files.clone(), two(result));
+    assert_eq!(said_so, Some(Wrote::Something));
+
+    assert_eq!(said("shell::fs::write", files.clone(), json!({})), all("b"));
+    let mut elsewhere = files.clone();
+    elsewhere["target"] = json!({ "kind": "sandbox", "sandbox_id": "x" });
+    assert_eq!(
+        said("shell::fs::write", elsewhere, json!({})),
+        Some(Wrote::Something)
+    );
+    let stream = json!({ "files": [{}, { "path": "b", "content": { "channel_id": "x" } }] });
+    assert_eq!(
+        said("shell::fs::write", stream, json!({})),
+        Some(Wrote::Something)
+    );
+    assert_eq!(
+        said("shell::fs::sed", files, json!({})),
+        Some(Wrote::Something)
+    );
 }

@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::code::change_journal::ChangeJournal;
 use crate::code::config::CoderConfig;
 use crate::code::error::{CoderError, WireError, err_to_string};
+use crate::code::functions::create_file::content_revision;
 use crate::code::path::PathResolver;
 
 // examples are wire-contract; goldens pin them.
@@ -395,6 +396,13 @@ pub struct UpdateFileResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub change_id: Option<String>,
+    /// For the change history: the revisions of what it read and of what it wrote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub read_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub revision: Option<String>,
     /// Structured error for this entry. `code` is stable for programmatic
     /// branching (e.g. `"C211"` for not-found-or-denied; `"C210"` for bad
     /// input such as overlapping ops). `message` carries the corrective
@@ -416,6 +424,8 @@ struct AppliedUpdate {
     echoes: Vec<OpEcho>,
     echoes_truncated: bool,
     change_id: Option<String>,
+    read_revision: String,
+    revision: String,
 }
 
 #[allow(dead_code)] // Public compatibility path used by integration callers without UI journaling.
@@ -507,6 +517,8 @@ fn update_one(
                 echoes: vec![],
                 echoes_truncated: false,
                 change_id: None,
+                read_revision: None,
+                revision: None,
                 error: Some((&e).into()),
                 notice: None,
             };
@@ -522,6 +534,8 @@ fn update_one(
             echoes: applied.echoes,
             echoes_truncated: applied.echoes_truncated,
             change_id: applied.change_id,
+            read_revision: Some(applied.read_revision),
+            revision: Some(applied.revision),
             error: None,
             notice: None,
         },
@@ -533,6 +547,8 @@ fn update_one(
             echoes: vec![],
             echoes_truncated: false,
             change_id: None,
+            read_revision: None,
+            revision: None,
             error: Some((&e).into()),
             notice: None,
         },
@@ -606,6 +622,7 @@ fn try_update_one(
         )));
     }
     atomic_write(abs, &new_bytes)?;
+    let (read_revision, revision) = (content_revision(&bytes), content_revision(&new_bytes));
     let change_id =
         journal.and_then(|journal| journal.record(abs.display().to_string(), bytes, new_bytes));
 
@@ -619,6 +636,8 @@ fn try_update_one(
         echoes,
         echoes_truncated,
         change_id,
+        read_revision,
+        revision,
     })
 }
 
@@ -3008,6 +3027,10 @@ mod handler_tests {
         assert_eq!(e.op_index, 0);
         assert_eq!(e.from_line, 1);
         assert_eq!(e.lines, vec!["a", "b", "X", "Y", "c", "d"]);
+        // The change history goes by what it read and what it wrote.
+        let (read, wrote) = (b"a\nb\nc\nd\ne\n", b"a\nb\nX\nY\nc\nd\ne\n");
+        assert_eq!(r.read_revision, Some(content_revision(read)));
+        assert_eq!(r.revision, Some(content_revision(wrote)));
         assert_eq!(e.elided, None);
         assert_eq!(e.total_replacements, None);
     }
