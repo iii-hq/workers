@@ -70,9 +70,19 @@ describe('reading a document', () => {
     }))
     const read = await readPictures(host, file, 'a.pptx')
     expect(PICTURE_BYTES).toBeLessThan(12 * MIB)
-    // The 9 MiB one no longer fits, whatever limit the worker has for one.
-    expect(call.mock.calls.map(([, { include_bytes, max_assets }]) => [include_bytes, max_assets])).toEqual([[false, undefined], [undefined, 1]])
-    expect(read).toEqual({ sources: ['data:image/png;base64,AAAA'], total: 30 })
+    // The 9 MiB one is left out by the worker itself, so it takes no room.
+    expect(call.mock.calls.map(([, { include_bytes, max_assets }]) => [include_bytes, max_assets])).toEqual([[false, undefined], [undefined, 3]])
+    expect(read).toEqual({ sources: ['data:image/png;base64,AAAA', 'data:image/png;base64,AAAA'], total: 30 })
+  })
+
+  it('asks for fewer when the worker is set to send large pictures too', async () => {
+    const MIB = 1024 * 1024
+    const { host, call } = engine((_id, { include_bytes, max_assets }) => {
+      if (include_bytes !== false && max_assets !== 1) throw new Error('payload_too_large: the message is over 16777216 bytes')
+      return { total_count: 2, assets: [9 * MIB, 9 * MIB].slice(0, (max_assets as number | undefined) ?? 24).map((size_bytes) => ({ media_type: 'image/png', size_bytes, ...(include_bytes === false ? {} : { bytes_base64: 'AAAA' }) })) }
+    })
+    expect(await readPictures(host, file, 'a.pptx')).toEqual({ sources: ['data:image/png;base64,AAAA'], total: 2 })
+    expect(call.mock.calls.map(([, { max_assets }]) => max_assets)).toEqual([undefined, 2, 1])
   })
 
   it('asks for no bytes when not even the first picture fits', async () => {

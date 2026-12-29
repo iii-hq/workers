@@ -43,6 +43,9 @@ const TIMEOUT_MS = 120_000
     third more of these. */
 export const PICTURE_BYTES = 11 * 1024 * 1024
 
+/** By default the worker leaves out a picture larger than this, and says so. */
+const WORKER_PICTURE_BYTES = 8 * 1024 * 1024
+
 /** What is drawn. Others (EMF, TIFF) are only counted, and so is an SVG: a
     small one can describe a billion elements. */
 const DRAWN = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
@@ -113,16 +116,27 @@ export async function readPictures(host: Host, blob: Blob, name: string): Promis
   const list = await ask<Assets>(host, 'document::extract-assets', blob, name, { ...images, include_bytes: false })
   const found = Array.isArray(list?.assets) ? list.assets : []
   const total = typeof list?.total_count === 'number' ? list.total_count : found.length
-  let left = PICTURE_BYTES
-  let count = 0
-  for (const { size_bytes: size } of found) {
-    // Also one the worker may leave out: its limit is a setting of its own.
-    left -= typeof size === 'number' ? size : 0
-    if (left < 0) break
-    count++
+  /** How many of the first ones fit, when those over `most` are left out. */
+  const fitting = (most: number): number => {
+    let left = PICTURE_BYTES
+    let count = 0
+    for (const { size_bytes: size } of found) {
+      if (typeof size === 'number' && size <= most) left -= size
+      if (left < 0) break
+      count++
+    }
+    return count
   }
-  if (count === 0) return { sources: [], total }
-  const answer = await ask<Assets>(host, 'document::extract-assets', blob, name, { ...images, max_assets: count })
+  const read = (count: number) => (count === 0 ? null : ask<Assets>(host, 'document::extract-assets', blob, name, { ...images, max_assets: count }))
+  const count = fitting(WORKER_PICTURE_BYTES)
+  const answer = await read(count)?.catch((error) => {
+    // The worker's limit is a setting: with a higher one it sends the large
+    // ones too, and the answer is more than a page can take.
+    const fewer = fitting(Number.POSITIVE_INFINITY)
+    if (fewer === count) throw error
+    return read(fewer)
+  })
+  if (!answer) return { sources: [], total }
   const sources: string[] = []
   for (const { media_type: type, bytes_base64: bytes } of Array.isArray(answer?.assets) ? answer.assets : []) {
     if (typeof type === 'string' && DRAWN.has(type) && typeof bytes === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(bytes)) {
