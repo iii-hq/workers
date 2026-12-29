@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,47 +22,18 @@
 
 ### Added
 
-- **The empty composer suggests what you might write next.** After a reply it stands there in grey:
-  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
-  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
-  it off.
-- **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
-  the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
-  too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in
-  the composer's menu. The chat is in the sidebar from the first moment, and a line says when it has
-  started, with Open. One that could not start says why and keeps the message and its files as its
-  draft.
-- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
-  worktree" (off by default), or a project's own choice in its dialog. The first message makes the
-  worktree beside the repository, on a new branch from the newest commit of the default branch, and
-  the chat works there, in the same subfolder. A line in the chat names the folder and the branch,
-  and says when the remote could not be reached or local commits stayed out. The message shows at
-  once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
-  fails, nothing is sent and the text goes back into the composer. A folder that can have none is
-  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
-  not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
-  the chat says so and waits for another folder. Needs a harness whose chat settings have
-  `worktrees` and an IDE worker with `shell::worktree::create`.
-- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
-  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
-- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
-  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
-  with its files, and is back in the composer after the reload unless the harness has it already.
-- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
-  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
-  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
-  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
-  "No project" is always in the list and no longer decides the chats after it. With one project or
-  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
-  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
-  every browser. New chat in the command palette now opens what the New chat button does. The quick
-  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
+  the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
+  too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in
+  the composer's menu. The chat is in the sidebar from the first moment, and a line says when it has
+  started, with Open. One that could not start says why and keeps the message and its files as its
+  draft.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -71,6 +44,11 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
+  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
+  with its files, and is back in the composer after the reload unless the harness has it already.
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -89,6 +67,30 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The empty composer suggests what you might write next.** After a reply it stands there in grey:
+  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
+  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
+  it off.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog. The first message makes the
+  worktree beside the repository, on a new branch from the newest commit of the default branch, and
+  the chat works there, in the same subfolder. A line in the chat names the folder and the branch,
+  and says when the remote could not be reached or local commits stayed out. The message shows at
+  once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
+  fails, nothing is sent and the text goes back into the composer. A folder that can have none is
+  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
+  not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
+  the chat says so and waits for another folder. Needs a harness whose chat settings have
+  `worktrees` and an IDE worker with `shell::worktree::create`.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -105,15 +107,9 @@
 
 ### Fixed
 
-- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
-  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
-  opening a chat does.
-- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
-  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
-  message also waits for a mode you just picked, and the last one picked is the one that holds. When
-  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
-  text goes back into the composer and the chat says why; the next message asks again. Without the
-  approval gate nothing changes.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -142,6 +138,15 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
+  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
+  message also waits for a mode you just picked, and the last one picked is the one that holds. When
+  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
+  text goes back into the composer and the chat says why; the next message asks again. Without the
+  approval gate nothing changes.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
