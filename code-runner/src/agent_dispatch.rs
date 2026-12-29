@@ -137,6 +137,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         || (function_id.starts_with("notifications::")
             && !NOTIFICATIONS_AGENTS.contains(&function_id))
+        // What the person picked leads the next palette they open.
+        || function_id == "palette::picked"
         || [
             "harness::state::",
             "harness::handoff::",
