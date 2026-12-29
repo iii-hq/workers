@@ -219,10 +219,18 @@ async fn a_record_that_cannot_be_read_is_named_and_stays() {
     let w = world();
     let (half, made) = left_behind(&w, "half").await;
     let broken = w.notes.join("broken.json");
-    write(&broken, "{ \"status\":");
+    write(&broken, r#"{ "status": "private.example/web" }"#);
     let named = unreadable(&w.notes);
-    let named: Vec<_> = named.iter().map(|(note, _)| note).collect();
-    assert_eq!(named, [&broken]);
+    let [(note, error)] = &named[..] else {
+        panic!("{named:?}");
+    };
+    assert_eq!(note, &broken);
+    // Where it breaks, but nothing of what is in it.
+    let error = error.to_string();
+    assert!(
+        error.contains("line 1") && !error.contains("private"),
+        "{error}"
+    );
 
     let next = Clones::new(w.data.clone(), Feed::new(None));
     let (left, busy) = next.read_back();
