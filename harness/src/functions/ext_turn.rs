@@ -883,7 +883,8 @@ pub async fn send(
                 let answered = last.status == TurnStatus::Completed;
                 let context = Box::pin(reported_context(deps, last)).await;
                 let now = AgentMessage::now_ms();
-                context.is_none_or(|context| {
+                // One whose size the agent never told stays whole too.
+                context.is_some_and(|context| {
                     !crate::autocompact::stays_whole(&context, answered, true, now)
                 })
             }

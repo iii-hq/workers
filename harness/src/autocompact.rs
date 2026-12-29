@@ -725,7 +725,7 @@ const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
 /// conversation is short by now, was `answered` within the hour, or is still
 /// cached for the model that answers now (`same_model`). A client decides
 /// from its own copy, which can be behind: another device may have gone on or
-/// compacted meanwhile. Where nobody answered last, its word counts.
+/// compacted meanwhile. Where the last request got no answer, its word counts.
 pub(crate) fn stays_whole(
     last: &ContextSnapshotV1,
     answered: bool,
@@ -738,8 +738,9 @@ pub(crate) fn stays_whole(
 }
 
 /// Compact before a turn's first step when its send asked for it, unless the
-/// conversation [`stays_whole`]. The turn's message stays word for word;
-/// without a summary the turn goes on with the whole conversation.
+/// conversation [`stays_whole`] or nothing is known of it. The turn's message
+/// stays word for word; without a summary the turn goes on with the whole
+/// conversation.
 pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
     if !take_compact_first(&mut record.options) {
         return Ok(());
@@ -748,18 +749,24 @@ pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     let timeout = cfg.session_timeout_ms;
     let last = crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await;
-    if let Ok(Some(last)) = last
-        && stays_whole(
-            &last,
-            // Some providers send an empty usage with a refusal.
-            last.usage
-                .as_ref()
-                .is_some_and(|usage| *usage != Default::default()),
-            last.model == record.options.model
-                && (last.provider.is_none() || last.provider == record.options.provider),
-            AgentMessage::now_ms(),
-        )
-    {
+    let last = match last {
+        Ok(Some(last)) => last,
+        unknown => {
+            let error = unknown.err();
+            tracing::warn!(session_id = %record.session_id, ?error, "not compacted before the message: the conversation's size is not known");
+            return Ok(());
+        }
+    };
+    if stays_whole(
+        &last,
+        // Some providers send an empty usage with a refusal.
+        last.usage
+            .as_ref()
+            .is_some_and(|usage| *usage != Default::default()),
+        last.model == record.options.model
+            && (last.provider.is_none() || last.provider == record.options.provider),
+        AgentMessage::now_ms(),
+    ) {
         tracing::info!(session_id = %record.session_id, "not compacted before the message: short or cached by now");
         return Ok(());
     }
