@@ -7,6 +7,10 @@ import stress from './playwright.config'
  */
 export default defineConfig({
   ...stress,
-  testMatch: ['cold-start.spec.ts', 'saved-chat-list.spec.ts'],
+  testMatch: [
+    'cold-start.spec.ts',
+    'saved-chat-list.spec.ts',
+    'chat-traffic.spec.ts',
+  ],
   webServer: undefined,
 })

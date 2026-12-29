@@ -42,6 +42,8 @@ export interface ColdStartStack {
   url: string
   /** The ADE itself, without the recording proxy in front. */
   adePort: number
+  /** The engine itself, for whoever plays another worker. */
+  engineUrl: string
   /** Removed with the stack: browser profiles go here. */
   dir: string
   /** What was served since the last call. */
@@ -180,7 +182,12 @@ export async function startColdStartStack(options: {
    * The real session-manager with chats of these titles, newest first, in
    * place of the worker page files.
    */
-  sessions?: { managerBin: string; titles: string[] }
+  sessions?: {
+    managerBin: string
+    titles: string[]
+    /** What was said in each; one question when left out. */
+    chat?: (title: string) => unknown[]
+  }
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -303,7 +310,10 @@ export async function startColdStartStack(options: {
         })
         await worker.call({
           function_id: 'session::append-many',
-          payload: { session_id, messages: madeUpChat(title) },
+          payload: {
+            session_id,
+            messages: (options.sessions.chat ?? madeUpChat)(title),
+          },
         })
       }
     }
@@ -327,6 +337,7 @@ export async function startColdStartStack(options: {
     return {
       url: `http://127.0.0.1:${port}/`,
       adePort,
+      engineUrl,
       dir,
       take: proxy.take,
       idle: proxy.idle,
