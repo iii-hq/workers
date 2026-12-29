@@ -9,6 +9,7 @@ import {
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
 import type { SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation, Message } from '@/types/chat'
+import { chatRevision, useRefreshSavedChats } from './use-refresh-saved-chats'
 
 /** At most this often. */
 const SAVE_EVERY_MS = 2_000
@@ -23,6 +24,7 @@ const REFUSALS_COUNTED = 5
 export function useSavedChats({
   copy,
   listed,
+  watchedIds,
   connectionState,
   conversations,
 }: {
@@ -30,6 +32,7 @@ export function useSavedChats({
   copy: SavedCopy | null
   /** The engine has answered with its own list. */
   listed: boolean
+  watchedIds?: ReadonlySet<string>
   connectionState: IIIConnectionState
   conversations: readonly Conversation[]
 }): SavedCopy | null {
@@ -42,6 +45,12 @@ export function useSavedChats({
   const [lost, setLost] = useState(false)
   if (listed && !listedOnce) setListedOnce(true)
   if (listedOnce && connectionState !== 'connected' && !lost) setLost(true)
+
+  useRefreshSavedChats(
+    on && listed && !doubted && connectionState === 'connected',
+    conversations,
+    watchedIds,
+  )
 
   const latest = useRef(conversations)
   latest.current = conversations
@@ -82,11 +91,14 @@ export function useSavedChats({
     timer.current = setTimeout(() => {
       timer.current = null
       const now = Date.now()
-      for (const { id, messages } of latest.current.filter(waits)) {
+      for (const conversation of latest.current.filter(waits)) {
+        const { id, messages } = conversation
         // Asked for once; what was refused is asked for at a later change.
         saved.current.set(id, messages)
         void writeSavedCopy((copy) =>
-          copy.writeChat(id, savedMessages(messages), now),
+          copy.writeChat(id, savedMessages(messages), now, {
+            revision: chatRevision(conversation),
+          }),
         ).then((written) => {
           if (written) return void refused.current.delete(id)
           if (saved.current.get(id) === messages) saved.current.delete(id)

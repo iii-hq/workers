@@ -249,6 +249,7 @@ export function ConversationsProvider({
   const savedChats = useSavedChats({
     copy: shownCopy,
     listed: answered,
+    watchedIds: api.watchedIds,
     connectionState: api.connectionState,
     conversations: api.conversations,
   })

@@ -36,6 +36,8 @@ export const SAVED_COPY_LIMITS = {
 
 interface IndexRecord {
   key: string
+  /** The server's time for this chat. Older copies have only the local time. */
+  revision?: number
   savedAt: number
 }
 
@@ -49,6 +51,8 @@ export interface SavedCopy {
   /** `value` as of `savedAt`; an older one never replaces a newer one. `false`
    *  when the browser could not store it. */
   writeList(rows: readonly SavedRow[], savedAt: number): Promise<boolean>
+  /** Current chats and their revisions, without reading their text. */
+  chatRevisions(): Promise<ReadonlyMap<string, number | undefined>>
   readChat<T>(sessionId: string): Promise<Saved<T[]> | null>
   /** The end of a chat, oldest message first; the oldest go when it is long.
    * `false` when the chat isn't in the saved list, so it may be gone. */
@@ -56,6 +60,7 @@ export interface SavedCopy {
     sessionId: string,
     messages: readonly unknown[],
     savedAt: number,
+    options?: { revision: number; refresh?: boolean },
   ): Promise<boolean>
   /** Chats the engine no longer has: gone now, and not to be written again.
    *  Another engine's copy is left alone, unless this one's id is not known
@@ -206,6 +211,17 @@ export function openSavedCopy(
         stores.index.put({ key: LIST_KEY, savedAt } satisfies IndexRecord)
         return true
       }),
+    chatRevisions: () =>
+      run('readonly', new Map<string, number | undefined>(), async (stores) => {
+        const revisions = new Map<string, number | undefined>()
+        if (!(await own(stores))) return revisions
+        const records: IndexRecord[] = await answer(stores.index.getAll())
+        for (const record of records) {
+          if (record.key.startsWith(CHAT) && current(record))
+            revisions.set(record.key.slice(CHAT.length), record.revision)
+        }
+        return revisions
+      }),
     readChat: <T>(sessionId: string) =>
       run<Saved<T[]> | null>('readonly', null, async (stores) => {
         if (!(await own(stores))) return null
@@ -217,7 +233,7 @@ export function openSavedCopy(
         if (!record || !value || !current(record)) return null
         return { value, savedAt: record.savedAt }
       }),
-    writeChat: (sessionId, messages, savedAt) =>
+    writeChat: (sessionId, messages, savedAt, options) =>
       run('readwrite', false, async (stores) => {
         if (!(await own(stores))) return false
         const rows = await answer<SavedRow[] | undefined>(
@@ -228,10 +244,23 @@ export function openSavedCopy(
         const key = chatKey(sessionId)
         const before = records.find((record) => record.key === key)
         if (before && current(before) && before.savedAt > savedAt) return true
+        // While the tail was on its way another tab may have saved or dropped it.
+        if (options?.refresh) {
+          if (!before || !current(before)) return false
+          if (
+            before.revision !== undefined &&
+            before.revision >= options.revision
+          )
+            return true
+        }
         const kept = lastThatFit(messages)
         const others = records.filter((record) => record.key !== key)
         if (kept.length) {
-          const record: IndexRecord = { key, savedAt }
+          const record: IndexRecord = {
+            key,
+            savedAt,
+            revision: options?.revision,
+          }
           stores.values.put(kept, key)
           stores.index.put(record)
           others.push(record)

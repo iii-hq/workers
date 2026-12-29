@@ -32,6 +32,8 @@
   typed and what was answered, as text, never calls, their results, files or pictures. Keys and
   passwords with a known shape are masked. A chat that is deleted or archived leaves it. The same
   switch turns it off and deletes it.
+- **Saved chats keep up when another chat is open.** When a reply finishes, the console
+  updates the copy in this browser. A hidden tab catches up when you return.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -15,8 +15,12 @@ const current = vi.hoisted(() => ({
   tell: () => {},
 }))
 vi.mock('@/lib/saved-copy/current', () => ({
-  writeSavedCopy: async (write: (copy: SavedCopy) => Promise<boolean>) =>
-    current.copy ? write(current.copy as SavedCopy) : false,
+  writeSavedCopy: async (
+    write: (copy: SavedCopy, current: () => boolean) => Promise<boolean>,
+  ) =>
+    current.copy
+      ? write(current.copy as SavedCopy, () => !current.doubted)
+      : false,
   isSavedCopyInDoubt: () => current.doubted,
   onSavedCopyInDoubt: (tell: () => void) => {
     current.tell = tell
