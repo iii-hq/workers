@@ -282,7 +282,7 @@ async fn callers_observers_and_traces() {
 
     // The engine says so when it knows no such name. No answer is something else.
     let who = |name: &str| probe.ask("engine::workers::info", json!({ "name": name }));
-    assert!(matches!(who("browser:0a1b2c3d").await, Ok(None)));
+    assert!(matches!(who("browser:ffffffff").await, Ok(None)));
     assert!(matches!(who("email").await, Ok(Some(_))));
     let nothing = probe.ask("made-up::nobody", json!({})).await;
     assert!(nothing.is_err(), "{nothing:?}");
