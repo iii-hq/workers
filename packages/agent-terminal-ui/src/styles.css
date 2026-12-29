@@ -20,9 +20,32 @@
   container-type: inline-size;
 }
 
+/*
+ * One palette, dark, whatever the console theme is.
+ *
+ * The terminal is not the page: an agent CLI paints its own interface with
+ * ANSI colours chosen for a dark terminal, and it never learns that the
+ * console around it went light. Following the console theme produced exactly
+ * that mismatch: Claude Code's dim gray on white, unreadable, next to pi's
+ * own dark background in the pane beside it. The console's shared terminal
+ * paints with the console's tokens, so they are dark in here.
+ */
 .agent-terminal-viewport {
   flex: 1;
   min-height: 0;
+  color-scheme: dark;
+  --color-bg: #1a1b1e;
+  --color-ink: #e6e6e6;
+  --color-ink-faint: #9a9ca3;
+  --color-edge: #33353b;
+  --color-surface-hover: #2a2c31;
+  --color-surface-active: #3f434c;
+}
+
+.agent-terminal-screen {
+  width: 100%;
+  height: 100%;
+  outline: none;
 }
 
 /* The inset is the terminal's own padding, not the viewport's: the fit addon
@@ -30,7 +53,7 @@
    terminal element's padding, so a viewport padding (counted as room under
    border-box sizing) would give it a row more than fits, drawn under the
    strip. */
-.agent-terminal-viewport .xterm {
+.agent-terminal-viewport > .xterm {
   box-sizing: border-box;
   height: 100%;
   padding: 8px 4px 8px 12px;
