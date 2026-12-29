@@ -18,6 +18,23 @@ function call(
 }
 
 describe('changedFilesFromCalls', () => {
+  it('names a file whole when the chat moved to another folder after it', () => {
+    const write = (root: string | null | undefined, id: string) => ({
+      ...call('shell::fs::write', { path: 'src/new.ts', content: 'a' }, id),
+      root,
+    })
+    const paths = (...calls: FunctionCallMessage[]) =>
+      changedFilesFromCalls(calls, '/repo.feat').map((file) => file.path)
+    expect(paths(write('/repo', 'a'), write('/repo.feat', 'b'))).toEqual([
+      '/repo/src/new.ts',
+      'src/new.ts',
+    ])
+    // Nothing recorded a folder: as before.
+    expect(paths(write(undefined, 'a'), write(null, 'b'))).toEqual([
+      'src/new.ts',
+    ])
+  })
+
   it('counts lines written by the coder and merges by path', () => {
     const files = changedFilesFromCalls([
       call('coder::create-file', {

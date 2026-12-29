@@ -49,19 +49,27 @@ interface Tally {
  * Files touched by a reply's calls, merged by path, newest-first in order
  * of first appearance. Line counts come from the arguments the agent sent
  * (content inserted, ranges removed), so they are exact for the coder and
- * shell writers and conservative (1/1) for pattern replacements.
+ * shell writers and conservative (1/1) for pattern replacements. A file
+ * written in another folder than the reply's (`root`: the chat moved in the
+ * middle of the turn) gets its whole path, else it would name one there.
  */
 export function changedFilesFromCalls(
   calls: readonly FunctionCallMessage[],
+  root?: string | null,
 ): ChangedFile[] {
   const byPath = new Map<string, Tally>()
+  let folder: string | null = null
   const bump = (
-    path: unknown,
+    named: unknown,
     additions: number,
     deletions: number,
     kind: ChangedFile['kind'] = 'write',
   ) => {
-    if (typeof path !== 'string' || !path.trim()) return
+    if (typeof named !== 'string' || !named.trim()) return
+    const path =
+      folder && !named.startsWith('/')
+        ? `${folder.replace(/\/+$/, '')}/${named}`
+        : named
     const current = byPath.get(path) ?? { additions: 0, deletions: 0, kind }
     current.additions += additions
     current.deletions += deletions
@@ -73,6 +81,7 @@ export function changedFilesFromCalls(
     if (call.pendingApproval) continue
     const input = callInput(call)
     if (!input) continue
+    folder = call.root && call.root !== root ? call.root : null
     switch (call.functionId) {
       case 'coder::create-file': {
         const files = Array.isArray(input.files) ? input.files : []
