@@ -59,6 +59,7 @@ pub fn register(iii: &IIIClient, state: &AppState) -> Clones {
     let own = iii_worker_paths::resolve_path("data/shell");
     let clones = Clones::new(own, event::Feed::new(Some(iii.clone())));
     event::register(iii, &clones);
+    clones.name_unreadable();
     let (left, busy) = clones.read_back();
     tokio::spawn(clones.clone().clear(left, busy));
 
