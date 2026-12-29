@@ -5,7 +5,11 @@
  */
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
-import { retryAccountClone, startAccountClone } from './account-clones'
+import {
+  accountFits,
+  retryAccountClone,
+  startAccountClone,
+} from './account-clones'
 import { type ChatProject, parseProject, parseProjectError } from './projects'
 
 export const PROJECTS_CLONE_FUNCTION_ID = 'harness::projects::clone'
@@ -85,6 +89,9 @@ export async function retryProjectClone(
     if (!old?.account || parseProjectError(error)?.code !== 'account_needed')
       throw error
   }
+  // What is stored says what was meant, and nobody looked at it since.
+  if (!accountFits(old.account, old.url))
+    throw new Error("That account can't be used for this address.")
   // The `ide` worker has lost it: the project waits for a new one.
   return again(
     await startAccountClone({

@@ -267,3 +267,27 @@ it('starts a new clone in the place of one the `ide` worker has lost', async () 
   ])
   expect(again.clone?.id).toBe('c2')
 })
+
+it.each([
+  ['gitlab', web.url],
+  ['github', 'https://github.com.example.org/acme/web'],
+])('starts nothing for a stored %s at %s', async (worker, url) => {
+  const wire = {
+    id: 'c1',
+    url,
+    path: '/home/ada/web',
+    state: 'interrupted',
+    account: { worker, repository_id: 7 },
+  }
+  engine.answers['shell::repository::retry'] = () => {
+    throw refusal('S211', 'no c1')
+  }
+  engine.answers['harness::projects::retry-clone'] = () => {
+    throw refusal('account_needed', 'Only the person can.')
+  }
+  const lost = project('prj_clone', '/home/ada/web', {
+    clone: parseProjectClone(wire),
+  })
+  await expect(retryProjectClone(lost)).rejects.toThrow("can't be used")
+  expect(callsOf(WITH)).toEqual([])
+})
