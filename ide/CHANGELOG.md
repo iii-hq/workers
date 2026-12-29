@@ -5,8 +5,8 @@
 ### Added
 
 - **Markdown can open as finished text.** Settings › IDE › "Open Markdown as finished text"
-  opens a `.md` file as its preview instead of its source; off by default. The eye in the
-  editor's header switches a file, and a link to a line still opens the source.
+  opens a `.md` file as its preview instead of its source; off by default. The button in
+  the editor's header switches a file, and a link to a line still opens the source.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

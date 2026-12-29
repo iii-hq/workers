@@ -106,7 +106,7 @@ export function IdeEditorSection() {
         />
         <SettingsField
           label="Open Markdown as finished text"
-          description="Instead of its source. The eye in the editor's header switches a file; a link to a line opens the source."
+          description="Instead of its source. The button in the editor's header switches a file; a link to a line opens the source."
           controlSize="fit"
           renderControl={(c) => (
             <Switch
