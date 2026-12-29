@@ -122,7 +122,10 @@ describe('a call whose connection breaks', () => {
     setConnectionGone(true)
     state('connected')
     const deleted = client.call('session::delete')
-    void client.call('engine::workers::list', {}, { evenIfGone: true })
+    // The break below takes the answer of this one.
+    client
+      .call('engine::workers::list', {}, { evenIfGone: true })
+      .catch(() => {})
     await Promise.resolve()
     expect(sent()).toEqual(['engine::workers::list'])
     // Nobody was there, and the socket closes again.
