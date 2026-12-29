@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
-import { MAX_IMAGE_BYTES } from './downscale'
+import { FULL_SIZE_EDGE, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE } from './downscale'
 import {
   dimensionsOf,
   exceedsEdge,
@@ -87,6 +87,29 @@ describe('dimensionsOf', () => {
 
   it('says nothing for a format it does not parse', () => {
     expect(dimensionsOf(new Uint8Array([0x00, 0x01, 0x02, 0x03]))).toBeNull()
+  })
+})
+
+describe('dimensionsOf a WebP', () => {
+  const webp = (kind: string, at: number, size: number[]) => {
+    const bytes = new Uint8Array(40)
+    bytes.set([...WEBP, ...text(kind)])
+    bytes.set(size, at)
+    return bytes
+  }
+  it('reads all three kinds', () => {
+    const lossy = webp('VP8 ', 26, [0x10, 0x27, 0xd0, 0x07])
+    expect(dimensionsOf(lossy)).toEqual({ width: 10_000, height: 2000 })
+    const extended = webp('VP8X', 24, [0x0f, 0x27, 0, 0xcf, 0x07, 0])
+    expect(dimensionsOf(extended)).toEqual({ width: 10_000, height: 2000 })
+    // 14 bits each, less one: 9999 and 1999.
+    const packed = 9999 | (1999 << 14)
+    const lossless = webp(
+      'VP8L',
+      21,
+      [0, 8, 16, 24].map((by) => (packed >>> by) & 255),
+    )
+    expect(dimensionsOf(lossless)).toEqual({ width: 10_000, height: 2000 })
   })
 })
 
@@ -244,6 +267,68 @@ describe('expandImageAttachments', () => {
     expect(downscale).toHaveBeenCalledTimes(1)
     expect(result.images).toHaveLength(1)
     expect(result.read[0].label).toContain('resized')
+  })
+
+  it('leaves a picture its size when shrinking is off, up to what a model takes', async () => {
+    const downscale = vi.fn().mockResolvedValue(null)
+    const send = (width: number) => {
+      const file = new File([pngHeader(width, 1200)], 'wide.png')
+      const attachment = { id: 'w', name: 'wide.png', type: 'image/png', file }
+      return expandImageAttachments(
+        [{ ...attachment, size: file.size }],
+        downscale,
+        async () => true,
+        FULL_SIZE_EDGE,
+      )
+    }
+    expect((await send(FULL_SIZE_EDGE)).read[0].label).not.toContain('resized')
+    expect(downscale).not.toHaveBeenCalled()
+    await send(FULL_SIZE_EDGE + 1)
+    expect(downscale).toHaveBeenCalledWith(expect.any(File), FULL_SIZE_EDGE)
+  })
+
+  describe('with shrinking switched off', () => {
+    beforeEach(() => {
+      vi.stubGlobal('localStorage', { getItem: () => 'false' })
+    })
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+    const wide = (size = 0) => {
+      const header = pngHeader(5000, 1200)
+      const bytes = new Uint8Array(Math.max(size, header.length))
+      bytes.set(header)
+      const file = new File([bytes], 'wide.png', { type: 'image/png' })
+      const { name, type } = file
+      return { id: 'w', name, type, size: file.size, file }
+    }
+
+    it('follows the setting', async () => {
+      const downscale = vi.fn().mockResolvedValue(null)
+      const opens = async () => true
+      const { read } = await expandImageAttachments([wide()], downscale, opens)
+      expect(read[0].label).not.toContain('resized')
+      expect(downscale).not.toHaveBeenCalled()
+    })
+
+    // Prevents: a message whose pictures alone are too large for a provider.
+    it('shrinks the ones past what a message may hold', async () => {
+      const downscale = vi.fn().mockResolvedValue({
+        blob: new Blob(['small']),
+        mime: 'image/jpeg',
+      })
+      const pictures = Array.from({ length: 5 }, () => wide(3 * 1024 * 1024))
+      const { images } = await expandImageAttachments(
+        pictures,
+        downscale,
+        async () => true,
+      )
+      expect(images).toHaveLength(5)
+      expect(downscale).toHaveBeenCalledExactlyOnceWith(
+        expect.any(File),
+        MAX_IMAGE_EDGE,
+      )
+    })
   })
 
   it('downscales an image over the byte ceiling', async () => {

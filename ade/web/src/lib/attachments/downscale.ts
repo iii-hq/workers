@@ -17,6 +17,12 @@ import { sniffImageMime } from './image-bytes'
 export const MAX_IMAGE_EDGE = 2576
 
 /**
+ * Longest edge with shrinking switched off (`lib/picture-size`): Claude refuses
+ * a larger picture (same page).
+ */
+export const FULL_SIZE_EDGE = 8000
+
+/**
  * Bytes above which an image is downscaled before sending. The smallest cap of
  * a provider is five megabytes of base64, which inflates by a third, so the
  * ceiling here is on the raw file.
@@ -28,7 +34,11 @@ export interface Downscaled {
   mime: string
 }
 
-export type Downscaler = (file: File) => Promise<Downscaled | null>
+/** `edge` is the longest edge to keep. */
+export type Downscaler = (
+  file: File,
+  edge?: number,
+) => Promise<Downscaled | null>
 
 /**
  * Bytes up to which a shrunk PNG stays a PNG. Every picture in the chat goes
@@ -68,10 +78,11 @@ export type Encode = (mime: string, quality?: number) => Promise<Blob | null>
 export async function encodeToFit(
   encode: Encode,
   keepPng: boolean,
+  maxPngBytes = MAX_KEPT_PNG_BYTES,
 ): Promise<Downscaled | null> {
   if (keepPng) {
     const blob = await encode('image/png')
-    if (blob && blob.size <= MAX_KEPT_PNG_BYTES) {
+    if (blob && blob.size <= maxPngBytes) {
       return { blob, mime: 'image/png' }
     }
   }
@@ -84,7 +95,42 @@ export async function encodeToFit(
   return null
 }
 
-export const downscaleInBrowser: Downscaler = async (file) => {
+async function encodeAt(
+  file: File,
+  bitmap: ImageBitmap,
+  edge: number,
+): Promise<Downscaled | null> {
+  const { width, height } = fitWithin(bitmap.width, bitmap.height, edge)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  context.imageSmoothingQuality = 'high'
+  context.drawImage(bitmap, 0, 0, width, height)
+  const start = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+  const encoded = await encodeToFit(
+    (mime, quality) => {
+      if (mime === 'image/jpeg') {
+        // JPEG has no transparency and would show it black.
+        context.globalCompositeOperation = 'destination-over'
+        context.fillStyle = '#ffffff'
+        context.fillRect(0, 0, width, height)
+      }
+      return new Promise((resolve) => canvas.toBlob(resolve, mime, quality))
+    },
+    sniffImageMime(start) === 'image/png',
+    edge > MAX_IMAGE_EDGE ? MAX_IMAGE_BYTES : MAX_KEPT_PNG_BYTES,
+  )
+  // A full-size canvas can hold 256 MB: free it before a second one is made.
+  canvas.width = 0
+  return encoded
+}
+
+export const downscaleInBrowser: Downscaler = async (
+  file,
+  edge = MAX_IMAGE_EDGE,
+) => {
   if (typeof createImageBitmap !== 'function') return null
   let bitmap: ImageBitmap
   try {
@@ -93,24 +139,10 @@ export const downscaleInBrowser: Downscaler = async (file) => {
     return null
   }
   try {
-    const { width, height } = fitWithin(bitmap.width, bitmap.height)
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d')
-    if (!context) return null
-    context.imageSmoothingQuality = 'high'
-    context.drawImage(bitmap, 0, 0, width, height)
-    const start = new Uint8Array(await file.slice(0, 16).arrayBuffer())
-    return await encodeToFit((mime, quality) => {
-      if (mime === 'image/jpeg') {
-        // JPEG has no transparency and would show it black.
-        context.globalCompositeOperation = 'destination-over'
-        context.fillStyle = '#ffffff'
-        context.fillRect(0, 0, width, height)
-      }
-      return new Promise((resolve) => canvas.toBlob(resolve, mime, quality))
-    }, sniffImageMime(start) === 'image/png')
+    const full = await encodeAt(file, bitmap, edge)
+    // Too many bytes at its own size: smaller is better than not at all.
+    if (full || edge <= MAX_IMAGE_EDGE) return full
+    return await encodeAt(file, bitmap, MAX_IMAGE_EDGE)
   } finally {
     bitmap.close()
   }

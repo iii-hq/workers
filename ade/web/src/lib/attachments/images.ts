@@ -16,10 +16,12 @@
  * gets better for the pixels beyond the long-edge ceiling.
  */
 
+import { shrinksPictures } from '@/lib/picture-size'
 import type { Attachment } from '@/types/chat'
 import {
   type Downscaler,
   downscaleInBrowser,
+  FULL_SIZE_EDGE,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_EDGE,
 } from './downscale'
@@ -59,6 +61,13 @@ export const SUPPORTED_IMAGE_MIME = new Set([
  * it.
  */
 export const MAX_SOURCE_IMAGE_BYTES = 32 * 1024 * 1024
+
+/**
+ * Bytes of one message's pictures up to which they may keep their own size.
+ * Every picture goes out again with each later request, and some providers cap
+ * a whole request at 20 to 30 megabytes.
+ */
+export const MAX_FULL_SIZE_BYTES = 12 * 1024 * 1024
 
 export interface ExpandedImages {
   /** Native image content blocks for the outgoing message. */
@@ -125,6 +134,8 @@ export function dimensionsOf(
     bytes[at] * 0x1000000 +
     ((bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3])
 
+  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+
   // PNG: IHDR is always the first chunk, width and height at a fixed offset.
   if (bytes.length > 24 && bytes[0] === 0x89 && bytes[1] === 0x50) {
     return { width: u32(16), height: u32(20) }
@@ -133,6 +144,25 @@ export function dimensionsOf(
   // GIF: little-endian, straight after the signature.
   if (bytes.length > 10 && bytes[0] === 0x47 && bytes[1] === 0x49) {
     return { width: u16le(6), height: u16le(8) }
+  }
+
+  // WebP: three kinds of first chunk, each with the size in another place.
+  if (bytes.length > 29 && tag(0) === 'RIFF' && tag(8) === 'WEBP') {
+    const kind = tag(12)
+    if (kind === 'VP8X') {
+      const u24le = (at: number) => u16le(at) | (bytes[at + 2] << 16)
+      return { width: u24le(24) + 1, height: u24le(27) + 1 }
+    }
+    if (kind === 'VP8L') {
+      const [a, b, c, d] = bytes.subarray(21, 25)
+      return {
+        width: (((b & 0x3f) << 8) | a) + 1,
+        height: (((d & 0x0f) << 10) | (c << 2) | (b >> 6)) + 1,
+      }
+    }
+    if (kind === 'VP8 ') {
+      return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff }
+    }
   }
 
   // JPEG: walk the segment chain to the start-of-frame, which is the only
@@ -173,6 +203,7 @@ export async function expandImageAttachments(
   attachments: Attachment[],
   downscale: Downscaler = downscaleInBrowser,
   opens: PictureCheck = opensInBrowser,
+  edge = shrinksPictures() ? MAX_IMAGE_EDGE : FULL_SIZE_EDGE,
 ): Promise<ExpandedImages> {
   const candidates = attachments.filter((a) => isImageAttachment(a) && a.file)
   if (candidates.length === 0)
@@ -188,6 +219,7 @@ export async function expandImageAttachments(
     failures.push({ name: attachment.name, reason })
   }
 
+  let sentBytes = 0
   for (const attachment of candidates.slice(0, MAX_IMAGES_PER_SEND)) {
     const file = attachment.file as File
 
@@ -215,11 +247,14 @@ export async function expandImageAttachments(
     // the byte limit at a sane resolution, while a flat-coloured screenshot
     // eight thousand pixels wide compresses under it and still costs tokens for
     // detail no model uses.
-    const tooLarge = needsDownscale(file) || exceedsEdge(bytes)
+    // Above its own limit a picture is compressed to it first.
+    const about = sentBytes + Math.min(file.size, MAX_IMAGE_BYTES)
+    const keep = about > MAX_FULL_SIZE_BYTES ? MAX_IMAGE_EDGE : edge
+    const tooLarge = needsDownscale(file) || exceedsEdge(bytes, keep)
     // One re-encode covers all three problems: it lands on a format every model
     // reads, at a size every model takes.
     const converted =
-      unreadableFormat || tooLarge ? await downscale(file) : null
+      unreadableFormat || tooLarge ? await downscale(file, keep) : null
 
     let problem: string | null = null
     if (!converted) {
@@ -231,7 +266,7 @@ export async function expandImageAttachments(
       } else if (unreadableFormat) {
         problem = `${mime} is not a format a model can read, and this browser could not convert it`
       } else if (tooLarge) {
-        problem = `${formatBytes(attachment.size)} or ${MAX_IMAGE_EDGE}px is over the limit for one image and it could not be resized here`
+        problem = `${formatBytes(attachment.size)} or ${keep}px is over the limit for one image and it could not be resized here`
       }
     }
     if (problem) {
@@ -240,6 +275,7 @@ export async function expandImageAttachments(
     }
 
     const payload: Blob = converted?.blob ?? file
+    sentBytes += payload.size
     images.push({
       type: 'image',
       mime: converted?.mime ?? mime,

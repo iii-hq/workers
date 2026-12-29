@@ -9,7 +9,8 @@
 - **Attached pictures keep more detail.** A large picture is shrunk to 2576 px on its long edge,
   what Claude 4.7 and later read, instead of 1568 px. A PNG stays a PNG, so the small text of a
   screenshot isn't smeared, and a picture that has to become a JPEG gets a white background where it
-  was transparent, not a black one.
+  was transparent, not a black one. "Shrink large pictures" in Settings, General turns the
+  shrinking off: a picture then keeps its own size, up to 8,000 px and 3.5 MB.
 - **A picture is sent as what it is.** The console reads an attached picture's type from its
   bytes, not from its name, and opens it before sending. A WebP saved as `.png` goes out as WebP.
   A damaged file, or one that is no picture, is left out with a notice. Before, the provider

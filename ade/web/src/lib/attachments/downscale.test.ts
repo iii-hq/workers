@@ -56,6 +56,12 @@ describe('encodeToFit', () => {
     expect((await encodeToFit(encode, false))?.mime).toBe('image/jpeg')
   })
 
+  it('keeps a larger PNG when it may', async () => {
+    const encode = encoder({ 'image/png': MAX_IMAGE_BYTES })
+    const kept = await encodeToFit(encode, true, MAX_IMAGE_BYTES)
+    expect(kept?.mime).toBe('image/png')
+  })
+
   it('gives up when nothing fits', async () => {
     expect(await encodeToFit(encoder({}), true)).toBeNull()
   })
