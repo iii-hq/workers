@@ -324,6 +324,7 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
             allow: vec!["sink::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }),
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,

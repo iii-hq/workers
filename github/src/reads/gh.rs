@@ -60,11 +60,27 @@ pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
 /// Something GitHub kept from an answer that still came.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Problem {
-    /// `missing_scope`, `saml` (the organization wants the token authorized)
-    /// or `forbidden`.
+    /// `missing_scope`, `saml` (the organization wants the token authorized),
+    /// `forbidden`, or `not_answered` for a part GitHub failed to give this
+    /// time.
     pub code: String,
     /// GitHub's own words.
     pub message: String,
+}
+
+impl Problem {
+    pub fn of(error: &Error) -> Self {
+        match error {
+            Error::Remote { code, message, .. } => Self {
+                code: code.clone(),
+                message: message.clone(),
+            },
+            other => Self {
+                code: "github_error".into(),
+                message: other.to_string(),
+            },
+        }
+    }
 }
 
 /// What a GraphQL read answered.
@@ -314,9 +330,9 @@ impl Rate {
         })
     }
 
-    /// How long a list may stand before it is read again. By GitHub's formula
-    /// a page of `github::pending` takes 12 of the hour's 5,000 points and one
-    /// of `github::repo::overview` 15: two minutes while most of them are
+    /// How long a list may stand before it is read again. A page of
+    /// `github::pending` takes 15 of the hour's 5,000 points, and so does one
+    /// of `github::repo::overview`: two minutes while most of them are
     /// there, and longer as they go. A screen reads at most twice as often
     /// after a write, and no more often than this once it is over two minutes.
     pub fn list_refresh_ms(rate: Option<&Self>, now: chrono::DateTime<chrono::Utc>) -> u64 {

@@ -73,6 +73,17 @@ describe('what it would be told', () => {
     ])
   })
 
+  it('each line has its own words strong, and its own reason', async () => {
+    const [first, second] = [record('s2'), record('s20')]
+    const told = [
+      { memory: first, bank: SHOP, by: [{ word: 'stock' }] },
+      { memory: second, bank: SHOP, by: [{ word: 'item' }] },
+    ]
+    await ask({}, world({ preview: { memories: told } }))
+    expect(read(host, `line:${SHOP}/s2`)[1]).toContain('**stock**')
+    expect(read(host, `line:${SHOP}/s20`)[1]).toContain('**item**')
+  })
+
   it('a close one can go in every chat', async () => {
     await ask({ question: 'Why did the stock sync fail?' })
     await host.press(`line:${SHOP}/s20`)

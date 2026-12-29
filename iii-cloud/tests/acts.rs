@@ -123,8 +123,12 @@ impl Agent {
         found_ready(&self.s, &self.id, &sha);
         sha
     }
+    /// What the fake `gh` answers from now on. Put there whole: it may be reading the one before.
     fn gh(&self, file: &str, text: &str) {
-        std::fs::write(self.s.root.path().join("fakegh").join(file), text).unwrap();
+        let file = self.s.root.path().join("fakegh").join(file);
+        let new = file.with_extension("new");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(&new, &file).unwrap();
     }
     fn gh_calls(&self, what: &str) -> Vec<String> {
         std::fs::read_to_string(self.s.root.path().join("fakegh/argv.log"))
@@ -575,10 +579,9 @@ async fn an_open_pull_request_without_checks_yet_waits_for_them() {
             .store
             .update(|st| st.handoffs[0].live.pushed = None);
         a.gh("list.json", &first);
-        let list = a.s.root.path().join("fakegh/list.json");
         let (out, _) = tokio::join!(a.deploy(), async {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            std::fs::write(&list, &queued).unwrap();
+            a.gh("list.json", &queued);
         });
         assert_eq!(code(out), "PR_CHECKS");
         assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
@@ -637,7 +640,7 @@ async fn a_pull_request_at_another_commit_is_said_so_and_not_merged() {
         let (out, _) = tokio::join!(a.deploy(), async {
             if opened {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                std::fs::write(&list, &other).unwrap();
+                a.gh("list.json", &other);
             }
         });
         let e = out.unwrap_err();
