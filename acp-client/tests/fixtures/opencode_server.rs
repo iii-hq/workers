@@ -79,6 +79,10 @@ pub(super) fn serve() {
         let mut stream = stream.unwrap();
         let (path, body) = request(&stream, &auth);
         let result = match path.as_str() {
+            "/api/info" if std::env::var_os("FAKE_OLD_SERVER").is_some() => {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html></html>").unwrap();
+                return;
+            }
             "/api/info" => json!({"version":"2.6.7","pid":std::process::id()}),
             "/api/event" => {
                 assert!(events.is_none());
@@ -143,6 +147,9 @@ pub(super) fn serve() {
                     }
                     "lose" => {
                         events.take();
+                    }
+                    "broken" => {
+                        write!(s, "data: {{\r\n\r\n").unwrap();
                     }
                     "limit" => send(
                         s,

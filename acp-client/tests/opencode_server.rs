@@ -45,6 +45,29 @@ async fn only_version_two_with_the_setting_runs_a_server() {
     }
 }
 
+/// A launcher can report version 2 but serve a web page at /api/info.
+/// The ACP fallback is safe only before the server took a prompt.
+#[tokio::test]
+async fn a_web_page_is_not_a_server_handshake() {
+    let (_dir, mut entry) = as_program("opencode");
+    entry["args"] = json!(["acp"]);
+    entry["env"] = json!({"FAKE_OLD_SERVER":"1"});
+    let script = json!({"prints":{"--version":"2.6.7"},"prompts":[{}]});
+    let s = boot_with(
+        script,
+        entry,
+        json!({"opencode_server":true}),
+        fast_run(),
+        None,
+    )
+    .await;
+    s.turn("s", "t", json!({})).await.unwrap();
+    assert_eq!(s.completed("s", "t").await["status"], "completed");
+    assert_eq!(calls(&s, "/api/info").len(), 1);
+    assert_eq!(calls(&s, "session/prompt").len(), 1);
+    s.manager.shutdown().await;
+}
+
 /// Prevents a late end swallowing the new turn, and a snapshot repeating
 /// streamed text. A fresh process and a fresh manager both keep the session.
 #[tokio::test]
@@ -131,7 +154,11 @@ async fn answers_go_back_to_the_request_that_opened_the_card() {
 /// Prevents a lost stream or a provider limit keeping a turn open forever.
 #[tokio::test]
 async fn a_broken_stream_and_a_limit_each_fail_the_turn() {
-    for (words, why) in [("lose", "lost"), ("limit", "limit")] {
+    for (words, why) in [
+        ("lose", "lost"),
+        ("broken", "unreadable"),
+        ("limit", "limit"),
+    ] {
         let (_dir, s) = start(true, "2.6.7").await;
         s.turn("s", "t", json!({"message":message(words)}))
             .await
@@ -139,6 +166,8 @@ async fn a_broken_stream_and_a_limit_each_fail_the_turn() {
         let report = s.completed("s", "t").await;
         assert_eq!(report["status"], "failed", "{report}");
         assert!(report["reason"].as_str().unwrap().contains(why), "{report}");
+        assert_eq!(calls(&s, "/api/session/ses_chat/prompt").len(), 1);
+        assert!(calls(&s, "session/prompt").is_empty());
         s.manager.shutdown().await;
     }
 }
