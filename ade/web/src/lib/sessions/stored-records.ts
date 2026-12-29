@@ -473,7 +473,8 @@ function restored(excerpt: unknown, written: unknown): unknown {
  * What the approval gate's record says over the row of a waiting call: which
  * function runs, and with what. The harness may send other arguments than the
  * model wrote; the request is then the gate's, and `writtenInput` what the
- * model wrote. Where they agree the written request stays.
+ * model wrote. Where they agree the written request stays, with the folder
+ * scope the harness adds.
  *
  * The gate cuts long values. The end of one comes from the transcript only
  * when it stands in the same place there. Nothing is put back when the
@@ -486,8 +487,8 @@ export function heldCall(
     | undefined,
 ): Pick<
   FunctionCallMessage,
-  'functionId' | 'unresolvedTarget' | 'inputExcerpt' | 'writtenInput'
-> & { input?: unknown } {
+  'functionId' | 'unresolvedTarget' | 'input' | 'inputExcerpt' | 'writtenInput'
+> {
   // A call still being written has only a start of what is sent. A finished one
   // can have an argument of that name: what is there stays as `writtenInput`.
   const known = recordOf(row?.input)?._streaming === undefined ? row : undefined
@@ -503,11 +504,14 @@ export function heldCall(
       ? { ...asked, fs_scope: sent.fs_scope }
       : input
   const request = twoWays ? held.input : restored(held.input, stamped)
-  const target = { functionId: held.functionId, unresolvedTarget: false }
-  if (!twoWays && input !== undefined && request === stamped) return target
-  return {
-    ...target,
+  const call = {
+    functionId: held.functionId,
+    unresolvedTarget: false,
     input: request,
+  }
+  if (!twoWays && input !== undefined && request === stamped) return call
+  return {
+    ...call,
     inputExcerpt: true,
     writtenInput:
       row?.writtenInput ?? (row?.inputExcerpt ? undefined : row?.input),

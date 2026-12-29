@@ -399,7 +399,7 @@ describe('heldCall', () => {
   const held = (input: unknown) => ({ functionId: 'notes::update', input })
   const kept = { functionId: 'notes::update', unresolvedTarget: false }
 
-  it('keeps the written request when the gate only cut, masked or stamped it', () => {
+  it('keeps the written request when the gate only cut or masked it', () => {
     const written = {
       text: long,
       env: { TOKEN: 'abc', LANG: 'C' },
@@ -410,14 +410,20 @@ describe('heldCall', () => {
       text: cut,
       env: { LANG: 'C', TOKEN: '<redacted>' },
     }
-    expect(heldCall(held(excerpt), { input: written })).toEqual(kept)
-    // The harness adds the folder scope to every file call.
-    expect(
-      heldCall(held({ ...excerpt, fs_scope: { root: '/w' } }), {
-        input: written,
-      }),
-    ).toEqual(kept)
-    expect(heldCall(held({}), { input: {} })).toEqual(kept)
+    expect(heldCall(held(excerpt), { input: written })).toEqual({
+      ...kept,
+      input: written,
+    })
+    expect(heldCall(held({}), { input: {} })).toEqual({ ...kept, input: {} })
+  })
+
+  it('adds the folder scope the harness stamps to the written request', () => {
+    const fs_scope = { root: '/w', grants: ['/g'], boundary: 'workspace' }
+    const record = held({ text: cut, fs_scope })
+    const request = { ...kept, input: { text: long, fs_scope } }
+    expect(heldCall(record, { input: { text: long } })).toEqual(request)
+    // The same record can come again.
+    expect(heldCall(record, request)).toEqual(request)
   })
 
   it("takes the gate's request when it differs, and keeps the written one", () => {

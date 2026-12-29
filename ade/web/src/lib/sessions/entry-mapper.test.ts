@@ -2236,7 +2236,7 @@ describe('applyEntryUpsert', () => {
       )
       expect(row).toMatchObject({
         functionId: 'notes::update',
-        input: { path },
+        input: { path, fs_scope: { root: '/w' } },
         unresolvedTarget: false,
       })
       expect((row as FunctionCallMessage).inputExcerpt).toBeUndefined()
