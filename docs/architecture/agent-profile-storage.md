@@ -75,9 +75,10 @@ Profiles reach `agents_folder` from three places, and `directory::agents::list`
 `global` and `builtin` mark the user-global root and the bundled profiles.
 `modified` says whether a kit's or worker's file differs from what it wrote.
 A kit install or update never replaces an existing profile without saying so:
-each collision is a warning in the plan with a replace / keep choice, and a
-kept file is recorded as `skipped` in `kits.lock` (see the iii-directory
-README, Kits).
+each collision is a warning in the plan with a replace / keep choice, a
+profile written or edited in the project is never replaced without that
+choice, and a kept file is recorded as `skipped` in `kits.lock` (see the
+iii-directory README, Kits).
 
 ## Composer placeholder
 

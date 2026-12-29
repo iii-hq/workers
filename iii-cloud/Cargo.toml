@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-cloud"
-version = "0.2.22"
+version = "0.2.23"
 edition = "2024"
 publish = false
 
@@ -46,6 +46,9 @@ aho-corasick = "1"
 memchr = "2"
 sha1 = "0.10"
 sha2 = "0.10"
+# The identity tokens of iii cloud (src/identity.rs): their signature and their parts.
+ring = "0.17"
+base64 = "0.22"
 hex = "0.4"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
