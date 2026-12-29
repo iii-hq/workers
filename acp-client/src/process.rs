@@ -329,6 +329,19 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     })
 }
 
+/// The agent's ordinary transport for both short requests and a chat.
+pub(crate) fn spawn_entry(
+    entry: &crate::config::AgentEntry,
+    spec: &SpawnSpec<'_>,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    if crate::pi::direct(entry) {
+        let args = crate::pi::args(spec);
+        let spec = SpawnSpec { args: &args, ..*spec };
+        return start(&spec, crate::pi::bridge::connect);
+    }
+    spawn(spec)
+}
+
 /// `spawn` for Codex's own app server: it doesn't speak ACP, so a bridge in
 /// this worker does.
 pub(crate) fn spawn_app_server(

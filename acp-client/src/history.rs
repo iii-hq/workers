@@ -568,9 +568,9 @@ impl Manager {
             also: &[],
         };
         let (budget, grace) = (timings.history, timings.stop_grace);
-        let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));
+        let mut offer = wire::short_offer(entry, self.v2_refused(&entry.key));
         let (mut agent, replay, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn(&spec) {
+            let (agent, mut inbound) = match process::spawn_entry(entry, &spec) {
                 Ok(started) => started,
                 Err(SpawnError::NotFound(_)) => {
                     return Loaded::Failed(format!(

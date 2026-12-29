@@ -132,9 +132,9 @@ impl Manager {
         };
         let mut cache = self.cache(key).await.unwrap_or_else(|| AgentCache::new(""));
         let stop_grace = self.options.probe.stop_grace;
-        let mut offer = wire::offer(entry.protocol, cache.v2_refused);
+        let mut offer = wire::short_offer(&entry, cache.v2_refused);
         let (mut agent, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn(&spec) {
+            let (agent, mut inbound) = match process::spawn_entry(&entry, &spec) {
                 Ok(started) => started,
                 Err(SpawnError::NotFound(_)) => {
                     return Ok(failed(format!(

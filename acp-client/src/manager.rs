@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
+use crate::builtin::{Builtin, Found, declared_files, detect_with, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -268,7 +268,11 @@ impl Manager {
                 .collect();
         }
         // A CLI missing for a moment (mid reinstall) must not end a turn.
-        let keep = |e: &AgentEntry| missed || self.runs.live_sessions(&e.key) > 0;
+        let pi_rpc = new.pi_rpc;
+        let keep = |e: &AgentEntry| {
+            (e.key != "pi" || pi_rpc == old.pi_rpc)
+                && (missed || self.runs.live_sessions(&e.key) > 0)
+        };
         merge(
             &mut new,
             &raw,
@@ -278,6 +282,9 @@ impl Manager {
             &old,
             &keep,
         );
+        if let Some(pi) = new.agents.get_mut("pi").filter(|e| crate::pi::direct(e)) {
+            pi.protocol = 2;
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -406,6 +413,7 @@ impl Manager {
         {
             return missed(applying, "the last detection has not returned");
         }
+        let pi_rpc = new.pi_rpc;
         let path = self.agent_path_with(new.login_shell_path);
         let raw = raw.clone();
         #[cfg(feature = "test-fixtures")]
@@ -418,7 +426,7 @@ impl Manager {
                     hook();
                 }
                 let path = path.as_deref();
-                (detect(table, path), declared_files(&raw, path))
+                (detect_with(table, path, pi_rpc), declared_files(&raw, path))
             }));
         let timeout = self.options.detect_timeout.unwrap_or(DETECT_TIMEOUT);
         match tokio::time::timeout(timeout, detection).await {

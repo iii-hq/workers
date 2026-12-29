@@ -343,6 +343,10 @@ impl Found {
 /// `needs` is found, `npx`, or the row's bare command without it. Relative and empty entries would resolve in a
 /// conversation's folder, so they are not searched.
 pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
+    detect_with(table, agent_path, false)
+}
+
+pub(crate) fn detect_with(table: &[Builtin], agent_path: Option<&str>, pi_rpc: bool) -> Vec<Found> {
     let dirs = absolute_dirs(agent_path);
     let found = |key, path: PathBuf, watched: &Path, fallback| {
         let canonical = std::fs::canonicalize(watched).ok();
@@ -361,6 +365,10 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
     table
         .iter()
         .filter_map(|row| {
+            if pi_rpc && row.key == "pi" && row.command == "pi-acp" {
+                let path = find(&dirs, "pi")?;
+                return Some(found(row.key, path.clone(), &path, false));
+            }
             if let Some(path) = find(&dirs, row.command) {
                 return Some(found(row.key, path.clone(), &path, false));
             }

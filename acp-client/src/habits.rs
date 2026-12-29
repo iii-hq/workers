@@ -144,7 +144,7 @@ impl Habits {
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
         // `npx`, or Node itself, runs the adapter named in its arguments.
-        if entry.args.iter().any(|arg| names_package(arg, "pi-acp")) {
+        if crate::pi::direct(entry) || entry.args.iter().any(|arg| names_package(arg, "pi-acp")) {
             return &PI;
         }
         // On Windows a program from npm is a `.cmd`.

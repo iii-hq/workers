@@ -34,6 +34,12 @@ pub fn offer(protocol: u8, refused: bool) -> Wire {
     }
 }
 
+/// Short requests use v1 for a bridge that offers resume but neither
+/// history replay, session listing nor sign-out. V2 implies all three.
+pub(crate) fn short_offer(entry: &crate::config::AgentEntry, refused: bool) -> Wire {
+    offer(entry.protocol, refused || crate::pi::direct(entry))
+}
+
 pub fn initialize_params(wire: Wire) -> Value {
     let client = json!({"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")});
     match wire {

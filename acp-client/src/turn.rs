@@ -689,6 +689,7 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        let pi_rpc = pi::direct(&self.entry);
         let mut pi_asks = None;
         let mut once_only = false;
         match Habits::asks_by(&self.entry).filter(|_| asks) {
@@ -720,7 +721,7 @@ impl Turn {
                 once_only = given.once_only;
             }
             Some(AsksBy::Extension) => {
-                let asks = pi::Asks::prepare(&mut env);
+                let asks = if pi_rpc { pi::Asks::write(&mut env) } else { pi::Asks::prepare(&mut env) };
                 pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
             }
             None => {}
@@ -771,7 +772,7 @@ impl Turn {
                         iii_url: engine_url.clone(),
                     },
                 ),
-                None => process::spawn(&spec),
+                None => process::spawn_entry(entry, &spec),
             };
             let (process, mut inbound) = match spawned {
                 Ok(spawned) => spawned,
@@ -788,14 +789,12 @@ impl Turn {
                 }
                 Err(SpawnError::Failed(error)) => return Err(Failure::Other(error)),
             };
-            let offered = match direct {
-                Some(_) => Wire::V2,
-                None => offer,
-            };
+            let bridged = direct.is_some() || pi_rpc;
+            let offered = if bridged { Wire::V2 } else { offer };
             let opened = tokio::select! {
                 opened = async {
                     let limit = self.timings().rpc;
-                    let opened = self.open(&process, &mut inbound, cwd, offered, direct.is_some()).await?;
+                    let opened = self.open(&process, &mut inbound, cwd, offered, bridged).await?;
                     match &pi_asks {
                         Some(asks) if !asks.loaded(limit).await => {
                             Err(self.asks_nobody("it did not load the extension that asks"))
@@ -930,9 +929,8 @@ impl Turn {
 
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
     /// the row names when the agent can resume or load it, else a new one,
-    /// which the last value tells. `direct`: through Codex's app server, whose
-    /// sign-in and lists the adapter still serves, so what `initialize` says
-    /// about those isn't kept for the agent.
+    /// which the last value tells. A bridge speaks v2 for turns alone.
+    /// Its probe knows what sign-in and lists the agent really offers.
     async fn open(
         &mut self,
         process: &AgentProcess,

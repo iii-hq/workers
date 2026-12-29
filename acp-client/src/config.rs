@@ -143,6 +143,8 @@ pub struct Settings {
     pub protocol_v2: bool,
     /// The built-in Codex runs its turns through its own app server.
     pub codex_app_server: bool,
+    /// Run the built-in pi through its own RPC, including the probe.
+    pub pi_rpc: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -258,6 +260,14 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    let pi_rpc = match present(&raw.0, "pi_rpc") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue("pi_rpc", "Talk to pi without its adapter must be true or false."));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -268,6 +278,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         auto_detect,
         protocol_v2,
         codex_app_server,
+        pi_rpc,
         issues,
     }
 }
@@ -861,6 +872,21 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    /// An old configuration or a typo must keep pi-acp.
+    #[test]
+    fn pi_rpc_requires_an_explicit_yes() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"pi_rpc": null}), false, 0),
+            (json!({"pi_rpc": false}), false, 0),
+            (json!({"pi_rpc": true}), true, 0),
+            (json!({"pi_rpc": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.pi_rpc, s.issues.len()), (on, issues), "{raw}");
+        }
     }
 
     #[test]

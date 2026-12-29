@@ -1027,9 +1027,9 @@ async fn start(
         cwd,
         also: if links { DISPLAY_ENV } else { &[] },
     };
-    let mut offer = wire::offer(entry.protocol, false);
+    let mut offer = wire::short_offer(entry, false);
     loop {
-        let (started, inbound) = match process::spawn(&spec) {
+        let (started, inbound) = match process::spawn_entry(entry, &spec) {
             Ok(started) => started,
             Err(SpawnError::NotFound(_)) => {
                 return Err(format!(

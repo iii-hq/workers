@@ -134,9 +134,9 @@ async fn run(
         also: &[],
     };
     // The probe always offers what the entry wants: it is how a refusal clears.
-    let mut offer = wire::offer(entry.protocol, false);
+    let mut offer = wire::short_offer(entry, false);
     loop {
-        let (mut agent, mut inbound) = match process::spawn(&spec) {
+        let (mut agent, mut inbound) = match process::spawn_entry(entry, &spec) {
             Ok(started) => started,
             Err(SpawnError::NotFound(_)) => {
                 let detail = format!("`{}` was not found on the worker's PATH", entry.command);

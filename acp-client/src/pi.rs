@@ -9,7 +9,30 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
+use crate::config::AgentEntry;
 use crate::probe;
+
+pub(crate) mod bridge;
+mod events;
+mod models;
+mod turn;
+
+/// Only a detected entry. A person's own command always speaks ACP.
+pub(crate) fn direct(entry: &AgentEntry) -> bool {
+    entry.builtin && entry.key == "pi" && std::path::Path::new(&entry.command).ends_with("pi")
+}
+
+/// The entry itself takes no arguments, so sign-in opens pi's terminal.
+pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>) -> Vec<String> {
+    let mut args = vec!["--mode".into(), "rpc".into()];
+    if spec.session.is_none() {
+        args.push("--offline".into());
+    }
+    if let Some(file) = spec.env.get(ASKS) {
+        args.extend(["--extension".into(), file.clone()]);
+    }
+    args
+}
 
 /// The program pi-acp starts as pi.
 const PI_ACP_COMMAND: &str = "PI_ACP_PI_COMMAND";
@@ -42,9 +65,7 @@ pub(crate) struct Asks {
 impl Asks {
     /// Writes the files and points `env` at them.
     pub(crate) fn prepare(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
-        let asks = Asks {
-            folder: probe::temp_folder()?,
-        };
+        let asks = Self::write(env)?;
         let starter = asks.folder.path().join(starter::NAME);
         std::fs::write(&starter, starter::TEXT)?;
         #[cfg(unix)]
@@ -52,10 +73,17 @@ impl Asks {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&starter, std::fs::Permissions::from_mode(0o700))?;
         }
-        std::fs::write(asks.extension(), EXTENSION)?;
         let own = env.insert(PI_ACP_COMMAND.into(), starter.display().to_string());
         let own = own.unwrap_or_else(|| starter::PI.into());
         env.insert(COMMAND.into(), own);
+        Ok(asks)
+    }
+
+    pub(crate) fn write(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
+        let asks = Asks {
+            folder: probe::temp_folder()?,
+        };
+        std::fs::write(asks.extension(), EXTENSION)?;
         env.insert(ASKS.into(), asks.extension().display().to_string());
         Ok(asks)
     }
