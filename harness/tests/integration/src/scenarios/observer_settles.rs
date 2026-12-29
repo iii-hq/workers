@@ -30,7 +30,8 @@ pub(super) fn scenario() -> ScenarioFixture {
     let rule = json!({
         "function_id": ON_CHANGED,
         "filters": { "input.scope": { "$eq": SCOPE } },
-        "target": { "function_id": SETTLE }
+        "target": { "function_id": SETTLE },
+        "once": true
     });
 
     Scenario::new(
@@ -83,8 +84,12 @@ pub(super) fn scenario() -> ScenarioFixture {
                 Request::new()
                     .turn_request_step(1)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
-                    .messages_subset([json!({ "role": "function_result",
-                        "function_call_id": "call-observe", "is_error": false })])
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result",
+                                "function_call_id": "call-observe", "is_error": false }),
+                    ])
                     .tools_subset([]),
             )
             .respond(Response::text("I will.", 10, 2)),

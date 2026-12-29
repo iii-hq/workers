@@ -20,8 +20,8 @@ pub const ID: &str = "harness::settle";
 pub const DESC: &str = "Say that this conversation is done: it moves under Settled in the person's \
      list, nothing of it is touched, and the next message opens it again. Only when the person \
      asked for it, as your last call. For \"once X happens, settle\", make it the `target` of a \
-     harness::observe: no turn starts for it. `settled: false` takes it back. Only the main \
-     conversation, never a sub-agent's or a side chat's.";
+     harness::observe with `once: true`: no turn starts for it. `settled: false` takes it \
+     back. Only the main conversation, never a sub-agent's or a side chat's.";
 
 /// What a call answers while something waits.
 pub const WAITS: &str = "Something in this conversation waits for the person, so it stays open";

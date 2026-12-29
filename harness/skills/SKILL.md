@@ -126,7 +126,8 @@ Consumer-facing:
 - `harness::settle` — say that this conversation is done, when the person asked
   for it ("and then settle this"), as the last thing you do; it always means the
   calling conversation. For "once X happens, settle", make it the `target` of a
-  `harness::observe`: no turn starts for it. Never on your own idea.
+  `harness::observe` with `once: true`: no turn starts for it. Never on your own
+  idea.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
