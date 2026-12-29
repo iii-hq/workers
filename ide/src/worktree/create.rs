@@ -19,7 +19,8 @@ pub const CREATE_FN_ID: &str = "shell::worktree::create";
 /// Writing the files of a very large repository, and its `post-checkout` hook.
 const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
 
-/// It was stopped half-way, and its folder could not be taken back.
+/// Its folder is still there: it could not be taken back, or git could not be
+/// asked about it. A cancel never makes "nothing is left" of this one.
 const LEFT: &str = "S226";
 
 // Like every request type here, NOT `deny_unknown_fields`: the engine injects
@@ -306,15 +307,25 @@ async fn make(
         Some(_) => step(CHECKOUT, Status::Warning, Some("a hook failed")),
         None => step(CHECKOUT, Status::Done, None),
     }
-    let (base, commit, base_note) = match start {
+    let mut notes: Vec<String> = Vec::new();
+    let (base, commit) = match start {
         Some(start) => {
+            notes.extend(start.note);
             // A branch given by name can have moved on until git read it.
-            let head = base::commit_of(at(&folder), "HEAD").await?;
-            (Some(start.name), head.or(Some(start.commit)), start.note)
+            let commit = match base::commit_of(at(&folder), "HEAD").await {
+                Ok(head) => head.or(Some(start.commit)),
+                // The worktree is there all the same: a hook can break the
+                // repository's settings after git wrote every file.
+                Err(_) => {
+                    notes.push("Git could not say afterwards which commit it is on.".into());
+                    None
+                }
+            };
+            (Some(start.name), commit)
         }
-        None => (None, None, None),
+        None => (None, None),
     };
-    let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
+    notes.extend(hook_note);
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
         folder: same_subfolder(&worktrees, &cwd, &folder),
@@ -372,7 +383,7 @@ async fn add(
     };
     let branch_taken = taken(&format!("a branch named '{branch}'"));
     let folder_taken = taken(&format!("'{path}'"));
-    let mut left = false;
+    let detail = out.stderr.trim();
     if out.code.is_none() {
         // Stopped half-way. Git takes back only what it was still writing: not
         // a folder whose hook runs already. One that was gone when git ended is
@@ -380,15 +391,36 @@ async fn add(
         if out.left {
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-            left = folder.symlink_metadata().is_ok();
+            // Said before anything else is asked: git can fail at that too, and
+            // then nobody would hear of the folder.
+            if folder.symlink_metadata().is_ok() {
+                return Err(FsError::new(
+                    LEFT,
+                    format!("{detail}, but {path} could not be removed; remove it by hand"),
+                ));
+            }
         }
-    } else if !branch_taken
-        && !folder_taken
-        && holder(repo, branch).await?.as_deref() == Some(folder)
-    {
-        // Git takes a worktree back itself when its checkout fails. One it
-        // still lists is whole: only the hook after the checkout failed.
-        return Ok(Some("The repository's post-checkout hook failed.".into()));
+    } else if !branch_taken && !folder_taken {
+        match holder(repo, branch).await {
+            // Git takes a worktree back itself when its checkout fails. One it
+            // still lists is whole: only the hook after the checkout failed.
+            Ok(Some(there)) if there == folder => {
+                return Ok(Some("The repository's post-checkout hook failed.".into()));
+            }
+            Ok(_) => {}
+            // The hook can have broken the repository's settings as well: then
+            // git says nothing any more, and nothing can be taken back.
+            Err(e) if folder.symlink_metadata().is_ok() => {
+                let why = e.message;
+                return Err(FsError::new(
+                    LEFT,
+                    format!(
+                        "git worktree add failed. {path} is there, but could not be checked: {why}"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
     }
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
@@ -397,19 +429,20 @@ async fn add(
         && holder(repo, branch).await?.is_none()
     {
         let full = format!("refs/heads/{branch}");
-        let args = ["update-ref", "-d", &full, &start.commit];
-        if git(repo, &args, QUICK).await?.ok() {
-            // The upstream it got when it starts from a remote branch.
-            let section = format!("branch.{branch}");
-            git(repo, &["config", "--remove-section", &section], QUICK).await?;
+        // A start given by name can have moved on until git read it.
+        let moved = match start.rev == start.commit {
+            true => None,
+            false => base::commit_of(repo, &start.rev).await?,
+        };
+        for commit in [Some(&start.commit), moved.as_ref()].into_iter().flatten() {
+            let args = ["update-ref", "-d", &full, commit];
+            if git(repo, &args, QUICK).await?.ok() {
+                // The upstream it got when it starts from a remote branch.
+                let section = format!("branch.{branch}");
+                git(repo, &["config", "--remove-section", &section], QUICK).await?;
+                break;
+            }
         }
-    }
-    let detail = out.stderr.trim();
-    if left {
-        return Err(FsError::new(
-            LEFT,
-            format!("{detail}, but {path} could not be removed; remove it by hand"),
-        ));
     }
     Err(FsError::new(
         "S216",

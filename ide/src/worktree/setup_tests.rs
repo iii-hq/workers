@@ -10,6 +10,12 @@ fn sh(cwd: &Path, args: &[&str]) -> String {
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(cwd)
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(
@@ -291,6 +297,42 @@ async fn a_cancel_that_leaves_the_folder_says_so() {
     assert_eq!(told.phase, Phase::Failed);
     assert!(told.error.unwrap().contains("repo.a"));
     assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
+}
+
+// Prevents: "nothing is left" because git could not be asked about the branch.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_is_left_is_told_also_when_git_fails_after_it() {
+    let (_dir, repo) = cloned();
+    let config = repo.join(".git/config");
+    let whole = std::fs::read(&config).unwrap();
+    let started = repo.with_file_name("started");
+    let script = format!(
+        "echo '[broken' >> '{}'\ntouch '{}'\nsleep 600",
+        config.display(),
+        started.display()
+    );
+    after_checkout(&repo, &script);
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let answer = all.cancel("chat").await;
+    assert!(!answer.cancelled, "{answer:?}");
+    assert!(answer.setup.unwrap().error.unwrap().contains("repo.a"));
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
+    assert!(repo.with_file_name("repo.a").exists());
+    // By hand, as it says: the branch is still there for it.
+    std::fs::write(&config, whole).unwrap();
+    assert_eq!(sh(&repo, &["branch", "--list", "a"]), "+ a");
 }
 
 #[cfg(unix)]
@@ -594,4 +636,23 @@ sleep 600 & wait
     assert!(answer.cancelled, "{answer:?}");
     assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
     assert_eq!(sh(&repo, &["branch", "--list", "a"]), "");
+}
+
+#[tokio::test]
+async fn a_cancel_has_its_answer_also_when_the_id_was_used_again_at_once() {
+    let all = Setups::new(None);
+    let first = all.begin("chat").unwrap();
+    let cancel = {
+        let all = all.clone();
+        tokio::spawn(async move { all.cancel("chat").await })
+    };
+    first.cancelled().await;
+    // What `end` does, before the first one is dropped.
+    first.change(|snapshot| snapshot.finish(Phase::Cancelled, now_ms()));
+    let _second = all.begin("chat").unwrap();
+    let answer = cancel.await.unwrap();
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(answer.setup.unwrap().phase, Phase::Cancelled);
+    drop(first);
+    assert_eq!(all.get("chat").unwrap().phase, Phase::Running);
 }

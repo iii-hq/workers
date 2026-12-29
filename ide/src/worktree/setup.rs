@@ -212,7 +212,12 @@ impl Setups {
         // The same id again is a new try. Its revision goes on, so that a
         // page never takes the old one's last word for newer.
         let old = kept.iter().position(|k| k.snapshot.id == id);
-        let revision = old.map_or(0, |at| kept.remove(at).snapshot.revision + 1);
+        let revision = old.map_or(0, |at| {
+            let old = kept.remove(at);
+            // Its last word, for a cancel that still waits for it.
+            old.ended.send_replace(Some(old.snapshot.clone()));
+            old.snapshot.revision + 1
+        });
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         kept.push(Kept {
             number,
@@ -239,7 +244,6 @@ impl Setups {
         drop(kept);
         let setup = Setup {
             all: self.clone(),
-            id: id.into(),
             number,
             cancelled,
         };
@@ -288,7 +292,7 @@ impl Setups {
 
     /// One call for all that changes within [`COALESCE`], with what it is by
     /// then. The last word is never left out.
-    fn announce(self: &Arc<Self>, id: &str) {
+    fn announce(self: &Arc<Self>, number: u64) {
         // Without a runtime the worker is going down.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -298,7 +302,7 @@ impl Setups {
         }
         {
             let mut kept = self.lock();
-            let Some(one) = kept.iter_mut().find(|k| k.snapshot.id == id) else {
+            let Some(one) = kept.iter_mut().find(|k| k.number == number) else {
                 return;
             };
             if std::mem::replace(&mut one.due, true) {
@@ -306,12 +310,12 @@ impl Setups {
             }
         }
         let this = self.clone();
-        let id = id.to_string();
         runtime.spawn(async move {
             tokio::time::sleep(COALESCE).await;
             let snapshot = {
                 let mut kept = this.lock();
-                let Some(one) = kept.iter_mut().find(|k| k.snapshot.id == id) else {
+                // Gone when the id was used again: the new try tells its own.
+                let Some(one) = kept.iter_mut().find(|k| k.number == number) else {
                     return;
                 };
                 one.due = false;
@@ -336,7 +340,6 @@ impl Setups {
 /// The one a call works on.
 pub struct Setup {
     all: Arc<Setups>,
-    id: String,
     number: u64,
     cancelled: watch::Receiver<bool>,
 }
@@ -351,7 +354,7 @@ impl Setup {
             change(&mut one.snapshot);
             one.snapshot.revision += 1;
         }
-        self.all.announce(&self.id);
+        self.all.announce(self.number);
     }
 
     pub fn step(&self, id: &str, status: Status, detail: Option<&str>) {
@@ -467,7 +470,7 @@ impl Drop for Setup {
         });
         drop(kept);
         if interrupted {
-            self.all.announce(&self.id);
+            self.all.announce(self.number);
         }
     }
 }

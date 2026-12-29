@@ -266,7 +266,7 @@ async fn one_that_is_being_made_is_handed_out_when_it_is_whole() {
     let listed = sh(&r.repo, &["worktree", "list"]);
     assert_eq!(listed.lines().count(), 2, "git lists it already");
     let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    super::super::git::somebody_waits(&r.repo.with_file_name("repo.a")).await;
     assert!(!second.is_finished());
     std::fs::write(&go, "").unwrap();
     let second = second.await.unwrap().unwrap();
@@ -283,7 +283,7 @@ async fn one_that_was_taken_back_is_made_again() {
     let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     let held = super::super::git::hold(Path::new(&made.path)).await;
     let second = tokio::spawn(create(ask(&r.repo, Some("a")), cfg(), None));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    super::super::git::somebody_waits(Path::new(&made.path)).await;
     assert!(!second.is_finished());
     sh(&r.repo, &["worktree", "remove", &made.path]);
     drop(held);
@@ -517,6 +517,67 @@ async fn a_failing_hook_keeps_the_worktree_and_is_named() {
     }
 }
 
+/// A hook of the repository's own, as `sh`.
+#[cfg(unix)]
+fn after_checkout(r: &Repos, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = r.repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// Prevents: an error, or "cancelled", for a worktree that is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_breaks_the_settings_does_not_lose_the_worktree() {
+    let r = repos();
+    let config = r.repo.join(".git/config");
+    after_checkout(&r, &format!("echo '[broken' >> '{}'", config.display()));
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    assert!(made.created);
+    assert_eq!(made.commit, None);
+    assert!(made.note.unwrap().contains("which commit it is on"));
+    assert!(Path::new(&made.path).join("base.txt").exists());
+}
+
+// Prevents: git's bare words about a setting, while a whole worktree is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_that_breaks_the_settings_and_fails_leaves_a_folder_that_is_named() {
+    let r = repos();
+    let config = r.repo.join(".git/config");
+    let before = std::fs::read(&config).unwrap();
+    let breaks = format!("echo '[broken' >> '{}'\nexit 1", config.display());
+    after_checkout(&r, &breaks);
+    let error = create(ask(&r.repo, Some("a")), cfg(), None)
+        .await
+        .unwrap_err();
+    let folder = r.repo.with_file_name("repo.a");
+    // Not the code a cancel in this moment would turn into "nothing is left".
+    assert_eq!(error.code, "S226");
+    let named = format!("{} is there", folder.display());
+    assert!(error.message.contains(&named), "{}", error.message);
+    assert!(folder.join("base.txt").exists());
+    // Git can be asked again, and still has all of it.
+    std::fs::write(&config, before).unwrap();
+    assert_eq!(sh(&folder, &["branch", "--show-current"]), "a");
+    assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+}
+
+/// An empty `core.hooksPath` turns hooks off, and is no reason to refuse.
+#[cfg(unix)]
+#[tokio::test]
+async fn with_hooks_turned_off_there_is_a_worktree_and_no_hook_runs() {
+    let r = repos();
+    after_checkout(&r, "touch ran.txt");
+    sh(&r.repo, &["config", "core.hooksPath", ""]);
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
+    assert_eq!(made.note, None);
+    assert!(Path::new(&made.path).join("base.txt").exists());
+    assert!(!Path::new(&made.path).join("ran.txt").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
@@ -677,13 +738,62 @@ async fn the_remotes_default_branch_counts_before_a_local_main() {
     assert_eq!(made.commit, Some(develop));
 }
 
+// Prevents: a new branch left behind because its base moved on just before.
+#[tokio::test]
+async fn a_failed_checkout_leaves_no_branch_also_when_its_base_moved_on() {
+    let r = repos();
+    sh(&r.repo, &["config", "filter.no.clean", "cat"]);
+    sh(&r.repo, &["config", "filter.no.smudge", "false"]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let before = sh(&r.repo, &["rev-parse", "main"]);
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    commit(&r.repo, "file.no", "cannot be checked out");
+    let start = Start {
+        rev: "main".into(),
+        name: "main".into(),
+        commit: before,
+        note: None,
+        remote: Remote::NotAsked,
+    };
+    let config = cfg();
+    let at = At {
+        dir: &r.repo,
+        cfg: &config,
+    };
+    let folder = folder_for(&r.repo, "a");
+    let refused = add(at, &folder, "a", Some(&start), None).await;
+    assert_eq!(refused.unwrap_err().code, "S216");
+    assert!(!folder.exists());
+    assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
+}
+
 /// Git makes the branch first and finds the folder taken after that.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
+    use std::os::unix::fs::PermissionsExt;
     let r = repos();
     let folder = r.repo.with_file_name("repo.a");
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(folder.join("theirs.txt"), "theirs").unwrap();
+    let seen = r.repo.with_file_name("seen");
+    // Later than any look of this worker: git has made the branch by then.
+    let hook = r.repo.join(".git/hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+[ "$1" = committed ] || exit 0
+while read -r old new ref; do
+  if [ "$ref" = refs/heads/a ] && [ ! -e '{seen}' ]; then
+    git rev-parse refs/heads/a > '{seen}'
+    mkdir '{folder}' && echo theirs > '{folder}/theirs.txt'
+  fi
+done
+exit 0
+"#,
+        seen = seen.display(),
+        folder = folder.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let start = Start {
         rev: "origin/main".into(),
         name: "origin/main".into(),
@@ -697,6 +807,8 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         cfg: &cfg,
     };
     assert!(add(repo, &folder, "a", Some(&start), None).await.is_err());
+    let made = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(made.trim(), start.commit, "the branch was there");
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");
