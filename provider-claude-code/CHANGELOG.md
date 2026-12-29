@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code knows when and how to use a canvas.** The note sessions get about
+  iii says that screens are shown on a canvas of the `canvas` worker before they
+  are built, where its guide is (`directory::skills::get id=canvas`, then
+  `id=canvas/craft`), how to pull what a canvas has and save to it, and to give
+  the session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. A conversation that
+  already has the note keeps the old one until it is compacted or you start a new
+  one.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`

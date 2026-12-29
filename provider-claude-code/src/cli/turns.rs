@@ -27,6 +27,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
+- When the `canvas::` functions exist, show screens on a canvas before you build them: the person sees them side by side in the iii app, plays them and writes notes on them, and the notes come to you as a message. Do it when they ask for a design, a prototype, a mockup or a new UI, or speak of a canvas. First read how: `iii call directory::skills::get id=canvas`, then `id=canvas/craft`. Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::notes::read`; save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`. Give your `session_id`, written out, in every `canvas::` call: without it the call counts as the person's, and their notes don't reach you.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -3986,6 +3987,27 @@ mod tests {
         assert!(files.starts_with("In every reply, "), "{files}");
         // The form the console opens (`parseMarkdownFileLink`).
         assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
+    }
+
+    // Prevents: a session that describes screens in the chat, or draws them as
+    // if it were the person, with the notes going nowhere.
+    #[test]
+    fn the_iii_note_says_how_to_work_with_a_canvas() {
+        let bullet = III_NOTE
+            .lines()
+            .find(|line| line.contains("`canvas::` functions exist"))
+            .unwrap();
+        assert!(bullet.starts_with("- When the "), "{bullet}");
+        for said in [
+            "a design, a prototype, a mockup or a new UI, or speak of a canvas",
+            "`iii call directory::skills::get id=canvas`, then `id=canvas/craft`",
+            "Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::notes::read`",
+            "save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`",
+            "Give your `session_id`, written out, in every `canvas::` call",
+            "without it the call counts as the person's, and their notes don't reach you",
+        ] {
+            assert!(bullet.contains(said), "{said} is missing from {bullet}");
+        }
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

@@ -7,6 +7,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The agents know when and how to use a canvas.** The note on iii says that
+  screens are shown on a canvas of the `canvas` worker before they are built,
+  where its guide is (`directory::skills::get id=canvas`, then
+  `id=canvas/craft`), how to pull what a canvas has and save to it, and to give
+  the session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. Codex, Antigravity and
+  every other agent that gets the note have it.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
