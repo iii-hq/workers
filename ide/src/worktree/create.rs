@@ -368,13 +368,27 @@ async fn add(
         // Stopped half-way, so git could not take its own folder back.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-    } else if !branch_taken
-        && !folder_taken
-        && holder(repo, branch).await?.as_deref() == Some(folder)
-    {
-        // Git takes a worktree back itself when its checkout fails. One it
-        // still lists is whole: only the hook after the checkout failed.
-        return Ok(Some(HOOK_FAILED.into()));
+    } else if !branch_taken && !folder_taken {
+        match holder(repo, branch).await {
+            // Git takes a worktree back itself when its checkout fails. One it
+            // still lists is whole: only the hook after the checkout failed.
+            Ok(Some(there)) if there == folder => {
+                return Ok(Some(HOOK_FAILED.into()));
+            }
+            Ok(_) => {}
+            // The hook can have broken the repository's settings as well: then
+            // git says nothing any more, and nothing can be taken back.
+            Err(e) if folder.symlink_metadata().is_ok() => {
+                let why = e.message;
+                return Err(FsError::new(
+                    "S216",
+                    format!(
+                        "git worktree add failed. {path} is there, but could not be checked: {why}"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
     }
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
