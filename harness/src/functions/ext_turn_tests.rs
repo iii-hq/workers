@@ -37,6 +37,8 @@ pub(crate) struct Data {
     pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
@@ -189,6 +191,15 @@ impl Data {
                 if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
             {
                 Err("state unavailable".into())
+            }
+            "harness::state::compare-and-set"
+                if scope == crate::limit_wait::SCOPE && !self.limit_swap_errors.is_empty() =>
+            {
+                if self.limit_swap_errors.remove(0) {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Err("no answer in time".into())
             }
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())

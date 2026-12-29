@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::json;
 
-use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
+use super::{Ended, How, Limit, Trier, Wait, WaitState, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -305,7 +305,7 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
         ended.worked = true;
     }
     let carry_on = deps.cfg().await.limits.carry_on;
-    let settled = store::update(deps, &session_id, |wait| {
+    let next = |wait: Option<&Wait>| {
         // A harness that went down before the turn's end was through tells of it
         // again: it is noted already, with what the person has said since.
         let noted = wait.filter(|wait| {
@@ -317,10 +317,17 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
             Some(wait) => Some(wait.clone()),
             None => decide::next(wait, &ended, carry_on, now),
         })
-    })
-    .await;
+    };
+    let settled = store::persistently(|| store::update(deps, &session_id, next)).await;
     if let Err(error) = settled {
         tracing::warn!(%session_id, %error, "could not keep what a chat does at its usage limit");
+    }
+    // Switched on meanwhile, before there was a record it could have changed.
+    if !carry_on
+        && deps.cfg().await.limits.carry_on
+        && let Err(error) = control::setting_changed(deps, true).await
+    {
+        tracing::warn!(%session_id, %error, "could not have a chat wait for its usage limit");
     }
 }
 

@@ -377,12 +377,23 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     } else {
         format!("The chat is still in {from_name}. Try the switch again.")
     };
-    let waited = crate::child_report::waited_after(deps, id).await;
-    if let Err(error) = super::ext_turn::forget(deps, id).await {
+    let not_cleared = |error: HarnessError| {
         tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
-        return Err(HarnessError::State(format!(
+        HarnessError::State(format!(
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
-        )));
+        ))
+    };
+    let waited = crate::child_report::waited_after(deps, id)
+        .await
+        .map_err(not_cleared)?;
+    if let Err(error) = super::ext_turn::forget(deps, id).await {
+        // Without its wait or its turn, nothing carries the chat on any more.
+        if let Some(waited) = &waited
+            && matches!(crate::child_report::waited_after(deps, id).await, Ok(None))
+        {
+            crate::child_report::say_over(deps, waited).await;
+        }
+        return Err(not_cleared(error));
     }
     // What was said is in the transcript, which the next harness is given.
     crate::said::told(deps, id).await;
