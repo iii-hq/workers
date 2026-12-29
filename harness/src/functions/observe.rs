@@ -570,6 +570,19 @@ pub(crate) fn agents_never_call(function_id: &str) -> bool {
     agent_call_forbidden(function_id) || is_harness_event(function_id)
 }
 
+/// What the person's devices say in the notifications worker, what it tells
+/// them (the words of every chat's notifications), and the settings that are
+/// not one chat's own.
+const NOTIFICATIONS_PERSONS: &[&str] = &[
+    "notifications::present",
+    "notifications::shown",
+    "notifications::close",
+    "notifications::settings::set",
+    "notifications::on-changed",
+    "notifications::on-settings-changed",
+    "notifications::on-session-deleted",
+];
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -582,6 +595,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
         || function_id == "kanban::question::answer"
+        || NOTIFICATIONS_PERSONS.contains(&function_id)
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
         // A forged child-report event would use up a sibling's report.
@@ -643,6 +657,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "ade::conversations::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            "notifications::state::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -725,7 +740,16 @@ async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Opt
 /// the caller's turn, and `workflow-result::submit` the caller session it
 /// stamps. A delivered call skips that hook, so a binding's payload could pick
 /// the folder every node of a run works in, or deliver another node's result.
+///
+/// `notifications::chat::set` switches what the person is told of. An agent does
+/// that in the turn in which they say so, and says that it did.
 pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+    if target == "notifications::chat::set" {
+        return Some(format!(
+            "`{target}` is not a binding target: switch notifications in the turn in which the \
+             person asks for it. To tell them when something happens, target notifications::send"
+        ));
+    }
     matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
         format!(
             "`{target}` is not a binding target: a delivered call skips the pre-call hook \
@@ -3563,7 +3587,10 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
-        ] {
+        ]
+        .iter()
+        .chain(NOTIFICATIONS_PERSONS)
+        {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
         assert!(is_foreign_harness_control("claude::harness::release"));
@@ -3937,6 +3964,12 @@ pub(crate) mod tests {
         // A delivered submit could name another node's session as its own.
         let submit = policy_allowing(&["workflow-result::*"]);
         assert!(validate_call_target("workflow-result::submit", &submit).is_err());
+        // An observer tells the person something, and switches nothing.
+        let policy = policy_allowing(&["notifications::*"]);
+        assert!(validate_call_target("notifications::send", &policy).is_ok());
+        for switch in ["notifications::chat::set", "notifications::settings::set"] {
+            assert!(validate_call_target(switch, &policy).is_err(), "{switch}");
+        }
     }
 
     /// Prevents: a binding or post-turn validator on coder::scaffold-worker

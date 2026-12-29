@@ -225,7 +225,9 @@ stored one). A guest gives no yes in the person's place either: refused are
 allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
 by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
 the rest of home that is not an agent's: `home::state::*` and
-`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
+`home::{import,here,on-engine-change,on-session-deleted}`. Of notifications a
+guest sends, takes back and lists them, and reads the settings; it switches
+none and speaks for no device. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
 refused, as is `kanban::working::*`, by which kanban hears who works. What only the person

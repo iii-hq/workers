@@ -1,0 +1,23 @@
+# Agent permissions for the notifications worker.
+version: 1
+
+rules:
+  # What is open and what is on, as the state worker keeps it.
+  - '!notifications::state::*'
+  # What the person's devices say of themselves, and that the person closed one.
+  - '!notifications::present'
+  - '!notifications::shown'
+  - '!notifications::close'
+  - '!notifications::on-session-deleted'
+  # For the consoles: it carries the words of every chat's notifications.
+  - '!notifications::on-changed'
+  - '!notifications::on-settings-changed'
+  # It reaches the person and nobody else.
+  - notifications::send
+  - notifications::withdraw
+  - notifications::list
+  - notifications::settings::get
+  # Of the agent's own chat, and the chat shows it.
+  - notifications::chat::set
+  # Another chat, a project or everything: the person, in the settings.
+  - '!notifications::settings::set'

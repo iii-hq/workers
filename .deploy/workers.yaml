@@ -2612,6 +2612,18 @@ workers:
       binary: home
       targets: *id001
     publish: true
+  notifications:
+    source:
+      path: notifications
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: notifications
+      targets: *id001
+    publish: true
   control-plane:
     source:
       path: control-plane

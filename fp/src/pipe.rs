@@ -106,6 +106,14 @@ const CANVAS_READS: &[&str] = &[
 /// not here: it answers with names that other workers tell by who asks.
 const HOME_READS: &[&str] = &["home::get", "home::look"];
 
+/// What a step may do in the notifications worker. The rest is for the person's
+/// devices and settings.
+const NOTIFICATIONS_STEPS: &[&str] = &[
+    "notifications::send",
+    "notifications::withdraw",
+    "notifications::settings::get",
+];
+
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
 /// with its reason. The pipe or batch call is the approval surface a person
 /// reviews. A test fails when an entry is no longer denied.
@@ -578,6 +586,12 @@ fn forbidden_unprefixed_step(
         return Some(
             "these are the choices of a widget's form in the iii app — kanban::project::list and \
              kanban::milestone::list say the same, whole",
+        );
+    }
+    if function_id.starts_with("notifications::") && !NOTIFICATIONS_STEPS.contains(&function_id) {
+        return Some(
+            "only notifications::send, withdraw and settings::get are supported in a pipe — \
+             switch notifications from the turn in which the person asks for it",
         );
     }
     if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
@@ -1905,6 +1919,27 @@ mod tests {
         }
         // Another worker whose name ends alike is none of this.
         assert_eq!(forbidden_step("my-home::apply", true), None);
+    }
+
+    #[test]
+    fn a_step_tells_the_person_and_switches_nothing() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for step in NOTIFICATIONS_STEPS {
+                assert_eq!(forbidden_step(&format!("{prefix}{step}"), true), None);
+            }
+            for other in [
+                "notifications::list",
+                "notifications::present",
+                "notifications::shown",
+                "notifications::close",
+                "notifications::chat::set",
+                "notifications::settings::set",
+                "notifications::state::get",
+            ] {
+                let id = format!("{prefix}{other}");
+                assert!(forbidden_step(&id, false).is_some(), "{id}");
+            }
+        }
     }
 
     #[test]

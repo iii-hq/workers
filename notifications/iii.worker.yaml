@@ -1,0 +1,12 @@
+iii: v1
+name: notifications
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: notifications
+tags: [notifications, notify, alerts, console, chat]
+description: Tells the person something with `notifications::send`, on the one device they are at. On, off, or only for what they named, per chat, project and overall.
+dependencies:
+  state: "latest"

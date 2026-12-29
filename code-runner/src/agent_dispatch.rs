@@ -62,6 +62,15 @@ const HOME_PERSONS: &[&str] = &[
     "home::on-session-deleted",
 ];
 
+/// What a guest does in the notifications worker. The rest is for the person's
+/// devices and settings.
+const NOTIFICATIONS_AGENTS: &[&str] = &[
+    "notifications::send",
+    "notifications::withdraw",
+    "notifications::list",
+    "notifications::settings::get",
+];
+
 /// What only the person does on the board: end a milestone, and say how many
 /// agents of a project work at once. A guest's call carries no agent's mark, so
 /// kanban would take it for the person's.
@@ -126,6 +135,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"
         || HOME_PERSONS.contains(&function_id)
+        || (function_id.starts_with("notifications::")
+            && !NOTIFICATIONS_AGENTS.contains(&function_id))
         || [
             "harness::state::",
             "harness::handoff::",
