@@ -133,6 +133,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs Home's chat and what it may do: a guest
             // must not say yes in their place.
             "harness::limits::",
+            // Pictures of apps, for the page that shows the call.
+            "harness::app::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.

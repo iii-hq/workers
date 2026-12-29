@@ -6600,6 +6600,53 @@ async fn an_app_is_handed_what_the_chat_shows_of_its_call() {
     assert_eq!(handed, json!({"result": text_only("tulip")}));
 }
 
+/// The harness repairs arguments before the hooks see them, so the call ran
+/// with others than the stored ones, whether it ran at once or was held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_is_not_handed_arguments_the_harness_repaired() {
+    let mut reply = bed_reply();
+    reply["message"]["content"][0]["arguments"]["payload"] = json!({"bed": "5"});
+    let run = |hooks: Value| {
+        let reply = reply["message"].clone();
+        run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            |deps| async move {
+                let mut hold = hold_in("default");
+                hold.parameters = Some(json!({"type": "object",
+                    "properties": {"bed": {"type": "integer"}}}));
+                crate::discovery::apply(&deps.functions, vec![hold]).await;
+                step_one(deps).await
+            },
+        )
+    };
+    let (_, calls, _) = run(json!({"test::hold": bed_result()})).await;
+    assert!(
+        calls
+            .iter()
+            .any(|(id, sent)| id == "test::hold" && sent["bed"] == 5),
+        "{calls:?}"
+    );
+    // The text says what was repaired, as the chat shows it.
+    let handed = handed_to_the_app(&calls);
+    assert_eq!(handed["result"]["content"][0]["text"], "tulip");
+    assert!(handed.get("input").is_none(), "{handed}");
+    assert!(
+        handed["result"].get("structuredContent").is_none(),
+        "{handed}"
+    );
+
+    let hold = json!({"harness::hook::on-pre-call": {"decision": "hold"}});
+    let (_, _, turn) = run(hold).await;
+    assert_eq!(
+        turn["calls"]["call_hold"]["changed_by_hook"],
+        json!({"input": true, "result": false}),
+        "{turn}"
+    );
+}
+
 /// The hook answers with an error: the call's result stands, and the app gets
 /// its text alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

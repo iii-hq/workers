@@ -218,7 +218,8 @@ that runs in another harness with its own permissions:
 `harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,
 `session::set-harness`, `harness::handoff::*`, `kanban::question::answer`,
 `acp-client::*` and `ade::conversations::*` (an import that continues a
-session, and an attach, call the agent's `adopt`); and a `harness::send` to a
+session, and an attach, call the agent's `adopt`); `harness::app::*`, which is
+the console's; and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one). A guest gives no yes in the person's place either: refused are
 `harness::limits::*` (what a conversation asks them about, and what they always

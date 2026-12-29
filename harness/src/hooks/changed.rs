@@ -42,6 +42,15 @@ impl ChangedByHook {
         }
     }
 
+    /// Before any hook: arguments the harness repaired run in another form than
+    /// the one that is stored.
+    pub fn repaired(repaired: bool) -> Self {
+        Self {
+            input: repaired,
+            result: false,
+        }
+    }
+
     pub fn any(self) -> bool {
         self.input || self.result
     }

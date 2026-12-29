@@ -66,6 +66,8 @@ const FORBIDDEN: &[&str] = &[
     "kanban::milestone::delete",
     "kanban::working::on-status-changed",
     "kanban::working::on-turn-completed",
+    "harness::app::picture",
+    "harness::app::pictures",
     "harness::limits::check",
     "harness::limits::get",
     "harness::limits::always",

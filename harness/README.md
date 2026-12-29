@@ -3052,7 +3052,8 @@ gives an answer that does not say for certain what it changed (a field the
 point does not take, one in another place, or a `null` for `arguments`,
 `content`, `is_error` or `fs_scope`) counts as a change of both. A held call
 keeps the note on its checkpoint, and what the hooks after the release change is
-added to it.
+added to it. Arguments the harness repaired to fit the function's schema count as
+a changed input too: the call ran with others than the stored ones.
 An app's picture gets what the chat shows, so a call that ran with other
 arguments than the ones shown, and a result shown with other text, count as
 changed too. Only the harness writes the note: an annotation of that name is

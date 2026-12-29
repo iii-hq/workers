@@ -6,7 +6,7 @@
  * picture. A call without one is drawn when it is asked for: the harness reads
  * and draws the app, keeps the picture, and answers the next asker with it.
  */
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
   getChatCapabilities,
   useKnownChatCapabilities,
@@ -48,10 +48,13 @@ export interface AppPicture {
 export type AppPictureState =
   | { phase: 'none' }
   | { phase: 'drawing' }
+  /** Nobody answered. Asking again can help. */
+  | { phase: 'failed' }
   | { phase: 'done'; app: AppPicture }
 
 const NONE: AppPictureState = { phase: 'none' }
 const DRAWING: AppPictureState = { phase: 'drawing' }
+const FAILED: AppPictureState = { phase: 'failed' }
 
 const states = new Map<string, AppPictureState>()
 const sessions = new Map<string, Promise<void>>()
@@ -113,7 +116,7 @@ export async function requestAppPicture(input: {
     )
     put(key, app ? { phase: 'done', app } : NONE)
   } catch {
-    put(key, now ?? NONE)
+    put(key, now?.phase === 'done' ? now : FAILED)
   }
 }
 
@@ -124,13 +127,45 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
+/**
+ * Reads a session's kept pictures when its transcript has a call of an MCP
+ * server, before any of its rows is shown: a folded group keeps a call with a
+ * picture in sight, also when its server is gone.
+ */
+export function useKeptAppPictures(
+  messages: readonly {
+    role: string
+    functionId?: string
+    sessionId?: string
+  }[],
+): void {
+  const { appPictures } = useKnownChatCapabilities()
+  const sessionId = appPictures
+    ? messages.find((call) => call.functionId?.startsWith('mcp::'))?.sessionId
+    : undefined
+  useEffect(() => {
+    if (sessionId) void readKept(sessionId)
+  }, [sessionId])
+}
+
+/** Whether this tool names an app now. */
+export function useIsAppTool(functionId: string): boolean {
+  return useKnownChatCapabilities().appTools.includes(functionId)
+}
+
+/** {@link useAppPicture}, once. */
+export const appPictureState = (
+  sessionId: string | undefined,
+  entryId: string | undefined,
+): AppPictureState =>
+  (sessionId && entryId && states.get(keyOf(sessionId, entryId))) || NONE
+
 /** What is known of this call's picture. `none` until something is. */
 export function useAppPicture(
   sessionId: string | undefined,
   entryId: string | undefined,
 ): AppPictureState {
-  const read = () =>
-    (sessionId && entryId && states.get(keyOf(sessionId, entryId))) || NONE
+  const read = () => appPictureState(sessionId, entryId)
   return useSyncExternalStore(subscribe, read, read)
 }
 

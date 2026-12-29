@@ -58,7 +58,7 @@ import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useBringsAnApp } from '@/lib/app-pictures'
+import { useBringsAnApp, useKeptAppPictures } from '@/lib/app-pictures'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
@@ -728,6 +728,7 @@ export function MessageList({
   // dedupes reads still in flight, and opening a card is the retry.
   const requestedDisplayIdsRef = useRef(new Set<string>())
   const bringsAnApp = useBringsAnApp()
+  useKeptAppPictures(rawMessages)
   useEffect(() => {
     if (!onLoadActivityEntries) return
     const display = new Map<string, boolean>()

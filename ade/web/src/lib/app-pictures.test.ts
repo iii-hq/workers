@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { requestAppPicture, resetAppPictures } from './app-pictures'
+import {
+  appPictureState,
+  requestAppPicture,
+  resetAppPictures,
+} from './app-pictures'
 import {
   capabilitiesFromCatalog,
   setChatCapabilitiesForTests,
@@ -52,6 +56,19 @@ describe('asking for a picture', () => {
     expect(asked('harness::app::picture')).toHaveLength(0)
     await requestAppPicture({ ...beds, again: true })
     expect(asked('harness::app::picture')).toHaveLength(1)
+  })
+
+  it('can be asked for again after nobody answered', async () => {
+    const phase = () => appPictureState('s1', 'e1').phase
+    call.mockImplementation(async (id: string) => {
+      if (id === 'harness::app::pictures') return { pictures: {} }
+      throw new Error('the harness is away')
+    })
+    await requestAppPicture(beds)
+    expect(phase()).toBe('failed')
+    call.mockResolvedValue(picture)
+    await requestAppPicture({ ...beds, again: true })
+    expect(phase()).toBe('done')
   })
 
   it('asks for no tool that brings no app', async () => {

@@ -23,6 +23,7 @@ import {
   requestAppPicture,
   useAppPicture,
   useAppPictures,
+  useIsAppTool,
 } from '@/lib/app-pictures'
 import type { FunctionCallMessage } from '@/types/chat'
 
@@ -102,12 +103,14 @@ export function AppPicture({
       void requestAppPicture({ sessionId, entryId, functionId, dark, again })
   }
   const wanted = on && !!sessionId && !!entryId
+  // A server can connect while its call is in sight.
+  const isAppTool = useIsAppTool(functionId)
   // The theme of the moment it comes into view: a picture keeps its own.
   // biome-ignore lint/correctness/useExhaustiveDependencies: asked once per call
   useEffect(() => {
     if (!wanted || !place.current) return
     return observeFirstIntersection(place.current, () => ask(false))
-  }, [wanted, sessionId, entryId])
+  }, [wanted, sessionId, entryId, isAppTool])
 
   if (!wanted) return null
   return (
@@ -120,6 +123,11 @@ export function AppPicture({
           <Loader2 aria-hidden className="size-4 animate-spin" />
           Drawing the app
         </p>
+      ) : state.phase === 'failed' ? (
+        <NoPicture
+          words="The picture couldn't be drawn"
+          onAgain={() => ask(true)}
+        />
       ) : state.phase === 'done' ? (
         <>
           {state.app.picture ? (
@@ -206,9 +214,24 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
 function Without({ app, onAgain }: { app: App; onAgain: () => void }) {
   const { words, again } = REASONS[app.reason ?? 'failed'] ?? REASONS.failed
   return (
+    <NoPicture
+      words={words(app.server, (app.left_out ?? []).join(', '))}
+      onAgain={again && onAgain}
+    />
+  )
+}
+
+function NoPicture({
+  words,
+  onAgain,
+}: {
+  words: string
+  onAgain?: () => void
+}) {
+  return (
     <p className="m-0 flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta break-words text-ink-faint">
-      <span>{words(app.server, (app.left_out ?? []).join(', '))}</span>
-      {again ? (
+      <span>{words}</span>
+      {onAgain ? (
         <Button variant="link" size="sm" onClick={onAgain}>
           Try again
         </Button>
