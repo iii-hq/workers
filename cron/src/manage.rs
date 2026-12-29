@@ -39,10 +39,11 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
      { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
-     model?, profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
+     model?, profile?, session_id?, each_run?: 'same_chat' | 'new_chat', quiet? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
-     OUTCOME_UNKNOWN. The expression has 6 fields \
+     OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
+     The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
      scheduled time runs at most once, unless the clock is put back. durable is false when State keeps everything in memory. \
@@ -53,8 +54,8 @@ pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { 
      the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
      since it was read.";
 
-pub const PAUSE_DESCRIPTION: &str =
-    "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }.";
+pub const PAUSE_DESCRIPTION: &str = "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }. A run in \
+     progress goes on, but for one that waits for its model: that one ends.";
 
 pub const RESUME_DESCRIPTION: &str = "Have a paused schedule fire again, from its next time on: { id, revision? } -> { schedule, \
      durable }. What passed while it was paused was not missed. With revision, it fails with \
@@ -67,27 +68,32 @@ pub const SKIP_DESCRIPTION: &str = "Have a saved schedule not run at its next ti
      schedule is paused, TOO_LATE once it has come.";
 
 pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: { id } -> { deleted: true, id }. A run in progress \
-     goes on.";
+     goes on, but for one that waits for its model: that one ends.";
 
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
-     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress.";
+     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
+     A schedule that waits for its model starts all the same, and waits no more once that run got \
+     through. When a run in progress is what waits, it is tried again now, and is the answer; an agent \
+     gets ALREADY_RUNNING then too.";
 
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
-     'interrupted' | 'skipped' | 'missed', with error when it did not go well, and skipped_by \
-     when somebody asked to skip it; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
+     when its agent found nothing to report, and skipped_by when somebody asked to skip it, waited_for: 'limit' when its model was at its \
+     usage limit (count fires, until the last one); its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
-     status, scheduled_at?, started_at?, took_ms?, late?, count?, until?, on_request? } }. One without \
+     status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, \
+     waited_for? } }. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
 
 pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed or deleted: { change: 'created' | 'updated' | 'paused' | \
-     'resumed' | 'skipped' | 'unskipped' | 'deleted', id, revision?, enabled?, next_at?, \
-     skipped_at? }, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
+     'resumed' | 'skipped' | 'unskipped' | 'waits' | 'deleted', id, revision?, enabled?, next_at?, \
+     skipped_at? }, 'waits' when it begins or stops to wait for its model, or waits otherwise, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
      cron::schedules::get. Only the cron worker calls it.";
 
 const DEFAULT_RUNS: usize = 50;
@@ -655,7 +661,9 @@ impl Manager {
                 redacted: false,
             });
         }
-        let Kept { definition, log } = self.keeper.get(&request.id)?;
+        let Kept {
+            definition, log, ..
+        } = self.keeper.get(&request.id)?;
         let runs = log.active.iter().rev().chain(&log.runs).cloned().collect();
         let (runs, next) = page(runs, before, limit);
         Ok(RunsResponse {

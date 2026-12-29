@@ -70,6 +70,13 @@ pub struct SendOptions {
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
+    /// The message is for now or not at all. In another harness, a turn
+    /// refused before its agent got the message (its account could not be
+    /// read, say) then holds no later message back, and neither a later send
+    /// nor `harness::retry` hands this one over again. iii's own loop never
+    /// holds one back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_if_refused: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +159,13 @@ pub struct SendOptions {
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult: Option<crate::side_chat::consult::ConsultOptions>,
+    /// Nobody sits in front of this message, as with a schedule's: a turn that
+    /// answers it and fails at the provider's usage limit goes on by itself, and so
+    /// does one that got no answer because the provider is away or wants a new
+    /// sign-in, unless it had written something. `harness::status` says so meanwhile
+    /// (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -312,6 +326,11 @@ pub struct SendResponse {
     /// in the transcript when the stream ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
+    /// With `queued`: the id the waiting message has in the queue and will
+    /// have in the transcript. `harness::unqueue` takes it back by this id
+    /// until a turn has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// True when `idempotency_key` matched an earlier send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplicated: Option<bool>,
@@ -597,7 +616,7 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
-    let out = start_with_delivery_lock(
+    let (out, queued_entry_id) = start_with_delivery_lock(
         deps,
         req,
         caller_holds_target_session_lock,
@@ -611,6 +630,7 @@ async fn handle_with_delivery_lock(
         accepted: true,
         merged: out.merged.then_some(true),
         queued: out.queued.then_some(true),
+        entry_id: queued_entry_id,
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
@@ -701,6 +721,7 @@ async fn start_compaction(
             accepted: true,
             merged: None,
             queued: None,
+            entry_id: None,
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
@@ -748,6 +769,7 @@ async fn start_compaction(
             accepted: true,
             merged: None,
             queued: None,
+            entry_id: None,
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
@@ -816,6 +838,7 @@ async fn start_compaction(
         accepted: true,
         merged: None,
         queued: None,
+        entry_id: None,
         deduplicated: None,
         reasoning: None,
         compaction: Some(CompactionStarted {
@@ -852,16 +875,19 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None)
+        .await
+        .map(|(outcome, _)| outcome)
 }
 
+/// [`start`], with the entry id of a message that was queued.
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     written_at: Option<i64>,
-) -> Result<StartOutcome, HarnessError> {
+) -> Result<(StartOutcome, Option<String>), HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
     if req
@@ -942,7 +968,7 @@ async fn start_with_delivery_lock(
             .as_ref()
             .is_some_and(|options| options.skills.is_some()),
     )? {
-        return Ok(outcome);
+        return Ok((outcome, None));
     }
     let voice = req
         .options
@@ -1402,10 +1428,12 @@ async fn start_with_delivery_lock(
         crate::side_chat::after_send(deps, &session_id, prepared).await;
     }
 
-    Ok(StartOutcome {
+    let queued_entry_id = outcome.queued.then_some(entry);
+    let outcome = StartOutcome {
         reasoning: resolved_reasoning,
         ..outcome
-    })
+    };
+    Ok((outcome, queued_entry_id))
 }
 
 /// Label the send's own root span with the message preview. The turn step
@@ -1477,7 +1505,11 @@ pub async fn inject(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| TurnOptions {
+            // Its message asked for that, not this notification.
+            carry_on: false,
+            ..rec.options
+        })
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
@@ -1619,6 +1651,10 @@ async fn claim_parked(
     Ok(Some((row, guard)))
 }
 
+/// How long [`unqueue`] waits for a turn that is starting: well below what its
+/// callers wait for the answer.
+const UNQUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
@@ -1626,6 +1662,25 @@ async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
+    // A turn in another harness ends and starts the next message under the
+    // session's lock: one that is about to start is left to start. Not for
+    // iii's own, whose turn keeps that lock through a step.
+    let foreign = super::ext_turn::get_record(deps, &req.session_id).await?;
+    let _session = match foreign {
+        // Answered before the caller stops waiting: a message removed after
+        // that is lost to it.
+        Some(_) => Some(
+            tokio::time::timeout(UNQUEUE_WAIT, deps.locks.guard(&req.session_id))
+                .await
+                .map_err(|_| {
+                    HarnessError::State(format!(
+                        "session {} is starting a turn: ask again",
+                        req.session_id
+                    ))
+                })?,
+        ),
+        None => None,
+    };
     let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(UnqueueResponse { removed: false });
@@ -1863,6 +1918,7 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        carry_on: options.carry_on,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2442,6 +2498,7 @@ fn build_options(
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
         agent_extensions: Vec::new(),
+        carry_on: opts.carry_on.unwrap_or_default(),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -3172,6 +3229,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
+                        | (!queued && r.options.carry_on_with(options.carry_on))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3310,6 +3368,8 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// Who starts it, for a chat that waits for its usage limit.
+    pub by: crate::limit_wait::Trier,
 }
 
 impl Opening {
@@ -3319,6 +3379,7 @@ impl Opening {
             written_at: d.written_at,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            by: Default::default(),
         }
     }
 }
@@ -3470,6 +3531,7 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
+    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
@@ -3491,6 +3553,8 @@ pub(crate) async fn seed_new(
         // Finalize it as failed so the error is visible and the session
         // accepts new sends.
         let mut record = record;
+        // Whoever sent it hears the error, and sends it again or not.
+        record.options.carry_on &= opening.by == crate::limit_wait::Trier::Harness;
         Box::pin(turn_loop::fail_unenqueued_turn(deps, &mut record, &error)).await;
         return Err(error);
     }
@@ -4365,6 +4429,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: 0,
             }
         }
@@ -4387,6 +4452,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: at,
             }
         }
@@ -4430,6 +4496,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at: 4242,
         };
         let before = (
@@ -4527,6 +4594,7 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            carry_on: false,
         }
     }
 

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{ScenarioDriver, VerifyFn};
 use crate::expand::{ALLOWED_FUNCTIONS_MARKER, RESPONSE_LANGUAGE_MARKER};
-use crate::fixtures::{ScenarioFixture, ScenarioIntervention};
+use crate::fixtures::{OtherHarnessStep, ScenarioFixture, ScenarioIntervention};
 use crate::types::frames::{
     AssistantMessage, AssistantMessageEvent, AssistantRoleTag, ContentBlock, ErrorDetails,
     ErrorKind, ErrorShape, RouterChatResponse, StopReason, Usage,
@@ -82,6 +82,7 @@ pub(super) struct Scenario {
     agent_files: Vec<(String, String)>,
     skill_files: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
+    stand_in_harnesses: Vec<&'static str>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
     match_any: bool,
 }
@@ -119,6 +120,7 @@ impl Scenario {
             agent_files: Vec::new(),
             skill_files: Vec::new(),
             stand_in_functions: Vec::new(),
+            stand_in_harnesses: Vec::new(),
             setup_calls: Vec::new(),
             match_any: false,
         }
@@ -254,6 +256,24 @@ impl Scenario {
             expected_output: None,
         });
         self
+    }
+
+    /// [`Self::probe_after_parked`], and the response has to contain `expected`.
+    pub(super) fn probe_after_parked_matching(
+        self,
+        parked: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    ) -> Self {
+        let mut scenario = self.probe_after_parked(parked, function_id, payload);
+        if let Some(action) = scenario.probe_actions.last_mut() {
+            action.expected_output = Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            });
+        }
+        scenario
     }
 
     /// Release `gate` once `parked` turns completed parked and a generation
@@ -517,6 +537,27 @@ impl Scenario {
         self
     }
 
+    /// Connect a worker of its own before the harness starts, standing in for
+    /// one that runs another harness's agent. It takes every turn and works on
+    /// it until an [`OtherHarnessStep::TurnEnds`].
+    pub(super) fn stand_in_harness(mut self, id: &'static str) -> Self {
+        self.stand_in_harnesses.push(id);
+        self
+    }
+
+    /// Take `steps` in order after the send. `run.control` holds their answers
+    /// by label, and under `turns` what each stand-in harness was given. Their
+    /// payloads may name `{{session_id}}`, the chat of the send.
+    pub(super) fn other_harness_steps(
+        mut self,
+        steps: impl IntoIterator<Item = OtherHarnessStep>,
+    ) -> Self {
+        self.intervention = Some(ScenarioIntervention::OtherHarness {
+            steps: steps.into_iter().collect(),
+        });
+        self
+    }
+
     /// Call `function_id(payload)` once the harness is ready and before the
     /// send, requiring its response to contain `expected`: state the send's
     /// turn depends on (a project its conversation joins).
@@ -585,7 +626,69 @@ impl Scenario {
             agent_files: self.agent_files,
             skill_files: self.skill_files,
             stand_in_functions: self.stand_in_functions,
+            stand_in_harnesses: self.stand_in_harnesses,
             setup_calls: self.setup_calls,
+        }
+    }
+}
+
+impl OtherHarnessStep {
+    pub(super) fn call(label: &str, function_id: &str, payload: Value) -> Self {
+        Self::Call {
+            label: label.to_string(),
+            function_id: function_id.to_string(),
+            payload,
+        }
+    }
+
+    pub(super) fn call_until(
+        label: &str,
+        function_id: &str,
+        payload: Value,
+        expected: Value,
+    ) -> Self {
+        Self::CallUntil {
+            label: label.to_string(),
+            function_id: function_id.to_string(),
+            payload,
+            expected,
+        }
+    }
+
+    pub(super) fn run_reaches(schedule_id: &str, harness: &str) -> Self {
+        Self::RunReaches {
+            schedule_id: schedule_id.to_string(),
+            harness: harness.to_string(),
+        }
+    }
+
+    pub(super) fn turn_completes(harness: &str, reply: &str) -> Self {
+        Self::TurnEnds {
+            harness: harness.to_string(),
+            reply: reply.to_string(),
+            failure: None,
+        }
+    }
+
+    pub(super) fn turn_fails(harness: &str, reply: &str, reason: &str) -> Self {
+        Self::TurnEnds {
+            harness: harness.to_string(),
+            reply: reply.to_string(),
+            failure: Some(reason.to_string()),
+        }
+    }
+
+    pub(super) fn turn_asks(harness: &str, question: &str) -> Self {
+        Self::TurnAsks {
+            harness: harness.to_string(),
+            question: question.to_string(),
+        }
+    }
+
+    pub(super) fn run_ends(label: &str, schedule_id: &str) -> Self {
+        Self::RunEnds {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
         }
     }
 }
@@ -599,6 +702,7 @@ pub(super) struct Send {
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
     metadata: Option<Value>,
+    carry_on: Option<bool>,
 }
 
 impl Send {
@@ -612,6 +716,7 @@ impl Send {
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
             metadata: None,
+            carry_on: None,
         }
     }
 
@@ -643,6 +748,13 @@ impl Send {
     /// changes the runtime aid in the system prompt: match prompts by regex.
     pub(super) fn metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// Say that nobody sits in front of the message (`options.carry_on`), so the
+    /// harness runs its failed answer again where that may pass.
+    pub(super) fn carry_on(mut self) -> Self {
+        self.carry_on = Some(true);
         self
     }
 
@@ -708,6 +820,7 @@ impl Send {
                 }),
                 agent: self.agent,
                 metadata: self.metadata,
+                carry_on: self.carry_on,
             },
         }
     }
@@ -787,6 +900,8 @@ pub(super) struct Request {
     /// context-manager's summariser call (`router::chat` from
     /// `context::compact`), not a turn step: it carries no request id.
     summary: bool,
+    /// The request names no provider.
+    no_provider: bool,
     turn_steps: Option<Vec<u64>>,
     system_prompt: Option<JsonMatcherV1>,
     messages: Option<JsonMatcherV1>,
@@ -799,6 +914,7 @@ impl Request {
         Self {
             turn_request: false,
             summary: false,
+            no_provider: false,
             turn_steps: None,
             system_prompt: None,
             messages: None,
@@ -843,6 +959,13 @@ impl Request {
             }),
             ..Self::new()
         }
+    }
+
+    /// A send that names a model and no provider leaves the choice to the
+    /// router: a schedule's in a chat of its own, for instance.
+    pub(super) fn without_provider(mut self) -> Self {
+        self.no_provider = true;
+        self
     }
 
     pub(super) fn turn_request_step(self, step: u64) -> Self {
@@ -994,7 +1117,11 @@ impl Request {
                 }
             },
             model: exact(json!(model.id)),
-            provider: exact(json!(model.provider)),
+            provider: if self.no_provider {
+                JsonMatcherV1::Absent
+            } else {
+                exact(json!(model.provider))
+            },
             system_prompt: self
                 .system_prompt
                 .expect("system prompt matcher is required"),
@@ -1017,6 +1144,7 @@ pub(super) struct Generation {
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    limit_resets_in_ms: Option<u64>,
 }
 
 impl Generation {
@@ -1029,6 +1157,7 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            limit_resets_in_ms: None,
         }
     }
 
@@ -1087,6 +1216,12 @@ impl Generation {
         self
     }
 
+    /// The [`Response::usage_limit`] it fails at ends `after_ms` after it was served.
+    pub(super) fn limit_resets_in_ms(mut self, after_ms: u64) -> Self {
+        self.limit_resets_in_ms = Some(after_ms);
+        self
+    }
+
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
@@ -1106,6 +1241,7 @@ impl Generation {
                 .collect(),
             frames,
             response,
+            limit_resets_in_ms: self.limit_resets_in_ms,
             on_serve: self.parked_message.map(|message| ServeEffectV1 {
                 steer: SteerSendV1 {
                     session_id: "{{session_id}}".to_string(),

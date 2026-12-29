@@ -2254,6 +2254,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -2343,6 +2344,72 @@ async fn a_terminal_completion_marks_its_exchange_finished() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed);
     assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
     assert_eq!(turn["exchange_finished"], true, "{turn}");
+}
+
+/// Every way a turn of iii's loop ends reaches the chat's wait for its usage
+/// limit: at the limit it starts one, and any other end looks for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
+    let (_, calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let session = deps.session().await;
+            let running = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            let limit = FailureInfo {
+                code: crate::accounts::USAGE_LIMIT_CODE,
+                ..INTERNAL_FAILURE
+            };
+            let mut record = running.clone();
+            Box::pin(finalize_failed(
+                &deps,
+                &session,
+                &mut record,
+                "limit",
+                limit,
+            ))
+            .await
+            .unwrap();
+            // The turn a queued message was to get could not be started.
+            record.continues = true;
+            Box::pin(settle_unreseeded(&deps, &mut record, timeout))
+                .await
+                .unwrap();
+            let mut record = running.clone();
+            Box::pin(finalize_completed(&deps, &session, &mut record, None))
+                .await
+                .unwrap();
+            let mut record = running;
+            Box::pin(finalize_cancelled(
+                &deps,
+                &session,
+                &mut record,
+                "cancelled",
+            ))
+            .await
+            .unwrap();
+        })
+        .await;
+    let of_wait = |function: &str| -> Vec<Value> {
+        let own = |(f, data): &&(String, Value)| {
+            f == function && data["scope"] == crate::limit_wait::SCOPE
+        };
+        let found = calls.iter().filter(own);
+        found.map(|(_, data)| data["value"].clone()).collect()
+    };
+    // The four ends, and each failure once more: its event says whether the chat waits.
+    assert_eq!(of_wait("harness::state::get").len(), 4 + 2);
+    // The fake store keeps nothing, so each of the two failures writes anew.
+    let written = of_wait("harness::state::compare-and-set");
+    assert_eq!(written.len(), 2, "{written:?}");
+    for wait in written {
+        assert_eq!(
+            (&wait["turn_id"], &wait["state"]),
+            (&json!("t1"), &json!("off"))
+        );
+    }
 }
 
 /// A sub-agent's end for good emits the report event stamped for its parent: the
@@ -2732,6 +2799,7 @@ async fn queue_three_messages(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -2823,6 +2891,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -3713,6 +3782,7 @@ async fn finalize_t1_after_queueing_a_notification(
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         voice: None,
+        carry_on: false,
         queued_at: 1,
         channel: None,
         written_at: None,

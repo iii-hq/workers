@@ -46,15 +46,21 @@ struct FailureInfo<'a> {
 impl FailureInfo<'_> {
     /// What the turn record keeps, for `harness::status`.
     fn stored(&self) -> TurnFailure {
+        let mut details = self.limit.map(|limit| TurnFailureDetails {
+            usage_limit: limit.usage_limit,
+            window: limit.window.clone(),
+            resets_at_ms: limit.resets_at_ms,
+            ..Default::default()
+        });
+        let signed_out = self.kind == Some(ErrorKind::AuthExpired);
+        // The harness's own codes say it already.
+        if signed_out && !crate::limit_wait::is_sign_in(self.code) {
+            details.get_or_insert_with(Default::default).signed_out = true;
+        }
         TurnFailure {
             code: self.code.to_string(),
             retryable: self.retryable,
-            details: self.limit.map(|limit| TurnFailureDetails {
-                usage_limit: limit.usage_limit,
-                window: limit.window.clone(),
-                resets_at_ms: limit.resets_at_ms,
-                account: None,
-            }),
+            details,
         }
     }
 }
@@ -71,6 +77,20 @@ const ACCOUNTS_UNAVAILABLE_FAILURE: FailureInfo<'static> = FailureInfo {
     model: None,
     limit: None,
 };
+
+/// A chat's own try at its usage limit would have run on another account than
+/// the one it waited with.
+const ACCOUNT_CHANGED_FAILURE: FailureInfo<'static> = FailureInfo {
+    code: "harness.account_changed",
+    phase: "pre_turn",
+    retryable: false,
+    kind: None,
+    detail: None,
+    provider: None,
+    model: None,
+    limit: None,
+};
+const ACCOUNT_CHANGED_MESSAGE: &str = "The account was changed just as this conversation was to carry on after its usage limit. Nothing was sent. Send a message, or try again, to go on with the new account.";
 
 /// A turn pinned (by its conversation, project or side chat lock) to a
 /// Claude Code account that tmux no longer has.
@@ -769,6 +789,7 @@ async fn generate_step(
             .await
             .map(PreparedStep::Finished);
         }
+        let try_account = Box::pin(crate::limit_wait::try_account(deps, &record)).await?;
         deps.events
             .emit_started(
                 &record.session_id,
@@ -814,6 +835,30 @@ async fn generate_step(
                 .map(PreparedStep::Finished);
             }
             _ => {}
+        }
+        let refused = match try_account {
+            crate::limit_wait::TryAccount::Same => None,
+            crate::limit_wait::TryAccount::Gone => Some((
+                crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE,
+                FailureInfo {
+                    detail: Some(crate::limit_wait::GONE),
+                    ..ACCOUNTS_UNAVAILABLE_FAILURE
+                },
+            )),
+            crate::limit_wait::TryAccount::Another => {
+                Some((ACCOUNT_CHANGED_MESSAGE, ACCOUNT_CHANGED_FAILURE))
+            }
+        };
+        if let Some((message, failure)) = refused {
+            return Box::pin(finalize_failed(
+                deps,
+                &session,
+                &mut record,
+                message,
+                failure,
+            ))
+            .await
+            .map(PreparedStep::Finished);
         }
         if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
@@ -3724,6 +3769,9 @@ async fn drain_rows(
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
+        | record
+            .options
+            .carry_on_with(rows.iter().any(|row| row.carry_on))
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
@@ -3760,6 +3808,9 @@ async fn drain_queued_best_effort(
         &mut rows,
     )
     .await;
+    // What the turn answered already asked nothing of the one these start.
+    let unanswered = failure.is_some() || record.continues;
+    record.options.carry_on &= rows.is_empty() || unanswered;
     note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -3815,7 +3866,11 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        record.options.clone(),
+        crate::types::turn::TurnOptions {
+            // Not what a Stop has ended.
+            carry_on: record.options.carry_on && record.stopped_at.is_none(),
+            ..record.options.clone()
+        },
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
@@ -3863,8 +3918,15 @@ async fn settle_unreseeded(
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    // Its finalizer left that to the turn that never came.
+    if failed {
+        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
+    let waits =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -3879,6 +3941,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4190,6 +4253,8 @@ async fn finalize_completed(
         }
     }
     let drained_message = drained_message || late;
+    // An answer got through: the chat stands at no usage limit any more.
+    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     // A side chat's summary turn (chat-projects §2.2): its reply joins
     // `side_chat_summaries` before clients hear the turn completed.
     crate::side_chat::record_summary_reply(session, record).await;
@@ -4221,6 +4286,7 @@ async fn finalize_completed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            None,
         )
         .await;
     // An exhausted step cap is reported as its own outcome: `completed` alone
@@ -4546,6 +4612,11 @@ async fn finalize_failed(
         }
     }
     let drained_message = drained_message || late;
+    // Before the parent and the event hear of the failure. The turn a drained
+    // message gets decides at its own end.
+    if !drained_message {
+        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     deps.cancels.clear(&record.turn_id);
     let mut entry = json!({
@@ -4592,6 +4663,9 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    let waits =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4606,6 +4680,7 @@ async fn finalize_failed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            waits,
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -4997,6 +5072,8 @@ pub(crate) async fn finalize_cancelled(
             tracing::warn!(session_id = %record.session_id, %error, "could not mark the stopped turn as continuing");
         }
     }
+    // Whoever stops a chat does not want it to start by itself.
+    Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     deps.events
@@ -5013,6 +5090,7 @@ pub(crate) async fn finalize_cancelled(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            None,
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
@@ -5186,6 +5264,10 @@ pub(crate) async fn end_stopped_exchange(
         TurnStatus::Failed => "failed",
         _ => "cancelled",
     };
+    // A sub-agent was stopped, not this one: it may still carry on after its limit.
+    let waits =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5200,6 +5282,7 @@ pub(crate) async fn end_stopped_exchange(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            waits,
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
@@ -5210,8 +5293,11 @@ pub(crate) async fn end_stopped_exchange(
     Ok(true)
 }
 
+/// The step of a turn could not be queued: nobody ran it.
+pub(crate) const ENQUEUE_FAILED_CODE: &str = "harness.enqueue_failed";
+
 const ENQUEUE_FAILURE: FailureInfo<'static> = FailureInfo {
-    code: "harness.enqueue_failed",
+    code: ENQUEUE_FAILED_CODE,
     phase: "scheduling",
     retryable: true,
     kind: None,
@@ -8946,6 +9032,29 @@ mod tests {
         );
     }
 
+    // Prevents: a missing sign-in that only the provider's own words tell.
+    #[test]
+    fn a_stored_failure_says_that_a_sign_in_is_missing() {
+        let stored = |code: Option<&str>| {
+            let error = ChatError {
+                code: code.map(Into::into),
+                message: "sign in".into(),
+                detail: None,
+                kind: Some(ErrorKind::AuthExpired),
+                retryable: None,
+                error_details: None,
+            };
+            let stored = super::llm_failure_info(Some(&error), None, None, None).stored();
+            (
+                stored.code,
+                stored.details.map(|details| details.signed_out),
+            )
+        };
+        let own = Some("invalid_api_key");
+        assert_eq!(stored(own), ("invalid_api_key".into(), Some(true)));
+        assert_eq!(stored(None), ("llm.auth_expired".into(), None));
+    }
+
     #[test]
     fn a_stored_failure_keeps_the_code_and_whether_a_retry_may_succeed() {
         let error = ChatError {
@@ -9130,6 +9239,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at: 0,
         }
     }

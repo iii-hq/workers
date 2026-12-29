@@ -168,6 +168,7 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'sent':
       return 'The tick went out. Whoever listens does not say how it went.'
     default: {
+      if (run.quiet) return 'It found nothing to report.'
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null
       if (run.late) return 'Run once for the times missed while this was off.'

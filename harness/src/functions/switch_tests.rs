@@ -565,6 +565,39 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(order, ["release", "forget", "set-harness", "entry"]);
 }
 
+// Prevents: a run that whoever follows it waits for in vain, because the chat went to
+// another agent while it stood at its usage limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_while_the_chat_waits_for_its_limit_ends_the_run() {
+    let stack = switch_stack().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.limits.carry_on = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
+    start(&stack, "hello").await;
+    let live = stack.record("s1").await;
+    let resets_at_ms = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+    let failure = json!({ "code": crate::accounts::USAGE_LIMIT_CODE, "retryable": false,
+        "details": { "usage_limit": true, "resets_at_ms": resets_at_ms } });
+    let failed = ExtTurnRecord {
+        status: TurnStatus::Failed,
+        failure: Some(serde_json::from_value(failure).unwrap()),
+        retry: true,
+        ended_at: Some(crate::types::message::AgentMessage::now_ms()),
+        ..live.clone()
+    };
+    let swapped = swap_record(&stack.deps, Some(&live), Some(&failed)).await;
+    assert!(swapped.unwrap());
+    crate::limit_wait::foreign_turn_ended(&stack.deps, &failed).await;
+    let waits = crate::limit_wait::holds_report(&stack.deps, "s1").await;
+    assert!(waits.unwrap());
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    let last = ends.last().unwrap();
+    assert_eq!(last["turn_id"], failed.turn_id);
+    assert_eq!(last["terminal"], true);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_agent_refuses_and_nothing_changes() {
     let stack = switch_stack().await;

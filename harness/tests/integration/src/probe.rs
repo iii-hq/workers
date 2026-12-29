@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::deadline::Deadline;
+use crate::stand_in_harness::StandInHarness;
 use crate::types::probe::{ControlledTargetV1, LifecycleAcceptedV1, LifecycleEventV1};
 use crate::types::trace::strip_engine_fields;
 
@@ -62,6 +63,7 @@ pub struct ScenarioProbe {
     target_response_notify: Arc<tokio::sync::Notify>,
     /// Every `session::on-meta-updated` event of the run's session.
     meta_updates: Arc<Mutex<Vec<Value>>>,
+    stand_in_harnesses: Mutex<Vec<StandInHarness>>,
 }
 
 impl ScenarioProbe {
@@ -80,6 +82,7 @@ impl ScenarioProbe {
             target_response_released: Arc::new(AtomicBool::new(false)),
             target_response_notify: Arc::new(tokio::sync::Notify::new()),
             meta_updates: Arc::new(Mutex::new(Vec::new())),
+            stand_in_harnesses: Mutex::new(Vec::new()),
         };
         probe.register_sinks();
         Ok(probe)
@@ -228,6 +231,22 @@ impl ScenarioProbe {
                 )),
             );
         }
+    }
+
+    /// Connect a stand-in for another harness, as a worker of its own.
+    pub fn start_stand_in_harness(&self, ws_url: &str, id: &'static str) -> anyhow::Result<()> {
+        self.stand_in_harnesses
+            .lock()
+            .map_err(|_| anyhow::anyhow!("integration/stand_ins_lock_poisoned"))?
+            .push(StandInHarness::start(ws_url, id));
+        Ok(())
+    }
+
+    pub(crate) fn stand_in_harnesses(&self) -> Vec<StandInHarness> {
+        self.stand_in_harnesses
+            .lock()
+            .map(|stand_ins| stand_ins.clone())
+            .unwrap_or_default()
     }
 
     /// Snapshot of every controlled-function invocation payload so far
@@ -501,6 +520,9 @@ impl ScenarioProbe {
                 ),
             }
         }
+        for stand_in in self.stand_in_harnesses() {
+            stand_in.shutdown().await;
+        }
         self.client.shutdown().await;
     }
 }
@@ -687,6 +709,17 @@ mod tests {
         assert!(parse_trace_payload(&json!({ "trace_ids": [1] })).is_err());
     }
 
+    // Prevents: a run that never hears of a turn's end because the turn waits.
+    #[test]
+    fn the_end_of_a_turn_that_waits_is_heard() {
+        for waits in ["waiting_for_limit", "waiting_for_provider"] {
+            let mut end = json!({ "session_id": "s", "turn_id": "t", "status": "failed",
+                "terminal": false, "timestamp": 1 });
+            end[waits] = json!({ "until_ms": 2 });
+            assert!(!parse_lifecycle_payload(end).unwrap().terminal, "{waits}");
+        }
+    }
+
     #[test]
     fn latest_terminal_completion_uses_event_time_not_delivery_order() {
         let observation = |turn_id: &str, timestamp: i64, terminal: bool| CompletionObservation {
@@ -705,6 +738,8 @@ mod tests {
                 context: None,
                 open_asks: 0,
                 account: None,
+                waiting_for_limit: None,
+                waiting_for_provider: None,
             },
         };
         let observations = vec![

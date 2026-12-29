@@ -21,11 +21,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::keeper::codes::BROKEN_SCHEDULE;
-use crate::log::{Asker, Run};
+use crate::log::{Asker, Hour, Run};
 use crate::manage::{DeleteResponse, RunResponse, RunsResponse, ScheduleResponse};
 use crate::schedules::{
     AgentRow, Clash, FiresResponse, ListResponse, Mark, OptionsResponse, Origin, Owner,
-    PreviewResponse, RowTarget, SavedRow, ScheduleFires, ScheduleRow, Target, refused,
+    PreviewResponse, RowTarget, SavedRow, ScheduleFires, ScheduleRow, Target, WaitingRow, refused,
 };
 use crate::titles;
 
@@ -151,10 +151,12 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: _,
         session_id: _,
+        quiet,
         late,
         count,
         until,
         skipped_by: _,
+        waited_for,
     } = run;
     Run {
         id,
@@ -164,10 +166,12 @@ fn run_of_others(run: Run) -> Run {
         took_ms,
         error: None,
         session_id: None,
+        quiet,
         late,
         count,
         until,
         skipped_by: None,
+        waited_for,
     }
 }
 
@@ -179,6 +183,7 @@ fn mark_of_others(mark: Mark) -> Mark {
         count,
         until,
         skipped_by: _,
+        waited_for,
     } = mark;
     Mark {
         id,
@@ -187,6 +192,7 @@ fn mark_of_others(mark: Mark) -> Mark {
         count,
         until,
         skipped_by: None,
+        waited_for,
     }
 }
 
@@ -263,6 +269,7 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         running_ids,
         skipped_at,
         skipped_by: _,
+        waiting,
     } = saved;
     SavedRow {
         revision,
@@ -282,6 +289,38 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         running_ids,
         skipped_at,
         skipped_by: None,
+        waiting: waiting.map(waiting_of_others),
+    }
+}
+
+/// How many ran, not when its agent last answered.
+fn hour_of_others(hour: Hour) -> Hour {
+    Hour {
+        answered_at: None,
+        ..hour
+    }
+}
+
+/// Why nothing runs, and until when: how often it would have run since says
+/// more of somebody's use than that.
+fn waiting_of_others(waiting: WaitingRow) -> WaitingRow {
+    let WaitingRow {
+        reason,
+        since: _,
+        until,
+        provider_named: _,
+        passed: _,
+        run_id: _,
+        tries: _,
+    } = waiting;
+    WaitingRow {
+        reason,
+        since: None,
+        until,
+        provider_named: None,
+        passed: None,
+        run_id: None,
+        tries: None,
     }
 }
 
@@ -498,7 +537,7 @@ impl Told for RunsResponse {
             origin,
             owner: owner_of_others(owner),
             totals,
-            hours,
+            hours: hours.into_iter().map(hour_of_others).collect(),
             runs: runs.into_iter().map(run_of_others).collect(),
             before,
             redacted: true,
@@ -539,9 +578,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::definition::{Missed, Overlap};
+    use crate::definition::{EachRun, Missed, Overlap};
     use crate::describe::Description;
-    use crate::log::RunStatus;
+    use crate::log::{Reason, RunStatus};
     use crate::schedules::{AuthorityRow, OwnerKind};
 
     const SECRET: &str = "secret";
@@ -556,10 +595,12 @@ mod tests {
             took_ms: Some(3),
             error: Some(SECRET.into()),
             session_id: Some(SECRET.into()),
+            quiet: true,
             late: true,
             count: Some(4),
             until: Some(5),
             skipped_by: Some(asker()),
+            waited_for: Some(Reason::Limit),
         }
     }
 
@@ -627,7 +668,20 @@ mod tests {
                 running_ids: vec!["r1".into()],
                 skipped_at: Some(19),
                 skipped_by: Some(asker()),
+                waiting: Some(waiting()),
             }),
+        }
+    }
+
+    fn waiting() -> WaitingRow {
+        WaitingRow {
+            reason: Reason::Limit,
+            since: Some(20),
+            until: Some(21),
+            provider_named: Some(true),
+            passed: Some(22),
+            run_id: Some("r-2".into()),
+            tries: Some(23),
         }
     }
 
@@ -676,14 +730,20 @@ mod tests {
             &told,
             "id origin name owner target expression timezone description per_day enabled next_at \
              since ends_at fires failed dropped filtered broken redacted revision missed overlap \
-             timeout_ms fired last last_failed running running_ids skipped_at",
+             timeout_ms fired last last_failed running running_ids skipped_at waiting",
             "max_fires expires_at authority created_by created_at updated_at skipped_by",
         );
         classified(
             &run(),
             &run_of_others(run()),
-            "id status scheduled_at started_at took_ms late count until",
+            "id status scheduled_at started_at took_ms quiet late count until waited_for",
             "error session_id skipped_by",
+        );
+        classified(
+            &waiting(),
+            &waiting_of_others(waiting()),
+            "reason until",
+            "since provider_named passed run_id tries",
         );
         let mark = Mark {
             id: "r-1".into(),
@@ -692,11 +752,12 @@ mod tests {
             count: Some(2),
             until: Some(3),
             skipped_by: Some(asker()),
+            waited_for: Some(Reason::Limit),
         };
         classified(
             &mark,
             &mark_of_others(mark.clone()),
-            "id at status count until",
+            "id at status count until waited_for",
             "skipped_by",
         );
         classified(
@@ -715,6 +776,9 @@ mod tests {
                 chat: Some(SECRET.into()),
                 profile: Some(SECRET.into()),
                 model: Some(SECRET.into()),
+                harness: Some(SECRET.into()),
+                each_run: Some(EachRun::NewChat),
+                quiet: true,
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();
