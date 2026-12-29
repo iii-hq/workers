@@ -187,7 +187,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
 }
 
 function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' }) {
-  const [by, setBy] = useState<By>('model')
+  const [chosen, setChosen] = useState<By>('model')
   const { models } = report
   if (!models) {
     return (
@@ -200,7 +200,8 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
   }
   const drawn = chart(report, view)
   const agents = [...new Set(models.by_model.map((used) => agentOf(used.model)))]
-  const table = rows(models, drawn ? by : by === 'day' ? 'model' : by, view)
+  const by = chosen === 'day' && !drawn ? 'model' : chosen
+  const table = rows(models, by, view)
   return (
     <>
       <Totals models={models} view={view} />
@@ -214,7 +215,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
           aria-label="Table by"
           value={by}
           options={drawn ? BY : BY.filter((option) => option.value !== 'day')}
-          onChange={setBy}
+          onChange={setChosen}
         />
         <TableViewport>
           <Table density="compact" className="usage-ui-table">

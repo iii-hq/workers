@@ -1,21 +1,39 @@
-import { useState } from 'react'
+import { type KeyboardEvent, useState } from 'react'
 import { agentName } from './names'
-import { type Chart, amount, atLeast, OTHER, top, type View } from './usage'
+import { type Chart, type Column, amount, atLeast, OTHER, top, type View } from './usage'
 
 /** The colour of a band: by its place, so an agent keeps it in the legend. */
 const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
 
 /**
- * One bar per day. The day under the pointer, or tapped, is read out below
- * it; the same numbers are in the table by day, which is what a screen reader
- * is pointed to.
+ * One bar per day. The day under the pointer, tapped, or chosen with the arrow
+ * keys is read out below it, with each agent's share.
  */
 export function DayChart({ chart, view }: { chart: Chart; view: View }) {
   const { names, columns } = chart
   const [picked, setPicked] = useState<string | null>(null)
   const max = top(Math.max(...columns.map((column) => column.total)))
-  const day = columns.find((column) => column.day === picked)
+  const at = columns.findIndex((column) => column.day === picked)
+  const day = columns[at]
+  const last = columns.length - 1
   const label = view === 'cost' ? 'Cost' : view === 'tokens' ? 'Tokens' : 'Calls'
+  const called = (name: string) => (name === OTHER ? 'Other' : agentName(name, names))
+  const total = (column: Column) => (column.bands ? atLeast(column.total, view, column.complete) : 'Not counted')
+  const said = (column: Column) => {
+    const shares = view === 'calls' ? [] : (column.bands ?? []).filter((band) => band.value > 0)
+    return [
+      `${column.day}: ${total(column)}`,
+      ...shares.map((band) => `${called(band.name)} ${amount(band.value, view)}`),
+    ].join(', ')
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    const from = at < 0 ? last + 1 : at
+    const steps: Record<string, number> = { ArrowLeft: from - 1, ArrowRight: at + 1, Home: 0, End: last }
+    const to = steps[event.key]
+    if (to === undefined) return
+    event.preventDefault()
+    setPicked(columns[Math.min(last, Math.max(0, to))]?.day ?? null)
+  }
   return (
     <figure className="usage-ui-chart">
       <div className="usage-ui-top" aria-hidden>
@@ -23,8 +41,14 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
       </div>
       <div
         className="usage-ui-plot"
-        role="img"
-        aria-label={`${label} per day, ${columns[0]?.day} to ${columns[columns.length - 1]?.day}, up to ${amount(max, view)}. The table by day has the numbers.`}
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={0}
+        aria-valuemax={last}
+        aria-valuenow={at < 0 ? last : at}
+        aria-valuetext={said(day ?? columns[last])}
+        onKeyDown={onKeyDown}
+        aria-label={`${label} per day, up to ${amount(max, view)}`}
         onPointerLeave={(event) => {
           if (event.pointerType === 'mouse') setPicked(null)
         }}
@@ -59,7 +83,7 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
         {day ? (
           <>
             <span>{day.day}</span>
-            <strong>{day.bands ? atLeast(day.total, view, day.complete) : 'Not counted'}</strong>
+            <strong>{total(day)}</strong>
           </>
         ) : (
           <span>{label} per day</span>
@@ -71,7 +95,7 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
               return (
                 <span key={name} className="usage-ui-key">
                   <i data-tone={tone(name, names)} aria-hidden />
-                  {name === OTHER ? 'Other' : agentName(name, names)}
+                  {called(name)}
                   {value ? ` ${amount(value, view)}` : null}
                 </span>
               )

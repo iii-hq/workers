@@ -131,6 +131,13 @@ describe('what is written', () => {
     expect(atLeast(0, 'cost', false)).toBe('None reported')
     expect(atLeast(0, 'cost', true)).toBe('$0.00')
     expect(atLeast(0, 'calls', false)).toBe('≥ 0')
+    // Never more than is known.
+    expect(atLeast(0.0046, 'cost', false)).toBe('≥ $0.0046')
+    expect(atLeast(0.00001, 'cost', false)).toBe('> $0')
+    expect(atLeast(12.349, 'cost', false)).toBe('≥ $12.34')
+    expect(atLeast(0.29, 'cost', false)).toBe('≥ $0.29')
+    expect(atLeast(1999, 'cost', false)).toBe('≥ $1.9K')
+    expect(atLeast(19_990, 'tokens', false)).toBe('≥ 19.9K')
     expect(atLeast(12.5, 'cost', true)).toBe('$12.50')
     expect(amount(0.004, 'cost')).toBe('<$0.01')
     expect(amount(7_120_400, 'tokens')).toBe('7.1M')

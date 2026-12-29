@@ -177,7 +177,9 @@ export function top(peak: number): number {
   return ([1, 2, 5].find((step) => step * unit >= peak) ?? 10) * unit
 }
 
-const short = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+const compact = { notation: 'compact', maximumFractionDigits: 1 } as const
+const short = new Intl.NumberFormat('en', compact)
+const shortDown = new Intl.NumberFormat('en', { ...compact, roundingMode: 'floor' } as Intl.NumberFormatOptions)
 const whole = new Intl.NumberFormat('en')
 
 export function amount(value: number, view: View): string {
@@ -186,12 +188,16 @@ export function amount(value: number, view: View): string {
   return value < 1_000 ? `$${value.toFixed(2)}` : `$${short.format(value)}`
 }
 
-/** `amount`, marked when something is missing in it. */
+/** `amount`, marked and rounded down when something is missing in it. */
 export function atLeast(value: number, view: View, complete: boolean): string {
   if (complete) return amount(value, view)
+  if (view !== 'cost') return `≥ ${value < 10_000 ? whole.format(value) : shortDown.format(value)}`
   // Who names tokens and no cost, as Codex does, didn't work for nothing.
-  if (view === 'cost' && value === 0) return 'None reported'
-  return `≥ ${amount(value, view)}`
+  if (value === 0) return 'None reported'
+  if (value >= 1_000) return `≥ $${shortDown.format(value)}`
+  const down = (digits: number) => (Math.floor(value * 10 ** digits + 1e-6) / 10 ** digits).toFixed(digits)
+  if (value >= 0.01) return `≥ $${down(2)}`
+  return value >= 0.0001 ? `≥ $${down(4)}` : '> $0'
 }
 
 /** What throwing away takes, for a question. */
