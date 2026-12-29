@@ -321,8 +321,8 @@ mod tests {
 
     #[test]
     fn a_network_that_takes_sharp_pictures_gets_them() {
-        assert_eq!(after(2.0, 1000.0, 2).0, false);
-        assert_eq!(after(40.0, 100.0, 2).0, false);
+        assert!(!after(2.0, 1000.0, 2).0);
+        assert!(!after(40.0, 100.0, 2).0);
     }
 
     #[test]

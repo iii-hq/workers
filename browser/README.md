@@ -1360,8 +1360,7 @@ lossy one for hover) and reach the page as real `Input.*` events through
 `chrome.debugger`, so `:hover`, keydown handlers, drags, ⌘/Ctrl shortcuts,
 copy and paste behave as in a local browser. Outside macOS the capture host
 opens with the first stream, so a browser nobody watches pays nothing for it.
-The worker's iii functions
-only carry the handshake:
+The worker's iii functions only carry the handshake:
 
 | Function | Input | Output |
 |---|---|---|

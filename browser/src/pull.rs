@@ -128,11 +128,6 @@ impl Pulls {
             .is_some_and(|viewer| viewer.pace.light())
     }
 
-    /// Whether any viewer's is.
-    pub fn any_light(&self) -> bool {
-        self.lock().viewers.values().any(|v| v.pace.light())
-    }
-
     /// The page rests. True when a viewer of light pictures would now do with
     /// sharp ones again.
     pub fn rest(&self) -> bool {
