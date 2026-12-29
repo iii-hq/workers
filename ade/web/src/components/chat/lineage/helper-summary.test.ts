@@ -3,10 +3,7 @@ import type { Conversation } from '@/types/chat'
 import { helperSummary } from './helper-summary'
 import { deriveLineage, type Lineage } from './lineage-tree'
 
-const chat = (
-  id: string,
-  patch: Partial<Conversation> = {},
-): Conversation => ({
+const chat = (id: string, patch: Partial<Conversation> = {}): Conversation => ({
   id,
   title: id,
   model: null,
@@ -74,9 +71,9 @@ describe('the helpers summary', () => {
 
   it('counts unloaded descendants without guessing their states', () => {
     const lineage = family([chat('a1')])
-    expect(
-      helperSummary({ ...lineage, unloaded: new Map([['a1', 3]]) }),
-    ).toBe('4 helpers: 1 at work, 3 not loaded')
+    expect(helperSummary({ ...lineage, unloaded: new Map([['a1', 3]]) })).toBe(
+      '4 helpers: 1 at work, 3 not loaded',
+    )
   })
 
   it('keeps failure, stopped and disconnected states distinct from done', () => {
