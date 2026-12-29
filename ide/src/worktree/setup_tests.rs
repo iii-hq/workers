@@ -777,22 +777,19 @@ async fn a_cancel_names_a_folder_git_lists_without_a_branch() {
     assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
 }
 
-// Prevents: a cancel that takes away a worktree somebody else has made where git
-// had just cleaned up its own.
+/// Still writing the files, git takes its folder back when it is asked to end. The
+/// filter it waits for outlives it, and makes a worktree in the same place, by
+/// `git worktree add <how>`. It has begun once the second path is there.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_cancel_leaves_what_somebody_made_after_git_had_cleaned_up() {
-    let (_dir, repo) = cloned();
+fn theirs_comes_after(repo: &Path, how: &str) -> (PathBuf, PathBuf) {
     let theirs = repo.with_file_name("repo.a");
     let started = repo.with_file_name("started");
-    // Still writing the files, git takes its folder back when it is asked to end.
-    // The filter it waits for outlives it, and makes a worktree in the same place.
     let script = format!(
         r#"#!/bin/sh
 theirs() {{
   while [ -e '{at}' ]; do sleep 0.01; done
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-  git -C '{repo}' -c filter.slow.smudge=cat worktree add -q -b theirs '{at}' main
+  git -C '{repo}' -c filter.slow.smudge=cat worktree add -q {how}
   echo mine > '{at}/mine.txt'
   exit 1
 }}
@@ -803,12 +800,67 @@ sleep 600 & wait
         at = theirs.display(),
         repo = repo.display(),
         started = started.display(),
+        how = how.replace("AT", &format!("'{}'", theirs.display())),
     );
     let filter = repo.with_file_name("filter.sh");
     std::fs::write(&filter, script).unwrap();
     let smudge = format!("sh '{}'", filter.display());
     std::fs::write(repo.join(".git/info/attributes"), "*.txt filter=slow\n").unwrap();
-    sh(&repo, &["config", "filter.slow.smudge", &smudge]);
+    sh(repo, &["config", "filter.slow.smudge", &smudge]);
+    (theirs, started)
+}
+
+// Prevents: the same, when theirs is on the very branch and this worker is late.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_leaves_theirs_also_on_the_same_branch() {
+    let (_dir, repo) = cloned();
+    let (theirs, started) = theirs_comes_after(&repo, "AT a");
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let cancel = {
+        let all = all.clone();
+        tokio::spawn(async move { all.cancel("chat").await })
+    };
+    // Far enough for git to be asked, and then nothing here runs until theirs is
+    // there: only then does the worker hear that git has ended.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..500 {
+        if theirs.join("mine.txt").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(theirs.join("mine.txt").exists(), "git was not asked to end");
+    let answer = cancel.await.unwrap();
+    assert!(
+        theirs.join("mine.txt").exists(),
+        "the cancel deleted theirs on the same branch"
+    );
+    assert_eq!(sh(&theirs, &["branch", "--show-current"]), "a");
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+}
+
+// Prevents: a cancel that takes away a worktree somebody else has made where git
+// had just cleaned up its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_leaves_what_somebody_made_after_git_had_cleaned_up() {
+    let (_dir, repo) = cloned();
+    let (theirs, started) = theirs_comes_after(&repo, "-b theirs AT main");
     let all = Setups::new(None);
     let made = {
         let (all, repo) = (all.clone(), repo.clone());

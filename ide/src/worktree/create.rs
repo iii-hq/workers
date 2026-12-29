@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Remote, Start};
-use super::git::{At, QUICK, git, git_for, hold_for, hooks_of};
+use super::git::{At, Left, QUICK, git, git_for, hold_for, hooks_of};
 use super::setup::{CHECKOUT, FETCH, Setup, Status, cancelled};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -417,20 +417,22 @@ async fn add(
         // a folder whose hook runs already. One that was gone when git ended is
         // somebody else's by now, and so is one git lists with another branch:
         // it can have come between our branch and git's look at the folder.
-        let theirs = match out.left {
-            true => match branch_at(repo, folder).await {
-                Ok(Some(there)) => there != branch,
-                // Nothing is deleted by guess.
-                Ok(None) | Err(_) => {
-                    return Err(FsError::new(
-                        LEFT,
-                        format!("{detail}, but {path} is there, and git can't say whose it is"),
-                    ));
-                }
+        let whose = match out.left {
+            Left::Nothing => Some(false),
+            Left::TheSame => match branch_at(repo, folder).await {
+                Ok(Some(there)) => Some(there == branch),
+                Ok(None) | Err(_) => None,
             },
-            false => true,
+            Left::Unclear => None,
         };
-        if !theirs {
+        // Nothing is deleted by guess.
+        let Some(ours) = whose else {
+            return Err(FsError::new(
+                LEFT,
+                format!("{detail}, but {path} is there, and nobody can say whose it is"),
+            ));
+        };
+        if ours {
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             let removed = git(repo, &args, CHECKOUT_LIMIT).await;
             // Once git has removed ours, what is there is somebody else's. Said

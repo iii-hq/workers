@@ -21,8 +21,19 @@ pub struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// Without a `code`: git left the folder it was to make, see [`git_for`].
-    pub left: bool,
+    /// Without a `code`: what became of the folder it was to make, see [`git_for`].
+    pub left: Left,
+}
+
+/// What a stopped git left at the path of the folder it was to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// Nothing: what may be there is somebody else's.
+    Nothing,
+    /// The very folder that was there while git still ran.
+    TheSame,
+    /// Something that wasn't there then, or couldn't be looked at.
+    Unclear,
 }
 
 impl Output {
@@ -128,7 +139,7 @@ pub async fn git_for(
     };
     // Killed by somebody else, or for want of memory, git took nothing back either.
     let (code, left) = match code {
-        Some(_) => (code, false),
+        Some(_) => (code, Left::Nothing),
         None => end(&mut child, pid, limit, makes).await,
     };
     if code.is_none() {
@@ -326,15 +337,25 @@ const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// command. Killed in the middle, it leaves a folder it no longer knows.
 ///
 /// Answers with git's exit code when it had just ended by itself, which has the last
-/// word: a folder it found taken is somebody else's. And whether `makes` was still
-/// there when git itself had ended.
+/// word: a folder it found taken is somebody else's. And with what is left of
+/// `makes`, looked at when git itself had ended.
 async fn end(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
     limit: Duration,
     makes: Option<&Path>,
-) -> (Option<i32>, bool) {
-    let there = || makes.is_some_and(|folder| folder.symlink_metadata().is_ok());
+) -> (Option<i32>, Left) {
+    // Before git is asked: what is there now can still be told from what somebody
+    // puts there once git has cleaned up, even on the same branch.
+    let before = makes.and_then(Seen::at);
+    let there = || match makes {
+        Some(folder) if folder.symlink_metadata().is_ok() => match &before {
+            Some(seen) if seen.is_at(folder) => Left::TheSame,
+            Some(_) => Left::Nothing,
+            None => Left::Unclear,
+        },
+        _ => Left::Nothing,
+    };
     let mut group = Group(pid);
     if signal_group(pid, ASK) {
         let ended = tokio::time::timeout(limit, child.wait()).await;
@@ -357,6 +378,40 @@ async fn end(
     let _ = child.start_kill();
     let _ = child.wait().await;
     (None, there())
+}
+
+/// A folder as it was once seen. Kept open, so that no other one gets its number.
+#[cfg(unix)]
+struct Seen(std::fs::File);
+
+#[cfg(unix)]
+impl Seen {
+    fn at(folder: &Path) -> Option<Self> {
+        std::fs::File::open(folder).ok().map(Self)
+    }
+
+    fn is_at(&self, folder: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(seen), Ok(now)) = (self.0.metadata(), folder.symlink_metadata()) else {
+            return false;
+        };
+        (seen.dev(), seen.ino()) == (now.dev(), now.ino())
+    }
+}
+
+/// Folders have no number here that `std` can read: being there is all that counts.
+#[cfg(not(unix))]
+struct Seen;
+
+#[cfg(not(unix))]
+impl Seen {
+    fn at(folder: &Path) -> Option<Self> {
+        folder.symlink_metadata().is_ok().then_some(Self)
+    }
+
+    fn is_at(&self, folder: &Path) -> bool {
+        folder.symlink_metadata().is_ok()
+    }
 }
 
 /// Killed when it goes, also when the worker does while it waits in `end`.
