@@ -1479,8 +1479,10 @@ gesture was taken away); `p` the fingers still on the page after it, as
 zoom (empty for the last lift and for `c`); `ts`
 milliseconds on the viewer's own clock: only the distances count, and they
 reach the page as they were, so a fling keeps its speed over an uneven
-network. One viewer's fingers are on a tab at a time, and fingers left behind
-by a stream that ends are cancelled. CDP lifts all fingers or none, so when
+network. One viewer's fingers are on a tab at a time. What a viewer leaves
+behind when its stream or its connection ends is let go: its fingers are
+cancelled, its mouse buttons (where the mouse was last) and its keys released.
+CDP lifts all fingers or none, so when
 one of several leaves, the page hears of it once another moves: all are
 lifted and those left touch again. The `size` message says `touch: true`
 when the page takes them.

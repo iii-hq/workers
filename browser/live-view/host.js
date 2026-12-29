@@ -492,6 +492,8 @@ function commandsFor(code, modifiers) {
 }
 
 const BUTTONS = ['left', 'middle', 'right', 'back', 'forward']
+/** The same buttons in an event's `buttons`. */
+const BUTTON_BITS = [1, 4, 2, 8, 16]
 
 /**
  * Chromium's tab capturer locks onto a steady animation: once a region has
@@ -622,6 +624,35 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
   return chrome.debugger
     .sendCommand(debuggee.target, 'Input.dispatchTouchEvent', { type, touchPoints: [], timestamp })
     .catch(() => {})
+}
+
+/** The viewer is gone, or may be: fingers, mouse buttons and keys it holds
+ * leave the page, which would feel them held for good. (A button where the
+ * mouse was last, as if the person had let go there.) Resolves once the page
+ * has it; undefined when it held nothing. */
+function letGo(stream) {
+  const { buttons, keys, at } = stream.held
+  const sent = [dropHand(stream)]
+  const send = (method, params) =>
+    sent.push(chrome.debugger.sendCommand({ tabId: stream.tabId }, method, params).catch(() => {}))
+  for (const button of [...buttons]) {
+    buttons.delete(button)
+    send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...at,
+      button: BUTTONS[button] ?? 'left',
+      buttons: [...buttons].reduce((bits, held) => bits | BUTTON_BITS[held], 0),
+      clickCount: 1,
+    })
+  }
+  // The last pressed goes first, as from a hand: a shortcut's modifier after
+  // its letter.
+  for (const key of [...keys.values()].reverse()) {
+    send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
+  }
+  keys.clear()
+  const all = sent.filter(Boolean)
+  return all.length ? Promise.all(all) : undefined
 }
 
 /**
@@ -756,6 +787,8 @@ function inputPump(stream) {
   return (message) => {
     if (!stream.inputAllowed) return
     const modifiers = message.m | 0
+    const { held } = stream
+    if (Number.isFinite(message.x)) held.at = onPage(message)
     switch (message.t) {
       case 't':
         touch(message)
@@ -775,6 +808,8 @@ function inputPump(stream) {
       case 'u':
         // A press makes any waiting move stale: the press carries its point.
         move.drop()
+        if (message.t === 'd') held.buttons.add(message.button | 0)
+        else held.buttons.delete(message.button | 0)
         send('Input.dispatchMouseEvent', {
           type: message.t === 'd' ? 'mousePressed' : 'mouseReleased',
           ...onPage(message),
@@ -797,17 +832,23 @@ function inputPump(stream) {
       case 'k': {
         const down = message.type === 'down'
         const text = down ? message.text || undefined : undefined
-        send('Input.dispatchKeyEvent', {
-          type: down ? (text ? 'keyDown' : 'rawKeyDown') : 'keyUp',
+        const key = {
           key: message.key,
           code: message.code,
           windowsVirtualKeyCode: message.kc | 0,
           nativeVirtualKeyCode: message.kc | 0,
+          location: message.loc | 0,
+          isKeypad: message.loc === 3,
+        }
+        const name = message.code || message.key
+        if (!down) held.keys.delete(name)
+        else if (!held.keys.has(name)) held.keys.set(name, key)
+        send('Input.dispatchKeyEvent', {
+          ...key,
+          type: down ? (text ? 'keyDown' : 'rawKeyDown') : 'keyUp',
           text,
           unmodifiedText: text,
-          location: message.loc | 0,
           autoRepeat: !!message.rep,
-          isKeypad: message.loc === 3,
           modifiers,
           commands: down ? commandsFor(message.code, modifiers) : undefined,
         }).catch(() => {})
@@ -918,15 +959,15 @@ function closeStream(id, reason) {
   streams.delete(id)
   clearTimeout(stream.unanswered)
   stopPad(stream)
-  const lifted = dropHand(stream)
+  const lifted = letGo(stream)
   try {
     stream.pc.close()
   } catch {}
   stream.track?.stop()
   releaseCapture(stream.tabId)
   if (stream.debugger) {
-    // A detach on the heels of the cancel can lose it, and the page would
-    // keep a finger down. A page that is stuck does not hold the debugger.
+    // A detach on the heels of this can lose it, and the page would keep a
+    // finger or a key down. A page that is stuck does not hold the debugger.
     if (lifted) {
       const enough = new Promise((resolve) => setTimeout(resolve, 1000))
       Promise.race([lifted, enough]).then(() => detachDebugger(stream.tabId))
@@ -974,6 +1015,8 @@ async function openStream(options) {
     pc: null,
     track: capture.sent.track.clone(),
     inputAllowed: !!input,
+    // What its viewer presses on the page, and where the mouse was last.
+    held: { buttons: new Set(), keys: new Map(), at: { x: 0, y: 0 } },
     debugger: false,
     viewport: { width, height },
     density,
@@ -1027,13 +1070,12 @@ async function openStream(options) {
     stream.control.onmessage = onMessage
     stream.hover.onmessage = onMessage
     stream.control.onopen = () => sendSize(stream)
-    // Fingers nobody will lift: the page must not feel them held.
-    stream.control.onclose = () => dropHand(stream)
+    stream.control.onclose = () => letGo(stream)
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState
       emit({ event: 'state', stream_id: id, state })
       if (state === 'connected') showNow(stream)
-      if (state === 'disconnected') dropHand(stream)
+      if (state === 'disconnected') letGo(stream)
       if (state === 'failed' || state === 'closed') closeStream(id, state)
     }
     const params = transceiver.sender.getParameters()

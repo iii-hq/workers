@@ -1872,6 +1872,57 @@ async fn a_viewers_fingers_touch_the_page_over_the_video() {
     client.shutdown_async().await;
 }
 
+/// `watcher`, a page of its own, watches a tab by video: `viewer` starts and
+/// its answer goes back.
+async fn watch(client: &IIIClient, watcher: &str, viewer: &Value) {
+    let offer = call(client, "browser::stream::start", viewer.clone()).await;
+    let sdp = evaluate(client, watcher, &format!("{VIEWER}({})", offer["sdp"])).await;
+    let mut answer = viewer.clone();
+    answer["sdp"] = sdp;
+    call(client, "browser::stream::answer", answer).await;
+    wait_for(client, watcher, "window.frames > 0").await;
+}
+
+/// A mouse button and keys a viewer holds are let go when it goes, whether it
+/// says so (`stop`) or its connection just ends.
+#[tokio::test]
+async fn what_a_viewer_held_is_let_go_when_it_goes() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let page = "<!doctype html><body style='margin:0;height:900px'><script>window.__held = [];\
+        for (const type of ['mousedown', 'mouseup', 'keydown', 'keyup'])\
+        addEventListener(type, (e) => __held.push(type + (e.key ?? e.buttons)))</script>";
+    let id = open(&client, &serve_html(page)).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    for (name, goes) in [("stops", ""), ("lost", "pc.close(); true")] {
+        evaluate(&client, &id, "window.__held = []; true").await;
+        let viewer = json!({ "session_id": id, "viewer_id": name });
+        watch(&client, &watcher, &viewer).await;
+        wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+        let press = "for (const message of [\
+            { t: 'd', x: 50, y: 60, b: 1, button: 0, c: 1 },\
+            { t: 'k', type: 'down', key: 'Shift', code: 'ShiftLeft', kc: 16, loc: 1 },\
+            { t: 'k', type: 'down', key: 'A', code: 'KeyA', kc: 65, text: 'A', m: 8 },\
+            ]) ch.send(JSON.stringify(message)); true";
+        evaluate(&client, &watcher, press).await;
+        let held = "__held.join() === 'mousedown1,keydownShift,keydownA'";
+        wait_for(&client, &id, held).await;
+        if goes.is_empty() {
+            call(&client, "browser::stream::stop", viewer.clone()).await;
+        } else {
+            evaluate(&client, &watcher, goes).await;
+        }
+        let gone = "__held.slice(3).join() === 'mouseup0,keyupA,keyupShift'";
+        wait_for(&client, &id, gone).await;
+        call(&client, "browser::stream::stop", viewer).await;
+        evaluate(&client, &watcher, "window.frames = 0; pc.close(); true").await;
+    }
+    client.shutdown_async().await;
+}
+
 /// The pages a harness's Chromium has open, by its own debugging port.
 async fn open_pages(h: &Harness) -> Vec<Value> {
     let port_file = h.data_dir.join("data/browser/profile/DevToolsActivePort");
