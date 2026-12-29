@@ -175,7 +175,7 @@ export function write(summary: Summary, kind: WriteKind = {}): void {
 /** The card of a ticket (a write answers with the whole ticket). */
 export function summaryOf(t: Ticket): Summary {
   const { description, created_by, comments, activity, parent, children, progress, activity_total, ...rest } = t
-  const { criteria, steps, ...card } = rest
+  const { criteria, steps, waited_by, waited_more, ...card } = rest
   return card
 }
 
@@ -497,10 +497,13 @@ export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonO
       }
       const { key } = row
       toast(failure(err, now, `change ${key}`, `${key} doesn't have the change yet`, `${key} changed`), 'error')
-      if (findRow(lanes(), row.id) !== next) return false
-      put(row)
+      const shown = findRow(lanes(), row.id)
+      // What it comes after, and its place, are written there by what is heard of others.
+      if (!shown || !alike({ ...shown, after: next.after, order: next.order }, next)) return false
+      const back = { ...row, after: shown.after }
+      put(back)
       const sure = card ?? (await kanban.ticket(row.id).then(summaryOf, () => null))
-      if (sure && findRow(lanes(), row.id) === row) {
+      if (sure && findRow(lanes(), row.id) === back) {
         put(sure)
         write(sure)
       }

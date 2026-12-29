@@ -10,6 +10,7 @@ import { movedAt } from './board'
 import { soughtIn } from './filters'
 import { type Milestone, milestoneOf, type Overview, overviewOf, type PlanCount, planOf } from './overview'
 import { arr, countOf, each, num, obj, objs, type Raw, str, strings, strOrNull } from './read'
+import { type Tie, tiesOf } from './ties'
 
 export interface Column {
   id: string
@@ -49,6 +50,9 @@ export interface Summary {
   /** How many of the things done means are met. */
   met: { met: number; total: number }
   plan: PlanCount | null
+  /** The tickets it comes after, in the order they were set, without the deleted ones; `after_ids` has those too. */
+  after: Tie[]
+  after_ids: string[]
 }
 
 /** One thing done means, and how it is known to be so. */
@@ -164,6 +168,10 @@ export interface Ticket extends Summary {
   progress: { done: number; total: number }
   criteria: Criterion[]
   steps: PlanStep[]
+  /** The tickets that come after it; null from a worker that has no such thing. */
+  waited_by: Tie[] | null
+  /** How many more of them there are than `waited_by` has. */
+  waited_more: number
   /** Activity entries the worker has; `activity` holds fewer when old changes were left out. */
   activity_total: number
 }
@@ -269,6 +277,7 @@ export function summaryOf(raw: Raw): Summary | null {
   const id = raw.id
   const key = raw.key
   if (typeof id !== 'string' || !id || typeof key !== 'string' || !key || typeof raw.status !== 'string') return null
+  const after = tiesOf(raw.after)
   return {
     id,
     key,
@@ -297,6 +306,8 @@ export function summaryOf(raw: Raw): Summary | null {
       ? { met: raw.criteria.filter((c) => obj(c)?.met === true).length, total: raw.criteria.length }
       : { met: countOf(obj(raw.criteria)?.met), total: countOf(obj(raw.criteria)?.total) },
     plan: planOf(raw.plan),
+    after,
+    after_ids: Array.isArray(raw.after_ids) ? strings(raw.after_ids) : after.map((t) => t.id),
   }
 }
 
@@ -441,6 +452,7 @@ export function ticketOf(v: unknown): Ticket | null {
   const parent = obj(raw.parent)
   const progress = obj(raw.progress)
   const activity = each(raw.activity, activityOf)
+  const waited_by = Array.isArray(raw.waited_by) ? tiesOf(raw.waited_by) : null
   return {
     ...summary,
     comment_count: comments.length,
@@ -454,6 +466,8 @@ export function ticketOf(v: unknown): Ticket | null {
     progress: { done: num(progress?.done), total: num(progress?.total) },
     criteria: each(raw.criteria, criterionOf),
     steps: each(obj(raw.plan)?.steps, stepOf),
+    waited_by,
+    waited_more: Math.max(0, num(raw.waited_by_total) - (waited_by?.length ?? 0)),
     activity_total: Math.max(num(raw.activity_total), activity.length),
   }
 }

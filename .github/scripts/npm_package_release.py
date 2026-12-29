@@ -22,9 +22,12 @@ Subcommands:
                     never published, or a fixed bump was asked for
           awaiting  a staged version still waits for approval or rejection
           none      nothing to ship
+        `overdue` and `overdue_id` name a stage that has waited for more than
+        a day, else they are empty.
         F for --staged-json is `npm stage list <name> --json`.
     set-version --package-dir D --version V
-        Rewrite package.json's version in place, keeping its formatting.
+        Rewrite package.json's version in place, keeping its formatting, and
+        the SDK_VERSION of src/version.ts where the package has one.
     baseline --package-dir D
         Print the newest commit that changed package.json's version.
 
@@ -47,12 +50,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REGISTRY = "https://registry.npmjs.org"
 BUMPS = ("auto", "patch", "minor", "major")
 VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 VERSION_LINE_RE = re.compile(r'^(\s*"version"\s*:\s*")([^"]*)(")', re.MULTILINE)
+# The version a package's own code says (native-ui sends it to the app in
+# `ready`); a test of the package keeps it equal to package.json's.
+SOURCE_VERSION = Path("src/version.ts")
+SOURCE_VERSION_RE = re.compile(r"^(export const SDK_VERSION = ')([^']*)(')", re.MULTILINE)
 BREAKING_SUBJECT_RE = re.compile(r"^[A-Za-z]+(\([^)]*\))?!:")
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 FEAT_SUBJECT_RE = re.compile(r"^feat(\([^)]*\))?:")
@@ -61,6 +69,8 @@ FEAT_SUBJECT_RE = re.compile(r"^feat(\([^)]*\))?:")
 # dependency ranges (a hand `npm publish` shipped them as literal `catalog:`),
 # and the git head npm may stamp.
 IGNORED_MANIFEST_FIELDS = ("version", "devDependencies", "gitHead")
+# How long a stage waits before an issue asks for its approval.
+OVERDUE = timedelta(days=1)
 # Stage statuses after which a staged version will never be published. An
 # approved stage is published, so it drops out by its version instead; any
 # other status (whatever the registry calls "waiting") counts as pending.
@@ -124,6 +134,23 @@ def pending_stages(items: list[dict], name: str, published: set[str]) -> list[st
     )
 
 
+def overdue_stage(items: list[dict], name: str, published: set[str], now: datetime) -> dict | None:
+    """The oldest stage of `name` that has waited for its approval longer than OVERDUE."""
+    pending = set(pending_stages(items, name, published))
+    waiting = []
+    for item in items:
+        if item.get("packageName") != name or item.get("version") not in pending:
+            continue
+        try:
+            since = datetime.fromisoformat(str(item.get("createdAt")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+        if now - since > OVERDUE:
+            waiting.append((since, item))
+    return min(waiting, key=lambda w: w[0])[1] if waiting else None
+
+
 def read_manifest(package_dir: Path) -> dict:
     return json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
 
@@ -138,11 +165,20 @@ def write_version(package_dir: Path, version: str) -> None:
     path.write_text(new, encoding="utf-8")
     if read_manifest(package_dir).get("version") != version:
         raise ValueError(f"{path}: the first version field is not the package's own")
+    source = package_dir / SOURCE_VERSION
+    if not source.is_file():
+        return
+    text = source.read_text(encoding="utf-8")
+    new, count = SOURCE_VERSION_RE.subn(lambda m: f"{m[1]}{version}{m[3]}", text)
+    if count != 1:
+        raise ValueError(f"{source}: expected one SDK_VERSION, found {count}")
+    source.write_text(new, encoding="utf-8")
 
 
 def tarball_contents(data: bytes) -> dict[str, bytes]:
     """Path → bytes of an npm tarball, with package.json reduced to what a
-    consumer installs (see IGNORED_MANIFEST_FIELDS)."""
+    consumer installs (see IGNORED_MANIFEST_FIELDS) and no version in
+    src/version.ts."""
     files: dict[str, bytes] = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for member in archive.getmembers():
@@ -158,6 +194,11 @@ def tarball_contents(data: bytes) -> dict[str, bytes]:
         for key in IGNORED_MANIFEST_FIELDS:
             fields.pop(key, None)
         files["package.json"] = json.dumps(fields, sort_keys=True).encode()
+    # The version in the code is the release's too: once a stage is approved, main still has the one before.
+    source = files.get(SOURCE_VERSION.as_posix())
+    if source is not None:
+        text = SOURCE_VERSION_RE.sub(lambda m: f"{m[1]}{m[3]}", source.decode("utf-8", "replace"))
+        files[SOURCE_VERSION.as_posix()] = text.encode()
     return files
 
 
@@ -297,6 +338,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "sync": plan.sync,
         "reason": plan.reason,
     }
+    overdue = overdue_stage(staged, name, versions, datetime.now(timezone.utc)) or {}
+    outputs["overdue"] = str(overdue.get("version", ""))
+    outputs["overdue_id"] = str(overdue.get("id", ""))
     for key, value in outputs.items():
         print(f"{key}={value}")
     if args.github_output:
