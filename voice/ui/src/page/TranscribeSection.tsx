@@ -25,13 +25,12 @@ import type { ChangeEvent, DragEvent } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../lib/client'
 import { formatSeconds } from '../lib/format'
-import { ACCEPTED, toWav } from '../lib/to-wav'
+import { ACCEPTED, PATH_INSTEAD, toWav } from '../lib/to-wav'
 import type { TranscribeResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
 import { formatDuration, PanelBody, SectionCard } from './shared'
 
 const MAX_BYTES = 10 * 1024 * 1024
-const PATH_INSTEAD = "Put a WAV of it on the worker's machine and enter its path."
 
 type Result =
   | { phase: 'idle' }

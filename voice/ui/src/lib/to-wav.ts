@@ -9,6 +9,8 @@ import { resampleTo16kMonoInt16 } from './capture'
 
 const RATE = 16000
 const HEADER_BYTES = 44
+/** What is left to do with a file that is too much for the browser. */
+export const PATH_INSTEAD = "Put a WAV of it on the worker's machine and enter its path."
 
 /** What the file dialog offers. A dropped file is judged by what is in it. */
 export const ACCEPTED = 'audio/*,.wav,.m4a,.mp3,.ogg,.opus,.webm,.flac,.aac'
@@ -78,7 +80,8 @@ export async function toWav(file: File, maxBytes: number): Promise<Uint8Array<Ar
   const most = (maxBytes - HEADER_BYTES) / 2 / RATE
   if (sound.duration > most) {
     const minutes = (secs: number) => (secs / 60).toFixed(1)
-    throw new Error(`${file.name} has ${minutes(sound.duration)} minutes; up to ${minutes(most)} go from the browser.`)
+    const long = `${file.name} has ${minutes(sound.duration)} minutes; up to ${minutes(most)} go from the browser.`
+    throw new Error(`${long} ${PATH_INSTEAD}`)
   }
   return wavOf(resampleTo16kMonoInt16(mono(sound), sound.sampleRate))
 }

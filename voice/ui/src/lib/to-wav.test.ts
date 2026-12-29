@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isWav, toWav, wavOf } from './to-wav'
+import { isWav, PATH_INSTEAD, toWav, wavOf } from './to-wav'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -51,7 +51,9 @@ describe('toWav', () => {
   it('says so when there is more than can be sent', async () => {
     browser({ rate: 16000, channels: [new Array(32000).fill(0)] })
     const oneSecond = 44 + 32000
-    await expect(toWav(new File(['x'], 'long.m4a'), oneSecond)).rejects.toThrow('long.m4a has 0.0 minutes')
+    const refused = toWav(new File(['x'], 'long.m4a'), oneSecond)
+    await expect(refused).rejects.toThrow('long.m4a has 0.0 minutes')
+    await expect(refused).rejects.toThrow(PATH_INSTEAD)
   })
 
   it('has the browser read a WAV with packed sound, which the worker does not know', async () => {
