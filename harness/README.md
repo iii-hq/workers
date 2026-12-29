@@ -1449,7 +1449,21 @@ it does not know.
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
 `include_internal: true`). Agents may call `harness::projects::list` by id;
-the writes are denied to them.
+the writes are denied to them, whatever their policy and approvals say. So are
+those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
+worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
+of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
+a person changes those, in the console. A call an observer delivers, a
+post-turn validator's too, and one named inside another (a pipe, a batch, a
+schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
+held to the same.
+
+A call named inside another is refused as well when no agent makes it itself
+(`approval::*`), and when it writes files (`coder::*`, `shell::fs::*`,
+`shell::turns::revert`) anywhere but in a step of the agent's own `fp::pipe` or
+`fp::batch`: only these carry the chat's folder on. `configuration::*`,
+`state::*`, `coder::*`, `shell::*` and the calls that make others are read by
+the names of their fields, so a payload that is a list is refused.
 
 A conversation belongs to a project through `metadata.project_id`; `"none"`
 keeps it out on purpose. `bring_existing` stamps the root conversations whose
@@ -1727,7 +1741,7 @@ message do not replace it; only another that asks does. A client that changes th
 while messages sent under an earlier one may be on their way (a call that sends it with every
 sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's, or
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
-no other sender would ever be past. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
+no other sender would ever be past. No agent sends one (`limits_not_yours`), and in no conversation does an agent write
 the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
@@ -3115,7 +3129,8 @@ CLI, a worker, an agent another harness runs) names the session with
 create, under the session's last turn policy, or `default_functions` when no
 iii turn ran. An observer notifying a session another harness runs starts a
 turn there (queued behind a running one); one notifying an iii session that
-never ran a turn is refused, since it has no model to run on.
+never ran a turn is refused, since it has no model to run on. With no iii turn
+there is no folder either, so such an observer's call writes no files.
 
 To be notified when another iii session's turn ends (a session you started
 with `harness::send`, or any other this harness runs), observe

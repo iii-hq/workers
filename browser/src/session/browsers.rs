@@ -7,7 +7,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::{Backing, CLOSE_GRACE, Session, SessionKind, Sessions, SharedBrowser, lock_if_no_tabs};
+use super::{
+    Backing, CLOSE_GRACE, LAUNCH_PATIENCE, Session, SessionKind, Sessions, SharedBrowser,
+    lock_if_no_tabs,
+};
 use crate::config::BrowserEngine;
 use crate::profiles::DEFAULT_ID;
 
@@ -105,6 +108,22 @@ impl Sessions {
         self.live_sessions()
             .iter()
             .any(|s| s.kind == SessionKind::Launched && s.tab.profile_id() == profile)
+    }
+
+    /// [`Self::shutdown_browser_if_idle`] for a caller that waits for the
+    /// answer: behind somebody else's launch it is done later.
+    pub(super) async fn shutdown_browser_soon(self: &Arc<Self>, profile: &str) {
+        let idle = lock_if_no_tabs(&self.activate_lock, || self.has_live_tab(profile));
+        match tokio::time::timeout(LAUNCH_PATIENCE, idle).await {
+            Ok(Some(_activation)) => self.close_browser_if_idle(profile, None).await,
+            Ok(None) => {}
+            Err(_) => {
+                let (sessions, profile) = (self.clone(), profile.to_string());
+                tokio::spawn(
+                    async move { sessions.shutdown_browser_if_idle(&profile, None).await },
+                );
+            }
+        }
     }
 
     /// Close the profile's browser once none of its tabs has a page open,

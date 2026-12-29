@@ -1026,6 +1026,11 @@ impl SharedBrowser {
 /// to reuse one launch.
 pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How long closing or sleeping a tab waits for a launch in progress before it
+/// answers and leaves the idle browser to be closed after it. A launch takes
+/// up to minutes when a `chromium_provider`'s build has to be downloaded.
+const LAUNCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Each idle period has a unique token. A new render invalidates the old
 /// deadline, and a replacement browser never inherits its predecessor's token.
 #[derive(Default)]
@@ -2580,7 +2585,7 @@ impl Sessions {
             self.make_room_for_browser(tab.profile_id()).await?;
         }
         self.make_room(tab).await?;
-        let shared = self.ensure_browser(tab.profile_id(), headful).await?;
+        let shared = self.ensure_browser(tab.profile_id(), headful, None).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
@@ -2763,11 +2768,13 @@ impl Sessions {
     /// The browser of `profile`, launched on first use. `headful` overrides
     /// the configured mode for a Chromium launch; a running browser keeps its
     /// mode, and Lightpanda and Obscura have no window to show. The caller
-    /// holds `activate_lock`.
+    /// holds `activate_lock`. A launch waits for a `chromium_provider` until
+    /// about `provider_until`.
     async fn ensure_browser(
         self: &Arc<Self>,
         profile: &str,
         headful: Option<bool>,
+        provider_until: Option<tokio::time::Instant>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
         if self.stopping.load(Ordering::SeqCst) {
@@ -2798,7 +2805,13 @@ impl Sessions {
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+                crate::chromium::provider::prepare(
+                    &caller,
+                    provider,
+                    asked_headless,
+                    provider_until,
+                )
+                .await
             }
             _ => {
                 crate::chromium::provider::clear();
@@ -2974,13 +2987,18 @@ impl Sessions {
     /// runs; once the last guard drops with no tab live, the browser closes
     /// after [`RENDER_LINGER`], so pages rendered one after another share
     /// one launch. Chromium only: the other engines have no PDF viewer.
+    /// Its own launch waits for a provider until `provider_until`; one that a
+    /// tab began has the tab's time.
     pub(crate) async fn render_browser(
         self: &Arc<Self>,
+        provider_until: tokio::time::Instant,
     ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
         let _activation = self.activate_lock.lock().await;
         let running = self.running_engine(DEFAULT_ID).await;
         render_engine_check(running.unwrap_or(self.config.load().engine))?;
-        let shared = self.ensure_browser(DEFAULT_ID, None).await?;
+        let shared = self
+            .ensure_browser(DEFAULT_ID, None, Some(provider_until))
+            .await?;
         render_engine_check(shared.engine)?;
         shared
             .renders
@@ -3413,7 +3431,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle(tab.profile_id(), None).await;
+            self.shutdown_browser_soon(tab.profile_id()).await;
         }
         true
     }
@@ -6348,6 +6366,56 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+    }
+
+    // Prevents: an idle browser that nobody closes, because the stop that would
+    // have closed it answered while a launch was going on.
+    #[tokio::test]
+    async fn an_idle_browser_is_closed_after_the_launch_a_stop_did_not_wait_for() {
+        if crate::chromium::resolve_executable(&WorkerConfig::default()).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        let profile = create_private_temp_dir("iii-browser-test", "idle", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: profile.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        // It never connects: nothing here needs the engine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.clone().into_shared(), emitter, iii);
+        // Not through `ensure_browser`, which resets the provider's status for
+        // the whole process, and other tests read it.
+        let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+            .await
+            .unwrap();
+        let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+        let shared = SharedBrowser::new(
+            DEFAULT_ID,
+            browser,
+            BrowserEngine::Chromium,
+            true,
+            1.0,
+            None,
+        );
+        *sessions.browsers.slot(DEFAULT_ID).lock().await = Some(shared);
+
+        let launching = sessions.activate_lock.lock().await;
+        let patience = std::time::Duration::from_secs(15);
+        let stops = sessions.shutdown_browser_soon(DEFAULT_ID);
+        let answered = tokio::time::timeout(patience, stops).await;
+        assert!(answered.is_ok(), "it waits for the launch");
+        assert!(sessions.browser_running().await, "a launch has the browser");
+        drop(launching);
+        let closed = tokio::time::timeout(patience, async {
+            while sessions.browser_running().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(closed.await.is_ok(), "nobody closed the idle browser");
+        pump.abort();
+        remove_profile(profile).await;
     }
 
     #[tokio::test]
