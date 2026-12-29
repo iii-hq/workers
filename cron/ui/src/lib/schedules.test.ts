@@ -124,6 +124,6 @@ describe('how it is doing', () => {
       'Last run failed: no answer after 1 h',
     )
     expect(runWords(one({ running: 1, last: { status: 'failed' } }))).toBe('Running now')
-    expect(runWords(one({ last: { status: 'later-status' } }))).toBe('Has not run yet')
+    expect(runWords(one({ last: { status: 'postponed' } }))).toBe('Last run: postponed')
   })
 })

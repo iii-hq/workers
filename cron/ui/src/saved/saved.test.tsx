@@ -187,9 +187,10 @@ describe('the list of saved schedules', () => {
       row('b', { fires: 1, last: { status: 'failed', error: 'no such model' } }),
       row('new', { last: { status: 'skipped' } }),
       row('fn', { target: { function_id: 'backup::run' } }),
+      row('newer', { last: { status: 'postponed' } }),
     ]
     await render()
-    const [a, b, never, fn] = [...view.querySelectorAll('li')].map((li) => li.textContent ?? '')
+    const [a, b, never, fn, newer] = [...view.querySelectorAll('li')].map((li) => li.textContent ?? '')
     expect(a).toContain('Daily at')
     expect(a).toContain('Succeeded')
     expect(b).toContain('Failed')
@@ -197,6 +198,8 @@ describe('the list of saved schedules', () => {
     // Its first run makes its chat.
     expect(never).not.toContain('Open its chat')
     expect(fn).toContain('calls backup::run')
+    // A status of a newer worker is shown as it is.
+    expect(newer).toContain('postponed')
     await press('Open its chat')
     expect(openConversation).toHaveBeenCalledWith('cron-a')
   })

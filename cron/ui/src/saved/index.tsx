@@ -26,14 +26,14 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
-import { type RunStatus, readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
+import { readSaved, type Schedule, scheduleLine, viewerTimezone, wentWrong } from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
 
 /** What the editor is open on: a schedule by its id, or a new one, from an example or empty. */
 export type Editing = { id: string } | { from?: Partial<Draft> }
 
-const RUN_LABELS: Record<RunStatus, string> = {
+const RUN_LABELS: Record<string, string> = {
   running: 'Running',
   ok: 'Succeeded',
   failed: 'Failed',
@@ -216,7 +216,7 @@ function SavedRow({
   const { broken, last, running } = schedule
   // Its own chat is there from its first run on.
   const chat = schedule.chatChosen || schedule.fires > 0 ? schedule.chat : undefined
-  const status: RunStatus | undefined = running > 0 ? 'running' : last?.status
+  const status = running > 0 ? 'running' : last?.status
   const open = host.chat?.openConversation ?? host.chat?.selectConversation
   return (
     <li className="cron-saved-row" data-paused={schedule.enabled ? undefined : ''}>
@@ -230,7 +230,7 @@ function SavedRow({
           <span className="cron-saved-facts">
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
-                {RUN_LABELS[status]}
+                {RUN_LABELS[status] ?? status}
               </Badge>
             ) : null}
             {chat && open ? (
