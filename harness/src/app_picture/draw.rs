@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::Handover;
 use crate::deps::Deps;
@@ -267,10 +267,51 @@ async fn call(deps: &Deps, function_id: &str, payload: Value, ms: u64) -> Result
     deps.iii.call(request).await.map_err(|e| e.to_string())
 }
 
-async fn kept(deps: &Deps, session_id: &str, ms: u64) -> Result<Pictures, HarnessError> {
-    let value = crate::state::state_get(&deps.iii, SCOPE, session_id, ms).await?;
-    // One of a newer harness reads as none: it is drawn again.
-    Ok(serde_json::from_value(value).unwrap_or_default())
+/// What is kept for a session, as it was written. An entry this harness can't
+/// read, such as one of a newer harness, reads as none, and it stays there: it
+/// is replaced only when its own call is drawn again.
+#[derive(Debug, Default)]
+struct Kept(Map<String, Value>);
+
+impl Kept {
+    fn read(value: Value) -> Result<Self, HarnessError> {
+        match value {
+            Value::Null => Ok(Self::default()),
+            Value::Object(entries) => Ok(Self(entries)),
+            _ => Err(HarnessError::State(
+                "the kept app pictures of this session don't read".into(),
+            )),
+        }
+    }
+
+    fn get(&self, entry_id: &str) -> Option<AppPicture> {
+        AppPicture::deserialize(self.0.get(entry_id)?).ok()
+    }
+
+    fn all(&self) -> Pictures {
+        let entries = self.0.keys();
+        entries
+            .filter_map(|id| Some((id.clone(), self.get(id)?)))
+            .collect()
+    }
+
+    /// How many were drawn, or tried, after `then`.
+    fn since(&self, then: i64) -> usize {
+        let at = self.0.values().filter_map(|entry| entry["at"].as_i64());
+        at.filter(|at| *at > then).count()
+    }
+
+    /// The whole of it with this one.
+    fn with(mut self, entry_id: String, picture: &AppPicture) -> Result<Value, HarnessError> {
+        let picture = serde_json::to_value(picture)
+            .map_err(|e| HarnessError::State(format!("app picture serializes: {e}")))?;
+        self.0.insert(entry_id, picture);
+        Ok(Value::Object(self.0))
+    }
+}
+
+async fn kept(deps: &Deps, session_id: &str, ms: u64) -> Result<Kept, HarnessError> {
+    Kept::read(crate::state::state_get(&deps.iii, SCOPE, session_id, ms).await?)
 }
 
 pub async fn pictures(
@@ -279,7 +320,7 @@ pub async fn pictures(
 ) -> Result<AppPicturesResponse, HarnessError> {
     let ms = deps.cfg().await.session_timeout_ms;
     Ok(AppPicturesResponse {
-        pictures: kept(deps, &request.session_id, ms).await?,
+        pictures: kept(deps, &request.session_id, ms).await?.all(),
     })
 }
 
@@ -289,7 +330,7 @@ pub async fn picture(
 ) -> Result<AppPictureResponse, HarnessError> {
     let ms = deps.cfg().await.session_timeout_ms;
     let _alone = DRAWING.guard(&request.session_id).await;
-    let mut pictures = kept(deps, &request.session_id, ms).await?;
+    let pictures = kept(deps, &request.session_id, ms).await?;
     if let Some(picture) = pictures.get(&request.entry_id)
         && (picture.picture.is_some() || !request.again)
     {
@@ -324,10 +365,7 @@ pub async fn picture(
     };
 
     let now = AgentMessage::now_ms();
-    let lately = pictures
-        .values()
-        .filter(|picture| now - picture.at < HOUR_MS)
-        .count();
+    let lately = pictures.since(now - HOUR_MS);
     let mut answer = AppPicture {
         server: app.server.clone(),
         picture: None,
@@ -352,9 +390,7 @@ pub async fn picture(
         Ok(drawn) => answer.picture = Some(drawn),
         Err(why) => answer.reason = Some(why),
     }
-    pictures.insert(request.entry_id, answer.clone());
-    let value = serde_json::to_value(&pictures)
-        .map_err(|e| HarnessError::State(format!("app pictures serialize: {e}")))?;
+    let value = pictures.with(request.entry_id, &answer)?;
     crate::state::state_set(&deps.iii, SCOPE, &request.session_id, value, ms).await?;
     Ok(Some(answer))
 }
@@ -479,6 +515,28 @@ mod tests {
     fn registered(server: &str, uri: &str, read: &str) -> Value {
         json!({ "metadata": { "mcp": { "server": server, "tool": "beds" },
             "ui": { "resourceUri": uri }, "ui_read": read } })
+    }
+
+    #[test]
+    fn an_entry_of_a_newer_harness_stays_as_it_is() {
+        let ours =
+            json!({ "server": "garden", "namespace": "default", "reason": "too_slow", "at": 50 });
+        let newer = json!({ "server": "shed", "reason": "of_tomorrow", "more": [1], "at": 60 });
+        let kept = || Kept::read(json!({ "ours": ours, "newer": newer })).unwrap();
+        assert!(kept().get("newer").is_none());
+        assert_eq!(kept().all().keys().collect::<Vec<_>>(), ["ours"]);
+        // It was drawn in this hour all the same.
+        assert_eq!((kept().since(40), kept().since(50)), (2, 1));
+
+        let drawn = kept().get("ours").unwrap();
+        let written = kept().with("next".into(), &drawn).unwrap();
+        assert_eq!(written["newer"], newer);
+        assert_eq!(written.as_object().unwrap().len(), 3);
+
+        assert!(Kept::read(Value::Null).unwrap().0.is_empty());
+        for odd in [json!([]), json!("x"), json!(7)] {
+            assert!(Kept::read(odd).is_err());
+        }
     }
 
     #[test]
