@@ -26,9 +26,6 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- **On a phone, Return starts a new line, and the send button sends.** With the default
-  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
-  still follows the send key chosen in Settings.
 - **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
   wanted to read back. The draft stays.
 - Opening the console no longer installs `voice` in the background. Click the
