@@ -27,6 +27,7 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
@@ -120,7 +121,6 @@ import { ArchiveEnd, OlderChats } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
-import { useArchiveConfirmation } from './use-archive-confirmation'
 import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
@@ -807,10 +807,13 @@ export function ConversationSidebar({
     () => archiveHolds(mayArchiveInEngine ? held : NO_CHATS),
     [mayArchiveInEngine, held],
   )
-  const confirmation = useArchiveConfirmation(undoable.archive)
+  const [askArchive, setAskArchive] = useState<{
+    id: string
+    title: string
+  } | null>(null)
   const toggleArchive = (id: string) => {
     if (holds.get(id) === 'asks' && !archivedIds.has(id))
-      confirmation.ask(id, byId.get(id)?.title ?? '')
+      setAskArchive({ id, title: byId.get(id)?.title ?? '' })
     else undoable.archive(id)
   }
   /* Filed in this browser before the engine's archive was used here. */
@@ -1921,7 +1924,23 @@ export function ConversationSidebar({
       </div>
       <UndoNotice />
       {listGroups.dialog}
-      {confirmation.dialog}
+      <ConfirmDialog
+        open={askArchive !== null}
+        onOpenChange={(open) => {
+          if (!open) setAskArchive(null)
+        }}
+        title="Archive a chat that waits for you?"
+        description={
+          <>
+            “{askArchive?.title}” asks for an answer or an approval. Its
+            question stays open, and Archived shows that it waits.
+          </>
+        }
+        confirmLabel="Archive"
+        onConfirm={() => {
+          if (askArchive) undoable.archive(askArchive.id)
+        }}
+      />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />

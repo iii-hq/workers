@@ -7,10 +7,12 @@ import {
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
+import { ArchiveQuestion } from '@/components/sidebar/ArchiveQuestion'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
 import { SettledLine } from '@/components/sidebar/RowSettle'
 import { UndoNoticeAway } from '@/components/sidebar/UndoNotice'
+import { useUndoableList } from '@/components/sidebar/use-undoable-list'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -49,6 +51,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { type ChatGroup, chatGroupsOf } from '@/lib/chat-groups'
+import { useChatListArrangement } from '@/lib/chat-list-arrangement'
 import {
   claimChatPaneLead,
   hasChatPane,
@@ -804,6 +807,18 @@ export function ChatPanel({
     openId: openBeside,
     onLeave: openNext,
   })
+  const filing = useChatListArrangement()
+  const undoable = useUndoableList(
+    pins,
+    filing,
+    archive.available === false ? undefined : archive,
+    settle,
+  )
+  const [askArchive, setAskArchive] = useState<{
+    id: string
+    title: string
+  } | null>(null)
+  const archived = !openChat || filing.archivedChats.has(openChat.id)
   const groupedChats = useMemo(
     () => [...listedConversations, ...archivedChats],
     [listedConversations, archivedChats],
@@ -826,13 +841,13 @@ export function ChatPanel({
     commands: pinned ? undefined : commands,
     snooze,
     // Not one in the archive, which is put aside already.
-    chat: openChat,
+    chat: archived ? null : openChat,
     asleep: openSnooze !== undefined,
   })
   useSettleCommands({
     commands: pinned ? undefined : commands,
     settle,
-    chat: openChat,
+    chat: archived ? null : openChat,
     view: openSettle,
   })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
@@ -875,6 +890,15 @@ export function ChatPanel({
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
       <CustomSnoozeDialogHost />
+      <ArchiveQuestion
+        waiting={askArchive && [askArchive]}
+        count={1}
+        onClose={() => setAskArchive(null)}
+        onConfirm={() => {
+          if (askArchive && askArchive.id === displayedId && !archived)
+            undoable.archive(askArchive.id)
+        }}
+      />
       <NewChatDialog
         open={newChatOpen}
         onOpenChange={setNewChatOpen}
@@ -1007,8 +1031,15 @@ export function ChatPanel({
               (openChat || archivedChats.some((c) => c.id === displayedId))
                 ? {
                     conversations: listedConversations,
-                    pins,
-                    archive,
+                    pinned: pinnedChats.has(displayedConversation.id),
+                    archived,
+                    archiveInEngine: archive.available !== false,
+                    onTogglePin: undoable.pin,
+                    onArchive: (id, hold) => {
+                      if (hold === 'asks')
+                        setAskArchive({ id, title: displayedConversation.title })
+                      else undoable.archive(id)
+                    },
                     snooze,
                     asleep: openSnooze !== undefined,
                     settle,
