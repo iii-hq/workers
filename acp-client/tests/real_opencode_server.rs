@@ -31,6 +31,29 @@ async fn completed(s: &Started, turn: &str) -> String {
         .to_string()
 }
 
+/// A new process alone doesn't prove the switch. Check which transport
+/// answered and that the model received the previous message by history.
+async fn switch(
+    s: &mut Started,
+    server: bool,
+    session: &str,
+    turn: &str,
+    words: &str,
+    reply: &str,
+) {
+    s.config["opencode_server"] = json!(server);
+    s.manager
+        .apply_config(RawConfig::from_value(&s.config))
+        .await;
+    s.turn("s", turn, json!({"message": message(words)}))
+        .await
+        .unwrap();
+    assert_eq!(completed(s, turn).await, session);
+    assert_eq!(s.manager.cache("fake").await.unwrap().direct, server);
+    let transcript = json!(s.host.transcript("s")).to_string();
+    assert!(transcript.contains(reply), "{transcript}");
+}
+
 async fn started(s: &Started, turn: &str, file: &str) {
     let finished = || {
         s.host
@@ -126,8 +149,28 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
         s.manager.list().await.agents[0].live_sessions == 0
     })
     .await;
-    send(&s, "idle", "go on").await;
+    send(&s, "idle", "remember the server marker").await;
     assert_eq!(completed(&s, "idle").await, session);
+    assert!(s.manager.cache("fake").await.unwrap().direct);
+    switch(
+        &mut s,
+        false,
+        &session,
+        "acp",
+        "check the earlier marker",
+        "Saw the server marker.",
+    )
+    .await;
+    switch(
+        &mut s,
+        true,
+        &session,
+        "server",
+        "check the return trip",
+        "Saw the ACP marker.",
+    )
+    .await;
+    println!("same session and history through ACP and back");
     s.manager.shutdown().await;
     s.manager = Manager::new(s.host.clone(), Default::default());
     s.manager

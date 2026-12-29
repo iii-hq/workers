@@ -88,6 +88,18 @@ async fn streams_a_turn_and_resumes_the_same_session_twice() {
     }
     assert!(!transcript.contains("DoDone"));
     assert_eq!(report["context"]["used"], 20);
+    // The ACP v2 normalizer emits available_commands_update from the open
+    // result. A new session and a resumed one must both list our command.
+    assert!(
+        s.manager
+            .cache("fake")
+            .await
+            .unwrap()
+            .available_commands
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "local")
+    );
     assert_eq!(
         calls(&s, "/api/session/ses_chat/model").last().unwrap()["model"]["variant"],
         "high"
@@ -105,6 +117,16 @@ async fn streams_a_turn_and_resumes_the_same_session_twice() {
         .await;
     s.turn("s", "restart", json!({})).await.unwrap();
     assert_eq!(s.completed("s", "restart").await["status"], "completed");
+    assert!(
+        s.manager
+            .cache("fake")
+            .await
+            .unwrap()
+            .available_commands
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "local")
+    );
     assert_eq!(calls(&s, "/api/session").len(), 1);
     assert_eq!(calls(&s, "/api/session/ses_chat").len(), 2);
     s.manager.shutdown().await;
