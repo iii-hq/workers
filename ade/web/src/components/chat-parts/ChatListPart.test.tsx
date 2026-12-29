@@ -332,6 +332,112 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(true)
   })
 
+  describe('a section', () => {
+    const heading = () =>
+      host.querySelector<HTMLButtonElement>('h2 [aria-expanded]')
+    const sectioned = (startsFolded?: boolean) =>
+      offer(({ chats: all, Section, Row }) => {
+        const main = all.filter((chat) => !chat.parentId)
+        return (
+          <Section
+            id="all"
+            title="Everything"
+            chatIds={main.map((chat) => chat.id)}
+            startsFolded={startsFolded}
+          >
+            {main.map((chat) => (
+              <Row key={chat.id} chatId={chat.id} />
+            ))}
+          </Section>
+        )
+      })
+
+    it('folds with a click, keeps its number, and is folded next time', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      await draw()
+      expect(heading()?.textContent).toBe('Everything2')
+      expect(host.textContent).toContain('Chat a')
+      await act(async () => heading()?.click())
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+      expect(heading()?.textContent).toBe('Everything2')
+      expect(host.textContent).not.toContain('Chat a')
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await draw()
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => heading()?.click())
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('can start folded, and stays open once opened', async () => {
+      sectioned(true)
+      chooseChatList('worker/mine')
+      await draw()
+      expect(host.textContent).not.toContain('Chat a')
+      await act(async () => heading()?.click())
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await draw()
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('says while folded that a chat in it needs the person, or its sub-agent', async () => {
+      const mark = () =>
+        host.querySelector('h2 [role="img"]')?.getAttribute('aria-label')
+      sectioned()
+      chooseChatList('worker/mine')
+      const asks = { status: 'done', statusReason: 'awaiting answer' } as const
+      await draw([
+        chat('a', asks),
+        chat('b'),
+        chat('kid', { ...asks, parentId: 'b' }),
+      ])
+      expect(mark()).toBeUndefined()
+      await act(async () => heading()?.click())
+      expect(mark()).toBe('2 need you')
+      await draw([chat('a', asks), chat('b')])
+      expect(mark()).toBe('1 needs you')
+      await draw([chat('a'), chat('b')])
+      expect(mark()).toBeUndefined()
+    })
+
+    it('folds for this visit when the browser keeps nothing', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      await draw()
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new Error('full')
+      })
+      await act(async () => heading()?.click())
+      expect(host.textContent).not.toContain('Chat a')
+      vi.restoreAllMocks()
+      await act(async () => heading()?.click())
+      expect(host.textContent).toContain('Chat a')
+    })
+
+    it('folds in one list only, and follows another tab', async () => {
+      sectioned()
+      chooseChatList('worker/mine')
+      localStorage.setItem(
+        'iii-chat-list-folds',
+        JSON.stringify([JSON.stringify(['worker/other', 'all'])]),
+      )
+      await draw()
+      expect(heading()?.getAttribute('aria-expanded')).toBe('true')
+      await act(async () => {
+        localStorage.setItem(
+          'iii-chat-list-folds',
+          JSON.stringify([JSON.stringify(['worker/mine', 'all'])]),
+        )
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'iii-chat-list-folds' }),
+        )
+      })
+      expect(heading()?.getAttribute('aria-expanded')).toBe('false')
+    })
+  })
+
   it("gives a sub-agent's row no archive and no project of its own", async () => {
     offer(({ Row }) => (
       <>

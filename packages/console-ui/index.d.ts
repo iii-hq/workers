@@ -787,6 +787,18 @@ export interface ChatListProject {
   folders: string[]
 }
 
+/** What `Section` of a chat list takes. */
+export interface ChatListSectionProps {
+  /** Unique in the list, and the same every time: the fold is kept by it. */
+  id: string
+  title: string
+  /** Every chat in it, also those `children` doesn't draw yet. */
+  chatIds: readonly string[]
+  /** Folded until the person opens it. */
+  startsFolded?: boolean
+  children: React.ReactNode
+}
+
 export interface ChatListProps {
   /** Every chat of the list, sub-agents included. The same array while none
       changed, and the same object for a chat that didn't. */
@@ -806,6 +818,12 @@ export interface ChatListProps {
    * chat can do. Deleting asks first, as everywhere.
    */
   Row: React.ComponentType<{ chatId: string }>
+  /**
+   * Chats under one of the console's headings: name, number, and a click folds
+   * it. The person's folds are kept in this browser, and a folded one says so
+   * when a chat in it needs them.
+   */
+  Section: React.ComponentType<ChatListSectionProps>
 }
 
 /**

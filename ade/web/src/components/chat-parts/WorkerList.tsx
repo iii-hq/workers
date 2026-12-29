@@ -20,6 +20,7 @@ import type { ChatListProps } from '@/types/injectable-ui'
 import type { ListProps } from './ChatListPart'
 import { createListItems } from './list-items'
 import { Row, RowsContext, useRows } from './Row'
+import { Section, SectionsContext } from './Section'
 import { PATIENCE_MS, useAfter } from './use-loaded-list'
 
 /** A list a worker draws, with what it gets and the scope of its styles. */
@@ -95,6 +96,11 @@ export function WorkerList({
     togglePin: pins.togglePin,
     toggleArchiveChat,
   })
+  const narrow = props.narrow ?? false
+  const sections = useMemo(
+    () => ({ list: part.key, chats, narrow }),
+    [part.key, chats, narrow],
+  )
   const latest = useRef<ListProps>(props)
   useLayoutEffect(() => {
     latest.current = props
@@ -116,16 +122,19 @@ export function WorkerList({
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
       >
         <RowsContext.Provider value={rows}>
-          <Suspense fallback={<Waits onStuck={onStuck} />}>
-            <Body
-              chats={chats}
-              activeId={activeId}
-              projects={projects}
-              narrow={props.narrow ?? false}
-              actions={actions}
-              Row={Row}
-            />
-          </Suspense>
+          <SectionsContext.Provider value={sections}>
+            <Suspense fallback={<Waits onStuck={onStuck} />}>
+              <Body
+                chats={chats}
+                activeId={activeId}
+                projects={projects}
+                narrow={narrow}
+                actions={actions}
+                Row={Row}
+                Section={Section}
+              />
+            </Suspense>
+          </SectionsContext.Provider>
         </RowsContext.Provider>
       </div>
     </ExtensionScopeProvider>
