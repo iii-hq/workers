@@ -303,9 +303,9 @@ export function EngineDisconnectOverlay({
   }, [enabled])
 
   useEffect(() => {
-    setConnectionGone(phase !== 'connected')
+    setConnectionGone(enabled && phase !== 'connected')
     return () => setConnectionGone(false)
-  }, [phase])
+  }, [enabled, phase])
 
   const ui = useEngineUi()
   const switching = useEngineSwitch().phase !== 'idle'

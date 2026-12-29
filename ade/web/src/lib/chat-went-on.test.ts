@@ -18,6 +18,7 @@ const wire = ({ id, role = 'user', channel, origin }: Entry) => ({
 const agent = (id: string) => ({ id, role: 'assistant' })
 
 beforeEach(() => {
+  vi.clearAllMocks()
   entries = [{ id: 'hello' }, agent('hi')]
   queue = []
   vi.mocked(getIiiClient).mockResolvedValue({
