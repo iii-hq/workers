@@ -5809,7 +5809,8 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        let at = Some(at);
+        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, at, None);
         Box::pin(send).await.unwrap()
     }
 
