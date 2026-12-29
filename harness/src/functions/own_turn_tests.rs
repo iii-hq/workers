@@ -134,6 +134,36 @@ async fn send_now_joins_the_running_turn_alone() {
     assert_eq!(transcript(&stack), ["old", "b"]);
 }
 
+// Prevents: "Send now" that settles an open question with words the person did not write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_answers_a_question_only_with_what_the_person_wrote() {
+    use crate::ask_store::{AskState, ListRequest, accept_with, list};
+    for (own, state) in [(true, AskState::Answered), (false, AskState::Open)] {
+        let stack = later(&["a"]).await;
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+        let mut row = rows.unwrap().remove(0);
+        if !own {
+            row.written_at = None;
+            row.after_turn = false;
+            crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
+                .await
+                .unwrap();
+        }
+        let card = serde_json::from_value(json!({ "questions": [{
+            "header": "Tree", "question": "Which tree should go by the gate?",
+            "options": [{ "label": "Pear" }, { "label": "Plum" }],
+        }] }));
+        accept_with(&stack.deps, "s", "t-s", "q1", &card.unwrap(), None)
+            .await
+            .unwrap();
+
+        assert_eq!(send_now(&stack, "a").await, Sent::Joined, "own: {own}");
+
+        let asked = list(&stack.deps, ListRequest::default()).await.unwrap();
+        assert_eq!(asked.entries[0].state, state, "own: {own}");
+    }
+}
+
 // Prevents: "Send now" in a stopped chat that sends the whole queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_now_starts_a_turn_and_the_others_stay_paused() {

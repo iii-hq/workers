@@ -166,9 +166,6 @@ impl Data {
             "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
                 Err("state unavailable".into())
             }
-            "state::set" if self.fail_steered_set && scope == "harness_steered" => {
-                Err("state unavailable".into())
-            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -198,7 +195,8 @@ impl Data {
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
             "harness::state::compare-and-set"
-                if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
+                if (self.fail_limit_swap && scope == crate::limit_wait::SCOPE)
+                    || (self.fail_steered_set && scope == crate::steered::SCOPE) =>
             {
                 Err("state unavailable".into())
             }
