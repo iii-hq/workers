@@ -1,9 +1,12 @@
 import type { Host } from '@iii-dev/console-ui'
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('@iii-dev/console-ui/format', () => ({ formatBytes: (n: number) => `${n / 1024 / 1024} MB` }))
+vi.mock('@iii-dev/console-ui/format', () => ({
+  formatBytes: (n: number) => `${n / 1024 / 1024} MB`,
+  errorMessage: (error: Error) => error.message,
+}))
 
-import { attachToChat, fileForChat } from '../file-for-chat'
+import { addFileToChat, attachToChat, fileForChat } from '../file-for-chat'
 
 const text = { savedContent: 'saved', draft: 'typed', readOnly: null, mode: null, size: 5 }
 const bytes = { savedContent: '', draft: '', readOnly: 'binary' as const, mode: null, size: 3 }
@@ -57,6 +60,48 @@ describe('fileForChat', () => {
   it('attaches nothing the worker refuses to read', async () => {
     const h = { iii: { call: vi.fn().mockRejectedValue(new Error('C211')) } } as unknown as Host
     await expect(fileForChat(h, { ...at('a.png'), entry: bytes, draft: '' })).rejects.toThrow('C211')
+  })
+})
+
+describe('addFileToChat', () => {
+  function page(read: () => Promise<unknown>) {
+    const compose = vi.fn((_draft: { files: File[] }) => 'composed')
+    return { compose, host: { iii: { call: read }, chat: { compose } } as unknown as Host }
+  }
+  const answer = { size: 3, offset: 0, length: 3, content: btoa('abc'), mtime: 1, eof: true }
+  const picture = { ...at('a.png'), entry: bytes, draft: '', unsaved: false }
+
+  it.each([
+    ['another chat', 's2'],
+    ['a closed page', undefined],
+  ])('adds nothing when the read ends in %s', async (_what, later) => {
+    let arrive: (chunk: unknown) => void = () => {}
+    const { compose, host: h } = page(() => new Promise((resolve) => (arrive = resolve)))
+    let chat: string | undefined = 's1'
+    const note = addFileToChat(h, picture, () => chat)
+    chat = later
+    arrive(answer)
+    expect(await note).toBe('a.png was not added: the chat changed while the file was read.')
+    expect(compose).not.toHaveBeenCalled()
+  })
+
+  it('says which version went in', async () => {
+    const { compose, host: h } = page(async () => answer)
+    const typed = { ...at('a.md'), entry: text, draft: 'typed' }
+    const add = (file: Parameters<typeof addFileToChat>[1]) => addFileToChat(h, file, () => 's1')
+    expect(await add(picture)).toBe('Added a.png to the message, as it is on the disk now.')
+    expect(await add({ ...typed, unsaved: false })).toBe('Added a.md to the message.')
+    expect(await add({ ...typed, unsaved: true })).toContain('with what is not saved')
+    expect(await add({ ...typed, name: '/w/a.md', unsaved: false })).toContain('Added a.md')
+    expect(compose.mock.calls.map(([{ files }]) => files[0].name)).toEqual(['a.png', 'a.md', 'a.md', '/w/a.md'])
+  })
+
+  it('says why a file was not added', async () => {
+    const { compose, host: h } = page(async () => {
+      throw new Error('It is gone.')
+    })
+    expect(await addFileToChat(h, picture, () => 's1')).toBe('a.png was not added. It is gone.')
+    expect(compose).not.toHaveBeenCalled()
   })
 })
 

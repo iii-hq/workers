@@ -53,7 +53,7 @@ import {
   LARGE_FILE_PREVIEW_LINES,
 } from './large-file'
 import { isMissingFileError, loadErrorMessage } from './load-error'
-import { attachToChat, fileForChat } from './file-for-chat'
+import { addFileToChat } from './file-for-chat'
 import { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
 import { PaneNotice } from './PaneNotice'
 import { dirname } from './paths'
@@ -160,6 +160,8 @@ interface EditorPaneProps {
   /** The chat beside this pane: Quick Edit (⌘I) uses the model its
       composer has picked. */
   conversationId?: string | null
+  /** The folder that chat works in. */
+  chatFolder?: string | null
   /** Open the page's go-to-file overlay. The editor body reclaims its
       chord in the capture phase: Monaco binds Ctrl+P to cursor-up on a
       Mac and would cancel the event before the page's keys see it. */
@@ -192,6 +194,7 @@ function EditorPaneView({
   onClose,
   onAddToChat,
   conversationId,
+  chatFolder,
 }: EditorPaneProps) {
   const absPath = joinPath(root, relPath)
   const editorRef = useRef<CodeEditorHandle>(null)
@@ -417,7 +420,14 @@ function EditorPaneView({
     ]
   }, [onAddToChat, absPath, relPath])
   const [attaching, setAttaching] = useState(false)
-  const addFileToChat = async () => {
+  const chatRef = useRef<string | null | undefined>(null)
+  useEffect(() => {
+    chatRef.current = conversationId ?? null
+    return () => {
+      chatRef.current = undefined
+    }
+  }, [conversationId])
+  const addToMessage = async () => {
     const current = cache.get(relPath)
     if (pane.phase !== 'ready' || !current) {
       const why =
@@ -429,21 +439,13 @@ function EditorPaneView({
       setReferenceNote(`${relPath} was not added. ${why}`)
       return
     }
-    // Not what the disk has: the person should know which one goes in.
-    const unsaved = current.readOnly === null && (dirty || missing)
     setAttaching(true)
-    try {
-      const file = await fileForChat(host, { absPath, relPath, entry: current, draft })
-      setReferenceNote(
-        attachToChat(host, file, conversationId)
-          ? `Added ${relPath} to the message${unsaved ? ', as it is in the editor, with what is not saved' : ''}.`
-          : `${relPath} was not added: more than one chat is open. Close the others and try again.`,
-      )
-    } catch (error: unknown) {
-      setReferenceNote(`${relPath} was not added. ${errorMessage(error)}`)
-    } finally {
-      setAttaching(false)
-    }
+    // In a chat that works in another folder, `config.json` would be its own.
+    const name = chatFolder && chatFolder !== root ? absPath : relPath
+    const unsaved = dirty || missing
+    const file = { absPath, relPath, name, entry: current, draft, unsaved }
+    setReferenceNote(await addFileToChat(host, file, () => chatRef.current))
+    setAttaching(false)
   }
   const { confirm, dialog: confirmDialog } = useConfirm()
   // Back to the same scroll and cursor after a tab switch or a remount.
@@ -615,7 +617,7 @@ function EditorPaneView({
           ) : null
         ) : null}
         {host.chat?.compose ? (
-          <IconButton label="Add to message" disabled={attaching} onClick={() => void addFileToChat()}>
+          <IconButton label="Add to message" disabled={attaching} onClick={() => void addToMessage()}>
             <MessageSquarePlus aria-hidden />
           </IconButton>
         ) : null}

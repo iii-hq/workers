@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
+import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import type { EditorCacheEntry } from './EditorPane'
 import { readFileBytes } from './file-bytes'
 import { imageMimeFromPath } from './file-kinds'
@@ -8,29 +8,64 @@ import { imageMimeFromPath } from './file-kinds'
 const MAX_BYTES = 50 * 1024 * 1024
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
+interface OpenFile {
+  absPath: string
+  relPath: string
+  name?: string
+  entry: EditorCacheEntry
+  draft: string
+}
+
 /**
  * The open file as an attachment: the text as it stands in the editor, or the
  * bytes on the disk for a file the editor shows only in part or as a picture.
- * Its name is the path in the project, which tells two `config.json` apart.
+ * `name` is what the message calls it: the path in the project, which tells
+ * two `config.json` apart.
  * Rejects with a sentence for the person when it can't be attached.
  */
 export async function fileForChat(
   host: Host,
-  { absPath, relPath, entry, draft }: { absPath: string; relPath: string; entry: EditorCacheEntry; draft: string },
+  { absPath, relPath, name = relPath, entry, draft }: OpenFile,
 ): Promise<File> {
   const image = imageMimeFromPath(relPath)
   const limit = image ? MAX_IMAGE_BYTES : MAX_BYTES
   const tooLarge = (size: number) =>
     new Error(`It has ${formatBytes(size)}, and a message takes ${image ? 'pictures' : 'files'} of up to ${formatBytes(limit)}.`)
   if (entry.readOnly === null) {
-    const file = new File([draft], relPath, { type: 'text/plain' })
+    const file = new File([draft], name, { type: 'text/plain' })
     if (file.size > limit) throw tooLarge(file.size)
     return file
   }
   if (entry.size != null && entry.size > limit) throw tooLarge(entry.size)
   const type = image ?? (/\.pdf$/i.test(relPath) ? 'application/pdf' : '')
   const { blob } = await readFileBytes(host, absPath, type, { maxBytes: limit })
-  return new File([blob], relPath, { type })
+  return new File([blob], name, { type })
+}
+
+/**
+ * Adds the open file to the message and answers with what to tell the person.
+ * `chat` is the chat the page belongs to now, null for none, undefined once
+ * the page is gone. A large file takes a while to read: it goes to the chat
+ * the person pressed the button for, or nowhere.
+ */
+export async function addFileToChat(
+  host: Host,
+  file: OpenFile & { unsaved: boolean },
+  chat: () => string | null | undefined,
+): Promise<string> {
+  const { relPath, entry, unsaved } = file
+  const pressedFor = chat()
+  try {
+    const attachment = await fileForChat(host, file)
+    if (chat() !== pressedFor) return `${relPath} was not added: the chat changed while the file was read.`
+    if (!attachToChat(host, attachment, pressedFor)) {
+      return `${relPath} was not added: more than one chat is open. Close the others and try again.`
+    }
+    if (entry.readOnly !== null) return `Added ${relPath} to the message, as it is on the disk now.`
+    return `Added ${relPath} to the message${unsaved ? ', as it is in the editor, with what is not saved' : ''}.`
+  } catch (error: unknown) {
+    return `${relPath} was not added. ${errorMessage(error)}`
+  }
 }
 
 /** Hands `file` to the message box, unsent. False when it isn't clear to which
