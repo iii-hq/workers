@@ -13,7 +13,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 import { errText } from './errors'
 
 export const SECRET_REF_PREFIX = 'secret://'

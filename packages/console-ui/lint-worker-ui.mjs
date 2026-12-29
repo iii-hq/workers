@@ -15,10 +15,18 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { drawnColors, drawsColor } from './color-rules.mjs'
+import { controlFindings } from './control-rules.mjs'
+import { rootWrites } from './root-rule.mjs'
 
-/** rule id → [default level, hint]. `strict` promotes every warning. */
+/**
+ * rule id → [default level, hint]. `strict` promotes every warning. A `new`
+ * rule came when pages had many findings already: the build prints how many
+ * there are, and `lint-new.mjs` minds what a change adds.
+ */
 export const rules = Object.freeze({
   'no-window-dialogs': ['error', 'use useConfirm()/ConfirmDialog from @iii-dev/console-ui'],
+  'console-root': ['error', 'the root is the console’s and every page’s; set it on your own element'],
   'icon-size': ['error', 'application icons are 16px'],
   'accent-selection': ['error', 'selection is neutral: --color-surface-selected + --color-ink (+ --color-edge)'],
   'no-inline-svg': ['warning', 'import from lucide-react'],
@@ -34,8 +42,18 @@ export const rules = Object.freeze({
   'keyframes-shared': ['warning', 'use the shared iii-ui-spin / iii-ui-pulse recipes'],
   'viewport-media': ['warning', 'use @container'],
   'tailwind-in-worker': ['warning', 'worker markup has no Tailwind; use shared components/uiClasses/scoped CSS'],
+  'zod-import': ['warning', "use import * as z: { z } and a default import bundle zod's error texts in every language, 200 kB"],
+  'plain-control': ['new', 'use Button, IconButton, Input, … from @iii-dev/console-ui; Pressable (host.components.Pressable, older consoles lack it) for one with a look of its own'],
+  'control-name': ['new', 'give it words, aria-label or a label around it: people who hear the page and agents find it by its name'],
+  'drawn-color': ['new', 'a theme can only change a token: var(--color-…), or `lint-allow drawn-color` with the reason'],
+  'risky-control': ['new', 'say what pressing it does for good: risky="Deletes the table and its rows", or risky={false}'],
 })
 
+/** The whole of zod as one value: its default export, with or without other
+ *  names beside it, or `z` or `default` out of the braces. Not a type, and not
+ *  another export that is only called `z` here. */
+const ZOD_NAMESPACE_RE =
+  /\bimport\s*(?:[\w$]+\s*(?:,\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+)\s*)?|\{(?:[^}]*,)?\s*(?:z|default)\b[^}]*\}\s*)from\s*['"]zod(?:\/mini)?['"]/g
 const SELECTION_RE = /selected|\.active\b|current|is-on|is-active|aria-selected|aria-current|data-selected|data-state=/
 const RADIUS_OK = /^(?:0|0px|1px|2px|999px|9999px|50%|100%|inherit|initial|unset|var\(--radius(?:-[\w-]+)?\))$/
 const ICON_SIZE_RES = [
@@ -111,15 +129,16 @@ export function inferScope(root) {
 }
 
 /**
- * Lint one worker UI dir. Returns `{ errors, warnings }` of
+ * Lint one worker UI dir. Returns `{ errors, warnings, noted }` of
  * `{ rule, file, line, excerpt, hint }`. `disable` drops rules; `allow[rule]`
  * lists substrings/regexes of excerpts to ignore; `strict` makes everything
- * an error.
+ * an error but the `new` rules, which are `noted`.
  */
 export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), strict = false, disable = [], allow = {} } = {}) {
   root = resolve(root)
   const errors = []
   const warnings = []
+  const noted = []
   for (const path of sourceFiles(root)) {
     const text = readFileSync(path, 'utf8')
     const file = relative(root, path)
@@ -133,8 +152,8 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
       if (lines.slice(Math.max(0, line - 2), line).some((l) => l.includes(`lint-allow ${rule}`))) return
       excerpt = (excerpt ?? lines[line - 1]).trim().replace(/\s+/g, ' ').slice(0, 120)
       if ((allow[rule] ?? []).some((a) => (typeof a === 'string' ? excerpt.includes(a) : a.test(excerpt)))) return
-      const level = strict ? 'error' : rules[rule][0]
-      ;(level === 'error' ? errors : warnings).push({ rule, file, line, excerpt, hint: rules[rule][1] })
+      const [level] = rules[rule]
+      ;(level === 'new' ? noted : strict || level === 'error' ? errors : warnings).push({ rule, file, line, excerpt, hint: rules[rule][1] })
     }
     const each = (re, src, fn) => {
       for (const m of src.matchAll(re)) fn(m)
@@ -171,12 +190,16 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
             if (!topLevelParts(value).every(ok)) report('shadow', index, decl)
           }
           if (!(root && prop.startsWith('--')) && !value.includes('url(') && /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/i.test(value)) report('hex-color', index, decl)
+          if (!(root && prop.startsWith('--')) && drawsColor(prop, value)) report('drawn-color', index, decl)
           if (/^(?:transition|animation)(?:-duration|-delay)?$/.test(prop) && /\b\d*\.?\d+m?s\b/.test(value.replace(/var\([^)]*\)/g, ''))) report('motion-literal', index, decl)
         })
       }
     } else {
       const src = stripTs(text)
+      for (const index of rootWrites(src, file)) report('console-root', index)
       each(/\bwindow\.(?:confirm|alert|prompt)\s*\(/g, src, (m) => report('no-window-dialogs', m.index))
+      each(ZOD_NAMESPACE_RE, src, (m) => report('zod-import', m.index))
+      for (const index of drawnColors(src, file)) report('drawn-color', index)
       if (tsx) {
         for (const re of ICON_SIZE_RES) each(re, src, (m) => report('icon-size', m.index))
         if (!/(?:^|\/)icons?\.tsx$|\/icons\//.test(file)) each(/<svg\b/g, src, (m) => report('no-inline-svg', m.index))
@@ -184,15 +207,16 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
         each(/className=(?:"[^"\n]*"|'[^'\n]*'|\{[^}\n]*\})/g, src, (m) => {
           if ((m[0].match(TAILWIND_RE) ?? []).length >= 3) report('tailwind-in-worker', m.index)
         })
+        for (const { rule, index } of controlFindings(text)) report(rule, index)
       }
     }
     each(/@media[^{;\n]*\((?:max|min)-width/g, css ? stripCss(text) : stripTs(text), (m) => report('viewport-media', m.index))
   }
-  return { errors, warnings }
+  return { errors, warnings, noted }
 }
 
 /** Findings grouped by rule (up to `max` examples each) plus a summary line, `[worker-ui]`-prefixed. */
-export function formatLint({ errors, warnings }, { strict = false, max = 5 } = {}) {
+export function formatLint({ errors, warnings, noted = [] }, { strict = false, max = 5 } = {}) {
   const lines = []
   const byRule = new Map()
   for (const f of [...errors, ...warnings]) byRule.set(f.rule, [...(byRule.get(f.rule) ?? []), f])
@@ -201,13 +225,15 @@ export function formatLint({ errors, warnings }, { strict = false, max = 5 } = {
     for (const f of list.slice(0, max)) lines.push(`  ${f.file}:${f.line}  ${f.excerpt}`)
     if (list.length > max) lines.push(`  +${list.length - max} more`)
   }
+  if (noted.length) lines.push(`[worker-ui] may only get fewer: ${tally(noted)} (what is new: lint-new.mjs)`)
   lines.push(`[worker-ui] lint: ${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'} (strict: ${strict ? 'on' : 'off'})`)
   return lines.join('\n')
 }
 
-const topRules = (result, n = 3) => {
+/** `radius 3, shadow 1`, the most first. */
+function tally(findings, n) {
   const counts = new Map()
-  for (const f of [...result.errors, ...result.warnings]) counts.set(f.rule, (counts.get(f.rule) ?? 0) + 1)
+  for (const f of findings) counts.set(f.rule, (counts.get(f.rule) ?? 0) + 1)
   return [...counts]
     .sort((a, b) => b[1] - a[1])
     .slice(0, n)
@@ -224,12 +250,12 @@ function main(argv) {
       .filter((e) => e.isDirectory() && existsSync(join(e.name, 'ui/package.json')))
       .map((e) => [e.name, lintWorkerUi({ root: join(e.name, 'ui'), strict })])
       .sort((a, b) => b[1].warnings.length - a[1].warnings.length || b[1].errors.length - a[1].errors.length)
-    const total = { errors: rows.flatMap((r) => r[1].errors), warnings: rows.flatMap((r) => r[1].warnings) }
+    const total = Object.fromEntries(['errors', 'warnings', 'noted'].map((key) => [key, rows.flatMap((r) => r[1][key])]))
     rows.push([`total (${rows.length})`, total])
     const w = Math.max(...rows.map((r) => r[0].length))
     console.log(`${'worker'.padEnd(w)} | errors | warnings | top rules`)
     console.log(`${'-'.repeat(w)}-|--------|----------|----------`)
-    for (const [name, r] of rows) console.log(`${name.padEnd(w)} | ${String(r.errors.length).padStart(6)} | ${String(r.warnings.length).padStart(8)} | ${topRules(r)}`)
+    for (const [name, r] of rows) console.log(`${name.padEnd(w)} | ${String(r.errors.length).padStart(6)} | ${String(r.warnings.length).padStart(8)} | ${tally([...r.errors, ...r.warnings, ...r.noted], 3)}`)
     process.exitCode = total.errors.length ? 1 : 0
     return
   }

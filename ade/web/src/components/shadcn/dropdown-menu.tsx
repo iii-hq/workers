@@ -2,6 +2,7 @@ import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { type Risky, riskAttribute } from '@/lib/risky'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -92,14 +93,17 @@ function DropdownMenuItem({
   className,
   inset,
   variant = 'default',
+  risky,
   ...props
 }: MenuPrimitive.Item.Props & {
   inset?: boolean
   variant?: 'default' | 'destructive'
+  risky?: Risky
 }) {
   return (
     <MenuPrimitive.Item
       data-slot="dropdown-menu-item"
+      {...riskAttribute(risky)}
       data-inset={inset}
       data-variant={variant}
       className={cn(

@@ -216,7 +216,7 @@ describe('useWorkerLive', () => {
   })
 
   it('drops stale responses', async () => {
-    const { iii, handlers } = fakeIii()
+    const { iii } = fakeIii()
     const resolvers: Array<(v: string) => void> = []
     const fetch = vi.fn(
       () =>
@@ -228,7 +228,7 @@ describe('useWorkerLive', () => {
       useWorkerLive({ iii, sources: ['t::on-x'], fetch, handlerId: 'h' }),
     )
     await act(async () => {
-      handlers.get('h')?.({})
+      hook.current.refresh()
     })
     expect(resolvers).toHaveLength(2)
     await act(async () => {

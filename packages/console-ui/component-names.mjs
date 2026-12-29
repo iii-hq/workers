@@ -88,6 +88,7 @@ export const componentNames = [
   'Popover',
   'PopoverContent',
   'PopoverTrigger',
+  'Pressable',
   'ProjectFolder',
   'RawValueInput',
   'SearchField',

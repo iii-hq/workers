@@ -1,6 +1,6 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 
 /**
  * Control plane for the `browser` worker's own injected UI: typed wrappers

@@ -1,5 +1,5 @@
 import { Badge } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 import {
   actResultSchema,
   captureText,
