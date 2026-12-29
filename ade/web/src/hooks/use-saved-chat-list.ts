@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import {
+  onSavedCopyInDoubt,
   savedCopyToShow,
   tidySavedCopy,
   watchSavedCopy,
@@ -68,8 +69,14 @@ export function useSavedChatList({
   }, [enabled])
 
   const waiting = enabled && !answeredOnce
+  useEffect(() => onSavedCopyInDoubt(() => setSaved(null)), [])
   useEffect(() => {
     if (!waiting) return
+    // Turned off, the copy is gone, also from here.
+    if (!on) {
+      setSaved(null)
+      return
+    }
     // Every change of the connection may be another project's doing: the copy
     // stays only while the address still says that it is this one's.
     void connectionState
@@ -97,7 +104,7 @@ export function useSavedChatList({
     return () => {
       active = false
     }
-  }, [waiting, connectionState, onCopy])
+  }, [waiting, on, connectionState, onCopy])
 
   const latest = useRef(conversations)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -116,8 +123,10 @@ export function useSavedChatList({
       const now = Date.now()
       lastSave.current.at = now
       if (text === lastSave.current.rows) return
+      // Said before it is stored: rows that change back meanwhile are news.
+      lastSave.current.rows = text
       void writeSavedCopy((copy) => copy.writeList(rows, now)).then((done) => {
-        if (done) lastSave.current.rows = text
+        if (!done && lastSave.current.rows === text) lastSave.current.rows = ''
       })
     }, wait)
   }, [on, answered, conversations])

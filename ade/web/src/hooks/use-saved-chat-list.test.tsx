@@ -8,14 +8,19 @@ import { setSavedCopyOn } from '@/lib/saved-copy/setting'
 import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
 import type { Conversation } from '@/types/chat'
 
-const current = vi.hoisted(() => ({ copy: null as unknown }))
+const current = vi.hoisted(() => ({
+  copy: null as unknown,
+  /** Nobody can tell any more whose copy it is. */
+  doubt: () => {},
+}))
 vi.mock('@/lib/saved-copy/current', () => ({
   savedCopyToShow: async () => current.copy,
-  writeSavedCopy: async (write: (copy: SavedCopy) => Promise<void>) => {
-    if (!current.copy) return false
-    await write((await current.copy) as SavedCopy)
-    return true
+  onSavedCopyInDoubt: (listener: () => void) => {
+    current.doubt = listener
+    return () => {}
   },
+  writeSavedCopy: async (write: (copy: SavedCopy) => Promise<boolean>) =>
+    current.copy ? write((await current.copy) as SavedCopy) : false,
   watchSavedCopy: () => {},
   tidySavedCopy: () => {},
   forgetSavedChats: () => {},
@@ -188,6 +193,48 @@ it('comes back when it is turned off and on again, without a change', async () =
   await act(() => setSavedCopyOn(true))
   await settle(3_000)
   expect((await copy.readList())?.value).toHaveLength(1)
+})
+
+it('shows no erased rows when it is turned off and on before the answer', async () => {
+  await save([chat('a')])
+  const { result, show } = mount()
+  await show(loading)
+  await settle()
+  expect(result.current).not.toBeNull()
+  await act(() => setSavedCopyOn(false))
+  current.copy = null
+  await act(() => setSavedCopyOn(true))
+  await settle()
+  expect(result.current).toBeNull()
+})
+
+it('goes from the screen once it is in doubt whose it is', async () => {
+  await save([chat('a')])
+  const { result, show } = mount()
+  await show(loading)
+  await settle()
+  expect(result.current).not.toBeNull()
+  await act(async () => current.doubt())
+  expect(result.current).toBeNull()
+})
+
+it('saves rows that change back while others are being stored', async () => {
+  const { show } = mount()
+  await show(loading)
+  await show({ ...answered, conversations: [chat('a')] })
+  await settle(3_000)
+  let store = (_copy: SavedCopy) => {}
+  current.copy = new Promise<SavedCopy>((resolve) => {
+    store = resolve
+  })
+  await show({ ...answered, conversations: [chat('b')] })
+  await settle(3_000)
+  await show({ ...answered, conversations: [chat('a')] })
+  await settle(3_000)
+  await act(async () => store(copy))
+  await settle(3_000)
+  const kept = await copy.readList<{ session_id: string }>()
+  expect(kept?.value.map((row) => row.session_id)).toEqual(['a'])
 })
 
 it('is saved later when it could not be saved at once', async () => {

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { IIIConnectionState } from '@/lib/iii-client'
 import { isSavedChat, savedMessages } from '@/lib/saved-copy/chat'
 import {
-  isSavedCopyDoubted,
-  onSavedCopyDoubt,
+  isSavedCopyInDoubt,
+  onSavedCopyInDoubt,
   writeSavedCopy,
 } from '@/lib/saved-copy/current'
 import { useSavedCopyOn } from '@/lib/saved-copy/setting'
@@ -32,7 +32,7 @@ export function useSavedChats({
   conversations: readonly Conversation[]
 }): SavedCopy | null {
   const on = useSavedCopyOn()
-  const doubted = useSyncExternalStore(onSavedCopyDoubt, isSavedCopyDoubted)
+  const doubted = useSyncExternalStore(onSavedCopyInDoubt, isSavedCopyInDoubt)
 
   // Until the list is there every change of the connection asks the address
   // again. After that nobody does, and another project may have it.
@@ -62,10 +62,9 @@ export function useSavedChats({
       for (const { id, messages } of latest.current.filter(waits)) {
         // Asked for once; what was refused is asked for at the next change.
         saved.current.set(id, messages)
-        let written = false
-        void writeSavedCopy(async (copy) => {
-          written = await copy.writeChat(id, savedMessages(messages), now)
-        }).then(() => {
+        void writeSavedCopy((copy) =>
+          copy.writeChat(id, savedMessages(messages), now),
+        ).then((written) => {
           if (!written && saved.current.get(id) === messages)
             saved.current.delete(id)
         })

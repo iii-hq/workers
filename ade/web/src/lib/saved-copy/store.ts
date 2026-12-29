@@ -46,8 +46,9 @@ export interface Saved<T> {
 
 export interface SavedCopy {
   readList<T extends SavedRow>(): Promise<Saved<T[]> | null>
-  /** `value` as of `savedAt`; an older one never replaces a newer one. */
-  writeList(rows: readonly SavedRow[], savedAt: number): Promise<void>
+  /** `value` as of `savedAt`; an older one never replaces a newer one. `false`
+   *  when the browser could not store it. */
+  writeList(rows: readonly SavedRow[], savedAt: number): Promise<boolean>
   readChat<T>(sessionId: string): Promise<Saved<T[]> | null>
   /** The end of a chat, oldest message first; the oldest go when it is long.
    * `false` when the chat isn't in the saved list, so it may be gone. */
@@ -56,7 +57,9 @@ export interface SavedCopy {
     messages: readonly unknown[],
     savedAt: number,
   ): Promise<boolean>
-  /** Chats the engine no longer has: gone now, and not to be written again. */
+  /** Chats the engine no longer has: gone now, and not to be written again.
+   *  Another engine's copy is left alone, unless this one's id is not known
+   *  yet (`''`). */
   deleteChats(sessionIds: readonly string[], at: number): Promise<void>
 }
 
@@ -175,11 +178,11 @@ export function openSavedCopy(
         return { value, savedAt: record.savedAt }
       }),
     writeList: (rows, savedAt) =>
-      run('readwrite', undefined, async (stores) => {
+      run('readwrite', false, async (stores) => {
         await claim(stores)
         const records: IndexRecord[] = await answer(stores.index.getAll())
         const before = records.find((record) => record.key === LIST_KEY)
-        if (before && current(before) && before.savedAt > savedAt) return
+        if (before && current(before) && before.savedAt > savedAt) return true
         const gone = remembered(records)
         for (const { key } of records) {
           if (key.startsWith(DELETED) && !gone.has(key))
@@ -196,10 +199,11 @@ export function openSavedCopy(
         if (JSON.stringify(kept).length > SAVED_COPY_LIMITS.length) {
           stores.values.delete(LIST_KEY)
           stores.index.delete(LIST_KEY)
-          return
+          return true
         }
         stores.values.put(kept, LIST_KEY)
         stores.index.put({ key: LIST_KEY, savedAt } satisfies IndexRecord)
+        return true
       }),
     readChat: <T>(sessionId: string) =>
       run<Saved<T[]> | null>('readonly', null, async (stores) => {
@@ -237,7 +241,8 @@ export function openSavedCopy(
     deleteChats: (sessionIds, at) =>
       run('readwrite', undefined, async (stores) => {
         // Nothing is saved: nothing to take out, and nothing to say whose it is.
-        if (!(await answer(stores.values.get(ENGINE_KEY)))) return
+        const owner = await answer(stores.values.get(ENGINE_KEY))
+        if (!owner || (engine && owner !== engine)) return
         const gone = new Set(sessionIds)
         const rows = await answer<SavedRow[] | undefined>(
           stores.values.get(LIST_KEY),
