@@ -39,7 +39,7 @@ const TABLE: &[Builtin] = &[Builtin {
     moves_sessions: true,
     account_family: None,
     asks_in: &["workspace-write", "read-only"],
-    app_server: Some("real-codex"),
+    app_server: Some(acp_client::route::Direct::Codex("real-codex")),
 }];
 
 const YES: &str = "Yes, just this once";

@@ -466,7 +466,7 @@ pub(crate) struct Live {
     /// Of the entry the process was started with: a built-in gets its row's `iii_cli_env`.
     pub(crate) builtin: bool,
     /// What was to run its turns in place of its command when it started.
-    pub(crate) app_server: Option<&'static str>,
+    pub(crate) app_server: Option<crate::route::Direct>,
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,

@@ -1,0 +1,89 @@
+//! A built-in can have a bridge to its own program. If it cannot start
+//! or complete the handshake, try its ACP adapter.
+
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::config::Settings;
+use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::rpc::Inbound;
+use crate::wire::Wire;
+
+/// Which bridge to use and the program it starts. Tests can give the
+/// same bridge a different executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direct {
+    Codex(&'static str),
+}
+
+impl Direct {
+    pub(crate) fn program(self) -> &'static str {
+        match self {
+            Self::Codex(program) => program,
+        }
+    }
+
+    pub(crate) fn enabled(self, settings: &Settings) -> bool {
+        match self {
+            Self::Codex(_) => settings.codex_app_server,
+        }
+    }
+
+    pub(crate) fn command_line(self) -> String {
+        match self {
+            Self::Codex(program) => format!("{program} app-server"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Route {
+    /// The bridge to try first, until a fallback.
+    pub(crate) direct: Option<Direct>,
+    /// What to install, when the adapter isn't there.
+    pub(crate) missing: Option<&'static str>,
+}
+
+impl Route {
+    /// Why nothing can be started: what to install.
+    pub(crate) fn blocked(&self) -> Option<&'static str> {
+        self.missing.filter(|_| self.direct.is_none())
+    }
+
+    /// Starts the bridge, or the agent of `spec`.
+    pub(crate) fn spawn(
+        &self,
+        spec: &SpawnSpec,
+    ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+        let started = process::spawn_direct(spec, self.direct);
+        if let (Some(program), Err(error)) = (self.direct, &started) {
+            tracing::info!(
+                program = program.program(),
+                ?error,
+                "the direct agent did not start"
+            );
+        }
+        started
+    }
+
+    /// The version to offer: the bridges speak v2.
+    pub(crate) fn offer(&self, adapter: Wire) -> Wire {
+        self.direct.map_or(adapter, |_| Wire::V2)
+    }
+
+    /// True when the direct agent never got through the handshake.
+    pub(crate) fn is_no_app_server(&self, agent: &AgentProcess) -> bool {
+        let not = self.direct.is_some() && agent.rpc.wire() != Wire::V2;
+        if not {
+            let said = agent.stderr_tail(1);
+            tracing::info!(%said, "the direct agent did not complete the handshake");
+        }
+        not
+    }
+
+    /// The bridge can't do it: the adapter from here on. `Err` says what
+    /// to install when that isn't there either.
+    pub(crate) fn fall_back(&mut self) -> Result<(), &'static str> {
+        self.direct = None;
+        self.missing.map_or(Ok(()), Err)
+    }
+}

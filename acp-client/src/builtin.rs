@@ -5,6 +5,7 @@
 
 use crate::config::{AgentEntry, RawConfig, Settings};
 use crate::process::is_executable;
+use crate::route::Direct;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,9 +34,8 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
-    /// The program that speaks Codex's own app server, which can take the
-    /// place of the agent's ACP adapter (the setting `codex_app_server`).
-    pub app_server: Option<&'static str>,
+    /// A bridge to the agent's own program, when its setting is on.
+    pub app_server: Option<Direct>,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
@@ -194,9 +194,8 @@ pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.moves_sessions)
 }
 
-/// The program of the app server that can run `entry`'s turns, when `entry` is
-/// the built-in of a row that has one.
-pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+/// The bridge for `entry`, only when it is a built-in with one.
+pub fn app_server(table: &[Builtin], entry: &AgentEntry) -> Option<Direct> {
     let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
     row.and_then(|r| r.app_server)
 }
@@ -237,7 +236,7 @@ pub const BUILTINS: &[Builtin] = &[
         protocol: 2,
         moves_sessions: true,
         account_family: Some(CODEX_FAMILY),
-        app_server: Some("codex"),
+        app_server: Some(Direct::Codex("codex")),
         // Its sandbox has no network there, so a command outside it is a
         // request; in `agent`, Codex reviews that itself.
         asks_in: &["workspace-write", "read-only"],
@@ -351,7 +350,9 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
     };
     let found = |row: &Builtin, path: PathBuf, watched: &Path, fallback| {
         let (canonical, stamp) = stamped(watched);
-        let app_server = row.app_server.and_then(|name| find(&dirs, name));
+        let app_server = row
+            .app_server
+            .and_then(|direct| find(&dirs, direct.program()));
         Found {
             key: row.key,
             app_server: app_server.as_deref().map(stamped),

@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::codex::{bridge, server};
+use crate::route::Direct;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -329,16 +330,21 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     })
 }
 
-/// `spawn`, or in place of the agent of `spec` Codex's own app server where
-/// `direct` names its program. That doesn't speak ACP, so a bridge in this
-/// worker does.
+/// Each bridge owns its arguments. Without one, use the entry as written.
 pub(crate) fn spawn_direct(
     spec: &SpawnSpec,
-    direct: Option<&str>,
+    direct: Option<Direct>,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-    let Some(command) = direct else {
-        return spawn(spec);
-    };
+    match direct {
+        Some(Direct::Codex(command)) => spawn_codex(spec, command),
+        None => spawn(spec),
+    }
+}
+
+fn spawn_codex(
+    spec: &SpawnSpec,
+    command: &str,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     let args = server::ARGS.map(str::to_string);
     let spec = SpawnSpec {
         command,
