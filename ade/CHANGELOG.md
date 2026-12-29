@@ -20,6 +20,8 @@
 
 ### Added
 
+- **"Open diff" in the menu of a file link** shows what the chat changed in that file last. It is
+  there only for a file the chat did change.
 - **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
   on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
   archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
