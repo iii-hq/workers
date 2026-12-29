@@ -44,6 +44,10 @@ const REASONS: Record<
     words: (server) => `No picture: the app from ${server} couldn't be read`,
     again: true,
   },
+  no_answer: {
+    words: () => "No picture: iii didn't say whether it can draw apps",
+    again: true,
+  },
   no_browser: {
     words: () => 'No picture: the browser worker that draws apps is missing',
     again: true,

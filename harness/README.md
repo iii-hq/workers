@@ -2910,6 +2910,34 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Pictures of MCP Apps (`harness::app`)
+
+When a tool of an MCP server brings an app along (a `ui://` page), the page that
+shows the call can have a still picture of it. Two functions, internal and
+refused to agents:
+
+- `harness::app::picture { session_id, entry_id, dark?, again? }` answers the
+  picture of the call whose result is `entry_id`, and draws it when there is none
+  yet: `{ server, picture?: { attachment_id, width, height, cut, reduced },
+  reason?, left_out?, at }`, or `null` when the call brought no app. `again` tries
+  once more where there is no picture; a picture that is there stays.
+- `harness::app::pictures { session_id }` answers the kept ones, by entry.
+
+The app's page is read from the call's own server (`mcp::<server>::ui::read`) and
+drawn by `browser::render-html`, 760 px wide and up to 2,000 px high. It is told
+the stored arguments and result. When a hook changed the call or its result, it
+gets no arguments and only the text the chat shows (`changed_by_hook`, under
+[Hook points](#hook-points)).
+
+`reason` says why there is no picture: `needs_internet` (the app loads from
+addresses outside; `left_out` names them), `unread` (the server or the page
+couldn't be read), `no_browser` (no browser worker, or one that draws no apps),
+`no_answer` (whether there is one couldn't be asked), `no_chromium`,
+`no_sandbox`, `too_big`, `too_slow`, `too_many` (this session tried 20 within the
+last hour), `left_its_page`, `empty`, `withheld` (the app shows nothing from what
+is left of a changed call) and `failed`. All but `no_answer` and `too_many` are
+kept with the session, as a picture is.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,

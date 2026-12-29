@@ -189,6 +189,13 @@
             "type": "string"
           },
           {
+            "description": "Whether there is one couldn't be asked. Not kept.",
+            "enum": [
+              "no_answer"
+            ],
+            "type": "string"
+          },
+          {
             "description": "No Chromium to draw with.",
             "enum": [
               "no_chromium"

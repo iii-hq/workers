@@ -25,6 +25,7 @@ export type NoPictureReason =
   | 'needs_internet'
   | 'unread'
   | 'no_browser'
+  | 'no_answer'
   | 'no_chromium'
   | 'no_sandbox'
   | 'too_big'

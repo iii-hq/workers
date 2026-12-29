@@ -89,6 +89,8 @@ pub enum NoPicture {
     Unread,
     /// No browser worker, or none that draws apps.
     NoBrowser,
+    /// Whether there is one couldn't be asked. Not kept.
+    NoAnswer,
     /// No Chromium to draw with.
     NoChromium,
     /// Chromium has no sandbox on this machine.
@@ -244,6 +246,15 @@ fn reason(error: &str) -> NoPicture {
         NoPicture::NoBrowser
     } else {
         NoPicture::Failed
+    }
+}
+
+/// What it means that the registry didn't describe `render-html`: only its own
+/// word for that says that there is none.
+fn no_browser(error: &str) -> NoPicture {
+    match error.to_ascii_lowercase().contains("not_found") {
+        true => NoPicture::NoBrowser,
+        false => NoPicture::NoAnswer,
     }
 }
 
@@ -455,6 +466,9 @@ pub async fn picture(
         Ok(drawn) => answer.picture = Some(drawn),
         Err(why) => answer.reason = Some(why),
     }
+    if answer.reason == Some(NoPicture::NoAnswer) {
+        return Ok(Some(answer));
+    }
     let value = pictures.with(request.entry_id, &answer)?;
     crate::state::state_set(&deps.iii, SCOPE, &request.session_id, value, ms).await?;
     Ok(Some(answer))
@@ -510,7 +524,10 @@ async fn draw(
         READ_MS,
     )
     .await
-    .unwrap_or_default();
+    .map_err(|error| {
+        tracing::warn!(%error, "the browser worker's render-html was not found");
+        no_browser(&error)
+    })?;
     if !draws_apps(&browser) {
         return Err(NoPicture::NoBrowser);
     }
@@ -692,6 +709,19 @@ mod tests {
             ("crashed: the page's process ended", NoPicture::Failed),
         ] {
             assert_eq!(reason(error), why, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_registry_that_gives_no_answer_is_no_missing_browser() {
+        let gone = "remote error (NOT_FOUND): Function 'browser::render-html' is not registered.";
+        assert_eq!(no_browser(gone), NoPicture::NoBrowser);
+        for silent in [
+            "remote error (timeout): no answer in 10 s",
+            "connection lost",
+            "",
+        ] {
+            assert_eq!(no_browser(silent), NoPicture::NoAnswer, "{silent}");
         }
     }
 
