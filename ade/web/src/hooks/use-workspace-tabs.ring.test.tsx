@@ -134,11 +134,12 @@ describe('workspace layout ring', () => {
 
   it('observes again after the client bootstrap fails', async () => {
     vi.useFakeTimers()
-    vi.mocked(getIiiClient).mockRejectedValueOnce(new Error('runtime failed'))
+    vi.mocked(getIiiClient).mockRejectedValue(new Error('runtime failed'))
     await mount()
     await settle()
     expect(observers).toHaveLength(0)
 
+    vi.mocked(getIiiClient).mockResolvedValue(client() as never)
     await settle(1_000)
     expect(observers).toEqual([
       expect.objectContaining({ source: 'ade::workspace::on-changed' }),
@@ -215,18 +216,32 @@ describe('workspace layout ring', () => {
     expect(api.tabs[0]).toMatchObject({ id: 'tab-home', name: 'Mine' })
   })
 
-  it('recovers when the first read finds no store, also without focus', async () => {
-    vi.useFakeTimers()
-    vi.mocked(document.hasFocus).mockReturnValue(false)
-    vi.mocked(fetchWorkspaceLayout).mockResolvedValueOnce(null)
-    server = home(['workers'])
-    await mount()
-    await settle()
-    expect(api.layoutSource).toBe('local')
-    await settle(6_000)
-    expect(api.layoutSource).toBe('server')
-    expect(api.tabs[0].screens).toEqual(['workers'])
-  })
+  it.each(['finds no store', 'fails'])(
+    'waits for the ring when the first read %s, also without focus',
+    async (first) => {
+      vi.useFakeTimers()
+      vi.mocked(document.hasFocus).mockReturnValue(false)
+      const read = vi.mocked(fetchWorkspaceLayout)
+      if (first === 'fails') read.mockRejectedValue(new Error('away'))
+      else read.mockResolvedValue(null)
+      await mount()
+      await settle(5_000)
+      expect(api.layoutSource).toBe('local')
+      const reads = read.mock.calls.length
+      await settle(120_000)
+      expect(read).toHaveBeenCalledTimes(reads)
+
+      // The ADE worker is there, and rings its new observer.
+      server = home(['workers'])
+      read.mockImplementation(async () => structuredClone(server))
+      await ring()
+      await settle()
+      expect(api.layoutSource).toBe('server')
+      expect(api.tabs[0].screens).toEqual(['workers'])
+      // Not the window used last: from here on it asks nothing.
+      expect(handlers.has(RING_FN)).toBe(false)
+    },
+  )
 
   it('stores a change again whose write failed, also without focus', async () => {
     vi.useFakeTimers()

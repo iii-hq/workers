@@ -10,8 +10,8 @@
  * `ade::workspace::on-changed` and re-reads on the ring, so what an agent or an
  * injected page opens through `ade::workspace::open` shows up there at once.
  * The ADE worker also rings each new observer once when it is accepted, which
- * catches the window up after each reconnect. Every other window asks nothing
- * until it is used.
+ * catches the window up after each reconnect. A window that has no layout yet
+ * waits for that ring, too. Every other window asks nothing until it is used.
  *
  * Every mutation applies OPTIMISTICALLY to the `['workspaceLayout']` cache
  * first (the strip must react to a close/create/rename in the same frame as
@@ -276,8 +276,8 @@ function persistLocal(state: LocalState): void {
 export interface UseWorkspaceTabsReturn {
   /** `pending` until the first server answer; then `server`, or `local`
       while the layout store is unreachable and `tabs` is the localStorage
-      copy. Flips `local` to `server` once a later read succeeds (re-read
-      every 5 s while there is no server copy). */
+      copy. Flips `local` to `server` once a later read succeeds (re-read on
+      the ring, and when the window comes back on screen). */
   layoutSource: WorkspaceLayoutSource
   tabs: WorkspaceTab[]
   activeTabId: string
@@ -356,15 +356,14 @@ export function useWorkspaceTabs({
   )
 
   // The window's own copy is there from the first draw. It is read again only
-  // on the ring below, never on a timer or on focus.
+  // on the ring below, never on a timer. A window without one also asks when it
+  // comes back on screen.
   const { data, isFetched } = useQuery<WorkspaceLayoutValue | null>({
     queryKey: WORKSPACE_LAYOUT_QUERY_KEY,
     queryFn: () => writer.readForQuery(),
     initialData: () => layout.initial(),
     staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: false,
-    // Nothing to show yet, and the store not there: ask again until it is.
-    refetchInterval: ({ state }) => (state.data ? false : 5_000),
+    refetchOnWindowFocus: ({ state }) => (state.data ? false : 'always'),
     retry: 1,
   })
   useEffect(() => {
@@ -454,12 +453,15 @@ export function useWorkspaceTabs({
 
   // Rung after every write to the stored layout, this window's own included: an
   // injected page (learn-iii) opens a screen over the bus, not through
-  // `persist`. Observed only while that layout is this window's. Invalidate,
-  // never set the pushed state. A read issued while local writes are pending
+  // `persist`. Observed only while that layout is this window's, or while the
+  // window has none: the ADE worker also rings once when it accepts an observer,
+  // so a store that was not there is read as soon as it is. Invalidate, never
+  // set the pushed state. A read issued while local writes are pending
   // keeps the optimistic value (`readForQuery`), so the ring re-reads once the
   // queue has settled; writes queued after the ring rebase on the server copy.
+  const listens = named || !hasLayout
   useEffect(() => {
-    if (!named) return
+    if (!listens) return
     let cancelled = false
     let retry: number | undefined
     let offHandler: (() => void) | undefined
@@ -500,7 +502,7 @@ export function useWorkspaceTabs({
       offObserver?.()
       offHandler?.()
     }
-  }, [named, qc, writer])
+  }, [listens, qc, writer])
   const available = hasLayout
   const layoutSource = workspaceLayoutSource(isFetched, available)
 
