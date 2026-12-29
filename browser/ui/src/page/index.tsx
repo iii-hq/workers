@@ -65,6 +65,7 @@ export function BrowserPage({
 }: { host: Host; shared: Shared } & Partial<PageRenderProps>) {
   const {
     sessions: tabs,
+    details,
     fresh,
     loading,
     error,
@@ -114,7 +115,7 @@ export function BrowserPage({
   // tab alone must never start a stream or reopen a sleeping page.
   const [viewId, setViewId] = useState<string | null>(null)
   if (viewId !== selectedId && (fresh || viewId)) setViewId(fresh ? selectedId : null)
-  const selected = tabs.find((t) => t.session_id === viewId) ?? null
+  const selected = details.find((t) => t.session_id === viewId) ?? null
 
   // One live view at a time: no preview floats while this page is on screen.
   const shownId = selected?.session_id ?? null

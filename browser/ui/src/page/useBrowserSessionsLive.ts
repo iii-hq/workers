@@ -14,8 +14,11 @@ import { readBrowserSessions } from '../lib/handoffs'
  * comes back to the tab.
  */
 
+export type BrowserTab = Pick<BrowserSessionInfo, 'session_id' | 'url' | 'active' | 'title' | 'favicon' | 'incognito'>
+
 export interface BrowserSessionsLive {
-  sessions: BrowserSessionInfo[]
+  sessions: BrowserTab[]
+  details: BrowserSessionInfo[]
   fresh: boolean
   loading: boolean
   error: string | null
@@ -27,10 +30,10 @@ export interface BrowserSessionsLive {
 const EMPTY: BrowserSessionInfo[] = []
 
 // Titles, full addresses and handoff instructions can include sign-in details.
-function overview(sessions: BrowserSessionInfo[]): BrowserSessionInfo[] {
+function overview(sessions: BrowserSessionInfo[]): BrowserTab[] {
   return sessions
     .filter((tab) => !tab.incognito)
-    .map(({ session_id, url, active, headless, created_ms, last_used_ms, console_entries }) => {
+    .map(({ session_id, url }) => {
       let origin = ''
       try {
         const address = new URL(url)
@@ -38,14 +41,14 @@ function overview(sessions: BrowserSessionInfo[]): BrowserSessionInfo[] {
       } catch {
         // No site name for a non-URL.
       }
-      return { session_id, url: origin, active, headless, created_ms, last_used_ms, console_entries }
+      return { session_id, url: origin }
     })
 }
 
 export function useBrowserSessionsLive(host: Host): BrowserSessionsLive {
   const instance = useId()
   // Only the pane that made a read has its full answer.
-  const [answers] = useState(() => new WeakMap<BrowserSessionInfo[], BrowserSessionInfo[]>())
+  const [answers] = useState(() => new WeakMap<BrowserTab[], BrowserSessionInfo[]>())
   const { data, fresh, loading, error, live, refresh } = useWorkerLive({
     iii: host.iii,
     sources: BROWSER_LIFECYCLE_FUNCTION_IDS,
@@ -58,5 +61,6 @@ export function useBrowserSessionsLive(host: Host): BrowserSessionsLive {
     },
     handlerId: `iii::browser-ui::lifecycle::${instance}`,
   })
-  return { sessions: data ? (answers.get(data) ?? data) : EMPTY, fresh, loading, error, live, refresh }
+  const details = data && answers.get(data)
+  return { sessions: details ?? data ?? EMPTY, details: details ?? EMPTY, fresh, loading, error, live, refresh }
 }

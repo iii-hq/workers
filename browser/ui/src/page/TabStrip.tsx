@@ -16,11 +16,11 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Globe, Hand, HatGlasses, LoaderCircle, Moon, Plus, X } from '@iii-workers/icons'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
-import type { BrowserSessionInfo } from '../lib/browser'
 import { cn } from '../lib/cn'
+import type { BrowserTab } from './useBrowserSessionsLive'
 
 interface TabStripProps {
-  tabs: BrowserSessionInfo[]
+  tabs: BrowserTab[]
   selectedId: string | null
   starting: boolean
   /** Tabs with a load in flight (started from this pane). */
@@ -41,7 +41,7 @@ function hostOf(url: string): string {
 }
 
 /** What the tab reads: the page title, else its host, else "New tab". */
-export function tabLabel(tab: Pick<BrowserSessionInfo, 'title' | 'url'>): string {
+export function tabLabel(tab: Pick<BrowserTab, 'title' | 'url'>): string {
   const title = tab.title?.trim()
   if (title) return title
   if (!tab.url || tab.url === 'about:blank') return 'New tab'

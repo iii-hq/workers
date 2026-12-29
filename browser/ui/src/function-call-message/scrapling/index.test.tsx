@@ -396,6 +396,7 @@ describe('scraping renderer', () => {
   it('registers the exact scraping renderer before the broad browser renderer', () => {
     const renderers: FunctionCallRenderer[] = []
     setup({
+      components: { PageShell: 'div', PageHeader: () => null, EmptyState: () => null },
       pages: { register: () => () => {} },
       configForms: { register: () => () => {} },
       functionCalls: {
