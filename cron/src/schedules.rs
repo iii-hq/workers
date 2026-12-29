@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS_DESCRIPTION, AGENTS_FN, AgentsRequest, AgentsResponse};
 use crate::cadence::{Cadence, Fires, widest_gap};
-use crate::definition::{Authority, Definition, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
+use crate::definition::{Authority, Missed, Overlap, Work, codes::NO_FUTURE_FIRE};
 use crate::describe::{Description, Viewer, describe, describe_for};
 use crate::fire::chat_of;
 use crate::keeper::{Broken, Keeper, Kept};
@@ -1486,6 +1486,7 @@ pub fn register(iii: &Arc<IIIClient>, schedules: Arc<Schedules>) -> Vec<Function
 mod tests {
     use super::*;
     use crate::cadence::tests::utc;
+    use crate::definition::Definition;
 
     mod edges;
 
