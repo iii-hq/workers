@@ -29,6 +29,14 @@ pub struct OpenRequest {
     /// keys (PATH, LD_*, DYLD_*, BASH_ENV, …) fail the call.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
+    /// The chat the terminal is opened from, by its iii session id. A console
+    /// page passes its own chat; an agent that calls from a shell (`iii call`)
+    /// passes `$III_SESSION_ID`. A call the harness makes for a chat (its turn,
+    /// an agent's observer) carries that chat by itself, and it wins. It says
+    /// where the terminal is shown, never what is allowed. (`session_id` here
+    /// is a terminal, not a chat.)
+    #[serde(default)]
+    pub conversation_id: Option<String>,
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -124,6 +132,9 @@ pub struct AttachResponse {
 // deliberately narrow — see `PtyManager::adopt`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AdoptRequest {
+    /// The same id again answers a call whose answer was lost.
+    #[serde(default)]
+    pub request_id: Option<String>,
     pub session_id: String,
     /// Where output goes next; must belong to the same console page family as
     /// the target it replaces.
@@ -151,8 +162,13 @@ pub struct DetachResponse {
     pub status: SessionStatus,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SessionsRequest {}
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SessionsRequest {
+    /// Only the terminals opened from this chat, by its iii session id (in an
+    /// agent's shell: `$III_SESSION_ID`). Absent lists every terminal.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+}
 
 /// One live session, without credentials: enough to tell a terminal that
 /// shows nothing apart from one that was never fed. A page that counts the
@@ -180,6 +196,16 @@ pub struct SessionSummary {
     /// anyone is attached, because it is what a page uses to recognise its own
     /// orphaned session; it names a page, never a browser.
     pub ui: Option<String>,
+    /// The chat the terminal was opened from; absent when it was opened from
+    /// none. It says where to show the terminal, never who may use it:
+    /// attach, adopt, write and close do not look at it. A call that comes
+    /// from a chat gets no other chat's.
+    pub conversation_id: Option<String>,
+    /// Whether the program has ended. The session keeps its output, and its
+    /// `status`, until someone closes it.
+    pub exited: bool,
+    /// When the session was opened, in Unix milliseconds.
+    pub opened_at_ms: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

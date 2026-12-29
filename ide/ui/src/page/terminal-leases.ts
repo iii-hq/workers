@@ -18,6 +18,13 @@ const inMemoryTerminalLeases = new Map<
   string,
   Map<string, LocalTerminalLease>
 >()
+/**
+ * Panes, by storage key, whose stored lease is another window's: this one gave
+ * the pane up. Reading that lease would take the terminal from the other
+ * window, or end it as a leftover. By pane, since the other window goes on
+ * renewing the token and may start another shell there.
+ */
+const otherWindowsPanes = new Map<string, Set<string>>()
 
 type LeaseInput = LocalTerminalLease & { accessKey?: unknown }
 
@@ -155,14 +162,18 @@ export function saveTerminalLease(
   writeStorageItem(storage, key, serialized)
 }
 
+/** With `reconnectToken`, only while the stored lease still has that one. */
 export function removeTerminalLease(
   storage: Storage,
   key: string,
   paneId: string,
+  reconnectToken?: string,
 ): void {
   if (!isNonEmptyString(paneId)) return
   const leases = readStoredLeases(readStorageItem(storage, key)).filter(
-    (entry) => entry.paneId !== paneId,
+    (entry) =>
+      entry.paneId !== paneId ||
+      (reconnectToken !== undefined && entry.reconnectToken !== reconnectToken),
   )
   if (leases.length === 0) {
     deleteStorageItem(storage, key)
@@ -177,8 +188,9 @@ export function loadRecoverableTerminalLeases(
 ): LocalTerminalLease[] {
   const leases = new Map<string, LocalTerminalLease>()
   if (storage) {
+    const theirs = otherWindowsPanes.get(key)
     for (const lease of loadTerminalLeases(storage, key)) {
-      leases.set(lease.paneId, lease)
+      if (!theirs?.has(lease.paneId)) leases.set(lease.paneId, lease)
     }
   }
   for (const lease of inMemoryTerminalLeases.get(key)?.values() ?? []) {
@@ -197,16 +209,53 @@ export function saveRecoverableTerminalLease(
     inMemoryTerminalLeases.get(key) ?? new Map<string, LocalTerminalLease>()
   leases.set(nextLease.paneId, nextLease)
   inMemoryTerminalLeases.set(key, leases)
+  otherWindowsPanes.get(key)?.delete(nextLease.paneId)
   if (storage) saveTerminalLease(storage, key, nextLease)
 }
 
+/**
+ * Two windows of one browser share the storage. With `reconnectToken`, a lease
+ * the other window has renewed since stays there for it, and this window no
+ * longer sees it.
+ */
 export function removeRecoverableTerminalLease(
   storage: Storage | null,
   key: string,
   paneId: string,
+  reconnectToken?: string,
 ): void {
   const leases = inMemoryTerminalLeases.get(key)
   leases?.delete(paneId)
   if (leases?.size === 0) inMemoryTerminalLeases.delete(key)
-  if (storage) removeTerminalLease(storage, key, paneId)
+  if (!storage) return
+  removeTerminalLease(storage, key, paneId, reconnectToken)
+  if (
+    loadTerminalLeases(storage, key).some((lease) => lease.paneId === paneId)
+  ) {
+    const theirs = otherWindowsPanes.get(key) ?? new Set<string>()
+    otherWindowsPanes.set(key, theirs.add(paneId))
+  }
+}
+
+/** A stored lease that keeps itself up to date while it is reclaimed. */
+export function reclaimableLease(
+  storage: Storage | null,
+  key: string,
+  lease: LocalTerminalLease,
+) {
+  let { reconnectToken } = lease
+  return {
+    ...lease,
+    update: (updated: LocalTerminalLease) => {
+      reconnectToken = updated.reconnectToken
+      saveRecoverableTerminalLease(storage, key, updated)
+    },
+    remove: () =>
+      removeRecoverableTerminalLease(
+        storage,
+        key,
+        lease.paneId,
+        reconnectToken,
+      ),
+  }
 }

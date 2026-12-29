@@ -94,6 +94,8 @@ export interface PanelContextEvent<T extends JsonValue = JsonValue> {
   /** Registered page id that owns this context. */
   pageId: string
   context: T
+  /** The chat it was sent from. A chat's own panel gets only that chat's. */
+  conversationId?: string | null
 }
 
 export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
@@ -101,6 +103,11 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
   pageId: string
   /** Worker-defined, JSON-serializable context delivered to that page. */
   context?: T
+  /**
+   * The chat the page is opened for. Leave it out for the chat the person is
+   * using, which is right for anything they just clicked.
+   */
+  conversationId?: string
 }
 
 /** A workspace screen placed from this browser, in the tab on screen. */
@@ -212,8 +219,16 @@ export interface PageRenderProps {
   workingDir?: string | null
   /** Latest context sent through `host.panels.open()` for this page. */
   panelContext?: PanelContextEvent
-  /** Active chat session id. Reactive pages use it to subscribe to exact
-      Harness turn boundaries without receiving another chat's events. */
+  /**
+   * The chat this page belongs to. A page opened from a chat is that chat's:
+   * it is on screen only beside it, and this never changes under it. A page
+   * every chat shares (`PageRegistration.belongsTo: 'workspace'`, or pinned
+   * by the person) gets the chat used last, which does change.
+   *
+   * Show what belongs to this chat first (its tabs, its terminals, its
+   * files), and never another chat's as if it were this one's. It says what
+   * to show, not what is allowed.
+   */
   conversationId?: string | null
   /**
    * Report unsaved work: `true` or a short label (e.g. the file name) while
@@ -307,6 +322,15 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * Whose page this is. `workspace` (the default): the same page whatever
+   * chat is on screen, for content that is no chat's (a board, a schedule, a
+   * database). `chat`: opened from a chat it belongs to that chat and comes
+   * back with it, for a page that shows what one chat is working on (its
+   * browser, its files, its terminals). The person can change either for one
+   * panel. An older console ignores this and shares every page.
+   */
+  belongsTo?: 'chat' | 'workspace'
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>

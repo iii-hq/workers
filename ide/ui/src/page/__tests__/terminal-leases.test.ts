@@ -326,6 +326,18 @@ describe('terminal leases', () => {
     ])
   })
 
+  it('leaves a lease another window has renewed', () => {
+    const storage = memoryStorage()
+    const lease = { paneId: 'pane-1', sessionId: 'session-1', lastSequence: 0 }
+    saveTerminalLease(storage, 'origin:tab', { ...lease, reconnectToken: 'theirs' })
+
+    removeTerminalLease(storage, 'origin:tab', 'pane-1', 'mine')
+    expect(loadTerminalLeases(storage, 'origin:tab')).toHaveLength(1)
+
+    removeTerminalLease(storage, 'origin:tab', 'pane-1', 'theirs')
+    expect(loadTerminalLeases(storage, 'origin:tab')).toEqual([])
+  })
+
   it('upserts leases by pane id and removes them', () => {
     const storage = memoryStorage()
     saveTerminalLease(storage, 'origin:tab', {
