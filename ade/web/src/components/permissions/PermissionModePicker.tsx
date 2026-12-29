@@ -9,8 +9,8 @@ import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 
 interface PermissionModePickerProps {
-  /** Backend-owned mode for THIS conversation. */
-  value: PermissionMode
+  /** Backend-owned mode for THIS conversation; absent while it isn't known. */
+  value: PermissionMode | undefined
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
   /** Disabled while the backend is still loading the initial value. */
@@ -50,6 +50,7 @@ export function PermissionModePicker({
           onChange={handleSelect}
           disabled={disabled}
           aria-label="approval mode"
+          placeholder="Permissions"
           leading={<ShieldCheck className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
@@ -74,6 +75,7 @@ export function PermissionModePicker({
         {value === 'auto' ? (
           <IconButton
             label="Configure the Auto mode allowlist"
+            data-auto-allowlist
             disabled={disabled}
             onClick={() =>
               openGeneralSettingsRow([
@@ -97,7 +99,7 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  value: PermissionMode
+  value: PermissionMode | undefined
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
   disabled?: boolean

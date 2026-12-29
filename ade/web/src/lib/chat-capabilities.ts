@@ -17,7 +17,7 @@
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
- * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
+ * | `harnesses`      | `harness::harnesses::list`  | no harnesses in the model picker, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |

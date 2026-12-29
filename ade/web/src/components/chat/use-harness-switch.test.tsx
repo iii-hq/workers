@@ -76,9 +76,10 @@ it('asks once, then switches and hands the new harness over', async () => {
     from: 'codex',
     to: 'claude-code',
   })
+  const pick = { model: 'claude-code::opus', effort: 'high' }
   let done!: Promise<void>
   await act(async () => {
-    done = api().request(claude)
+    done = api().request(claude, pick)
   })
   expect(document.body.textContent).toContain('Continue in Claude Code?')
   expect(document.body.textContent).toContain(CONFIRM_TEXT)
@@ -88,7 +89,8 @@ it('asks once, then switches and hands the new harness over', async () => {
   })
   expect(switchHarness).toHaveBeenCalledTimes(1)
   expect(switchHarness).toHaveBeenCalledWith('s-1', 'claude-code')
-  expect(onSwitched).toHaveBeenCalledWith('claude-code')
+  // What was picked goes along, for the chat to start on there.
+  expect(onSwitched).toHaveBeenCalledWith('claude-code', pick)
   expect(onNotice).not.toHaveBeenCalled()
 })
 

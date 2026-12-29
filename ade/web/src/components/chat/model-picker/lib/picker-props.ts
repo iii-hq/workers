@@ -1,0 +1,42 @@
+import type { ReactNode, RefObject } from 'react'
+import type { ProviderInstanceEntry } from './instances'
+import type { ModelOptionsByInstance } from './picker-rows'
+import type { ProviderInstanceId } from './types'
+
+export interface ModelPick {
+  instanceId: ProviderInstanceId
+  model: string
+}
+
+export interface ModelPickerContentProps {
+  activeInstanceId: ProviderInstanceId
+  model: string
+  selectedModels?: ReadonlyArray<ModelPick>
+  onToggleModel?: (instanceId: ProviderInstanceId, model: string) => void
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry>
+  modelOptionsByInstance: ModelOptionsByInstance
+  /** Harnesses whose list is still being read. */
+  loadingInstanceIds?: ReadonlySet<ProviderInstanceId>
+  favorites: ReadonlyArray<ModelPick>
+  onToggleFavorite: (instanceId: ProviderInstanceId, model: string) => void
+  /** Why this chat can't go to a harness that is ready; null when it can. */
+  getInstanceDisabledReason?: (entry: ProviderInstanceEntry) => string | null
+  getModelDisabledReason?: (
+    instanceId: ProviderInstanceId,
+    model: string,
+  ) => string | null
+  onRequestClose?: () => void
+  onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void
+  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void
+  /** What the search starts with, for a picker opened on some words. */
+  initialQuery?: string
+  /** The owning popup moves focus here when it opens (its `initialFocus`). */
+  searchInputRef: RefObject<HTMLInputElement | null>
+  /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
+  docked?: boolean
+  /** Right at the end of the search text moves into the popup's effort column. */
+  onFocusEffort?: () => void
+  /** Closes the list column, inside the popup's fixed height. */
+  listFooter?: ReactNode
+  onAddProvider?: () => void
+}

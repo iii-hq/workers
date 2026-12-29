@@ -71,13 +71,22 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** A call the gate never answers stops here, so that what was asked after it
+    gets its turn. The connection drops one that was still to be sent. */
+export const GATE_GIVES_UP_MS = 30_000
+const LIMIT = { timeoutMs: GATE_GIVES_UP_MS }
+
 export async function getApprovalSettings(
   sessionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
+  const raw = await client.call(
+    'approval::get-settings',
+    {
+      session_id: sessionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -86,10 +95,14 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::set-mode', {
-    session_id: sessionId,
-    mode,
-  })
+  const raw = await client.call(
+    'approval::set-mode',
+    {
+      session_id: sessionId,
+      mode,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -98,10 +111,14 @@ export async function addAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::add-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::add-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -110,10 +127,14 @@ export async function removeAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::remove-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::remove-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -123,11 +144,15 @@ export async function approveAlways(
   namespace?: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::approve-always', {
-    session_id: sessionId,
-    function_id: functionId,
-    ...(namespace !== undefined ? { namespace } : {}),
-  })
+  const raw = await client.call(
+    'approval::approve-always',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+      ...(namespace !== undefined ? { namespace } : {}),
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 

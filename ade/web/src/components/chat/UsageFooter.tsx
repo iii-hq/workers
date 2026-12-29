@@ -125,7 +125,7 @@ const QUOTA_COLORS = ['blue', 'orange', 'green', 'violet', 'pink'] as const
 /**
  * A provider's quota row (provider-antigravity's `agy usage`): its mark and
  * a ring per model group, the group's fuller window; a ring's tooltip says
- * both windows. A click opens the provider's settings in the Models dialog,
+ * both windows. A click opens the provider's settings in the Providers dialog,
  * where the worker shows its quota.
  */
 function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {

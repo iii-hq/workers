@@ -204,7 +204,8 @@ export interface SheetOption<Value extends string> {
 }
 
 interface SheetOptionListProps<Value extends string> {
-  value: Value
+  /** Absent when none of them holds, or nobody knows which. */
+  value: Value | undefined
   options: readonly SheetOption<Value>[]
   onChange: (value: Value) => void
   /** A tap on the option already selected, which `onChange` never hears. */

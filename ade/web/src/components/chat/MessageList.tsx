@@ -47,6 +47,7 @@ import {
   registrationFromRow,
 } from '@/components/observer-activity/model'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { FirstProjectOffer } from '@/components/projects/FirstProjectOffer'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -1694,6 +1695,7 @@ export function MessageList({
           },
           ownModelList,
         )}
+        offer={<FirstProjectOffer chatId={sessionId} />}
       />
     )
   }

@@ -37,6 +37,7 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import { requestChatDialog } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -179,14 +180,8 @@ export function PaletteHost({
   initialQuery,
 }: PaletteHostProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
-  const {
-    conversations,
-    select,
-    createNew,
-    active,
-    backend,
-    presentProviders,
-  } = useConversationsCtx()
+  const { conversations, select, active, backend, presentProviders } =
+    useConversationsCtx()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -376,7 +371,7 @@ export function PaletteHost({
     }
 
     // Providers: each installed one opens its settings; each the registry
-    // offers that is not installed opens the Models dialog searched for it,
+    // offers that is not installed opens the Providers dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
       <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
@@ -437,8 +432,8 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
-          createNew()
           openScreen('chat')
+          requestChatDialog('new-chat')
         },
       },
       {
@@ -484,9 +479,9 @@ export function PaletteHost({
       {
         id: 'action:models',
         kind: 'action',
-        title: 'Manage models',
-        detail: 'Pin and arrange models, configure providers',
-        keywords: ['models', 'favorites', 'pin', 'provider', 'llm'],
+        title: 'Model providers',
+        detail: 'Set up who serves the models',
+        keywords: ['models', 'provider', 'key', 'llm'],
         icon: LayoutGrid,
         run: () => requestModelLibrary(),
       },
@@ -542,7 +537,6 @@ export function PaletteHost({
     open,
     conversations,
     openChat,
-    createNew,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,
