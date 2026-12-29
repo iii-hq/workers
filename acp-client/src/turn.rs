@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::codex;
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -579,7 +580,12 @@ impl Turn {
             && !self.row.adopted
             && was != now
             && !same()
-            && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
+            && !self.finds_sessions()
+    }
+
+    /// The agent finds a session by its id, in any folder and by any command.
+    fn finds_sessions(&self) -> bool {
+        crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
     /// Whether the conversation has limits and its agent asks in a mode
@@ -625,6 +631,7 @@ impl Turn {
             left.key == self.entry.key
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
+                && left.app_server == self.manager.app_server_of(&self.entry)
                 && left.cwd == cwd
                 && left.asks_from_start == asks
                 // Another account is another agent process (harness-hub
@@ -722,6 +729,11 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
+        let app_server = self.manager.app_server_of(&self.entry);
+        let app_server_args = codex::server::ARGS.map(str::to_string);
+        // Cleared when this computer's Codex is missing or too old for it:
+        // the adapter brings its own.
+        let mut direct = app_server;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -734,28 +746,56 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
-                command: &entry.command,
-                args: &entry.args,
+                command: direct.unwrap_or(&entry.command),
+                args: match direct {
+                    Some(_) => &app_server_args[..],
+                    None => &entry.args[..],
+                },
                 env: &env,
                 engine_url: engine_url.as_deref(),
-                iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
+                // It is the adapter's; the app server gets it per thread.
+                iii_env: match direct {
+                    Some(_) => &[],
+                    None => crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
+                },
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
                 cwd: start,
                 also: &[],
             };
-            let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
-                SpawnError::NotFound(_) => Failure::Other(format!(
-                    "`{}` was not found on the worker's PATH.",
-                    entry.command
-                )),
-                SpawnError::Failed(error) => Failure::Other(error),
-            })?;
+            let spawned = match direct {
+                Some(_) => process::spawn_app_server(
+                    &spec,
+                    codex::bridge::Options {
+                        iii_url: engine_url.clone(),
+                    },
+                ),
+                None => process::spawn(&spec),
+            };
+            let (process, mut inbound) = match spawned {
+                Ok(spawned) => spawned,
+                // Not there, or not one this computer can run.
+                Err(_) if direct.is_some() => {
+                    direct = None;
+                    continue;
+                }
+                Err(SpawnError::NotFound(_)) => {
+                    return Err(Failure::Other(format!(
+                        "`{}` was not found on the worker's PATH.",
+                        entry.command
+                    )));
+                }
+                Err(SpawnError::Failed(error)) => return Err(Failure::Other(error)),
+            };
+            let offered = match direct {
+                Some(_) => Wire::V2,
+                None => offer,
+            };
             let opened = tokio::select! {
                 opened = async {
                     let limit = self.timings().rpc;
-                    let opened = self.open(&process, &mut inbound, cwd, offer).await?;
+                    let opened = self.open(&process, &mut inbound, cwd, offered, direct.is_some()).await?;
                     match &pi_asks {
                         Some(asks) if !asks.loaded(limit).await => {
                             Err(self.asks_nobody("it did not load the extension that asks"))
@@ -772,6 +812,14 @@ impl Turn {
                     };
                 }
             };
+            // It never got through the handshake: too old, or no app server at all.
+            let strange = opened.is_err() && process.rpc.wire() != Wire::V2;
+            if strange && direct.take().is_some() {
+                // shortcut: it is asked again at the next start, which takes a
+                // moment; keep its version when that shows.
+                process.stop(self.timings().stop_grace).await;
+                continue;
+            }
             if opened.is_err() && process.rpc.refused_v2() {
                 self.manager
                     .record_v2(&self.entry.key, &self.entry.fingerprint(), true)
@@ -817,6 +865,7 @@ impl Turn {
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
+                    app_server,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
@@ -881,13 +930,16 @@ impl Turn {
 
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
     /// the row names when the agent can resume or load it, else a new one,
-    /// which the last value tells.
+    /// which the last value tells. `direct`: through Codex's app server, whose
+    /// sign-in and lists the adapter still serves, so what `initialize` says
+    /// about those isn't kept for the agent.
     async fn open(
         &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         cwd: &str,
         offer: Wire,
+        direct: bool,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
         let fingerprint = self.entry.fingerprint();
@@ -896,19 +948,22 @@ impl Turn {
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
-        self.manager
-            .record_outcome(&key, self.sign_ins, |c| {
-                c.absorb_initialize(&init);
-                // Only an offer of 2 that was taken clears a refusal.
-                if v2 {
-                    c.v2_refused = false;
-                }
-            })
-            .await;
+        if !direct {
+            self.manager
+                .record_outcome(&key, self.sign_ins, |c| {
+                    c.absorb_initialize(&init);
+                    // Only an offer of 2 that was taken clears a refusal.
+                    if v2 {
+                        c.v2_refused = false;
+                    }
+                })
+                .await;
+        }
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
-            // Never offered to an agent started another way.
-            Some(_) if self.row.fingerprint != fingerprint => {
+            // Never offered to an agent started another way, unless it finds
+            // its sessions by their id.
+            Some(_) if self.row.fingerprint != fingerprint && !self.finds_sessions() => {
                 let name = &self.entry.name;
                 // A built-in's command changes only when what is installed does.
                 let why = if self.entry.builtin {
@@ -1020,9 +1075,11 @@ impl Turn {
             });
             let known = set || self.row.start_mode.is_some() || self.row.mode_by_chat;
             let start = modes.current(&values).filter(|_| !known);
-            if self.row.cwd != cwd || start.is_some() {
-                // Resumed in another folder: the next turn compares with this one.
+            if self.row.cwd != cwd || self.row.fingerprint != fingerprint || start.is_some() {
+                // Resumed in another folder or by another command: the next
+                // turn compares with this one.
                 self.row.cwd = cwd.to_string();
+                self.row.fingerprint = fingerprint;
                 self.row.start_mode = start.or(self.row.start_mode.take());
                 self.save().await;
             }

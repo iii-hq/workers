@@ -141,6 +141,8 @@ pub struct Settings {
     pub auto_detect: bool,
     /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
     pub protocol_v2: bool,
+    /// The built-in Codex runs its turns through its own app server.
+    pub codex_app_server: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -244,6 +246,18 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    // Off when mistyped, as when it is missing.
+    let codex_app_server = match present(&raw.0, "codex_app_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "codex_app_server",
+                "Talk to Codex without its adapter must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -253,6 +267,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         login_shell_path,
         auto_detect,
         protocol_v2,
+        codex_app_server,
         issues,
     }
 }
@@ -846,6 +861,19 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn codex_app_server_is_off_by_default_and_when_mistyped() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"codex_app_server": null}), false, 0),
+            (json!({"codex_app_server": true}), true, 0),
+            (json!({"codex_app_server": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.codex_app_server, s.issues.len()), (on, issues), "{raw}");
+        }
     }
 
     #[test]

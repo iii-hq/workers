@@ -234,6 +234,27 @@ fn inside(folder: &Path, path: &Path) -> bool {
     kept(&real) && kept(&name) && !shared(&real)
 }
 
+/// Whether a change of `path` is one a person expects of a chat in `folder`:
+/// `inside`, and not in a folder that holds settings of tools. A card names a
+/// file in one with its path.
+pub(crate) fn is_ordinary(folder: &Path, path: &Path) -> bool {
+    let is_settings = |name: Component| {
+        let own = [".codex", ".agents", ".aws"];
+        own.iter()
+            .any(|own| name.as_os_str().eq_ignore_ascii_case(own))
+    };
+    // By the name asked for too: such a folder can be a link to another name.
+    let asked = path.strip_prefix(folder).unwrap_or(path);
+    let Some(folder) = resolved(folder).filter(|_| !asked.components().any(is_settings)) else {
+        return false;
+    };
+    let kept = |at: &PathBuf| {
+        let below = at.strip_prefix(&folder);
+        below.is_ok_and(|below| !below.components().any(is_settings))
+    };
+    inside(&folder, path) && [resolved(path), named_at(path)].iter().flatten().all(kept)
+}
+
 /// Where the last name of `path` is: `path` resolved, but for a link at its
 /// end, which is not followed.
 fn named_at(path: &Path) -> Option<PathBuf> {

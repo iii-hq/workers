@@ -913,6 +913,13 @@ impl Manager {
         )
     }
 
+    /// The program that runs `entry`'s turns in place of its command: Codex's
+    /// own app server, while the setting is on.
+    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<&'static str> {
+        let on = self.lock().settings.codex_app_server;
+        crate::builtin::app_server(self.options.builtins, entry).filter(|_| on)
+    }
+
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;
