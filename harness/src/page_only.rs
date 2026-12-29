@@ -176,6 +176,59 @@ mod tests {
         }
     }
 
+    // Prevents: one refusal letting through what another one refuses, when
+    // calls for the person, for nobody's agent and for the page meet in one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn beside_or_inside_each_other_each_refusal_holds() {
+        let fake = garden().await;
+        let refused = [
+            ("harness::projects::update", "only a person changes"),
+            ("harness::app::choose", "Agents never call"),
+            (PAGE, "only for its app's page"),
+        ];
+        let orders: [&[usize]; 15] = [
+            &[0],
+            &[1],
+            &[2],
+            &[0, 1],
+            &[1, 0],
+            &[0, 2],
+            &[2, 0],
+            &[1, 2],
+            &[2, 1],
+            &[0, 1, 2],
+            &[0, 2, 1],
+            &[1, 0, 2],
+            &[1, 2, 0],
+            &[2, 0, 1],
+            &[2, 1, 0],
+        ];
+        let around = |steps: Vec<Value>| {
+            let pipe = json!({ "through": steps });
+            let last = json!({ "function": "fp::pipe", "payload": pipe });
+            [
+                ("fp::pipe", pipe),
+                ("fp::batch", json!({ "calls": steps })),
+                ("fp::batch", json!({ "calls": [step(BOTH), last] })),
+            ]
+        };
+        for order in orders {
+            let mut steps = vec![step(PLAIN)];
+            steps.extend(order.iter().map(|at| step(refused[*at].0)));
+            steps.push(step(BOTH));
+            for (outer, payload) in around(steps) {
+                let (ran, said) = called(&fake, outer, payload).await;
+                let why = order.iter().any(|at| said.contains(refused[*at].1));
+                assert!(!ran && why, "{outer} {order:?}: {said}");
+            }
+        }
+        // The same without them runs, so it was they that were refused.
+        for (outer, payload) in around(vec![step(PLAIN), step(BOTH)]) {
+            let (ran, said) = called(&fake, outer, payload).await;
+            assert!(ran, "{outer}: {said}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nor_through_what_it_observes() {
         let fake = garden().await;
