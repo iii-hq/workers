@@ -114,12 +114,22 @@ pub struct AgentWork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     /// Where each run goes, for a schedule that names no chat.
-    #[serde(default, skip_serializing_if = "EachRun::is_default")]
-    pub each_run: EachRun,
+    #[serde(
+        default,
+        deserialize_with = "provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "EachRun")]
+    pub each_run: Option<EachRun>,
     /// Whether a run that finds nothing is to be left alone: its agent is told
     /// how to say so, and the run is `quiet`. Not in a chat somebody chose.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub quiet: bool,
+    #[serde(
+        default,
+        deserialize_with = "provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "bool")]
+    pub quiet: Option<bool>,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -133,10 +143,11 @@ pub enum EachRun {
     NewChat,
 }
 
-impl EachRun {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
+// An explicit default resets a setting. Null is still invalid.
+fn provided<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// The harness worker's own loop, which runs a chat that names no other.
@@ -429,6 +440,14 @@ impl Definition {
             updated_at: now.timestamp_millis(),
             ..self.clone()
         };
+        // Older editors send the whole agent without the newer settings.
+        if let (Work::Agent { agent: old }, Work::Agent { agent }) =
+            (&self.target, &mut next.target)
+            && agent.session_id.is_none()
+        {
+            agent.each_run = agent.each_run.or(old.each_run);
+            agent.quiet = agent.quiet.or(old.quiet);
+        }
         next.tidy();
         next.authority = match wanted.authority {
             Some(None) => None,
@@ -480,6 +499,11 @@ impl Definition {
     }
 
     fn tidy(&mut self) {
+        // Keep the stored form and target comparisons free of explicit defaults.
+        if let Work::Agent { agent } = &mut self.target {
+            agent.each_run = agent.each_run.filter(|each| *each != EachRun::SameChat);
+            agent.quiet = agent.quiet.filter(|quiet| *quiet);
+        }
         self.name = self.name.trim().to_string();
         self.expression = self.expression.trim().to_string();
         if let Work::Function(target) = &mut self.target {
@@ -601,21 +625,21 @@ impl Definition {
                         );
                     }
                 }
-                if agent.session_id.is_some() && agent.each_run == EachRun::NewChat {
+                if agent.session_id.is_some() && agent.each_run == Some(EachRun::NewChat) {
                     return refuse(
                         codes::INVALID_TARGET,
                         "each run goes to the chat target.agent.session_id names, or to a new one \
                          (target.agent.each_run): leave one of them out",
                     );
                 }
-                if agent.session_id.is_some() && agent.quiet {
+                if agent.session_id.is_some() && agent.quiet.unwrap_or_default() {
                     return refuse(
                         codes::INVALID_TARGET,
                         "target.agent.quiet is for a chat of the schedule's own: in one somebody \
                          chose, the last answer may be to another message",
                     );
                 }
-                if agent.quiet && agent.prompt.trim_start().starts_with('/') {
+                if agent.quiet.unwrap_or_default() && agent.prompt.trim_start().starts_with('/') {
                     return refuse(
                         codes::INVALID_TARGET,
                         "target.agent.quiet has the agent told how to say that it found nothing, \
@@ -703,6 +727,65 @@ mod tests {
 
     fn code(refused: Result<Definition, Refusal>) -> &'static str {
         refused.expect_err("a refusal").code
+    }
+
+    #[test]
+    fn older_editors_keep_each_run_and_quiet_until_explicitly_reset() {
+        let target = |agent: Value| json!({"agent": agent});
+        let edit = |agent| {
+            crate::manage::update_request(json!({"id": "s1", "target": target(agent)}))
+                .unwrap()
+                .wanted(None)
+                .unwrap()
+        };
+        let new = |agent| {
+            made(Wanted {
+                target: edit(agent).target,
+                ..wanted()
+            })
+            .unwrap()
+        };
+        let plain = json!({"prompt": "Look", "model": "m"});
+        let defaults = new(plain.clone());
+        assert_eq!(json!(defaults.target), target(plain.clone()));
+        let saved =
+            new(json!({"prompt": "Before", "model": "m", "each_run": "new_chat", "quiet": true}));
+        for (reset_chat, reset_quiet) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut agent = plain.clone();
+            let mut expected = plain.clone();
+            if reset_chat {
+                agent["each_run"] = json!("same_chat");
+            } else {
+                expected["each_run"] = json!("new_chat");
+            }
+            if reset_quiet {
+                agent["quiet"] = json!(false);
+            } else {
+                expected["quiet"] = json!(true);
+            }
+            let next = saved.changed(edit(agent), 0, now()).unwrap();
+            assert_eq!(json!(next.target), target(expected));
+            assert_eq!(
+                Definition::stored("s1", &json!(next)).unwrap().target,
+                next.target
+            );
+        }
+        let chosen = json!({"prompt": "Look", "session_id": "chat"});
+        let next = saved.changed(edit(chosen.clone()), 0, now()).unwrap();
+        assert_eq!(json!(next.target), target(chosen));
+        let function = saved.changed(wanted(), 0, now()).unwrap();
+        assert_eq!(
+            function.changed(edit(plain), 0, now()).unwrap().target,
+            defaults.target
+        );
+        for field in ["each_run", "quiet"] {
+            assert!(
+                serde_json::from_value::<Work>(target(json!({"prompt": "Look", (field): null})))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -800,8 +883,8 @@ mod tests {
                             profile: None,
                             model: None,
                             harness: None,
-                            each_run: EachRun::default(),
-                            quiet: false,
+                            each_run: None,
+                            quiet: None,
                         },
                     });
                 },
@@ -892,8 +975,8 @@ mod tests {
                         profile: None,
                         model: Some("acme/small".to_string()),
                         harness: None,
-                        each_run: EachRun::default(),
-                        quiet: false,
+                        each_run: None,
+                        quiet: None,
                     },
                 }),
                 authority: Some(authority),

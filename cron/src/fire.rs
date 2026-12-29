@@ -189,7 +189,7 @@ pub fn chat_of(definition: &Definition, log: &Log, run: Option<&str>) -> Option<
     let Work::Agent { agent } = &definition.target else {
         return None;
     };
-    if agent.each_run == EachRun::NewChat {
+    if agent.each_run == Some(EachRun::NewChat) {
         return run.map(|run| format!("cron-{}-{run}", definition.id));
     }
     Some(agent.session_id.clone().unwrap_or_else(|| {
@@ -233,7 +233,7 @@ const LATE: TimeDelta = TimeDelta::minutes(5);
 /// A quiet one is told how to say that there was nothing.
 pub fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
     let prompt = at_its_time(agent, definition, scheduled_at, now);
-    if agent.quiet {
+    if agent.quiet.unwrap_or_default() {
         quiet::asked(&prompt)
     } else {
         prompt
@@ -402,7 +402,7 @@ impl Firing<'_> {
         } else {
             // Only the chat that every run goes on in is the schedule's own. One
             // made for a single run names the schedule under another key.
-            let mark = match agent.each_run {
+            let mark = match agent.each_run.unwrap_or_default() {
                 EachRun::SameChat => "cron_schedule",
                 EachRun::NewChat => "cron_schedule_run",
             };
@@ -495,7 +495,7 @@ impl Firing<'_> {
                     Some("its chat stopped after the turn before it".to_string())
                 }
                 Some(Outcome::Ok)
-                    if agent.quiet
+                    if agent.quiet.unwrap_or_default()
                         && found_nothing(
                             bus,
                             &session_id,
@@ -1162,8 +1162,8 @@ mod tests {
                     profile: profile.map(str::to_string),
                     model: Some("acme/small".to_string()),
                     harness: None,
-                    each_run: EachRun::default(),
-                    quiet: false,
+                    each_run: None,
+                    quiet: None,
                 },
             }),
             ..Wanted::default()
@@ -1327,7 +1327,7 @@ mod tests {
 
     fn quietly(mut schedule: Definition) -> Definition {
         if let Work::Agent { agent } = &mut schedule.target {
-            agent.quiet = true;
+            agent.quiet = Some(true);
         }
         schedule
     }
@@ -1620,7 +1620,7 @@ mod tests {
             let Work::Agent { agent } = &mut schedule.target else {
                 panic!("it starts an agent");
             };
-            agent.each_run = EachRun::NewChat;
+            agent.each_run = Some(EachRun::NewChat);
             // Nobody has heard of the chat yet: it takes the profile.
             let harness = Harness::with(&[Value::Null, json!({ "status": "completed" })]);
             assert_eq!(run(&harness, &schedule).await, Outcome::Ok);

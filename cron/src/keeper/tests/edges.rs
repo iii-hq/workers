@@ -1276,8 +1276,8 @@ async fn a_schedule_whose_own_chat_was_deleted_makes_a_new_one() {
                 profile: None,
                 model: Some("m".to_string()),
                 harness: None,
-                each_run: Default::default(),
-                quiet: false,
+                each_run: None,
+                quiet: None,
             },
         }),
         ..wanted(HOURLY)

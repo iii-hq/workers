@@ -11,7 +11,7 @@
 
 use chrono::{DateTime, NaiveTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use chrono_tz::Tz;
-use iii_cron::definition::{AgentWork, Definition, EachRun, Wanted, Work};
+use iii_cron::definition::{AgentWork, Definition, Wanted, Work};
 use iii_cron::{fire, quiet};
 use iii_sdk::{CallRequest, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -246,8 +246,8 @@ impl Case {
             profile: None,
             model: Some("acme/small".to_string()),
             harness: None,
-            each_run: EachRun::default(),
-            quiet: true,
+            each_run: None,
+            quiet: Some(true),
         };
         let wanted = Wanted {
             name: Some(self.id.to_string()),
