@@ -1,19 +1,20 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { registerPageCommands } from '@/lib/page-commands'
+import { partEntries } from '@/lib/part-entries'
+import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
 import type { ChatListRegistration, PageCommand } from '@/types/injectable-ui'
 
 /**
  * Which part draws the chat list: the ADE's own, or one a worker offers
- * (`host.chat.registerList`). A worker only offers; the person chooses, per
- * browser. An offered part costs nothing until it is chosen: its code loads
+ * (`host.chat.registerList`). A worker only offers; the person chooses. An
+ * offered part costs nothing until it is chosen: its code loads
  * then, not at startup.
  */
 
 /** The ADE's own list. */
-export const BUILT_IN_PART = 'built-in'
+export const BUILT_IN_PART = 'ade:own'
 
-const LIST_KEY = 'iii-chat-list-part'
 const STARTING_KEY = 'iii-chat-list-part-starting'
 /** A first draw that has not ended after this long hung its tab. */
 const HUNG_AFTER_MS = 3_000
@@ -33,45 +34,23 @@ export function plainWords(text: string, most: number): string {
   return chars.length > most ? `${chars.slice(0, most - 1).join('')}…` : shown
 }
 
-export interface RegisteredChatList extends ChatListRegistration {
-  /** The first part of the script's path, and the id. */
-  key: string
+export interface RegisteredChatList extends ChatListRegistration, PartOffer {
   scope: string
   path: string
   /** Names its code: the hashes of the script and of the scope's modules. */
   revision: string
   readRevision: () => string
-  /** Which registration it is: new code of a module makes a new entry of it. */
-  offer?: object
 }
 
-/** Every registration, the newest last: it wins for its name, and the one
- *  before it is back when a reload that brought it fails. */
-let registrations: readonly RegisteredChatList[] = []
-let offered: readonly RegisteredChatList[] = []
-function setRegistrations(next: readonly RegisteredChatList[]): void {
-  registrations = next
-  offered = [...new Map(next.map((list) => [list.key, list])).values()]
-  emit()
-}
-const listeners = new Set<() => void>()
-const emit = () => {
-  for (const listener of [...listeners]) listener()
-}
-function subscribe(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== LIST_KEY && event.key !== null) return
-    // Another tab could write: what it chose counts.
-    unsaved = null
-    listener()
-  }
-  listeners.add(listener)
-  window.addEventListener('storage', onStorage)
-  return () => {
-    listeners.delete(listener)
-    window.removeEventListener('storage', onStorage)
-  }
-}
+export const chatLists = createPartKind<PartOffer | RegisteredChatList>({
+  entry: partEntries.chatList,
+  own: [{ key: BUILT_IN_PART, title: "The ADE's own" }],
+  standard: BUILT_IN_PART,
+})
+
+const isWorkers = (
+  offer: PartOffer | RegisteredChatList,
+): offer is RegisteredChatList => 'load' in offer
 
 /** What a worker offers, checked: throws at the call that got it wrong. */
 export function readChatList(
@@ -106,40 +85,34 @@ export function readChatList(
   }
 }
 
-export function offerChatList(list: RegisteredChatList): () => void {
-  const offer = {}
-  const mine = (entry: RegisteredChatList) => entry.offer === offer
-  setRegistrations([...registrations, { ...list, offer }])
-  return () => {
-    if (registrations.some(mine))
-      setRegistrations(registrations.filter((entry) => !mine(entry)))
-  }
-}
+export const offerChatList = (list: RegisteredChatList): (() => void) =>
+  chatLists.offer(list)
 
 /** A module of the scope has new code: its lists load again. */
 export function refreshChatLists(scope: string): void {
-  if (!registrations.some((list) => list.scope === scope)) return
-  setRegistrations(
-    registrations.map((list) =>
-      list.scope === scope ? { ...list, revision: list.readRevision() } : list,
-    ),
+  const mine = (offer: PartOffer | RegisteredChatList) =>
+    isWorkers(offer) && offer.scope === scope
+  if (!chatLists.view().offers.some(mine)) return
+  chatLists.update((offer) =>
+    isWorkers(offer) && offer.scope === scope
+      ? { ...offer, revision: offer.readRevision() }
+      : offer,
   )
 }
 
-export function offeredChatLists(): readonly RegisteredChatList[] {
-  return offered
-}
+/** What the workers offer, beside the ADE's own. */
+export const offeredChatLists = (): readonly RegisteredChatList[] =>
+  chatLists.view().offers.filter(isWorkers)
 
 export function useChatLists(): readonly RegisteredChatList[] {
-  return useSyncExternalStore(
-    subscribe,
-    () => offered,
-    () => offered,
+  const { offers } = useSyncExternalStore(
+    chatLists.subscribe,
+    chatLists.view,
+    chatLists.view,
   )
+  return useMemo(() => offers.filter(isWorkers), [offers])
 }
 
-/** The choice of this visit, only where the browser keeps nothing. */
-let unsaved: string | null = null
 /** The list to come back to from the ADE's own. */
 const LAST_KEY = 'iii-chat-list-part-last'
 
@@ -151,22 +124,19 @@ function read(name: string): string | null {
   }
 }
 
-export function chosenChatList(): string {
-  return unsaved ?? read(LIST_KEY) ?? BUILT_IN_PART
-}
+/** The list to draw here. */
+export const chosenChatList = (): string => chatLists.view().wanted
 
+/** The person's own choice, on this screen. */
 export function chooseChatList(key: string): void {
   const before = chosenChatList()
   try {
     if (before !== BUILT_IN_PART) localStorage.setItem(LAST_KEY, before)
-    if (key === BUILT_IN_PART) localStorage.removeItem(LIST_KEY)
-    else localStorage.setItem(LIST_KEY, key)
-    unsaved = null
   } catch {
-    unsaved = key
+    // The key only knows this one then.
   }
   clearPartMarks(key)
-  emit()
+  chatLists.choose(key)
 }
 
 /**
@@ -179,13 +149,18 @@ export function swapChatList(): boolean {
     return true
   }
   const last = read(LAST_KEY)
-  if (!last || !offered.some((list) => list.key === last)) return false
+  if (!last || !offeredChatLists().some((list) => list.key === last))
+    return false
   chooseChatList(last)
   return true
 }
 
 export function useChosenChatList(): string {
-  return useSyncExternalStore(subscribe, chosenChatList, () => BUILT_IN_PART)
+  return useSyncExternalStore(
+    chatLists.subscribe,
+    chosenChatList,
+    () => BUILT_IN_PART,
+  )
 }
 
 /** This page load, so two tabs starting at once don't share a mark. */
@@ -280,7 +255,7 @@ export function chatListCommands(
     {
       id: 'chat-list-own',
       title: "Chat list: the ADE's own",
-      detail: 'How your chats are listed, in this browser',
+      detail: 'How your chats are listed',
       keywords,
       enabled: () => chosenChatList() !== BUILT_IN_PART,
       run: () => chooseChatList(BUILT_IN_PART),

@@ -306,9 +306,9 @@ describe('the place of the chat list', () => {
     await draw()
     expect(builtIn()).toBe(false)
     await act(async () => {
-      localStorage.removeItem('iii-chat-list-part')
+      localStorage.removeItem('iii-part:console-chat-list')
       window.dispatchEvent(
-        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+        new StorageEvent('storage', { key: 'iii-part:console-chat-list' }),
       )
     })
     expect(builtIn()).toBe(true)
@@ -326,7 +326,7 @@ describe('the place of the chat list', () => {
     expect(builtIn()).toBe(false)
     await act(async () => {
       window.dispatchEvent(
-        new StorageEvent('storage', { key: 'iii-chat-list-part' }),
+        new StorageEvent('storage', { key: 'iii-part:console-chat-list' }),
       )
     })
     expect(builtIn()).toBe(true)

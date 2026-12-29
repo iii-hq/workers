@@ -289,7 +289,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     key: 'chat-list',
     label: 'Chat list',
     trail: ['Workspace'],
-    description: 'How your chats are listed, in this browser.',
+    description: 'How your chats are listed, on every device.',
     keywords: ['sidebar', 'conversations', 'sessions', 'layout'],
     anchor: A.chatList,
   },

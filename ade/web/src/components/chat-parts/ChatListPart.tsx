@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { UsageFooter } from '@/components/chat/UsageFooter'
+import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
@@ -17,6 +18,7 @@ import {
   useChatLists,
   useChosenChatList,
 } from '@/lib/chat-parts'
+import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
 import { useLoadedList } from './use-loaded-list'
@@ -31,10 +33,15 @@ export type ListProps = ComponentProps<typeof ConversationSidebar>
  */
 export function ChatListPart(props: ListProps) {
   const chosen = useChosenChatList()
-  return chosen === BUILT_IN_PART ? (
-    <ConversationSidebar {...props} />
-  ) : (
-    <ChosenList key={chosen} chosen={chosen} {...props} />
+  return (
+    <>
+      {chosen === BUILT_IN_PART ? (
+        <ConversationSidebar {...props} />
+      ) : (
+        <ChosenList key={chosen} chosen={chosen} {...props} />
+      )}
+      <PartQuestion kinds={partKinds} />
+    </>
   )
 }
 

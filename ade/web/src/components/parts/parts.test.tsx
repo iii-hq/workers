@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
+import { ForcePart, PartLook, type ReadyPart } from './PartLook'
+import { PartQuestion } from './PartQuestion'
+
+let host: HTMLElement
+let root: Root
+beforeEach(() => {
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.restoreAllMocks()
+})
+
+const look = (
+  key: string,
+  Component: ReadyPart<{ words: string }>['Component'],
+): ReadyPart<{ words: string }> => ({ key, title: key, Component })
+const looks = () =>
+  createPartKind({
+    entry: 'console-test',
+    own: [
+      look('ade:new', ({ words }) => <p>New {words}</p>),
+      look('ade:old', ({ words }) => <p>Old {words}</p>),
+      look('ade:broken', () => {
+        throw new Error('broken')
+      }),
+    ],
+    standard: 'ade:new',
+    standIn: 'ade:old',
+  })
+
+it('draws the chosen look in every place at once', () => {
+  const kind = looks()
+  act(() =>
+    root.render(
+      <>
+        <PartLook kind={kind} props={{ words: 'here' }} />
+        <PartLook kind={kind} props={{ words: 'there' }} />
+        <ForcePart kind={kind} look="ade:new">
+          <PartLook kind={kind} props={{ words: 'forced' }} />
+        </ForcePart>
+      </>,
+    ),
+  )
+  expect(host.textContent).toBe('New hereNew thereNew forced')
+  act(() => kind.choose('ade:old'))
+  expect(host.textContent).toBe('Old hereOld thereNew forced')
+})
+
+it('gives a look that throws its stand-in, and the next choice a new try', () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const kind = looks()
+  act(() => kind.choose('ade:broken'))
+  act(() => root.render(<PartLook kind={kind} props={{ words: 'here' }} />))
+  expect(host.textContent).toBe('Old here')
+  act(() => kind.choose('ade:new'))
+  expect(host.textContent).toBe('New here')
+})
+
+it('asks one question at a time, and names where the look comes from', () => {
+  const kinds = ['one', 'two'].map((entry) => {
+    const kind = createPartKind<PartOffer>({
+      entry,
+      own: [{ key: 'ade:own', title: 'Own' }],
+      standard: 'ade:own',
+    })
+    kind.offer({ key: 'w/it', title: entry, path: `${entry}/page.js` })
+    kind.receive('w/it')
+    return kind
+  })
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+  act(() => root.render(<PartQuestion kinds={kinds} />))
+  const press = (name: string) =>
+    act(() =>
+      [...host.querySelectorAll('button')]
+        .find((button) => button.textContent === name)
+        ?.click(),
+    )
+  expect(host.textContent).toContain(
+    'Another device or program chose one (one/page.js).',
+  )
+  expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+  // It came up under the pointer: that press wasn't meant for it.
+  press('Use it')
+  expect(host.textContent).toContain('chose one (one/page.js)')
+  clock.mockReturnValue(1_600)
+  press('No')
+  expect(kinds[0].view().wanted).toBe('ade:own')
+  expect(host.textContent).toContain('chose two (two/page.js)')
+  clock.mockReturnValue(2_200)
+  press('Use it')
+  expect(kinds[1].view().wanted).toBe('w/it')
+  expect(host.textContent).toBe('')
+})
