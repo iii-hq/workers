@@ -1,0 +1,155 @@
+import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
+import { formatBytes } from '@iii-dev/console-ui/format'
+import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
+import { useEffect, useRef, useState } from 'react'
+import type { FileInfo, Message } from './api'
+import { Tile } from './bits'
+import { say } from './say'
+import { useScreen } from './screen'
+import { content, isPicture, save } from './transfer'
+
+const MAX_PICTURE = 20 * 1024 * 1024
+
+export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
+  const { mime, name } = file
+  if (mime.startsWith('video/')) return <Film size={16} />
+  if (mime.startsWith('audio/')) return <Music size={16} />
+  if (/zip|tar|gzip|7z|rar/.test(mime)) return <FileArchive size={16} />
+  if (/\.(ts|tsx|js|jsx|rs|py|go|java|c|h|cpp|sh|json|ya?ml|toml|css|html|sql)$/i.test(name))
+    return <FileCode size={16} />
+  if (/pdf|text|word|document/.test(mime)) return <FileText size={16} />
+  return <FileIcon size={16} />
+}
+
+/** A picture's own size, no larger than the room it gets, so nothing moves when it arrives. */
+function room(file: FileInfo): { width: number; height: number } {
+  const [w, h] = [file.width ?? 320, file.height ?? 200]
+  const scale = Math.min(1, 360 / w, 280 / h)
+  return { width: Math.max(48, Math.round(w * scale)), height: Math.max(32, Math.round(h * scale)) }
+}
+
+function Picture({ message, file }: { message: Message; file: FileInfo }) {
+  const { model } = useScreen()
+  const [url, setUrl] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const place = useRef<HTMLButtonElement>(null)
+  const [near, setNear] = useState(false)
+
+  useEffect(() => {
+    const element = place.current
+    if (!element) return
+    const watch = new IntersectionObserver(([entry]) => entry.isIntersecting && setNear(true), { rootMargin: '600px' })
+    watch.observe(element)
+    return () => watch.disconnect()
+  }, [])
+
+  // The id it is sent with is another than the one it waited with; the file is the same.
+  const { id } = message
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the file decides, not the object that describes it
+  useEffect(() => {
+    if (!near) return
+    let link: string | null = null
+    let gone = false
+    content(model, id, file).then(
+      (blob) => {
+        if (gone) return
+        link = URL.createObjectURL(blob)
+        setUrl(link)
+        setError(null)
+      },
+      (e) => !gone && setError(say(e)),
+    )
+    return () => {
+      gone = true
+      if (link) URL.revokeObjectURL(link)
+    }
+  }, [near, model, id, file.id])
+
+  const size = room(file)
+  return (
+    <>
+      <button
+        aria-label={`Open ${file.name}`}
+        className="tc-picture"
+        data-ready={url ? '' : undefined}
+        onClick={() => setOpen(true)}
+        ref={place}
+        style={{ width: size.width, aspectRatio: `${size.width} / ${size.height}` }}
+        title={file.name}
+        type="button"
+      >
+        {url ? <img alt={file.name} src={url} /> : error ? <ImageOff size={16} /> : null}
+      </button>
+      {open ? (
+        <ImageViewer
+          actions={
+            <IconButton label="Download" onClick={() => void content(model, id, file).then((b) => save(b, file.name))}>
+              <Download size={16} />
+            </IconButton>
+          }
+          alt={file.name}
+          description={formatBytes(file.size)}
+          onOpenChange={setOpen}
+          open
+          src={url}
+          title={file.name}
+          unavailableReason={error ?? undefined}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function Attachment({ message, file }: { message: Message; file: FileInfo }) {
+  const { model, act } = useScreen()
+  const [progress, setProgress] = useState<number | null>(null)
+  return (
+    <div className="tc-file">
+      <Tile>
+        <FileGlyph file={file} />
+      </Tile>
+      <span className="tc-file__about">
+        <span className="tc-file__name" title={file.name}>
+          {file.name}
+        </span>
+        <span className="tc-file__size">
+          {progress === null ? formatBytes(file.size) : `Downloading, ${Math.round(progress * 100)}%`}
+        </span>
+      </span>
+      <Button
+        aria-label={`Download ${file.name}`}
+        disabled={progress !== null}
+        onClick={() =>
+          void act(async () => {
+            setProgress(0)
+            try {
+              save(await content(model, message.id, file, setProgress), file.name)
+            } finally {
+              setProgress(null)
+            }
+          })
+        }
+        size="icon-sm"
+        variant="quiet"
+      >
+        <Download size={16} />
+      </Button>
+    </div>
+  )
+}
+
+export function Files({ message }: { message: Message }) {
+  if (message.files.length === 0) return null
+  return (
+    <div className="tc-files">
+      {message.files.map((file) =>
+        isPicture(file) && file.size <= MAX_PICTURE ? (
+          <Picture file={file} key={file.id} message={message} />
+        ) : (
+          <Attachment file={file} key={file.id} message={message} />
+        ),
+      )}
+    </div>
+  )
+}
