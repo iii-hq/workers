@@ -45,7 +45,10 @@ Three surfaces, one worker:
    [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
-   controls above the composer (off by default). While a reply is read, the
+   controls above the composer (off by default). A button under each finished
+   reply then reads that one, as long as there is a voice and the console has a
+   place for it: from the text that is marked in the reply, else from the start.
+   A mark in another reply does not count. While a reply is read, the
    word you hear lights up in it and the chat goes along, until you scroll
    away; click a word to read on from there. The light follows the times the
    voice gives (ElevenLabs does), else it is guessed from the length of the
