@@ -20,9 +20,16 @@ pub fn folder_name(name: &str) -> String {
     // Takes a letter and its accent apart.
     let letters = DecomposingNormalizerBorrowed::new_nfkd().normalize(&letters);
     let mut plain = String::new();
-    for c in letters.chars() {
+    let mut letters = letters.chars().peekable();
+    while let Some(c) = letters.next() {
         if c.is_ascii_alphanumeric() {
             plain.push(c.to_ascii_lowercase());
+        } else if is_apostrophe(c)
+            && !plain.is_empty()
+            && !plain.ends_with('-')
+            && letters.peek().is_some_and(char::is_ascii_alphanumeric)
+        {
+            // Inside a word: "What's" is one, `what-s` are two.
         } else if !is_accent(c) && !plain.is_empty() && !plain.ends_with('-') {
             plain.push('-');
         }
@@ -36,6 +43,10 @@ pub fn folder_name(name: &str) -> String {
     } else {
         plain.into()
     }
+}
+
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}' | '\u{2bc}')
 }
 
 fn is_accent(c: char) -> bool {
@@ -83,6 +94,9 @@ mod tests {
             // The accent as a character of its own, as macOS writes it.
             ("Bu\u{308}ro", "buro"),
             ("Łódź, tìm Ærø", "lodz-tim-aero"),
+            ("What's wrong", "whats-wrong"),
+            ("Don\u{2019}t l\u{2bc}ete", "dont-lete"),
+            ("the users' 'own' app", "the-users-own-app"),
             ("../../etc/passwd", "etc-passwd"),
             (".git", "git"),
             ("-rf", "rf"),
