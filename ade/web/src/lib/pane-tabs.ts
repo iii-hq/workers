@@ -17,6 +17,7 @@
  * (unsaved work, editor memory) survives the pane growing a second tab.
  */
 
+import { neighborPane } from '@/lib/pane-stacks'
 import { moveItem } from '@/lib/reorder'
 import {
   CHAT_SCREEN,
@@ -255,11 +256,13 @@ export function resourcePaneFor(
       (anchor === CHAT_SCREEN && candidate !== null && isChatScreen(candidate)),
   )
   if (anchorIndex < 0) return null
-  const column = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
-  const screen = screens[column]
+  const ids = tabPaneIds(tab)
+  const paneId = neighborPane(tab, ids[anchorIndex], direction)
+  if (!paneId) return null
+  const screen = screens[ids.indexOf(paneId)]
   if (screen === undefined || screen === null || isChatScreen(screen))
     return null
-  return tabPaneIds(tab)[column] ?? null
+  return paneId
 }
 
 /** Whether a placement asks for anything a plain tab cannot honour. */

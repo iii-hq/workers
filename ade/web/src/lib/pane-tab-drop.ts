@@ -1,3 +1,5 @@
+import { type RowSide, reorderRow, stackBeside } from '@/lib/pane-stack-edits'
+import { neighborPane, paneColumns } from '@/lib/pane-stacks'
 import {
   paneTabsOf,
   withPaneTabAdded,
@@ -23,7 +25,7 @@ export interface PaneTabSource {
     pane when no gap is specified. */
 export type PaneTabTarget =
   | { paneId: string; kind: 'into'; gap?: number }
-  | { paneId: string; kind: OpenDirection }
+  | { paneId: string; kind: OpenDirection | RowSide }
 
 export function paneBodyTarget(
   paneId: string,
@@ -51,10 +53,30 @@ function planDrop(
   const entry = tabs[from]
   const last = tabs.length === 1
   if (target.kind !== 'into') {
+    if (target.kind === 'above' || target.kind === 'below') {
+      if (!last && ids.length >= MAX_COLUMNS) return null
+      const reordered = last
+        ? reorderRow(tab, source.paneId, target.paneId, target.kind)
+        : null
+      if ((last && source.paneId === target.paneId) || reordered === tab)
+        return null
+      return { entry, last, from, reordered }
+    }
     if (last) {
-      const origin = ids.indexOf(source.paneId)
-      const gap = column + (target.kind === 'right' ? 1 : 0)
-      if (origin === gap || origin + 1 === gap) return null
+      if (source.paneId === target.paneId) return null
+      const columns = paneColumns(tab)
+      const origin = columns.findIndex((c) =>
+        c.rows.some((r) => r.paneId === source.paneId),
+      )
+      const at = columns.findIndex((c) =>
+        c.rows.some((r) => r.paneId === target.paneId),
+      )
+      const gap = at + (target.kind === 'right' ? 1 : 0)
+      if (
+        columns[origin].rows.length === 1 &&
+        (origin === gap || origin + 1 === gap)
+      )
+        return null
     } else if (ids.length >= MAX_COLUMNS) return null
     return { entry, last, from }
   }
@@ -84,13 +106,12 @@ export function canDropPaneTab(
 }
 
 export function paneTabMoves(tab: WorkspaceTab, source: PaneTabSource) {
-  const ids = tabPaneIds(tab)
-  const index = ids.indexOf(source.paneId)
   const moves: { label: string; target: PaneTabTarget }[] = []
   for (const side of ['left', 'right'] as const) {
-    const paneId = ids[index + (side === 'left' ? -1 : 1)]
+    const paneId = neighborPane(tab, source.paneId, side)
+    if (!paneId) continue
     const target = { paneId, kind: 'into' } as const
-    if (paneId && canDropPaneTab(tab, source, target))
+    if (canDropPaneTab(tab, source, target))
       moves.push({ label: `Move to the pane on the ${side}`, target })
   }
   const target = { paneId: source.paneId, kind: 'right' } as const
@@ -107,6 +128,7 @@ export function withPaneTabDropped(
 ): WorkspaceTab {
   const plan = planDrop(tab, source, target)
   if (!plan) return tab
+  if (plan.reordered) return plan.reordered
   const { entry, last, from, to } = plan
   if (
     target.kind === 'into' &&
@@ -124,14 +146,18 @@ export function withPaneTabDropped(
     // A lone tab takes its frame along, including a chat's selection key.
     destination = last ? source.paneId : newId
     if (tabPaneIds(rest).includes(destination)) return tab
+    const kind = target.kind
+    const vertical = kind === 'above' || kind === 'below'
     next = withPaneSplit(
       rest,
       target.paneId,
-      target.kind,
+      vertical ? (kind === 'above' ? 'left' : 'right') : kind,
       null,
       () => destination,
+      vertical,
     )
     if (next === rest) return tab
+    if (vertical) next = stackBeside(next, destination, target.paneId, kind)
   }
   const added = withPaneTabAdded(
     next,

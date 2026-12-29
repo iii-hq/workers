@@ -34,6 +34,7 @@ import {
   registerChatDraftRetirer,
 } from '@/lib/chat-draft-seeds'
 import { getIiiClient } from '@/lib/iii-client'
+import { moveStackFrame } from '@/lib/pane-stack-edits'
 import {
   type PaneTabSource,
   type PaneTabTarget,
@@ -76,7 +77,6 @@ import {
   withChatDrafts,
   withColumnAdded,
   withOnlyPane,
-  withPaneMoved,
   withPaneRemoved,
   withPaneSplit,
   withScreenDetached,
@@ -714,7 +714,7 @@ export function useWorkspaceTabs({
       persist((state) => ({
         ...state,
         tabs: state.tabs.map((tab) =>
-          tab.id === id ? withPaneMoved(tab, paneId, targetPaneId) : tab,
+          tab.id === id ? moveStackFrame(tab, paneId, targetPaneId) : tab,
         ),
       }))
     },
