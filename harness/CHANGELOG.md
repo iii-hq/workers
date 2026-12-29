@@ -48,6 +48,9 @@
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
   person knows: `unheld: true`.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -430,12 +433,6 @@
   drain. The harness refuses edits and withdrawals for that row and reuses its entry id on
   retry so the message appears only once. A message delivered as a turn ends still starts a
   turn if cleanup fails. Repeated failures on that same row cannot keep starting turns.
-- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
-  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
-  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
-  Linear is enough; any worker links an item of its own by `kind`, `provider`
-  and `key`. The links are the root session's metadata (`linked_items`), so
-  `session::list` carries them. What was unlinked is not linked again by itself.
 - A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
   are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
   "Not logged in · Please run /login" in its child's failure and told the person to run
@@ -633,16 +630,22 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
-- **A chat's metadata is no longer written back whole.** A send that stored the
-  folder, model or language, a worktree the session moved to and a re-tasked
-  sub-agent each wrote back what they had read, and so undid what somebody else
-  had changed meanwhile, such as a link. They write only their own keys now.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
+- **A chat's metadata is no longer written back whole.** A send that stored the
+  folder, model or language, a worktree the session moved to and a re-tasked
+  sub-agent each wrote back what they had read, and so undid what somebody else
+  had changed meanwhile, such as a link. They write only their own keys now.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
