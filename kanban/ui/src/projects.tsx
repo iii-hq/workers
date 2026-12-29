@@ -33,7 +33,8 @@ import {
   RotateCcw,
   Tag,
 } from '@iii-workers/icons'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
+import { useBoardFresh } from './live-board'
 import { Callout, Crumbs, FolderGlyph, LeadPicker, Prop, Section, TonePicker } from './plan/parts'
 import { TicketRows } from './plan/ticket-rows'
 import {
@@ -46,7 +47,6 @@ import {
   takePanelRequest,
   useAgents,
   useInlineEdit,
-  usePlanBoard,
 } from './plan-dialogs'
 import { byProgress, groupProjects, plural, resolveEntity, topLabels } from './plan-rules'
 import {
@@ -89,7 +89,7 @@ export function ProjectsOverview({
   agents: AgentProfile[]
   error: string | null
   loading: boolean
-  reload: (quiet?: boolean) => Promise<void>
+  reload: () => void
   /** The project picked in the header; null = the list of every project. */
   project: ProjectView | null
   onSelect: (id: string | null) => void
@@ -104,6 +104,7 @@ export function ProjectsOverview({
   const [actionError, setActionError] = useState<{ project: string; message: string } | null>(null)
   const projects = useMemo(() => data?.projects ?? [], [data])
   const groups = useMemo(() => groupProjects(projects), [projects])
+  const fresh = useBoardFresh()
   const tickets = useMemo(() => (data?.columns ?? []).flatMap((column) => column.tickets), [data])
   const canOpenPane = Boolean(host.panels?.open)
   const withoutProject = tickets.filter((ticket) => !ticket.project_id).length
@@ -114,7 +115,7 @@ export function ProjectsOverview({
       <Notice
         actionLabel="Retry"
         detail={error}
-        onAction={() => void reload()}
+        onAction={() => reload()}
         title="The projects could not be read"
       />
     ) : (
@@ -161,11 +162,11 @@ export function ProjectsOverview({
       <Empty
         action={
           <div className="kb-plan-empty-actions">
-            <ShadcnButton onClick={onConvert} size="sm" type="button" variant="outline">
+            <ShadcnButton disabled={!fresh} onClick={onConvert} size="sm" type="button" variant="outline">
               <Tag size={16} />
               Create from a label
             </ShadcnButton>
-            <ShadcnButton onClick={onNewProject} size="sm" type="button">
+            <ShadcnButton disabled={!fresh} onClick={onNewProject} size="sm" type="button">
               <Plus size={16} />
               New project
             </ShadcnButton>
@@ -325,21 +326,23 @@ function ProjectDetail({
   tickets: TicketSummary[]
   agents: AgentProfile[]
   canOpenPane: boolean
-  reload: (quiet?: boolean) => Promise<void>
+  reload: () => void
   announce: (text: string) => void
   onError: (message: string | null) => void
   onOpenBoard: (project: string, layout?: 'list') => void
   onOpenTicket: (key: string) => void
 }) {
+  const fresh = useBoardFresh()
   const { confirm, dialog } = useConfirm()
   const archived = project.status === 'archived'
-  const [busy, setBusy] = useState(false)
+  const [saving, setBusy] = useState(false)
+  const busy = !fresh || saving
   const [showDone, setShowDone] = useState(false)
   const busyRef = useRef(false)
 
   /** One action at a time: a second click while one runs, or while its confirmation is open, does nothing. */
   const guarded = async (work: () => Promise<void>) => {
-    if (busyRef.current) return
+    if (!fresh || busyRef.current) return
     busyRef.current = true
     setBusy(true)
     onError(null)
@@ -356,10 +359,11 @@ function ProjectDetail({
   const patch = async (changes: Record<string, unknown>) => {
     await api.updateProject(host.iii, { id: project.id, ...changes })
     announcePlanChange()
-    await reload(true)
+    reload()
   }
   /** A picker change has no field to show an error in: it goes to the page. */
   const patchQuietly = async (changes: Record<string, unknown>) => {
+    if (!fresh) return
     onError(null)
     try {
       await patch(changes)
@@ -433,7 +437,7 @@ function ProjectDetail({
       await api.archiveProject(host.iii, project.id)
       announcePlanChange()
       announce(`Archived ${project.name}`)
-      await reload(true)
+      reload()
     })
 
   const restore = () =>
@@ -441,7 +445,7 @@ function ProjectDetail({
       await api.restoreProject(host.iii, project.id)
       announcePlanChange()
       announce(`Restored ${project.name}`)
-      await reload(true)
+      reload()
     })
 
   const hasDescription = project.description.trim() !== ''
@@ -485,7 +489,7 @@ function ProjectDetail({
               </ShadcnDropdownMenuTrigger>
               <ShadcnDropdownMenuContent align="end" className="kb-menu">
                 <ShadcnDropdownMenuGroup>
-                  <ShadcnDropdownMenuItem onClick={rename.start}>
+                  <ShadcnDropdownMenuItem disabled={!fresh} onClick={rename.start}>
                     <Pencil size={16} />
                     Rename…
                   </ShadcnDropdownMenuItem>
@@ -509,7 +513,7 @@ function ProjectDetail({
           rename.editor
         ) : (
           <h2 className="kb-plan-title">
-            <button className="kb-plan-title__edit" onClick={rename.start} title="Rename" type="button">
+            <button className="kb-plan-title__edit" disabled={!fresh} onClick={rename.start} title="Rename" type="button">
               {project.name}
             </button>
           </h2>
@@ -517,11 +521,11 @@ function ProjectDetail({
         {describe.editing ? (
           describe.editor
         ) : hasDescription ? (
-          <button className="kb-plan-desc" onClick={describe.start} title="Edit the description" type="button">
+          <button className="kb-plan-desc" disabled={!fresh} onClick={describe.start} title="Edit the description" type="button">
             {project.description}
           </button>
         ) : (
-          <button className="kb-plan-desc" data-empty="true" onClick={describe.start} type="button">
+          <button className="kb-plan-desc" data-empty="true" disabled={!fresh} onClick={describe.start} type="button">
             Add a description…
           </button>
         )}
@@ -614,6 +618,7 @@ function ProjectDetail({
           <Section title="Details">
             <Prop label="Lead">
               <LeadPicker
+                disabled={!fresh}
                 agents={agents}
                 onChange={(next) => void patchQuietly({ lead: next })}
                 quiet
@@ -622,6 +627,7 @@ function ProjectDetail({
             </Prop>
             <Prop label="Color">
               <TonePicker
+                disabled={!fresh}
                 allowNone
                 onChange={(next) => void patchQuietly({ color: next })}
                 quiet
@@ -636,7 +642,7 @@ function ProjectDetail({
           <Section
             action={
               repositories.editing ? null : (
-                <ShadcnButton onClick={repositories.start} size="sm" type="button" variant="ghost">
+                <ShadcnButton disabled={!fresh} onClick={repositories.start} size="sm" type="button" variant="ghost">
                   Edit
                 </ShadcnButton>
               )

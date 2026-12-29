@@ -1,7 +1,6 @@
 import { type ExtensionIii, ShadcnBadge, StatusDot } from '@iii-dev/console-ui'
 import * as lucide from '@iii-workers/icons'
 import { type LucideIcon, Tag } from '@iii-workers/icons'
-import { useSyncExternalStore } from 'react'
 import { type StatusStep, statusStep } from './board-state'
 import type { Question, QuestionAnswer, QuestionAnswerResult, StructuredAnswer } from './question-rules'
 import { ColumnStatusIcon, PriorityIcon, priorityRank } from './ui/glyphs'
@@ -36,13 +35,12 @@ export type BoardColumn = { id: string; label: string; tickets: TicketSummary[] 
 
 export type BoardData = {
   columns: BoardColumn[]
+  as_of?: string
   ticket_count: number
   deleted_count: number
   priorities: string[]
   default_status: string
   id_prefix: string
-  data_path_resolved: string
-  board_file: string
   updated_at: string
   /** The column that counts as done for progress, releases and subtasks. */
   done_status: string
@@ -274,76 +272,7 @@ export const api = {
     iii.call<ConvertResult>('kanban::label::convert', payload),
 }
 
-type Listener = (event: ChangeEvent) => void
-
-const hubListeners = new Set<Listener>()
-let hubTeardown: (() => void) | null = null
-
-function hubInit(iii: ExtensionIii): void {
-  const handlerId = 'iii::kanban-ui::events'
-  const offHandler = iii.on<ChangeEvent>(handlerId, (payload) => {
-    for (const listener of [...hubListeners]) {
-      try {
-        listener(payload)
-      } catch {
-        undefined
-      }
-    }
-  })
-  const offObserver = iii.observe(CHANGE_FN, `${handlerId}::${iii.browserId}`)
-  hubTeardown = () => {
-    offObserver()
-    offHandler()
-  }
-}
-
-export function subscribeChanges(iii: ExtensionIii, listener: Listener): () => void {
-  hubListeners.add(listener)
-  if (hubListeners.size === 1) hubInit(iii)
-  return () => {
-    hubListeners.delete(listener)
-    if (hubListeners.size === 0 && hubTeardown) {
-      hubTeardown()
-      hubTeardown = null
-    }
-  }
-}
-
-/* ── own writes ───────────────────────────────────────────────────────── */
-
-const ownWrites = new Map<string, string>()
-const ownListeners = new Set<() => void>()
-let ownVersion = 0
-
-/**
- * The newest `updated_at` this browser tab got back from a write of its own,
- * per ticket id. A ticket that has not changed since is the user's own edit,
- * so it never counts as "changed since your last visit"; a later edit by an
- * agent does.
- */
-export const OWN_WRITES: ReadonlyMap<string, string> = ownWrites
-
-/** Record a write this tab made (the ticket as the server returned it). */
-export function noteOwnWrite(ticket: { id: string; updated_at: string }): void {
-  const known = ownWrites.get(ticket.id)
-  if (known !== undefined && Date.parse(known) >= Date.parse(ticket.updated_at)) return
-  ownWrites.set(ticket.id, ticket.updated_at)
-  ownVersion += 1
-  for (const listener of ownListeners) listener()
-}
-
-/** Re-render when an own write is recorded; the value only changes to say so. */
-export function useOwnWritesVersion(): number {
-  return useSyncExternalStore(
-    (listener) => {
-      ownListeners.add(listener)
-      return () => ownListeners.delete(listener)
-    },
-    () => ownVersion,
-  )
-}
-
-export function summarizeTicket(ticket: Ticket): TicketSummary {
+export function summarizeTicket(ticket: Ticket | TicketSummary): TicketSummary {
   return {
     id: ticket.id,
     key: ticket.key,
@@ -357,7 +286,7 @@ export function summarizeTicket(ticket: Ticket): TicketSummary {
     created_at: ticket.created_at,
     updated_at: ticket.updated_at,
     deleted_at: ticket.deleted_at,
-    comment_count: ticket.comments?.length ?? 0,
+    comment_count: 'comment_count' in ticket ? ticket.comment_count : (ticket.comments?.length ?? 0),
     open_questions: ticket.open_questions,
     parent_id: ticket.parent_id ?? null,
     project_id: ticket.project_id ?? null,

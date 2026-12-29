@@ -107,11 +107,13 @@ export function TonePicker({
   value,
   onChange,
   allowNone,
+  disabled,
   quiet,
 }: {
   value: GlyphTone | null
   onChange: (tone: GlyphTone | null) => void
   allowNone?: boolean
+  disabled?: boolean
   quiet?: boolean
 }) {
   const options = [
@@ -128,6 +130,7 @@ export function TonePicker({
   )
   return (
     <OptionMenu
+      disabled={disabled}
       label="Color"
       onChange={(next) => onChange(next === '' ? null : (next as GlyphTone))}
       options={options}

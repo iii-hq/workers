@@ -12,12 +12,12 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronLeft, ChevronRight, CornerLeftUp, Link2, Plus, TriangleAlert, Unlink } from '@iii-workers/icons'
 import { useId, useMemo, useState } from 'react'
 import { statusStep } from './board-state'
+import { noteOwnWrite } from './page-state'
 import {
   type AgentProfile,
   api,
   type Brief,
   type Column,
-  noteOwnWrite,
   type ProjectView,
   priorityLabel,
   type ReleaseView,

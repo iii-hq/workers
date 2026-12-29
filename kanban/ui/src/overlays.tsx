@@ -37,6 +37,7 @@ import { type Facets, laneName, type NewTicketDefaults, NO_FACETS, type Plan, re
 import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
+  fresh: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   host: Host
@@ -54,6 +55,7 @@ type CreateTicketDialogProps = {
 }
 
 export function CreateTicketDialog({
+  fresh,
   host,
   open,
   onOpenChange,
@@ -155,7 +157,7 @@ export function CreateTicketDialog({
 
   const submit = async () => {
     const trimmed = title.trim()
-    if (!trimmed || busy) return
+    if (!fresh || !trimmed || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -294,7 +296,7 @@ export function CreateTicketDialog({
             Cancel
           </ShadcnButton>
           <ShadcnButton
-            disabled={busy || title.trim().length === 0}
+            disabled={!fresh || busy || title.trim().length === 0}
             onClick={() => void submit()}
             size="sm"
             type="button"

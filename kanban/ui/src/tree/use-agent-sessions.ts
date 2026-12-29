@@ -1,7 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { subscribeChanges } from '../shared'
+import { subscribeChanges } from '../page-state'
 import { type AgentSession, type SessionRow, type TreeLink, toAgentSession } from './agent-tree'
 
 /** One `session::list` page; the store clamps larger asks to its own maximum. */
@@ -28,7 +28,7 @@ type LinksResponse = { links?: TreeLink[] }
 type MessageAdded = { session_id?: string; message?: { role?: string }; timestamp?: number }
 
 /** Every session a person or an automation runs (e2e suites stay out), newest first. */
-async function readSessions(iii: ExtensionIii): Promise<AgentSession[]> {
+async function readSessions(iii: ExtensionIii, active: () => boolean): Promise<AgentSession[]> {
   const rows: SessionRow[] = []
   let cursor: string | null | undefined
   for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -39,7 +39,7 @@ async function readSessions(iii: ExtensionIii): Promise<AgentSession[]> {
     )
     rows.push(...(reply?.sessions ?? []))
     cursor = reply?.next_cursor
-    if (!cursor) break
+    if (!cursor || !active()) break
   }
   return rows.map(toAgentSession)
 }
@@ -101,7 +101,7 @@ export function useAgentSessions(iii: ExtensionIii, enabled: boolean, projectId:
     const token = seq.current
     lastRead.current = Date.now()
     try {
-      const [next, nextLinks] = await Promise.all([readSessions(iii), readLinks(iii, projectId)])
+      const [next, nextLinks] = await Promise.all([readSessions(iii, () => token === seq.current), readLinks(iii, projectId)])
       if (token !== seq.current) return
       setSessions(next)
       if (nextLinks !== undefined) setLinks(nextLinks)
