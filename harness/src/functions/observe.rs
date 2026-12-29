@@ -474,11 +474,18 @@ pub async fn invoke(
                 intercept_unobserve(deps, arguments, session_id).await,
                 false,
             ),
+            crate::functions::move_to_worktree::ID => (
+                // Boxed: it is far larger than its neighbours.
+                Box::pin(crate::functions::move_to_worktree::answer(
+                    deps, arguments, session_id,
+                ))
+                .await,
+                false,
+            ),
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
-            | crate::functions::link_card::ID
-            | crate::functions::move_to_worktree::ID => {
+            | crate::functions::link_card::ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
                 let args = with_caller_session_id(arguments, session_id);
@@ -547,6 +554,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
+            | crate::functions::move_to_worktree::ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     ) || crate::side_chat::consult::is_source(function_id)
@@ -2270,7 +2278,7 @@ fn source_namespace_candidates(own: Option<&str>, compose: Option<&str>) -> Vec<
     namespaces
 }
 
-fn ok_result<T: Serialize>(value: &T) -> ResultData {
+pub(super) fn ok_result<T: Serialize>(value: &T) -> ResultData {
     let details = serde_json::to_value(value).unwrap_or(Value::Null);
     ResultData {
         content: vec![ContentBlock::text(
@@ -2281,7 +2289,7 @@ fn ok_result<T: Serialize>(value: &T) -> ResultData {
     }
 }
 
-fn error_result(msg: String) -> ResultData {
+pub(super) fn error_result(msg: String) -> ResultData {
     ResultData {
         content: vec![ContentBlock::text(msg.clone())],
         is_error: true,

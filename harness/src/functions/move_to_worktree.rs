@@ -3,7 +3,7 @@
 //! The IDE worker makes it (`shell::worktree::create`), from the commit the chat
 //! has checked out. The harness calls that itself and the agent names no folder,
 //! as with a sub-agent's (`spawn_worktree.rs`). The chat is the calling one, as
-//! the turn loop stamps it, and the loop takes the running turn along
+//! the turn itself says, never the arguments, and the loop takes the running turn along
 //! ([`folder_of`]), as it does after a `git worktree add` of the agent's own.
 //!
 //! Another harness's agent stays where its turn began. Its chat's next turn runs
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::harnesses::{Route, resolve_route};
+use super::observe::{error_result, ok_result};
 use super::projects::is_root;
 use crate::call::ResultData;
 use crate::chat_folders::{CALL_TIMEOUT_MS, EXEC_FN, call, reason, rev_parse};
@@ -37,11 +38,10 @@ const NO_TURN: &str = "no turn of its agent is running";
 const NAMED: usize = 20;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+// `session_id` names the calling chat elsewhere: here it is refused, so that a chat
+// meant by it is never taken for this one.
+#[serde(deny_unknown_fields)]
 pub struct MoveRequest {
-    /// Stamped by the harness, whatever a caller wrote.
-    #[serde(default)]
-    #[schemars(skip)]
-    pub session_id: String,
     /// The new branch's name, after the work it is for. Left out, it is
     /// `chat-` and a few letters.
     #[serde(default)]
@@ -73,11 +73,33 @@ fn refused(why: impl std::fmt::Display) -> HarnessError {
     )
 }
 
-pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, HarnessError> {
+/// The registered handler, reached only by a direct call.
+pub async fn direct_handle(_req: MoveRequest) -> Result<MoveResponse, HarnessError> {
+    Err(HarnessError::InvalidRequest(format!(
+        "{ID} only works inside an agent's turn: the harness answers it for that turn's own chat"
+    )))
+}
+
+/// Answers one call of the agent whose turn runs in `session_id`.
+pub(crate) async fn answer(deps: &Deps, arguments: &Value, session_id: &str) -> ResultData {
+    let moved = match serde_json::from_value(arguments.clone()) {
+        Ok(request) => handle(deps, request, session_id).await,
+        Err(error) => Err(HarnessError::InvalidRequest(error.to_string())),
+    };
+    match moved {
+        Ok(moved) => ok_result(&moved),
+        Err(error) => error_result(error.to_string()),
+    }
+}
+
+async fn handle(
+    deps: &Deps,
+    req: MoveRequest,
+    session_id: &str,
+) -> Result<MoveResponse, HarnessError> {
     let cfg = deps.cfg().await;
-    let stored = deps.session().await.summary(&req.session_id).await?;
-    let Some(chat) = stored.filter(|_| !req.session_id.is_empty()) else {
-        return Err(refused("only an agent can call this, for its own chat"));
+    let Some(chat) = deps.session().await.summary(session_id).await? else {
+        return Err(refused("it is not there any more"));
     };
     if !is_root(&chat) {
         return Err(refused(
@@ -87,8 +109,8 @@ pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Harne
     }
     let ours = chat.harness == super::harnesses::III;
     let at = match ours {
-        true => here(deps, &req.session_id).await?,
-        false => elsewhere(deps, &req.session_id).await?,
+        true => here(deps, session_id).await?,
+        false => elsewhere(deps, session_id).await?,
     };
     let Some(folder) = at.folder.as_deref() else {
         return Err(refused("it works in no folder"));
@@ -110,9 +132,16 @@ pub async fn handle(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Harne
     let made = spawn_worktree::create(deps, at.options.as_ref(), folder, req.branch.as_deref());
     let made = made.await.map_err(refused)?;
     if !ours {
+        // A stop doesn't end this call, only the wait for it.
+        let turn = super::ext_turn::get_record(deps, session_id).await?;
+        if turn.is_none_or(|turn| turn.status.is_terminal() || turn.stopping) {
+            let made = &made.folder;
+            return Err(refused(format!(
+                "it was stopped. The worktree {made} is there"
+            )));
+        }
         let session = deps.session().await;
-        let named =
-            crate::turn_loop::name_folder(&session, &req.session_id, &made.folder, folder).await;
+        let named = crate::turn_loop::name_folder(&session, session_id, &made.folder, folder).await;
         named.map_err(|error| {
             let made = &made.folder;
             refused(format!(
@@ -172,11 +201,12 @@ async fn elsewhere(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
     })
 }
 
-/// The files with changes no commit has, new ones too.
+/// The files with changes no commit has, new ones too. Without the file watcher a
+/// repository can name: that is a program.
 async fn uncommitted(deps: &Deps, folder: &str) -> Result<Vec<String>, HarnessError> {
     let git = json!({
         "command": "git",
-        "args": ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames",
+        "args": ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--no-renames",
             "--untracked-files=normal"],
         "cwd": folder,
         "timeout_ms": CALL_TIMEOUT_MS / 2,

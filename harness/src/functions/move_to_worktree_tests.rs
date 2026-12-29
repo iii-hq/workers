@@ -78,14 +78,16 @@ impl Yard {
         self.stack.calls(CREATE_FN)
     }
 
+    /// As the agent of the chat `s1`.
     async fn asks(&self, request: Value) -> Result<MoveResponse, HarnessError> {
         let request = serde_json::from_value(request).unwrap();
-        handle(&self.stack.deps, request).await
+        handle(&self.stack.deps, request, "s1").await
     }
 
     /// The reason for a refusal, before which nothing may be made.
     async fn refused(&self, session_id: &str) -> String {
-        let answer = self.asks(json!({ "session_id": session_id })).await;
+        let request = serde_json::from_value(json!({})).unwrap();
+        let answer = handle(&self.stack.deps, request, session_id).await;
         let refused = answer.expect_err("the chat moved");
         assert_eq!(refused.rejected_code().as_deref(), Some("not_moved"));
         assert!(self.made().is_empty(), "{refused}");
@@ -96,7 +98,7 @@ impl Yard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_gets_a_worktree_from_its_own_commit() {
     let yard = Yard::new().await;
-    let moved = yard.asks(json!({ "session_id": "s1", "branch": "fix" }));
+    let moved = yard.asks(json!({ "branch": "fix" }));
     let moved = moved.await.unwrap();
     assert_eq!(moved.folder, "/w/shop.fix");
     assert_eq!(moved.branch, "fix");
@@ -114,7 +116,7 @@ async fn a_chat_gets_a_worktree_from_its_own_commit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_branch_the_ide_worker_names_it() {
     let yard = Yard::new().await;
-    yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    yard.asks(json!({})).await.unwrap();
     assert!(yard.made()[0].get("branch").is_none());
 }
 
@@ -124,18 +126,18 @@ async fn without_a_branch_the_ide_worker_names_it() {
 async fn what_is_not_committed_is_named() {
     let yard = Yard::new().await;
     yard.git("status", " M src/a b.rs\0?? new\nline.txt\0");
-    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    let moved = yard.asks(json!({})).await.unwrap();
     assert_eq!(moved.left_behind, ["src/a b.rs", "new\nline.txt"]);
 
     let many: String = (0..30).map(|n| format!("?? {n}\0")).collect();
     yard.git("status", &many);
-    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    let moved = yard.asks(json!({})).await.unwrap();
     assert_eq!((moved.left_behind.len(), moved.left_behind_count), (20, 30));
 
     // Nobody knows what stays behind: nothing is made.
     yard.answer(&format!("{EXEC_FN} status"), json!({ "exit_code": 128 }));
     let before = yard.made().len();
-    let answer = yard.asks(json!({ "session_id": "s1" })).await;
+    let answer = yard.asks(json!({})).await;
     assert!(
         answer
             .unwrap_err()
@@ -187,7 +189,6 @@ async fn a_call_that_waits_for_a_yes_keeps_the_chat_where_it_is() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_running_agent_of_a_chat_moves_it() {
     let mut yard = Yard::new().await;
-    assert!(yard.refused("").await.contains("only an agent"));
     yard.turn.status = TurnStatus::Completed;
     yard.store().await;
     assert!(yard.refused("s1").await.contains("no turn"));
@@ -246,7 +247,7 @@ async fn foreign(follows_folder: bool) -> Yard {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_harnesss_chat_goes_there_with_its_next_message() {
     let yard = foreign(true).await;
-    let moved = yard.asks(json!({ "session_id": "s1" })).await.unwrap();
+    let moved = yard.asks(json!({})).await.unwrap();
     assert!(moved.after_this_turn);
     let named = yard.stack.calls("session::set-meta").pop().unwrap();
     let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
@@ -280,4 +281,41 @@ async fn one_whose_agent_stays_in_its_folder_does_not_move() {
             .await
             .contains("Fake stays in the folder")
     );
+}
+
+// Prevents: a script or an agent that moves another chat by naming it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chat_is_the_turns_own_whatever_a_call_says() {
+    let yard = Yard::new().await;
+    let direct = serde_json::from_value(json!({ "branch": "fix" })).unwrap();
+    assert!(direct_handle(direct).await.is_err());
+    let engine = yard.stack.deps.engine().await;
+    let policy = crate::policy::CompiledPolicy::from(None);
+    let call = async |arguments: Value| {
+        let deps = &yard.stack.deps;
+        super::super::observe::invoke(
+            deps, &engine, &policy, ID, None, &arguments, "s1", false, None,
+        )
+        .await
+    };
+    let forged = call(json!({ "session_id": "s2" })).await;
+    assert!(forged.is_error, "{forged:?}");
+    assert!(yard.made().is_empty());
+    let own = call(json!({ "branch": "fix" })).await;
+    assert_eq!(folder_of(ID, true, &own).as_deref(), Some("/w/shop.fix"));
+    assert!(yard.stack.calls(ID).is_empty(), "never sent to the engine");
+}
+
+// Prevents: a program of the repository's that the harness starts to look for
+// changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_look_for_changes_starts_no_file_watcher() {
+    let yard = Yard::new().await;
+    yard.asks(json!({})).await.unwrap();
+    let mut looks = yard.stack.calls(EXEC_FN).into_iter();
+    let args = looks.find_map(|call| {
+        let args = call["args"].as_array()?.clone();
+        args.contains(&json!("status")).then_some(args)
+    });
+    assert!(args.unwrap().contains(&json!("core.fsmonitor=false")));
 }

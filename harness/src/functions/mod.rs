@@ -418,7 +418,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         move_to_worktree::ID,
         move_to_worktree::DESC,
-        |d, r| async move { move_to_worktree::handle(&d, r).await },
+        |_d, r| async move { move_to_worktree::direct_handle(r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
@@ -1149,6 +1149,7 @@ mod tests {
                 "harness::ask::withdraw",
                 "harness::link-card",
                 "harness::metrics",
+                "harness::move-to-worktree",
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
