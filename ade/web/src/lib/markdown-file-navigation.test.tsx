@@ -293,6 +293,7 @@ describe('chat file navigation', () => {
     ['[run](/home/ana/orchard/bin/run)', '/home/ana/orchard/bin/run'],
     ['[orchard](file:///home/ana/my%20orchard/)', '/home/ana/my orchard'],
     ['#file(src/webhooks/)', '/repo/src/webhooks'],
+    ['#file(~/notes/)', '/repo/~/notes'],
   ])('opens the folder %s', async (text, path) => {
     await render(
       <ChatFileNavigation workingDir="/repo" enabled>

@@ -43,6 +43,11 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file named with its lines opens there, and a folder opens too.** `src/a.ts:12-15` in backticks, a
+  file named in the label of a link and the files under a reply open with a click. A folder such as
+  `src/lib/` is shown in the IDE's file tree. Needs the `ide` of this version for folders.
+- **A file opens although the IDE isn't there yet.** The first click offers to add the `ide` worker, or
+  to start it when it was stopped, says what comes with it, and opens the file when it is ready.
 - **A file link with a short path opens the file it means.** When an agent writes `gate.ts`, or a path
   from its package or the repository's root, and nothing is there in the chat's folder, the one file
   that ends in it is looked for. If several fit, a menu at the link lets you choose.

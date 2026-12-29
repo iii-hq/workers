@@ -176,7 +176,10 @@ function resolveReference(
   workingDir: string | null,
 ): { folder: boolean; path: string } {
   const folder = ref.path.endsWith('/')
-  const named = folder ? { path: ref.path.replace(/\/+$/, '') } : ref
+  // Only for a file does the IDE know what `~/` stands for.
+  const named = folder
+    ? { path: ref.path.replace(/\/+$/, ''), inFolder: true }
+    : ref
   return { folder, path: resolveChatFile(named, workingDir) }
 }
 
