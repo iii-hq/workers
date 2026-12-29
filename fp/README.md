@@ -185,7 +185,9 @@ fp::batch { calls: [
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
   `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
   `look` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
-  as with canvas), `kanban::mention::*` (the chat's box), `kanban::project::options` and
+  as with canvas), `kanban::team::*`, `kanban::member::invite`/`remove`, `kanban::board::rekey`,
+  `kanban::backup::create`/`restore` and `kanban::inbox::read` (who shares a board and what goes there: the person's
+  too), `kanban::mention::*` (the chat's box), `kanban::project::options` and
   `kanban::milestone::options` (a widget's form), event hooks
   (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
   `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),

@@ -1624,3 +1624,21 @@ fn ticket_writes_answer_with_the_compact_row_only_when_asked() {
         serde_json::from_value(json!({ "id": "KAN-1", "status": "done" })).unwrap();
     assert!(!defaulted.compact, "compact is off unless asked");
 }
+
+/// These call with their own authority, so the mark of an agent's turn may not
+/// reach this worker: what they refuse has to have the same ones.
+#[test]
+fn the_workers_that_call_for_an_agent_refuse_what_is_the_persons() {
+    for file in [
+        "../fp/src/pipe.rs",
+        "../code-runner/src/agent_dispatch.rs",
+        "../home/src/chat/lines.rs",
+    ] {
+        let source = std::fs::read_to_string(file).unwrap();
+        assert!(source.contains("\"kanban::team::"), "{file}");
+        for id in iii_kanban::functions::PERSONS {
+            let named = id.starts_with("kanban::team::") || source.contains(&format!("\"{id}\""));
+            assert!(named, "{file}: {id}");
+        }
+    }
+}

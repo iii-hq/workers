@@ -135,8 +135,10 @@ const UNOBSERVABLE: [&str; 4] = [
 
 /// What only the person of this machine does. The permission files are advice
 /// to a gate, and a chat with full access has none, so an agent's turn is
-/// refused here ([`crate::session_links::by_agent`]).
-const PERSONS: [&str; 10] = [
+/// refused here ([`crate::session_links::by_agent`]). The workers that call for
+/// an agent (`fp`, `code-runner`, `home`) refuse the same ones; a test compares
+/// them.
+pub const PERSONS: [&str; 10] = [
     "kanban::board::rekey",
     "kanban::inbox::read",
     "kanban::member::invite",
