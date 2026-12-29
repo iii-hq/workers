@@ -80,6 +80,9 @@
 
 - **The folder picker works with the arrow keys.** They walk from the search field through the
   folders and back, and Enter takes the first match.
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
