@@ -160,7 +160,7 @@ const skillsAdapter: BrowserAdapter = {
     })
     // `raw` is the exact on-disk file; body (frontmatter-stripped) is the
     // fallback against a not-yet-updated worker.
-    return out.raw ?? out.body
+    return { content: out.raw ?? out.body }
   },
   async save(host, id, content) {
     const out = await host.iii.call<{ id: string }>('directory::skills::update', { id, content })
@@ -236,12 +236,17 @@ export const agentsAdapter: BrowserAdapter = {
     // inheritance-resolved prompt, never what the editor should save.
     const out = await host.iii.call<{
       system_prompt: string
+      sha256?: string
       raw?: string | null
     }>('directory::agents::get', { id, raw: true })
-    return out.raw ?? out.system_prompt
+    return { content: out.raw ?? out.system_prompt, sha256: out.sha256 }
   },
-  async save(host, id, content) {
-    const out = await host.iii.call<{ id: string }>('directory::agents::update', { id, content })
+  async save(host, id, content, sha256) {
+    const out = await host.iii.call<{ id: string }>('directory::agents::update', {
+      id,
+      content,
+      expected_sha256: sha256,
+    })
     return out.id ?? id
   },
   async create(host, id, content) {

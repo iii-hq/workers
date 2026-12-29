@@ -59,22 +59,17 @@ function planVerb(p: Pick<PlanSummary, 'kind' | 'from' | 'to'>): string {
   return `Remove ${p.from ?? ''}`
 }
 
-// Leave registry URLs, worker settings and error details out of the list.
-function overview({ kits, pending, attention, updates_checked_at, lock_path }: KitsListing) {
-  return {
-    kits: kits.map(({ kit, version, files, workers, update }) => ({
-      kit, version, files, workerCount: Object.keys(workers).length, available: update?.available,
-    })),
-    pending: pending.map(({ plan_id, kind, kit, from, to, counts, warnings, blocking, expires_at }) => ({
-      plan_id, kind, kit, from, to, counts, warnings, blocking, expires_at,
-    })),
-    attention,
-    updates_checked_at,
-    lock_path,
-  }
+function installedKits({ kits }: KitsListing) {
+  return kits.map(({ kit, version, files, workers, update }) => ({
+    kit,
+    version,
+    files,
+    workerCount: Object.keys(workers).length,
+    available: update?.available,
+  }))
 }
 
-export type KitOverview = ReturnType<typeof overview>
+export type KitOverview = Omit<KitsListing, 'kits'> & { kits: ReturnType<typeof installedKits> }
 
 /** Library rows: plans waiting for a decision first, then installed kits. */
 export function kitRows(listing: KitOverview): BrowserRow[] {
@@ -142,23 +137,30 @@ export function KitsView({
   onOpenEntry: (collection: 'agents' | 'skills', key: string) => void
   onCounts?: (count: number, attention: number) => void
 }) {
-  const [updateError, setUpdateError] = useState<string | null>(null)
-  const { data: listing, loading, error, fresh, refresh } = useWorkerLive<KitOverview>({
+  const [details, setDetails] = useState<KitOverview | null>(null)
+  const latest = useRef(0)
+  const { data: kits, loading, error, fresh, refresh } = useWorkerLive({
     iii: host.iii,
     handlerId: 'iii::iii-directory-ui::kits-on-change::kits-view',
     sources: [KITS_ON_CHANGE],
-    remember: ['directory::kits::list', 'overview'],
+    remember: ['directory::kits::list', 'installed'],
     fetch: async () => {
+      const read = ++latest.current
       const result = await kitsApi(host).list()
-      setUpdateError(result.updates_error ?? null)
-      return overview(result)
+      const installed = installedKits(result)
+      if (read === latest.current) setDetails({ ...result, kits: installed })
+      return installed
     },
-    onEvent: (data, event) => (event as KitsChange | null)?.op === 'progress' ? data : undefined,
+    onEvent: (data, event) => ((event as KitsChange | null)?.op === 'progress' ? data : undefined),
   })
+  const current = fresh && !error && details?.kits === kits ? details : null
+  const listing = current ?? (kits ? { kits, pending: [], attention: 0, lock_path: '' } : null)
+  const updateError = current?.updates_error ?? null
+  const attention = current?.attention ?? 0
   useEffect(() => {
-    if (listing) onCounts?.(listing.kits.length, listing.attention)
-  }, [listing, onCounts])
-  const updating = !!listing && !fresh
+    onCounts?.(kits?.length ?? 0, attention)
+  }, [kits, attention, onCounts])
+  const updating = !current
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
@@ -284,6 +286,14 @@ export function KitsView({
       ) : null}
       {showMain ? (
         <section className="dir-doc dir-kit-doc" aria-label="Kit">
+          {!showSide && error ? (
+            <div className="dir-notice" role="alert" data-tone="alert">
+              <span>{errorText(error)}</span>
+              <ShadcnButton variant="secondary" size="sm" onClick={refresh}>
+                Try again
+              </ShadcnButton>
+            </div>
+          ) : null}
           {actionError ? (
             <div className="dir-notice" role="alert" data-tone="alert">
               <span>{actionError}</span>
@@ -384,7 +394,7 @@ function KitsHome({ listing, updateError, onInstall }: {
           <div className="dir-dev-body">
             <p className="dir-dev-label">Install from a terminal</p>
             <CopyLine value={CLI_COMMAND} label="Copy command" />
-            {listing ? (
+            {listing?.lock_path ? (
               <>
                 <p className="dir-dev-label">Lock file</p>
                 <CopyLine value={listing.lock_path} label="Copy path" />
@@ -453,13 +463,16 @@ function PlanScreen({
   notice: string | null
   onNotice: (planId: string, message: string) => void
 }) {
+  const [request, setRequest] = useState({ planId })
   const [checking, setChecking] = useState(true)
   const [record, setRecord] = useState<PlanRecord | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let cancelled = false
+    setChecking(true)
+    setError(null)
     kitsApi(host)
-      .plan(planId)
+      .plan(request.planId)
       .then((r) => {
         if (!cancelled) {
           setChecking(false)
@@ -468,26 +481,38 @@ function PlanScreen({
         }
       })
       .catch((e) => {
-        if (!cancelled) setError(errorText(e))
+        if (!cancelled) {
+          setChecking(false)
+          setError(errorText(e))
+        }
       })
     return () => {
       cancelled = true
       setChecking(true)
     }
-  }, [host, planId])
+  }, [host, request])
 
-  if (error) {
+  const missing = error?.includes('D512 not_found')
+  const retry = (
+    <Button variant="ghost" size="sm" onClick={() => setRequest({ planId })}>
+      Try again
+    </Button>
+  )
+  if (error && (missing || !record)) {
     return (
       <div className="dir-ui-kit-screen">
         <div className="dir-ui-kit-scroll">
           <StatusPanel
             variant="warn"
-            headline="This plan is no longer available."
+            headline={missing ? 'This plan is no longer available.' : 'Unable to load this plan.'}
             detail={error}
             action={
-              <Button variant="ghost" size="sm" onClick={onBack}>
-                {origin ? origin.detail?.id ?? resultsLabel(origin.query) : 'Back to kits'}
-              </Button>
+              <>
+                {!missing && retry}
+                <Button variant="ghost" size="sm" onClick={onBack}>
+                  {origin ? origin.detail?.id ?? resultsLabel(origin.query) : 'Back to kits'}
+                </Button>
+              </>
             }
           />
         </div>
@@ -518,7 +543,7 @@ function PlanScreen({
   }
   const common = {
     host,
-    updating: updating || checking,
+    updating: updating || checking || !!error,
     record,
     onBack,
     onLater,
@@ -529,11 +554,13 @@ function PlanScreen({
     onOpenKit: (kit: string) => onRoute({ view: 'kit', kit }),
     notice,
   }
+  let review: ReactNode
   switch (record.plan.kind) {
     case 'install':
-      return <InstallReview {...common} />
+      review = <InstallReview {...common} />
+      break
     case 'update':
-      return (
+      review = (
         <UpdateReview
           {...common}
           onIgnore={async () => {
@@ -545,7 +572,20 @@ function PlanScreen({
           }}
         />
       )
+      break
     case 'remove':
-      return <RemoveReview {...common} />
+      review = <RemoveReview {...common} />
+      break
   }
+  return (
+    <>
+      {error ? (
+        <div className="dir-notice" role="alert" data-tone="alert">
+          <span>{error}</span>
+          {retry}
+        </div>
+      ) : null}
+      {review}
+    </>
+  )
 }

@@ -200,10 +200,10 @@ export interface BrowserAdapter {
   listKey: readonly JsonValue[]
   list(host: Host): Promise<BrowserRow[]>
   /** Load one entry's full on-disk content (frontmatter included). */
-  load(host: Host, key: string): Promise<string>
+  load(host: Host, key: string): Promise<Omit<Loaded, 'key'>>
   /** Save; returns the entry's effective key after the write (a rename in
       frontmatter moves the selection along). */
-  save(host: Host, key: string, content: string): Promise<string>
+  save(host: Host, key: string, content: string, sha256?: string): Promise<string>
   /** Create a NEW entry; returns its key. Omit to hide the "new" button. */
   create?(host: Host, name: string, content: string): Promise<string>
   /** Permanently remove an existing entry. Omit when deletion is unsupported. */
@@ -235,6 +235,7 @@ const MODES: { value: EditorMode; label: string }[] = [
 
 interface Loaded {
   key: string
+  sha256?: string
   content: string
 }
 
@@ -330,7 +331,9 @@ export function CollectionBrowser({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
-  const [staleOnDisk, setStaleOnDisk] = useState(false)
+  const [staleOnDisk, setStaleOnDisk] = useState<Loaded | null>(null)
+  const [confirmedRows, setConfirmedRows] = useState<BrowserRow[] | null>(null)
+  const fileReady = fresh && !listError && (creating || (!!loaded && confirmedRows === rows && !staleOnDisk && !loadError))
   const [copied, setCopied] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -393,21 +396,7 @@ export function CollectionBrowser({
   const creatingRef = useRef(creating)
   creatingRef.current = creating
 
-  // Only restore while this draft still needs its baseline.
-  useEffect(() => {
-    if (!restored?.key || restored.creating || selected !== restored.key || loaded) return
-    let current = true
-    const key = restored.key
-    adapter.load(host, key).then(
-      (content) => {
-        if (current) setLoaded({ key, content })
-      },
-      (e) => {
-        if (current) setLoadError(errorMessage(e))
-      },
-    )
-    return () => { current = false }
-  }, [adapter, host, restored, selected, loaded])
+  const restoring = useRef(restored?.key)
 
   // A workspace can still be evicted. Keep its draft up to date.
   useEffect(() => {
@@ -422,10 +411,12 @@ export function CollectionBrowser({
   }, [creating, selected, draft, loaded, setStoredDraft])
 
   const resetDocState = () => {
+    restoring.current = null
+    setConfirmedRows(null)
     setActionError(null)
     setLoadError(null)
     setSaveError(null)
-    setStaleOnDisk(false)
+    setStaleOnDisk(null)
   }
 
   const open = useCallback(
@@ -439,17 +430,6 @@ export function CollectionBrowser({
         setLoaded(null)
         setDraft('')
         resetDocState()
-        adapter
-          .load(host, key)
-          .then((content) => {
-            // Stale async result: another entry was opened meanwhile.
-            if (selectedRef.current !== key) return
-            setLoaded({ key, content })
-            setDraft(content)
-          })
-          .catch((e) => {
-            if (selectedRef.current === key) setLoadError(errorMessage(e))
-          })
       }
       if (opts?.reload) {
         proceed()
@@ -460,7 +440,7 @@ export function CollectionBrowser({
       if (key === selectedRef.current) return
       guardDirty(proceed)
     },
-    [host, adapter, setStoredDraft, guardDirty],
+    [setStoredDraft, guardDirty],
   )
   const openRef = useRef(open)
   openRef.current = open
@@ -513,30 +493,41 @@ export function CollectionBrowser({
     }
   }, [fresh, pendingOpen, open, startCreate])
 
-  // Refresh the open document with its list. An edit can start while the read is in flight.
+  // Confirm the file against this list, keeping edits made during the read.
   const loadedRef = useRef(loaded)
   loadedRef.current = loaded
   useEffect(() => {
+    if (!selected || saving) return
     const before = loadedRef.current
-    if (!fresh || !rows || !before?.key) return
+    if (before && !fresh) return
     let current = true
-    const { key } = before
-    adapter.load(host, key).then((content) => {
-      if (!current || loadedRef.current !== before || selectedRef.current !== key || content === before.content) return
-      if (dirtyRef.current) {
-        setStaleOnDisk(true)
-        return
-      }
-      setLoaded({ key, content })
-      setDraft(content)
-    }).catch(() => {
-      // The entry may have been removed. The list reflects it.
-    })
-    return () => { current = false }
-  }, [adapter, host, fresh, rows])
+    setConfirmedRows(null)
+    setLoadError(null)
+    adapter.load(host, selected).then(
+      (file) => {
+        if (!current || selectedRef.current !== selected || loadedRef.current !== before) return
+        const disk = { key: selected, ...file }
+        setConfirmedRows(rows)
+        if (before && dirtyRef.current && before.content !== file.content) {
+          setStaleOnDisk(disk)
+          return
+        }
+        setStaleOnDisk(null)
+        setLoaded(disk)
+        if (!dirtyRef.current && restoring.current !== selected) setDraft(file.content)
+        restoring.current = null
+      },
+      (e) => {
+        if (current) setLoadError(errorMessage(e))
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [adapter, host, selected, fresh, rows, saving])
 
   const save = useCallback(() => {
-    if (!fresh || readOnly || !loaded || saving || deleting || draft === loaded.content) return
+    if (!fileReady || readOnly || !loaded || saving || deleting || draft === loaded.content) return
     const name = readFrontmatterField(draft, adapter.nameKeys ?? ['name'], adapter.defaultNameKey).value.trim()
     if (adapter.nameRequired && !name) {
       setSaveError(`Give this ${adapter.noun} a name first.`)
@@ -572,7 +563,7 @@ export function CollectionBrowser({
           setCreating(false)
           setLoaded({ key: effectiveKey, content: draft })
           setSelected(effectiveKey)
-          setStaleOnDisk(false)
+          setStaleOnDisk(null)
           setSavedFlash(true)
         })
         .catch((e) => {
@@ -585,7 +576,7 @@ export function CollectionBrowser({
     setSaving(true)
     setSaveError(null)
     adapter
-      .save(host, key, draft)
+      .save(host, key, draft, loaded.sha256)
       .then((effectiveKey) => {
         // The write happened either way; only the editor state is stale if
         // the user navigated away mid-save.
@@ -593,14 +584,14 @@ export function CollectionBrowser({
         if (selectedRef.current !== key) return
         setLoaded({ key: effectiveKey, content: draft })
         setSelected(effectiveKey)
-        setStaleOnDisk(false)
+        setStaleOnDisk(null)
         setSavedFlash(true)
       })
       .catch((e) => {
         if (selectedRef.current === key) setSaveError(saveFailure(e))
       })
       .finally(() => setSaving(false))
-  }, [fresh, host, adapter, loaded, draft, saving, deleting, creating, readOnly, refreshList])
+  }, [fileReady, host, adapter, loaded, draft, saving, deleting, creating, readOnly, refreshList])
 
   // Duplicate: the open file (draft included) as a new entry under
   // `<id>-copy`, `-copy-2`… — whichever is free — then open the copy.
@@ -634,7 +625,7 @@ export function CollectionBrowser({
 
   const removeNow = useCallback(
     (key: string) => {
-      if (!fresh || !adapter.remove) return Promise.resolve()
+      if (!fileReady || !adapter.remove) return Promise.resolve()
       setDeleting(true)
       setSaveError(null)
       return adapter
@@ -646,14 +637,14 @@ export function CollectionBrowser({
           setLoaded(null)
           setDraft('')
           setLoadError(null)
-          setStaleOnDisk(false)
+          setStaleOnDisk(null)
         })
         .finally(() => setDeleting(false))
     },
-    [fresh, host, adapter, refreshList],
+    [fileReady, host, adapter, refreshList],
   )
 
-  const canDelete = fresh && !!row && !!adapter.remove && !creating && !readOnly && row?.noDelete !== true
+  const canDelete = fileReady && !!row && !!adapter.remove && !creating && !readOnly && row?.noDelete !== true
 
   // Deleting asks in the console's ConfirmDialog; its async onConfirm keeps
   // the dialog open (busy) until the file is gone, and shows a failure there
@@ -722,11 +713,11 @@ export function CollectionBrowser({
         title: 'Save',
         shortcut: 'Mod+S',
         firesWhileTyping: true,
-        enabled: () => fresh && dirty && !saving && !deleting,
+        enabled: () => fileReady && dirty && !saving && !deleting,
         run: save,
       },
     ])
-  }, [commands, active, adapter, startCreate, save, fresh, dirty, saving, deleting])
+  }, [commands, active, adapter, startCreate, save, fileReady, dirty, saving, deleting])
 
   // ── split divider ───────────────────────────────────────────────────
 
@@ -818,7 +809,7 @@ export function CollectionBrowser({
         </div>
       </div>
     )
-  } else if (loadError) {
+  } else if (loadError && !loaded) {
     doc = (
       <>
         {backRow}
@@ -827,7 +818,7 @@ export function CollectionBrowser({
             <h2 className="dir-doc-empty-title">Unable to open this {adapter.noun}</h2>
             <p className="dir-doc-empty-body">{loadError}</p>
             <div className="dir-doc-empty-actions">
-              <ShadcnButton variant="secondary" size="sm" onClick={() => docKey && open(docKey, { reload: true })}>
+              <ShadcnButton variant="secondary" size="sm" onClick={refreshList}>
                 Try again
               </ShadcnButton>
             </div>
@@ -857,7 +848,7 @@ export function CollectionBrowser({
                 creating,
                 dirty,
                 saving,
-                fresh,
+                fresh: fileReady,
                 saved: savedFlash,
                 deleting,
                 saveError,
@@ -1110,15 +1101,21 @@ export function CollectionBrowser({
         </div>
       )
     }
-    if (!staleOnDisk) return null
+    if (!staleOnDisk || confirmedRows !== rows || !fresh) return null
+    const accept = (disk: Loaded, keepDraft: boolean) => {
+      setLoaded(disk)
+      if (!keepDraft) setDraft(disk.content)
+      setStaleOnDisk(null)
+      setSaveError(null)
+    }
     return (
       <div className="dir-notice" role="status" data-tone="warn">
         <span>This {adapter.noun} changed on disk while you were editing.</span>
         <span className="dir-notice-actions">
-          <ShadcnButton variant="secondary" size="sm" onClick={() => docKey && open(docKey, { reload: true })}>
+          <ShadcnButton variant="secondary" size="sm" onClick={() => accept(staleOnDisk, false)}>
             Reload from disk
           </ShadcnButton>
-          <ShadcnButton variant="ghost" size="sm" onClick={() => setStaleOnDisk(false)}>
+          <ShadcnButton variant="ghost" size="sm" onClick={() => accept(staleOnDisk, true)}>
             Keep my edits
           </ShadcnButton>
         </span>
@@ -1195,6 +1192,14 @@ export function CollectionBrowser({
 
       {showDoc ? (
         <section className="dir-doc" onKeyDown={onWorkspaceKeyDown} aria-label={`${adapter.noun} document`}>
+          {(!showSide && listError) || (loaded && loadError) ? (
+            <div className="dir-notice" role="alert" data-tone="alert">
+              <span>{listError || loadError}</span>
+              <ShadcnButton variant="secondary" size="sm" onClick={refreshList}>
+                Try again
+              </ShadcnButton>
+            </div>
+          ) : null}
           {doc}
           <SaveBar
             visible={
@@ -1208,7 +1213,7 @@ export function CollectionBrowser({
             saving={saving}
             saved={savedFlash}
             error={saveError}
-            busy={deleting || !fresh}
+            busy={deleting || !fileReady}
             onRevert={creating ? undefined : revert}
             onSave={save}
           />

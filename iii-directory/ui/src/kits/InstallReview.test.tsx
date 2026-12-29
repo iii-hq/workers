@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import type { Host } from '@iii-dev/console-ui'
-import { act, type ReactNode } from 'react'
+import { Activity, act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PlanRecord } from './api'
 import { InstallReview } from './InstallReview'
+import { KitsView } from './KitsView'
 import type { PlanFile } from './types'
 
 vi.mock('@iii-dev/console-ui', () => {
@@ -14,7 +15,15 @@ vi.mock('@iii-dev/console-ui', () => {
     Button: 'button',
     Eyebrow: 'div',
     Badge: 'span',
-    StatusPanel: childrenOnly,
+    StatusPanel: ({ headline }: { headline: string }) => <div>{headline}</div>,
+    PageSidebar: Null,
+    ShadcnButton: 'button',
+    ShadcnDropdownMenu: Null,
+    ShadcnDropdownMenuTrigger: Null,
+    ShadcnDropdownMenuContent: Null,
+    ShadcnDropdownMenuGroup: Null,
+    ShadcnDropdownMenuItem: Null,
+    useConfirm: () => ({}),
     Card: childrenOnly,
     FileDiff: Null,
     Dialog: Null,
@@ -116,4 +125,54 @@ it('installs only once the person chose what happens to their file', async () =>
     expect.objectContaining({ plan_id: 'p1', decisions: { 'agents/researcher.md': 'keep' } }),
     expect.anything(),
   )
+})
+
+it('keeps a file choice through a retry and reads the review count again', async () => {
+  const plan = vi.fn().mockResolvedValue(record)
+  const list = vi.fn().mockResolvedValue({ kits: [], attention: 1, pending: [record.plan] })
+  const onCounts = vi.fn()
+  const call = async (fn: string) => {
+    if (fn === 'directory::kits::list') return list()
+    if (fn === 'directory::kits::plan') return plan()
+    throw Error(fn)
+  }
+  const host = { iii: { call, on: () => () => {}, observe: () => () => {} } } as unknown as Host
+  const show = (mode: 'visible' | 'hidden') =>
+    act(async () => {
+      root.render(
+        <Activity mode={mode}>
+          <KitsView
+            host={host}
+            panelSide="left"
+            route={{ view: 'plan', planId: 'p1' }}
+            nav={null}
+            onRoute={() => {}}
+            onOpenEntry={() => {}}
+            onCounts={onCounts}
+          />
+        </Activity>,
+      )
+    })
+  const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label)!
+  await show('visible')
+  expect(onCounts).toHaveBeenLastCalledWith(0, 1)
+  act(() => button('Keep the current one').click())
+  await show('hidden')
+  let resolve: () => void = () => {}
+  list.mockImplementationOnce(() => new Promise((done) => {
+    resolve = () => done({ kits: [], pending: [], attention: 0 })
+  }))
+  plan.mockRejectedValueOnce(Object.assign(Error('Timed out'), { code: 'TIMEOUT' }))
+  await show('visible')
+  expect(onCounts).toHaveBeenLastCalledWith(0, 0)
+  expect(button('Install').disabled).toBe(true)
+  await act(async () => resolve())
+  expect(button('Install').disabled).toBe(true)
+  await act(async () => button('Try again').click())
+  expect(button('Install').disabled).toBe(false)
+  expect(document.querySelectorAll('[aria-checked="true"]')).toHaveLength(1)
+  await show('hidden')
+  plan.mockRejectedValueOnce(Error('D512 not_found: plan p1 does not exist'))
+  await show('visible')
+  expect(document.body.textContent).toContain('This plan is no longer available.')
 })
