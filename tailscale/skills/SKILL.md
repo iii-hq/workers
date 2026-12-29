@@ -3,10 +3,10 @@ name: tailscale
 description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
-  Taildrop, certificates, and through the admin API every device,
-  its routes and the access policy. Use it for anything a person
-  would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
-  console.
+  Taildrop, certificates, and through the admin API every device and its
+  routes, auth keys, OAuth clients and the access policy. Use it for anything
+  a person would otherwise do with the `tailscale` CLI, the Tailscale app or
+  the admin console.
 ---
 
 # tailscale
@@ -42,7 +42,8 @@ unless `serve::reset` is called with `confirm=true`.
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
 - A person wants a device approved, tagged or removed, its routes enabled, or
-  the access policy read, tested or changed.
+  an auth key or OAuth client created, listed or revoked, or the access policy
+  read, tested or changed.
 
 ## Boundaries
 
@@ -51,8 +52,10 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- Every `devices::*` and `policy::*` function goes to approval, reads included,
-  unless an operator granted it: they show the whole tailnet.
+- No `devices::*`, `keys::*` or `policy::*` function is allowed by default,
+  reads included, since the admin API reads everything the credential sees. A
+  call waits for approval unless the session runs in full mode or it was
+  already allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -119,4 +122,5 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
+- `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — list, read, create or revoke auth keys and OAuth clients.
 - `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.

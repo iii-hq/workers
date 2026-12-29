@@ -24,7 +24,8 @@ pub struct WorkerConfig {
     pub allow_funnel: bool,
     /// Maximum time for one Tailscale CLI invocation.
     pub command_timeout_ms: u64,
-    /// The tailnet admin API (`tailscale::devices::*`, `tailscale::policy::*`).
+    /// The tailnet admin API (`tailscale::devices::*`, `tailscale::keys::*` and
+    /// `tailscale::policy::*`).
     pub api: ApiConfig,
 }
 
