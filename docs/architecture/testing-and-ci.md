@@ -209,6 +209,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
+| `mcp-server-e2e.yml` | `mcp-server` chat tools, with released workers and a made-up model |
 | `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 
 The suites with live models
