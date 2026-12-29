@@ -1,5 +1,5 @@
-//! `compaction.idle: "before_cache_expires"`: a long conversation that goes
-//! quiet has its summary written while its provider still has it cached.
+//! A long conversation that goes quiet has its summary written while its
+//! provider still has it cached, when [`super::super::before_expiry`] says so.
 //!
 //! Nothing is compacted then. The summary waits as any other written ahead:
 //! who returns after the cache ended compacts with it at once
@@ -128,7 +128,7 @@ async fn write_now(deps: &Deps, session_id: &str, start: Start) {
         }
         deps.ahead.drop_kept(session_id);
     }
-    let Some(claim) = deps.ahead.claim(session_id, start.size, &model) else {
+    let Some(claim) = deps.ahead.claim(session_id, start.size, &model, true) else {
         return;
     };
     tracing::info!(

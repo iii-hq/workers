@@ -1,3 +1,4 @@
+import { IDLE_COMPACTED_REASON } from '@/lib/idle-compaction'
 import type { StatusChangedEvent } from '@/lib/sessions/types'
 
 const ENABLED_KEY = 'iii-completion-bell-enabled'
@@ -174,6 +175,7 @@ export function shouldRingCompletionBell(
     return false
   }
   if (event.status_reason === 'stopped') return false
+  if (event.status_reason === IDLE_COMPACTED_REASON) return false
   if (event.previous_status !== 'working') return false
   if (event.status !== 'done' && event.status !== 'error') return false
   return true

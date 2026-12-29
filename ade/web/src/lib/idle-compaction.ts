@@ -76,6 +76,8 @@ export const IDLE_HINT =
 /** Beside the hint, with `before_cache_expires`. */
 export const IDLE_BEFORE_HINT =
   "In iii's own chats the summary is written while the chat is still cached, which costs less, and the chat stays whole until you return. An agent that caches for an hour, such as Claude Code, compacts its chat by then. Both count toward your usage."
+/** `status_reason` of a chat the harness had compacted by itself: no news. */
+export const IDLE_COMPACTED_REASON = 'compacted'
 /** Where the harness had another agent compact its chat. */
 export const IDLE_COMPACTION_NOTICE =
   'Compacting this chat while it is still cached'

@@ -1423,8 +1423,12 @@ async fn start_with_delivery_lock(
         .await,
     )?;
 
-    if prev.is_some() && by_a_schedule(iii_sdk::current_invocation().as_ref()) {
-        note_scheduled(deps, &outcome);
+    if by_a_schedule(iii_sdk::current_invocation().as_ref()) {
+        if prev.is_some() {
+            note_scheduled(deps, &outcome);
+        }
+    } else if outcome.merged {
+        deps.before_expiry.joined(&session_id);
     }
 
     // Record the idempotency mapping (TTL-bound by contract). It also stamps

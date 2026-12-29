@@ -81,7 +81,11 @@ async fn an_agents_quiet_conversation_compacts_before_its_cache_ends() {
 
     // The compaction's own end starts no other one.
     let compaction = stack.record("s1").await.turn_id;
+    let status = || stack.calls("session::set-status").pop().unwrap();
+    assert_eq!(status()["reason"], "compacting context");
     complete_turn(&stack, &compaction).await;
+    assert_eq!(status()["status"], "done");
+    assert_eq!(status()["reason"], "compacted", "no news to anybody");
     an_hour_later(&stack, LEAD).await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(ran(&stack), ["hello", "/compact"]);
@@ -99,6 +103,7 @@ async fn nothing_else_compacts_an_agents_conversation() {
         "stopped",
         "queued",
         "asks",
+        "limits",
         "never",
         "on return",
         "cannot",
@@ -126,11 +131,32 @@ async fn nothing_else_compacts_an_agents_conversation() {
                 let mut data = stack.data.lock().unwrap();
                 data.state.get_mut(&key).unwrap()["status"] = json!("cancelled");
             }
-            "queued" => stack.data.lock().unwrap().fail_queue_list = true,
-            "asks" => stack.data.lock().unwrap().fail_ask_list = true,
+            "queued" => {
+                let row = json!({ "id": "q1", "session_id": "s1", "entry_id": "e_q1",
+                    "message": AgentMessage::user_text("later"), "queued_at": 1 });
+                let key = (crate::state::QUEUE_SCOPE.to_string(), "q1".to_string());
+                stack.data.lock().unwrap().state.insert(key, row);
+                assert_eq!(queued_entries(&stack).await, ["e_q1"]);
+            }
+            "asks" => {
+                let ask = json!({ "session_id": "s1", "question_id": "q1", "turn_id": "t1",
+                    "questions": [{ "header": "Fix", "question": "Patch or rewrite?",
+                        "options": [{ "label": "Patch" }, { "label": "Rewrite" }] }],
+                    "about": {}, "asked_at": 0, "on_expiry": "block", "state": "open" });
+                let key = (crate::ask_store::SCOPE.to_string(), "s1/q1".to_string());
+                stack.data.lock().unwrap().state.insert(key, ask);
+                let open = crate::ask_store::open_count(&stack.deps, "s1").await;
+                assert_eq!(open.unwrap(), 1);
+            }
+            "limits" => {
+                let mut data = stack.data.lock().unwrap();
+                data.state.get_mut(&key).unwrap()["limits"] =
+                    json!({ "allow": ["home::*"], "ask": ["*"] });
+            }
             "cannot" => {
                 let mut data = stack.data.lock().unwrap();
                 data.describe.get_mut("acp-fake").unwrap()["capabilities"] = json!({});
+                stack.deps.routes.forget();
             }
             _ => {}
         }
@@ -139,15 +165,28 @@ async fn nothing_else_compacts_an_agents_conversation() {
 }
 
 // Prevents: a daily schedule paying for its whole conversation every day with
-// the default setting, and a person's own turn being compacted by it.
+// the default setting; and a turn of a person's, or one they joined, a run
+// that comes while it is cached, or a last one, being compacted by it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() {
-    for scheduled in [true, false] {
+    let day = Some(24 * HOUR);
+    let own = json!({ "agent": { "chat": "s1" } });
+    let send = json!({ "function_id": "harness::send" });
+    for (case, scheduled, next_in, target, due) in [
+        ("a chat's own schedule", true, day, Value::Null, true),
+        ("a saved one", true, day, own.clone(), true),
+        ("a saved send", true, day, send, true),
+        ("a person", false, day, own.clone(), false),
+        ("a person joined", true, day, own.clone(), false),
+        ("within the hour", true, Some(HOUR / 2), own.clone(), false),
+        ("the last run", true, None, own, false),
+    ] {
         let stack = agent(IdleCompaction::OnReturn).await;
-        stack.data.lock().unwrap().schedules = json!({ "schedules": [{
-            "enabled": true, "next_at": AgentMessage::now_ms() + 24 * HOUR,
+        let next_at = next_in.map(|next_in| AgentMessage::now_ms() + next_in);
+        stack.data.lock().unwrap().schedules = json!([{
+            "id": "sch", "enabled": true, "next_at": next_at, "target": target,
             "owner": { "kind": "chat", "session_id": "s1" },
-        }] });
+        }]);
         answers(&stack, "hello", 216_000, HOUR).await;
         crate::functions::send::inject_from(
             &stack.deps,
@@ -160,8 +199,15 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
         .await
         .unwrap();
         let turn = stack.record("s1").await.turn_id;
+        if case == "a person joined" {
+            let key = (SCOPE.to_string(), "s1".to_string());
+            let mut data = stack.data.lock().unwrap();
+            data.state.get_mut(&key).unwrap()["steer"] = json!(true);
+            drop(data);
+            assert_eq!(send_text(&stack, "and the docs").await.merged, Some(true));
+        }
         complete_turn(&stack, &turn).await;
         an_hour_later(&stack, LEAD).await;
-        assert_eq!(compacts(&stack).await, scheduled);
+        assert_eq!(compacts(&stack).await, due, "{case}");
     }
 }

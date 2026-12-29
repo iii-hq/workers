@@ -22,9 +22,9 @@
 //!   enough room any more, and when the setting is turned off. The
 //!   conversation then compacts as without it.
 //!
-//! With `compaction.idle: "before_cache_expires"` one is also written for a
-//! long conversation that goes quiet, shortly before its provider's cache
-//! ends ([`idle`]).
+//! One is also written for a long conversation that goes quiet, shortly
+//! before its provider's cache ends ([`idle`]): with `compaction.idle:
+//! "before_cache_expires"`, and with `on_return` after a schedule's turn.
 //!
 //! Kept in memory, at most one per conversation: a restart loses it, and the
 //! conversation compacts as without it. The call goes to the conversation's
@@ -104,7 +104,7 @@ pub async fn after_reply(
         if matches!(ahead.get(session_id), Some(Slot::Ready(kept)) if !kept.does_for(size)) {
             ahead.drop_kept(session_id);
         }
-        if let Some(claim) = ahead.claim(session_id, size, &record.options.model) {
+        if let Some(claim) = ahead.claim(session_id, size, &record.options.model, false) {
             tracing::info!(session_id, size, due, "a summary is written ahead");
             let deps = deps.clone();
             tokio::spawn(async move { write(&deps, claim, start).await });

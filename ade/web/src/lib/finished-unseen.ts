@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { IDLE_COMPACTED_REASON } from '@/lib/idle-compaction'
 import type { Conversation } from '@/types/chat'
+
+/** What the harness calls a chat that compacts. */
+const COMPACTING_REASON = 'compacting context'
 
 /**
  * Chats whose turn finished while the reader was looking elsewhere, until
@@ -46,6 +50,7 @@ const MAX_UNSEEN = 200
  * The next unseen set, from the statuses seen last time and now. A root chat
  * joins it when a turn ends cleanly (`working` → `done`, not a stop) while it
  * is not on screen; it leaves when it is on screen or starts working again.
+ * A chat that only compacts keeps its mark, and gets none for it.
  * An id missing from the list keeps its mark (the list may still be
  * loading). Pure: no transition is read from a first snapshot, so loading
  * the list never marks anything.
@@ -60,7 +65,10 @@ export function nextFinishedUnseen(
   const next = new Set<string>()
   for (const id of unseen) {
     const c = listed.get(id)
-    if (!c || (!visible.has(id) && c.status !== 'working')) next.add(id)
+    if (!c) next.add(id)
+    else if (visible.has(id)) continue
+    else if (c.status !== 'working' || c.statusReason === COMPACTING_REASON)
+      next.add(id)
   }
   for (const c of conversations) {
     if (visible.has(c.id) || next.has(c.id)) continue
@@ -69,7 +77,8 @@ export function nextFinishedUnseen(
       !child &&
       previous.get(c.id) === 'working' &&
       c.status === 'done' &&
-      c.statusReason !== 'stopped'
+      c.statusReason !== 'stopped' &&
+      c.statusReason !== IDLE_COMPACTED_REASON
     ) {
       next.add(c.id)
     }

@@ -52,7 +52,7 @@ pub(crate) struct Data {
     pub(crate) fail_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
-    /// What `cron::schedules::list` answers.
+    /// The rows `cron::schedules::list` answers.
     pub(crate) schedules: Value,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
@@ -280,7 +280,13 @@ impl Data {
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
-            "cron::schedules::list" => Ok(self.schedules.clone()),
+            // As cron answers: the list leaves out a function's input.
+            "cron::schedules::list" => Ok(json!({ "schedules": self.schedules })),
+            "cron::schedules::get" => {
+                let mut row = self.schedules[0].clone();
+                row["target"]["input"] = json!({ "session_id": "s1" });
+                Ok(json!({ "schedule": row }))
+            }
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()

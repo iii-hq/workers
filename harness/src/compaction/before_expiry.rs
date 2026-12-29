@@ -27,6 +27,7 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 const SCHEDULES_FN: &str = "cron::schedules::list";
+const SCHEDULE_FN: &str = "cron::schedules::get";
 const SCHEDULES_TIMEOUT_MS: u64 = 5_000;
 
 /// How much sooner than an hour after its last answer an agent's conversation
@@ -64,6 +65,11 @@ impl BeforeExpiry {
         self.timers.is_armed(session_id)
     }
 
+    /// Somebody else has a part in the turn a schedule started.
+    pub(crate) fn joined(&self, session_id: &str) {
+        self.scheduled().remove(session_id);
+    }
+
     /// The conversation is gone.
     pub(crate) fn forget(&self, session_id: &str) {
         self.timers.cancel(session_id);
@@ -87,48 +93,76 @@ pub(super) async fn is_due(
             // A run within the hour doesn't compact, so it has no use for it.
             let cold = ends.max(last_answer.saturating_add(IDLE_MIN_PAUSE_MS));
             deps.before_expiry.by_a_schedule(session_id, turn_id)
-                && runs_after(&schedules(deps).await, session_id, cold)
+                && next_runs(deps, session_id)
+                    .await
+                    .is_some_and(|next| !next.is_empty() && next.iter().all(|at| *at > cold))
         }
     }
 }
 
-/// Every schedule there is, as the cron worker lists them; none when it does
-/// not answer.
-async fn schedules(deps: &Deps) -> Value {
-    let listed = deps.iii.call(CallRequest {
-        function_id: SCHEDULES_FN.into(),
-        payload: json!({}),
+/// When each schedule that goes on in the conversation runs next. `None` when
+/// the cron worker doesn't say.
+async fn next_runs(deps: &Deps, session_id: &str) -> Option<Vec<i64>> {
+    let listed = ask_cron(deps, SCHEDULES_FN, json!({})).await?;
+    let mut next = Vec::new();
+    for row in listed["schedules"].as_array()? {
+        let Some(at) = row["next_at"].as_i64().filter(|_| row["enabled"] == true) else {
+            continue;
+        };
+        let goes_on = match goes_on_in(row, session_id) {
+            Some(goes_on) => goes_on,
+            // The list leaves out what a function is called with.
+            None => {
+                let whole = ask_cron(deps, SCHEDULE_FN, json!({ "id": row["id"] })).await?;
+                whole["schedule"]["target"]["input"]["session_id"] == session_id
+            }
+        };
+        if goes_on {
+            next.push(at);
+        }
+    }
+    Some(next)
+}
+
+async fn ask_cron(deps: &Deps, function_id: &str, payload: Value) -> Option<Value> {
+    let answer = deps.iii.call(CallRequest {
+        function_id: function_id.into(),
+        payload,
         action: None,
         timeout_ms: Some(SCHEDULES_TIMEOUT_MS),
     });
-    listed.await.unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not read the schedules: nothing is compacted ahead of them");
-        Value::Null
-    })
+    answer
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(%error, function_id, "nothing is compacted ahead of a schedule");
+        })
+        .ok()
 }
 
-/// A schedule goes on in `session_id`, and none does before `cold`.
-fn runs_after(listed: &Value, session_id: &str, cold: i64) -> bool {
-    let rows = listed["schedules"].as_array().into_iter().flatten();
-    let mut next = rows
-        .filter(|row| row["enabled"] == true && goes_on_in(row, session_id))
-        .filter_map(|row| row["next_at"].as_i64())
-        .peekable();
-    next.peek().is_some() && next.all(|at| at > cold)
-}
-
-/// Its runs are messages to the conversation: an agent's prompt that names
-/// it, a call of `harness::send`, or a notification to the chat that made it.
-fn goes_on_in(row: &Value, session_id: &str) -> bool {
+/// A listed schedule's runs are messages to the conversation: an agent's
+/// prompt, or a notification to the chat that made it. `None` for a call of
+/// `harness::send`, whose input alone says where it goes.
+fn goes_on_in(row: &Value, session_id: &str) -> Option<bool> {
     let target = &row["target"];
-    let session = if target.is_null() {
-        &row["owner"]["session_id"]
-    } else if target["function_id"] == crate::functions::SEND_ID {
-        &target["input"]["session_id"]
-    } else {
-        &target["agent"]["session_id"]
+    if target["function_id"] == crate::functions::SEND_ID {
+        return None;
+    }
+    let session = match target.is_null() {
+        true => &row["owner"]["session_id"],
+        false => &target["agent"]["chat"],
     };
-    session == session_id
+    Some(session == session_id)
+}
+
+/// The transcript row of a `/compact` sent here.
+const ROW_PREFIX: &str = "e_idle_compact_";
+
+/// The status reason a turn started here ends with: not news to anybody.
+pub(crate) const DONE_REASON: &str = "compacted";
+
+/// `entry_id` is the message of a turn started here.
+pub(crate) fn is_ours(entry_id: Option<&str>) -> bool {
+    entry_id.is_some_and(|id| id.starts_with(ROW_PREFIX))
 }
 
 /// A turn of another agent's conversation completed with the context `last`,
@@ -175,6 +209,8 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
         last.turn_id == turn_id
             && last.status == TurnStatus::Completed
             && last.parent_session_id.is_none()
+            // One held to a policy that asks takes a command only from a person.
+            && last.limits.is_none()
     }) else {
         return Ok(false);
     };
@@ -206,7 +242,7 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
         &target,
         session_id,
         AgentMessage::user_text(super::COMMAND),
-        format!("e_idle_compact_{turn_id}"),
+        format!("{ROW_PREFIX}{turn_id}"),
         last.opts(),
         Some(&json!({ "notification": true, "idle_compaction": true })),
     )
@@ -218,44 +254,26 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
 mod tests {
     use super::*;
 
-    fn row(next_at: Option<i64>, target: Value) -> Value {
-        json!({ "enabled": true, "next_at": next_at, "target": target,
-                "owner": { "kind": "person" } })
-    }
-
+    /// Rows as `cron::schedules::list` answers them.
     #[test]
-    fn a_schedule_must_go_on_in_the_conversation_and_none_before_it_is_cold() {
-        let here = json!({ "agent": { "session_id": "s1" } });
-        let sends = json!({ "function_id": "harness::send", "input": { "session_id": "s1" } });
-        let elsewhere = json!({ "agent": { "session_id": "s2" } });
-        let calls = json!({ "function_id": "shell::exec", "input": { "session_id": "s1" } });
-        let mut paused = row(Some(900), here.clone());
-        paused["enabled"] = json!(false);
-        let mine = json!({ "enabled": true, "next_at": 900,
-            "owner": { "kind": "chat", "session_id": "s1" } });
-        for (case, rows, due) in [
-            ("none", vec![], false),
-            (
-                "an agent's prompt",
-                vec![row(Some(900), here.clone())],
-                true,
-            ),
-            ("a send", vec![row(Some(900), sends)], true),
-            ("a chat's own", vec![mine], true),
-            ("another chat", vec![row(Some(900), elsewhere)], false),
-            ("another function", vec![row(Some(900), calls)], false),
-            ("paused", vec![paused], false),
-            ("over", vec![row(None, here.clone())], false),
-            ("still cached", vec![row(Some(500), here.clone())], false),
-            (
-                "another one uses the cache",
-                vec![row(Some(900), here.clone()), row(Some(400), here)],
-                false,
-            ),
+    fn a_schedule_goes_on_in_the_chat_it_writes_to() {
+        let agent = json!({ "agent": { "session_id": "s1", "chat": "s1" } });
+        let own_chat = json!({ "agent": { "chat": "s1" } });
+        let elsewhere = json!({ "agent": { "chat": "s2" } });
+        let sends = json!({ "function_id": "harness::send" });
+        let calls = json!({ "function_id": "shell::exec" });
+        for (case, target, goes_on) in [
+            ("a chat somebody chose", agent, Some(true)),
+            ("a chat of its own", own_chat, Some(true)),
+            ("another chat", elsewhere, Some(false)),
+            ("a send: its input says", sends, None),
+            ("another function", calls, Some(false)),
         ] {
-            let listed = json!({ "schedules": rows });
-            assert_eq!(runs_after(&listed, "s1", 500), due, "{case}");
+            let row = json!({ "target": target, "owner": { "kind": "person" } });
+            assert_eq!(goes_on_in(&row, "s1"), goes_on, "{case}");
         }
-        assert!(!runs_after(&Value::Null, "s1", 500), "cron is away");
+        let chats = json!({ "owner": { "kind": "chat", "session_id": "s1" } });
+        assert_eq!(goes_on_in(&chats, "s1"), Some(true));
+        assert_eq!(goes_on_in(&chats, "s2"), Some(false));
     }
 }

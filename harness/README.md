@@ -1014,8 +1014,10 @@ Another harness's conversation can't be summarised beside it, so one that takes
 `/compact` gets it then, as a turn of its own, and is compacted: when its cache
 lasts about an hour (Claude Code's on a subscription), it is over 200,000
 tokens, its last turn completed and nobody went on. Not one that is cached for
-minutes only, waits for an answer, is archived, or belongs to a sub-agent. The
-row has the origin `idle_compaction: true`. A quiet spell compacts once, and a
+minutes only, waits for an answer, is archived, belongs to a sub-agent, or has
+`functions` that ask. The row has the origin `idle_compaction: true`, and the
+session ends `done` with the reason `compacted`, which is no news to anybody:
+the console neither rings nor marks the chat. A quiet spell compacts once, and a
 restart of the harness forgets the ones that wait.
 
 **In the background** (`compaction.background`, off by default). With the Chat

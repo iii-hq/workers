@@ -2950,7 +2950,7 @@ async fn a_schedules_turn_leaves_a_summary_for_its_next_run() {
         let stack = Stack::with_compaction(returned_world(), compaction).await;
         stack.store().schedules = json!({ "schedules": [{
             "enabled": true, "next_at": next_at,
-            "target": { "agent": { "session_id": S } }, "owner": { "kind": "person" },
+            "target": { "agent": { "chat": S } }, "owner": { "kind": "person" },
         }] });
         if scheduled {
             stack.deps.before_expiry.note_scheduled(S, TURN);

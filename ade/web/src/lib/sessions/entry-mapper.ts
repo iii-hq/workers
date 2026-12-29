@@ -920,6 +920,7 @@ export function entrySegments(
             spawn?: unknown
             validation?: unknown
             skill_update?: unknown
+            idle_compaction?: unknown
           }
         | undefined
       const { text, attachments } = splitUserContent(message.content)

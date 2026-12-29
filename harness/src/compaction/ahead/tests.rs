@@ -243,15 +243,15 @@ fn it_is_used_only_when_it_makes_room() {
 #[tokio::test]
 async fn one_is_written_at_a_time_and_a_dropped_one_is_not_kept() {
     let ahead = Ahead::default();
-    let claim = ahead.claim("s", 100, "m").unwrap();
-    assert!(ahead.claim("s", 100, "m").is_none(), "one at a time");
+    let claim = ahead.claim("s", 100, "m", false).unwrap();
+    assert!(ahead.claim("s", 100, "m", false).is_none(), "one at a time");
     let Some(Slot::Writing { ended, .. }) = ahead.get("s") else {
         panic!("it is being written");
     };
     ahead.forget("s");
     // Nobody goes on waiting for one that was dropped.
     written(ended).await;
-    let next = ahead.claim("s", 100, "m").unwrap();
+    let next = ahead.claim("s", 100, "m", false).unwrap();
     assert!(
         !claim.end(Slot::Ready(Arc::new(prepared(&path(), Some("u3"))))),
         "the first one was dropped"
@@ -265,20 +265,23 @@ async fn one_is_written_at_a_time_and_a_dropped_one_is_not_kept() {
 fn a_ready_one_is_taken_once_and_a_failed_one_rests() {
     let ahead = Ahead::default();
     let ready = Slot::Ready(Arc::new(prepared(&path(), Some("u3"))));
-    assert!(ahead.claim("s", 100, "m").unwrap().end(ready));
-    assert!(ahead.claim("s", 100, "m").is_none(), "one is waiting");
+    assert!(ahead.claim("s", 100, "m", false).unwrap().end(ready));
+    assert!(
+        ahead.claim("s", 100, "m", false).is_none(),
+        "one is waiting"
+    );
     assert!(!ahead.take("s", "cmp_other"));
     assert!(ahead.take("s", "cmp_1"));
     assert!(!ahead.take("s", "cmp_1"));
 
     assert!(
         ahead
-            .claim("s", 100, "m")
+            .claim("s", 100, "m", false)
             .unwrap()
             .end(rest_after(100, 200))
     );
-    assert!(ahead.claim("s", 119, "m").is_none());
-    assert!(ahead.claim("s", 120, "m").is_some());
+    assert!(ahead.claim("s", 119, "m", false).is_none());
+    assert!(ahead.claim("s", 120, "m", false).is_some());
 }
 
 /// The summary asked for in a step's request says nothing about what came

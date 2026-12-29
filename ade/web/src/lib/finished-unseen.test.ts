@@ -30,6 +30,28 @@ describe('nextFinishedUnseen', () => {
     )
   })
 
+  it('leaves the mark as it was for a chat that only compacts', () => {
+    const working: Row[] = ['seen', 'unseen'].map((id) => ({
+      id,
+      status: 'working',
+      statusReason: 'compacting context',
+    }))
+    const done: Row[] = working.map((row) => ({
+      ...row,
+      status: 'done',
+      statusReason: 'compacted',
+    }))
+    const unseen = new Set(['unseen'])
+    const during = nextFinishedUnseen(unseen, was([]), working, none)
+    expect([...during]).toEqual(['unseen'])
+    const previous = was([
+      ['seen', 'working'],
+      ['unseen', 'working'],
+    ])
+    const after = nextFinishedUnseen(during, previous, done, none)
+    expect([...after]).toEqual(['unseen'])
+  })
+
   it('clears a mark when the chat is opened or works again', () => {
     const unseen = new Set(['a', 'b', 'c'])
     const rows: Row[] = [

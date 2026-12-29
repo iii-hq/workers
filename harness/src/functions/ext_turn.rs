@@ -24,6 +24,7 @@ use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
 use crate::clients::session::StoredSession;
+use crate::compaction::before_expiry;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -984,8 +985,9 @@ pub async fn send(
             (accepted(session_id.clone(), turn_id), entry_id)
         }
     };
-    let own_turn = response.queued.is_none() && response.merged.is_none();
-    if own_turn
+    if response.merged == Some(true) {
+        deps.before_expiry.joined(&session_id);
+    } else if response.queued.is_none()
         && last.is_some()
         && super::send::by_a_schedule(iii_sdk::current_invocation().as_ref())
     {
@@ -1521,7 +1523,10 @@ async fn launch(
         let why = crate::accounts::being_removed(removal);
         refused = Some(accounts_unavailable(why.into(), account.family()));
     }
-    let waiting = format!("waiting for {}", target.name);
+    let waiting = match message.and_then(|(message, _)| crate::compaction::parse_message(message)) {
+        Some(_) => crate::compaction::STATUS_REASON.to_string(),
+        None => format!("waiting for {}", target.name),
+    };
     if let Err(error) = deps
         .session()
         .await
@@ -2047,8 +2052,16 @@ async fn settle(
         .stop_timers
         .cancel(&stop_timer_id(session_id));
     let session = deps.session().await;
-    if let Some((status, reason)) =
-        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
+    let projected = match end.status {
+        // Nobody asked for it, so its end is no news, whichever it is.
+        TurnStatus::Completed | TurnStatus::Failed
+            if before_expiry::is_ours(done.user_entry_id.as_deref()) =>
+        {
+            Some(("done", Some(before_expiry::DONE_REASON)))
+        }
+        status => crate::session_status::projection_for(status, end.reason.as_deref(), false),
+    };
+    if let Some((status, reason)) = projected
         && let Err(error) = session.set_status(session_id, status, reason).await
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
@@ -2129,7 +2142,7 @@ async fn settle(
     if terminal && done.status == TurnStatus::Completed && done.parent_session_id.is_none() {
         let last = Box::pin(reported_context(deps, &done)).await;
         if let Some(last) = last.filter(|_| open_asks == 0) {
-            crate::compaction::before_expiry::foreign_turn_ended(deps, &last);
+            before_expiry::foreign_turn_ended(deps, &last);
         }
     }
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a

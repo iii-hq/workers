@@ -49,6 +49,8 @@ pub(super) enum Slot {
     Writing {
         id: String,
         model: String,
+        /// As [`Prepared::quiet`].
+        quiet: bool,
         ended: watch::Receiver<()>,
     },
     Ready(Arc<Prepared>),
@@ -63,7 +65,7 @@ impl Slot {
     /// say `never`, for `on_return` has it written after a schedule's turn.
     pub(super) fn is_wanted(&self, compaction: &CompactionConfig) -> bool {
         let quiet = match self {
-            Self::Writing { .. } => true,
+            Self::Writing { quiet, .. } => *quiet,
             Self::Ready(prepared) => prepared.quiet,
             Self::Resting { .. } => false,
         };
@@ -164,7 +166,13 @@ impl Ahead {
 
     /// Claim the conversation for a new summary at a context of `size`;
     /// `None` while one is written, waits, or rests.
-    pub(super) fn claim(&self, session_id: &str, size: u64, model: &str) -> Option<Claim> {
+    pub(super) fn claim(
+        &self,
+        session_id: &str,
+        size: u64,
+        model: &str,
+        quiet: bool,
+    ) -> Option<Claim> {
         match self.get(session_id) {
             None => {}
             Some(Slot::Resting { until }) if size >= until => {}
@@ -175,6 +183,7 @@ impl Ahead {
         let slot = Slot::Writing {
             id: id.clone(),
             model: model.to_string(),
+            quiet,
             ended,
         };
         self.store(session_id, slot, Some(open));
