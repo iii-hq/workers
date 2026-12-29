@@ -1821,16 +1821,6 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
-        // Its note goes with this prompt; Claude Code asks no hook about a
-        // command.
-        let slash = prompt.trim_start().starts_with('/');
-        self.with(id, |s| {
-            s.note = s.note.take().and_then(|mut note| {
-                let its = entry.as_ref() == Some(&note.entry);
-                note.due = its;
-                (!its || !slash).then_some(note)
-            })
-        });
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
@@ -1841,7 +1831,18 @@ impl Worker {
                     // Known before the Enter: a short command is over at once.
                     let message = Typed::new(&prompt);
                     let paste = message.id.clone();
-                    self.with(id, |s| s.typed = Some(message));
+                    // Its note goes with this prompt, and with none typed in the
+                    // terminal before it. Claude Code asks no hook about a
+                    // command.
+                    let slash = prompt.trim_start().starts_with('/');
+                    self.with(id, |s| {
+                        s.typed = Some(message);
+                        s.note = s.note.take().and_then(|mut note| {
+                            let its = entry.as_ref() == Some(&note.entry);
+                            note.due = its;
+                            (!its || !slash).then_some(note)
+                        });
+                    });
                     self.save_state();
                     let entered = pane.paste_command_and_enter(&prompt, stopped).await;
                     self.with(id, |s| {

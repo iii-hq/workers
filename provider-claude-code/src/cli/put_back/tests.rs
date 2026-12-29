@@ -499,6 +499,29 @@ async fn a_message_right_after_the_stop_waits_for_it() {
     assert_eq!(rig.sent(), ["first", "second", "third"]);
 }
 
+// Prevents: what a hook tells Claude Code with a message going with a prompt the
+// person types in the terminal, while the message waits for the stopped one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_goes_with_no_prompt_typed_while_its_message_waits() {
+    let mut rig = Rig::new();
+    // Never put back, so it is waited for.
+    std::fs::write(rig.root.join("keeps"), "").unwrap();
+    rig.send("first").await;
+    rig.stop().await;
+    let payload = json!({
+        "session_id": "c1", "turn_id": "t2", "harness": "claude-code", "cwd": rig.root,
+        "message": { "role": "user", "content": "second" }, "user_entry_id": "e2",
+        "note": "[Note] rye",
+    });
+    assert_eq!(rig.w.on_turn(payload).await["note"], true);
+    sleep_ms(500).await;
+    assert_eq!(rig.w.take_note("c1", "typed in the terminal"), None);
+    assert_eq!(rig.sent(), ["first"]);
+    rig.until("not sent", |rig| rig.sent().len() > 1).await;
+    let told = rig.w.take_note("c1", "second");
+    assert_eq!(told.as_deref(), Some("[Note] rye"));
+}
+
 // Prevents: a long one, which is back as `[Pasted text …]`, left there; or what
 // the person wrote before it erased, when it is stopped before its Enter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
