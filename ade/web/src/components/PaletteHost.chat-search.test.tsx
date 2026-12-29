@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pendingShownChat } from '@/lib/chat-pane-selection'
-import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
+import type { PaletteLiveSearch } from '@/lib/palette/sources'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   call: vi.fn(),
   live: undefined as unknown,
-  local: undefined as unknown,
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.ctx,
@@ -24,9 +23,8 @@ vi.mock('@/components/chat/ModelLibraryHost', () => ({
   ModelLibraryHost: () => null,
 }))
 vi.mock('@/components/CommandPalette', () => ({
-  CommandPalette: (props: { liveSearch: unknown; localEntries: unknown }) => {
+  CommandPalette: (props: { liveSearch: unknown }) => {
     mocks.live = props.liveSearch
-    mocks.local = props.localEntries
     return null
   },
 }))
@@ -85,11 +83,11 @@ function render(conversations: Conversation[]) {
 const search = (
   text: string,
   signal = new AbortController().signal,
-): Promise<PaletteEntry[]> =>
+): ReturnType<PaletteLiveSearch> =>
   (mocks.live as PaletteLiveSearch)({
     text,
     signal,
-  } as never) as Promise<PaletteEntry[]>
+  } as never)
 
 beforeEach(() => {
   ;(
@@ -120,7 +118,7 @@ afterEach(() => {
 
 it('finds and opens a chat the sidebar has not loaded', async () => {
   render([chat('new')])
-  const rows = await search('older')
+  const { entries: rows } = await search('older')
   expect(rows.map((row) => row.title)).toEqual(['Older than the list'])
   rows[0].run()
   expect(mocks.select).toHaveBeenCalledWith('old')
@@ -156,9 +154,42 @@ it('reads nothing more for a search typed past', async () => {
       },
     ],
   })
-  expect(await search('older', AbortSignal.abort())).toEqual([])
+  expect(await search('older', AbortSignal.abort())).toEqual({
+    entries: [],
+    unread: 0,
+  })
   // The palette reads the projects too; the search asked for no chat above.
   const asked = mocks.call.mock.calls.map(([id]) => id)
   expect(asked.filter((id) => id === 'session::search')).toHaveLength(1)
   expect(asked).not.toContain('session::get')
+})
+
+it('counts a match it could not read, and logs it unless it was typed past', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  render([chat('new')])
+  const typedPast = new AbortController()
+  let late: AbortController | undefined
+  mocks.call.mockImplementation(async (id: string) => {
+    if (id === 'session::search')
+      return {
+        results: [
+          {
+            session_id: 'sub',
+            parent_session_id: 'above',
+            title: 'sub',
+            updated_at: 1,
+            matched_in: 'title',
+            title_ranges: [],
+          },
+        ],
+      }
+    late?.abort()
+    throw new Error('offline')
+  })
+  expect(await search('older')).toEqual({ entries: [], unread: 1 })
+  expect(warn).toHaveBeenCalledTimes(1)
+  late = typedPast
+  await search('older', typedPast.signal)
+  expect(warn).toHaveBeenCalledTimes(1)
+  warn.mockRestore()
 })

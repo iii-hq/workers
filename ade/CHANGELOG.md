@@ -14,6 +14,7 @@
   queued are the harness's and still run.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
   logo, the headline and the line under it. The project's name opens the project picker, on a phone
   too, and "or start without a project" stands under it. The composer starts a little over the
@@ -71,6 +72,10 @@
   names the project, or it is in the row while there is no project yet. With the first message the
   row goes, and the permissions are where they were: in the box, on a phone behind the "+".
   "Change folder" in the palette opens the headline's picker.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -217,16 +222,13 @@
 - **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
   that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
   it was.
-- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
-  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
-  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
-  opens like any other, among the best 100 matches (30 before). Conversations archived with
-  `session::archive` and side chats stay out, as before. A search also no longer starts over with
-  every token another chat streams.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
@@ -269,9 +271,12 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
-- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
-  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
-  chat picked before is still being read.
+- **Search finds a chat however old it is.** The palette asked session-manager, which reads every
+  conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
+  loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
+  opens like any other, among the best 100 matches (30 before). Conversations archived with
+  `session::archive` and side chats stay out, as before. A search also no longer starts over with
+  every token another chat streams.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

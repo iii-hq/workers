@@ -74,28 +74,40 @@ async function belongsInSearch(
 
 /**
  * `held.shown` with the hits it lacks added, less the ones that are no chat
- * of their own. A hit that cannot be read in time is left out; the others stay.
+ * of their own. A hit that cannot be read in time is left out, since it may be
+ * one of those, and counts as `unread`, since it may not; the others stay.
  */
 export async function withUnlistedChats(
   hits: readonly SessionSearchHit[],
   held: HeldChats,
   read: ReadSession,
-): Promise<ReadonlyMap<string, SearchableChat>> {
+  signal?: AbortSignal,
+): Promise<{ chats: ReadonlyMap<string, SearchableChat>; unread: number }> {
   const unlisted = hits.filter((hit) => !held.ids.has(hit.session_id))
-  if (unlisted.length === 0) return held.shown
+  if (unlisted.length === 0) return { chats: held.shown, unread: 0 }
   const once = readOnce(read)
   let late: ReturnType<typeof setTimeout> | undefined
-  const tooLate = new Promise<boolean>((resolve) => {
-    late = setTimeout(() => resolve(false), READS_WAIT_MS)
+  const tooLate = new Promise<never>((_, reject) => {
+    late = setTimeout(
+      () => reject(new Error(`no answer after ${READS_WAIT_MS} ms`)),
+      READS_WAIT_MS,
+    )
   })
+  let unread = 0
   const shown = await Promise.all(
     unlisted.map(
       (hit) =>
         isConversation(hit) ||
         Promise.race([
-          belongsInSearch(hit.session_id, held, once).catch(() => false),
+          belongsInSearch(hit.session_id, held, once),
           tooLate,
-        ]),
+        ]).catch((err) => {
+          // Nobody waits for the answer to a query that was typed past.
+          if (!signal?.aborted)
+            console.warn(`[palette] could not read ${hit.session_id}`, err)
+          unread += 1
+          return false
+        }),
     ),
   )
   clearTimeout(late)
@@ -108,5 +120,5 @@ export async function withUnlistedChats(
       updatedAt: hit.updated_at,
     })
   })
-  return chats
+  return { chats, unread }
 }

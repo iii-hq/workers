@@ -16,6 +16,7 @@
  * | `repositorySources` | `<worker>::repo::view`   | "Add project" has no row for that service      |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
+ * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
@@ -73,6 +74,8 @@ export interface ChatCapabilities {
   createRepositories: boolean
   setDescription: boolean
   contextItems: boolean
+  /** `harness::link`: pull requests and issues linked to a chat by hand. */
+  links: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -141,6 +144,7 @@ export const CAPABILITY_FUNCTIONS = {
   createRepositories: 'shell::repository::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
+  links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -164,6 +168,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   createRepositories: false,
   setDescription: false,
   contextItems: false,
+  links: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -260,6 +265,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
+    links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
