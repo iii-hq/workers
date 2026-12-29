@@ -4571,7 +4571,12 @@ async fn a_message_about_to_start_is_not_taken_back() {
         let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
         assert!(early.is_err(), "answered while the message starts");
         drop(topology);
-        taking.await
+        let removed = taking.await;
+        // Whoever hears that it is gone reads its turn, not the one before.
+        let now = stack.record("s1").await;
+        assert_eq!(now.status, TurnStatus::Running);
+        assert_ne!(now.turn_id, first.turn_id);
+        removed
     };
 
     let end_first = finalize_locked(&stack.deps, "s1", &first.turn_id, stopped());
@@ -4581,6 +4586,14 @@ async fn a_message_about_to_start_is_not_taken_back() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["message"]["content"][0]["text"], "a run");
+    // Looking for the account can take seconds: the message is still queued.
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let last = |found: &dyn Fn(&(String, Value)) -> bool| calls.iter().rposition(found).unwrap();
+    let account = last(&|(function, _)| function == "tmux::accounts::list");
+    let gone = last(&|(function, sent)| {
+        function == "state::delete" && sent["scope"] == crate::state::QUEUE_SCOPE
+    });
+    assert!(account < gone);
 }
 
 // Prevents: the end of a turn starting a message somebody is just taking back,
