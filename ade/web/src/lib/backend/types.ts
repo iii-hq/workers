@@ -249,6 +249,8 @@ export interface ChatStreamOptions {
    * different value with `side_chat_locked`.
    */
   sideChatLocked?: boolean
+  /** The provider the person let read the conversation (H41). */
+  sideChatAgreed?: string
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */

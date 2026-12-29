@@ -61,6 +61,9 @@ export interface HarnessSendOptions {
   reasoning?: 'lowest'
   output?: HarnessOutputContract
   functions?: HarnessFunctionPolicy
+  /** A side chat that consults a conversation: the provider the person let
+   * read it. Without a yes the harness refuses the send (`not_agreed`). */
+  consult?: { agreed: string }
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /** Tracing passthrough (session_id / message_id propagate as baggage). */

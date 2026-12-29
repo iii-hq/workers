@@ -459,7 +459,16 @@ interface ChatViewProps {
      * lock instead of the picker, and sends that name no model or option
      * (the harness runs the side chat on its lock).
      */
-    locked?: { label: string; model?: string } | null
+    locked?: {
+      label: string
+      model?: string
+      /** Why there is no picker; by default, the conversation's cache. */
+      hint?: string
+      /** The provider the person let read the conversation. */
+      agreed?: string | null
+    } | null
+    /** What has to be settled before anything can be sent (above the composer). */
+    gate?: ReactNode
     /** The composer's idle placeholder ("Ask aside…"). */
     placeholder?: string
     /** A quiet line above the composer: model, effort and account. */
@@ -1064,7 +1073,11 @@ export function ChatView({
     hydrated: conversation.hydrated,
   })
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    workingDirResolving ||
+    Boolean(side?.gate)
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -2681,6 +2694,7 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  const sideAgreed = side?.locked?.agreed ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) {
@@ -3227,6 +3241,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(sideAgreed ? { sideChatAgreed: sideAgreed } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3299,6 +3314,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(sideAgreed ? { sideChatAgreed: sideAgreed } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>
@@ -3666,6 +3682,7 @@ export function ChatView({
       markQuoteSent,
       sideLocked,
       sideLockedModel,
+      sideAgreed,
       harnessSwitch.followMove,
     ],
   )
@@ -5252,6 +5269,7 @@ export function ChatView({
                   This chat only reads. Open a new chat to change things.
                 </p>
               )}
+              {side?.gate}
               {side?.metaLine ? (
                 <p
                   data-side-chat-meta=""
@@ -5326,7 +5344,10 @@ export function ChatView({
                 model={effectiveModel ?? side?.locked?.model ?? null}
                 lockedModel={
                   side?.locked
-                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+                    ? {
+                        label: side.locked.label,
+                        hint: side.locked.hint ?? SIDE_CHAT_LOCK_HINT,
+                      }
                     : undefined
                 }
                 modelOptions={modelOptions}

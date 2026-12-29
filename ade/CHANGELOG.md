@@ -17,6 +17,13 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A side chat of a Claude Code conversation asks before another company reads along.** Every
+  message in it was refused (`not_agreed`, or `side_chat_no_model`): since harness 1.28 a model of
+  its own reads that conversation, and nobody was asked. The side chat now names the model and who
+  runs it, and where that is another company nothing is sent before a tap on "Allow". The yes
+  counts for that provider in this browser. It says at once when the model isn't there, "Choose
+  another model" is in its menu, and "Keep as a conversation", which the harness refuses for such a
+  side chat, is gone.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

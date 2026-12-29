@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BookmarkPlus,
   EllipsisVertical,
+  Eye,
   MessagesSquare,
   Sparkles,
   Trash2,
@@ -122,6 +123,22 @@ export function forkStripText({
     : `Knows the conversation up to ${point} at ${clockTime(at)} and runs on its model and effort, so it reuses its cache. Nothing here goes into ${parentTitle}.`
 }
 
+/** The strip's words in a side chat that consults the conversation. */
+export function consultStripText({
+  name,
+  parentTitle,
+  compact,
+}: {
+  /** The agent the conversation is with. */
+  name: string
+  parentTitle: string
+  compact: boolean
+}): string {
+  return compact
+    ? `Another model reads this ${name} conversation, also what is added later`
+    : `Reads this ${name} conversation, also what is added to it, with a model of its own. Nothing here goes into ${parentTitle}.`
+}
+
 /**
  * Where the side chat was forked. In a pane it is a filled note; on a phone
  * (`compact`) the page header already names the chat it came from, so it
@@ -158,13 +175,17 @@ export function SideChatMenu({
   busy,
   onSummarize,
   onKeep,
+  onChooseModel,
   onDelete,
   size = 'icon-sm',
 }: {
   label?: string
   busy?: boolean
   onSummarize: () => void
-  onKeep: () => void
+  /** Absent where the harness would refuse it. */
+  onKeep?: () => void
+  /** A side chat that consults: who answers. */
+  onChooseModel?: () => void
   onDelete: () => void
   /** The trigger's square: `icon-touch` in a phone page's header. */
   size?: Extract<ComponentProps<typeof Button>['size'], `icon${string}`>
@@ -188,10 +209,18 @@ export function SideChatMenu({
             <Sparkles aria-hidden />
             Summarize for the main chat
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={busy} onClick={onKeep}>
-            <BookmarkPlus aria-hidden />
-            Keep as a conversation
-          </DropdownMenuItem>
+          {onKeep ? (
+            <DropdownMenuItem disabled={busy} onClick={onKeep}>
+              <BookmarkPlus aria-hidden />
+              Keep as a conversation
+            </DropdownMenuItem>
+          ) : null}
+          {onChooseModel ? (
+            <DropdownMenuItem onClick={onChooseModel}>
+              <Eye aria-hidden />
+              Choose another model
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"

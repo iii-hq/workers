@@ -18,6 +18,7 @@ export const SIDE_CHAT_FUNCTIONS = {
   close: 'harness::side-chat::close',
   keep: 'harness::side-chat::keep',
   summarize: 'harness::side-chat::summarize',
+  consult: 'harness::side-chat::consult',
 } as const
 
 /** A passage of the conversation the side chat opens about. */
@@ -85,6 +86,33 @@ export async function summarizeSideChat(
   return client.call(SIDE_CHAT_FUNCTIONS.summarize, { session_id: sessionId })
 }
 
+/** The model that reads the conversation in a side chat that consults it. */
+export interface SideChatConsult {
+  model: string
+  provider: string
+  display_name?: string
+  /** Nobody chose it: it is the harness's own default. */
+  is_default: boolean
+  /** The router has it. */
+  available: boolean
+  /** Its provider has neither the conversation nor the person's yes. */
+  needs_yes: boolean
+  harness: string
+  harness_name: string
+}
+
+/** Reads which model answers, or sets it (`chosen`). */
+export async function consultSideChat(
+  sessionId: string,
+  chosen?: { model: string; provider: string },
+): Promise<SideChatConsult> {
+  const client = await getIiiClient()
+  return client.call(SIDE_CHAT_FUNCTIONS.consult, {
+    session_id: sessionId,
+    ...chosen,
+  })
+}
+
 /** The engine's refusal code, when the error carries one. */
 export function sideChatErrorCode(err: unknown): string | null {
   return parseProjectError(err)?.code ?? null
@@ -98,6 +126,8 @@ const ERROR_COPY: Record<string, string> = {
   not_side_chat: 'This conversation is no longer a side chat.',
   side_chat_busy:
     'The side chat is still answering. Ask for the summary once it is done.',
+  not_agreed:
+    'Answer the question above the composer, if there is one, and send a message first.',
   side_chat_locked:
     "A side chat keeps its conversation's model and effort, to reuse its cache.",
 }

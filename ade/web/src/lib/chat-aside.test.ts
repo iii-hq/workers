@@ -26,6 +26,7 @@ import {
   readPullRequests,
   runPullRequestAction,
   SIDE_CHAT_SUMMARY_PROMPT,
+  sideChatConsults,
   sideChatForkPoint,
   sideChatLock,
   sideChatMessages,
@@ -103,6 +104,23 @@ describe('side chats', () => {
     expect(sideChatLock(old)).toBeNull()
     expect(sideChatForkPoint(old)).toBeNull()
     expect(sideChatSummaries(old)).toEqual([])
+  })
+
+  it('knows a side chat that consults its conversation from a fork', () => {
+    const consults = { harness: 'claude-code', name: 'Claude Code' }
+    const one = chat('one', 2, {
+      side_chat_of: 'main',
+      side_chat_consults: { ...consults, model: 'gpt-6-luna', provider: 7 },
+    })
+    expect(sideChatConsults(one)).toEqual({ ...consults, model: 'gpt-6-luna' })
+    const fork = chat('fork', 1, { side_chat_of: 'main' })
+    expect(sideChatConsults(fork)).toBeNull()
+    // Its row says so: it can't be kept without its conversation.
+    const rows = sideChatRows(null, [one, fork], 'main')
+    expect(rows.map((row) => [row.id, row.consults ?? false])).toEqual([
+      ['one', true],
+      ['fork', false],
+    ])
   })
 
   it('knows the summary prompt', () => {

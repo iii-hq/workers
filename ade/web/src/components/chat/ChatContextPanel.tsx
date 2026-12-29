@@ -1644,16 +1644,20 @@ export function ChatContextPanel({
                     icon: menuIcons.open,
                     onSelect: () => sideChats.onOpen(row.id),
                   },
-                  {
-                    label: 'Keep as a conversation',
-                    icon: (
-                      <BookmarkPlus
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                    ),
-                    onSelect: () => sideChats.onKeep(row.id),
-                  },
+                  ...(row.consults
+                    ? []
+                    : [
+                        {
+                          label: 'Keep as a conversation',
+                          icon: (
+                            <BookmarkPlus
+                              aria-hidden
+                              className="size-4 text-ink-faint"
+                            />
+                          ),
+                          onSelect: () => sideChats.onKeep(row.id),
+                        },
+                      ]),
                   {
                     label: 'Delete…',
                     icon: (

@@ -538,6 +538,9 @@ export const SIDE_CHAT_FORK_POINT_KEY = 'side_chat_fork_point'
 /** Session metadata key: entry ids of the summary replies, newest last. */
 export const SIDE_CHAT_SUMMARIES_KEY = 'side_chat_summaries'
 
+/** Session metadata key: a side chat that consults its conversation (H34). */
+export const SIDE_CHAT_CONSULTS_KEY = 'side_chat_consults'
+
 /** The fixed prompt `harness::side-chat::summarize` sends (§2.2). */
 export const SIDE_CHAT_SUMMARY_PROMPT =
   'Summarize what we concluded in this side conversation for the main conversation, in at most five short lines. Plain text, no preamble.'
@@ -583,6 +586,34 @@ export function sideChatLock(
     ...(provider ? { provider } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(account ? { account } : {}),
+  }
+}
+
+/** Whose conversation a side chat consults, and the model chosen for it. */
+export interface SideChatConsults {
+  harness: string
+  name: string
+  model?: string
+  provider?: string
+}
+
+/**
+ * What a side chat consults (chat-harnesses H34): the conversation of a
+ * harness that says what it may do. Null for a fork, which runs on a lock.
+ */
+export function sideChatConsults(
+  conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
+): SideChatConsults | null {
+  const consults = metaRecord(conversation, SIDE_CHAT_CONSULTS_KEY)
+  const harness = nonEmpty(consults?.harness)
+  if (!consults || !harness) return null
+  const model = nonEmpty(consults.model)
+  const provider = nonEmpty(consults.provider)
+  return {
+    harness,
+    name: nonEmpty(consults.name) ?? harness,
+    ...(model ? { model } : {}),
+    ...(provider ? { provider } : {}),
   }
 }
 
@@ -642,6 +673,8 @@ export interface SideChatRow {
   /** The conversation's entry it was forked at. */
   fromEntryId?: string
   running: boolean
+  /** It consults its conversation, so it can't be kept without it. */
+  consults?: boolean
 }
 
 /** The engine's row, as `harness::context-items` lists it (D81). */
@@ -682,6 +715,7 @@ export function sideChatRows(
       updatedAt: Math.max(item.updated_at_ms, live?.updatedAt ?? 0),
       ...(item.from_entry_id ? { fromEntryId: item.from_entry_id } : {}),
       running: item.running || live?.status === 'working',
+      ...(sideChatConsults(live) ? { consults: true } : {}),
     })
   }
   for (const conversation of findSideChat(conversations, mainId)) {
@@ -703,6 +737,7 @@ export function sideChatRows(
       updatedAt: conversation.updatedAt,
       ...(point ? { fromEntryId: point.entryId } : {}),
       running: conversation.status === 'working',
+      ...(sideChatConsults(conversation) ? { consults: true } : {}),
     })
   }
   return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)

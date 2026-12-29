@@ -67,6 +67,7 @@ import {
   SIDE_CHAT_KEY,
   SIDE_CHAT_QUOTES_KEY,
   type SideChatQuote,
+  sideChatConsults,
   sideChatForkPoint,
   sideChatFrom,
   sideChatLock,
@@ -104,8 +105,10 @@ import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
+import { useSideChatConsult } from './SideChatConsult'
 import {
   ConfirmSideChatDelete,
+  consultStripText,
   forkStripText,
   lockPresentation,
   SideChatForkStrip,
@@ -554,6 +557,13 @@ export function ChatAside({
     }
     const unread = target.hydrated === false
     if (unread && ctx.getDraftText(target.id)?.trim()) return
+    // Nor one that waited for the person's yes with something in the composer.
+    if (
+      sideChatConsults(target) &&
+      (ctx.getDraftText(target.id)?.trim() ||
+        ctx.getDraftAttachments?.(target.id)?.length)
+    )
+      return
     // A read one is known to be empty: out of the list at once.
     if (!unread) hideSide(target.id, true)
     void closeSideChat(target.id).then(
@@ -1179,6 +1189,19 @@ export function ChatAside({
           .reverse()
           .find((m) => belongsToEntry(m.id, openFrom))
       : undefined)
+  const consults = sideChatConsults(openChat)
+  const consult = useSideChatConsult({
+    sideChatId: openChat?.id ?? null,
+    consults,
+    modelOptions: ctx.modelOptions,
+    catalogLoading: ctx.catalogLoading,
+    providers: ctx.presentProviders ?? [],
+    onSettled: () => {
+      // Mounted again, the composer takes the caret; its text stays.
+      setFocusSide(true)
+      setComposerKey((key) => key + 1)
+    },
+  })
   const lock = openChat
     ? lockPresentation(
         sideChatLock(openChat),
@@ -1194,7 +1217,8 @@ export function ChatAside({
     <SideChatMenu
       busy={busyId === id}
       onSummarize={() => void summarizeSide(id)}
-      onKeep={() => void keepSide(id)}
+      onKeep={consult ? undefined : () => void keepSide(id)}
+      onChooseModel={consult?.choose}
       onDelete={() => deleteSide(id)}
       size={phone ? 'icon-touch' : 'icon-sm'}
     />
@@ -1214,16 +1238,27 @@ export function ChatAside({
       data-side-chat-view={openId ?? ''}
     >
       {sideErrorPanel}
+      <p role="status" className="sr-only">
+        {consult?.announce}
+      </p>
       {openChat && lock ? (
         <>
           <SideChatForkStrip
             compact={phone}
-            text={forkStripText({
-              at: forkEntry?.createdAt ?? openSince,
-              fromUser: forkEntry?.role === 'user',
-              parentTitle: conversation.title,
-              compact: phone,
-            })}
+            text={
+              consults
+                ? consultStripText({
+                    name: consults.name,
+                    parentTitle: conversation.title,
+                    compact: phone,
+                  })
+                : forkStripText({
+                    at: forkEntry?.createdAt ?? openSince,
+                    fromUser: forkEntry?.role === 'user',
+                    parentTitle: conversation.title,
+                    compact: phone,
+                  })
+            }
           />
           <ChatView
             key={`${openChat.id}:${composerKey}`}
@@ -1249,12 +1284,20 @@ export function ChatAside({
               // A page of its own on a phone: the full composer row, where
               // the locked model label sits (§2.3.2).
               compact: false,
-              locked: {
-                label: phone ? lock.short : lock.label,
-                ...(lock.model ? { model: lock.model } : {}),
-              },
+              locked: consult
+                ? {
+                    label: consult.label,
+                    model: consult.model,
+                    hint: 'Choose another model in the side chat’s menu.',
+                    agreed: consult.agreed,
+                  }
+                : {
+                    label: phone ? lock.short : lock.label,
+                    ...(lock.model ? { model: lock.model } : {}),
+                  },
+              gate: consult?.gate,
               placeholder: 'Ask aside…',
-              metaLine: phone ? null : lock.meta,
+              metaLine: consult ? consult.meta : phone ? null : lock.meta,
               summaries: sideChatSummaries(openChat),
               onBringBack: bringBack,
               bringBackLabel: phone

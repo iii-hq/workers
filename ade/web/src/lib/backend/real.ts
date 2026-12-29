@@ -326,6 +326,9 @@ export function buildLockedSendRequest(
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      ...(opts?.sideChatAgreed
+        ? { consult: { agreed: opts.sideChatAgreed } }
+        : {}),
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
