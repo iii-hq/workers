@@ -171,6 +171,22 @@
   observer delivers for a conversation that has no turn in this harness. And `configuration::*`,
   `state::*`, `coder::*`, `shell::*` and the calls that make others take their fields by name,
   never as a list.
+- **A post-turn validator an agent makes is called like what its observers call.** Where
+  approval-gate runs, the gate must allow the validator's function without asking, when
+  `harness::observe` makes it and again before each call with the payload that goes out. So
+  `fp::pipe` as a validator now needs an allow rule, an "approve always" or a mode that allows it,
+  also after the person approved the `harness::observe` card. A validator that works in a folder
+  (`shell::*`, `coder::*`, `fp::pipe`, `fp::batch`) gets the folder of the session that made it as
+  its `fs_scope`, and a call the conversation's limits would ask about does not run. One that would
+  be refused, or that writes files, is refused when it is made, and the agent reads why. A validator
+  refused later, or whose checks do not finish within its `timeout_ms`, counts as failed
+  (`on_error`). The same holds for one a person or a worker makes by calling `harness::observe`; a
+  validator a worker registers itself with the SDK is called as before. The validators sessions made
+  run when a turn ends, not on a direct call of `harness::hook::on-post-turn`, and one that is being
+  removed does not run.
+- **An observer's call sends no list as its whole payload.** Such a call is refused and the fired
+  record says why; an event that is a list goes into a field, which `event_into` names. An empty
+  payload goes out as `{}`.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the
