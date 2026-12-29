@@ -1,6 +1,6 @@
 {
   "function_id": "browser::recording::stop",
-  "description": "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and pictures in the file. An error when there is no whole video, with ffmpeg's own words and what was kept of it. Stopping when nothing is recording returns ok=false.",
+  "description": "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and pictures in the file. An error when there is no whole video, with ffmpeg's own words and what was kept of it. A recording that ended because its tab closed is returned too, by the first stop after that. Stopping when nothing is recording returns ok=false.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "RecordingStopInput",
@@ -262,6 +262,13 @@
             "type": "string",
             "enum": [
               "recovered"
+            ]
+          },
+          {
+            "description": "Recorded, and not made into a video yet: `note` says why, `path` is the film itself (Matroska). The worker tries again when a recording is deleted or added, and when it starts.",
+            "type": "string",
+            "enum": [
+              "unfinished"
             ]
           }
         ]

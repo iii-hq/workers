@@ -27,7 +27,8 @@ pub const RECORDING_START_DESC: &str = "Record a tab's page to a video (mp4, or 
 pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
 pub const RECORDING_STOP_DESC: &str = "Stop a tab's recording, wait for its video, and return it: id, absolute path, length and \
      pictures in the file. An error when there is no whole video, with ffmpeg's own words and \
-     what was kept of it. Stopping when nothing is recording returns ok=false.";
+     what was kept of it. A recording that ended because its tab closed is returned too, by the \
+     first stop after that. Stopping when nothing is recording returns ok=false.";
 pub const RECORDING_LIST_ID: &str = "browser::recording::list";
 pub const RECORDING_LIST_DESC: &str = "The recordings the worker knows, newest first, the one being recorded included with its \
      length so far. `session_id` keeps one tab's.";
@@ -50,7 +51,9 @@ pub const RECORDING_KEEP_DESC: &str = "Put a recording in Storage and return whe
 pub struct RecordingStartInput {
     pub session_id: String,
     /// Where to put the video: an absolute path in a folder that exists,
-    /// ending in the format's name. Left out, the worker keeps it.
+    /// ending in the format's name. A file that is there is replaced when
+    /// the recording stops, and only by a whole video. Left out, the worker
+    /// keeps it.
     #[serde(default)]
     pub path: Option<String>,
     /// `mp4` (H.264, the default: plays everywhere) or `webm` (VP9). Left
@@ -325,11 +328,8 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingDeleteInput| {
             let sx = sx.clone();
             async move {
-                let video_deleted = sx
-                    .recordings
-                    .delete(&req.recording_id)
-                    .await
-                    .map_err(handler_err)?;
+                let video_deleted =
+                    on_disk(move || sx.recordings.delete(&req.recording_id)).await?;
                 Ok::<_, Error>(RecordingDeleteOutput {
                     ok: true,
                     video_deleted,
@@ -345,25 +345,21 @@ pub fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: RecordingKeepInput| {
             let sx = sx.clone();
             async move {
-                let info = keep::keep(
-                    &*sx.iii,
-                    &sx.recordings,
-                    &req.recording_id,
-                    req.bucket.as_deref(),
-                    req.folder.as_deref(),
+                let kept = keep::keep(
+                    sx.iii.clone(),
+                    sx.recordings.clone(),
+                    req.recording_id,
+                    req.bucket,
+                    req.folder,
                 )
                 .await
                 .map_err(handler_err)?;
-                let size_bytes = info.size_bytes;
-                let kept = info
-                    .kept
-                    .ok_or_else(|| handler_err("the copy in Storage was not noted"))?;
                 Ok::<_, Error>(RecordingKeepOutput {
                     ok: true,
-                    bucket: kept.bucket,
-                    key: kept.key,
-                    uri: kept.uri,
-                    size_bytes,
+                    bucket: kept.copy.bucket,
+                    key: kept.copy.key,
+                    uri: kept.copy.uri,
+                    size_bytes: kept.size_bytes,
                 })
             }
         })

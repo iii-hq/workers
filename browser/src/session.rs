@@ -1896,7 +1896,7 @@ impl Session {
         // hand, and the wait is bounded there.
         let recording = self.recording.lock().await.take();
         if let Some(recording) = recording
-            && let Err(error) = recording.stop().await
+            && let Err(error) = recording.close().await
         {
             tracing::warn!(session_id = %self.id, %error, "the page closed under a recording");
         }

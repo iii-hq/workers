@@ -14,8 +14,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use browser::config::WorkerConfig;
 use browser::events::{Emitter, EventKind, EventSink};
-use browser::recorder::encoder::{Ffmpeg, Format};
-use browser::recorder::keep::{Storage, keep};
+use browser::recorder::encoder::{Ffmpeg, Format, Size};
+use browser::recorder::keep::{Kept, Storage, keep};
 use browser::recorder::library::{Library, MAX_READ_BYTES, RecordingInfo, RecordingState};
 use browser::recorder::{Plan, Recording, check_path};
 use browser::session::LatestFrame;
@@ -63,6 +63,22 @@ impl Drop for Dir {
 /// Keeps the `change` of every recording event.
 #[derive(Default)]
 struct Changes(Mutex<Vec<String>>);
+
+impl Changes {
+    /// The first `count` changes, once they came: nobody waits for an event.
+    async fn first(&self, count: usize) -> Vec<String> {
+        wait_until(|| self.0.lock().unwrap().len() >= count).await;
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Wait for something that happens by itself, at most 30 s.
+async fn wait_until(done: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !done() && began.elapsed() < Duration::from_secs(30) {
+        sleep(Duration::from_millis(50)).await;
+    }
+}
 
 #[async_trait]
 impl EventSink for Changes {
@@ -220,16 +236,43 @@ fn probe(path: &str) -> Probe {
     }
 }
 
+/// When each picture shows and for how long, in seconds.
+fn shown(path: &str) -> Vec<(f64, f64)> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=pts_time,duration_time",
+        ])
+        .args(["-of", "json", path])
+        .output()
+        .expect("ffprobe runs");
+    let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let time = |packet: &Value, name: &str| -> f64 {
+        let text = packet[name].as_str();
+        text.unwrap_or_else(|| panic!("{path}: a picture with no {name}"))
+            .parse()
+            .unwrap()
+    };
+    let packets = found["packets"].as_array().unwrap().iter();
+    packets
+        .map(|packet| (time(packet, "pts_time"), time(packet, "duration_time")))
+        .collect()
+}
+
 /// The video is what the worker says it is.
 fn assert_true_to(info: &RecordingInfo) -> Probe {
     let probe = probe(&info.path);
     assert_eq!(probe.frames, info.frames, "pictures in the file");
     assert_eq!(probe.size, (info.width, info.height));
+    // Not `probe.seconds`: in an mp4 of exactly seven pictures with one left
+    // out, ffprobe adds up times ffmpeg had to guess, and says less.
+    let shown = shown(&info.path);
+    let end = shown.last().map_or(0.0, |(at, long)| at + long);
     assert!(
-        (probe.seconds - info.duration_ms as f64 / 1_000.0).abs() < 0.01,
-        "{} s in the file, {} ms told",
-        probe.seconds,
-        info.duration_ms
+        (end - info.duration_ms as f64 / 1_000.0).abs() < 0.01,
+        "{end} s in the file: {info:?} {shown:?}"
     );
     let on_disk = std::fs::metadata(&info.path).unwrap().len();
     assert_eq!(on_disk, info.size_bytes);
@@ -386,6 +429,7 @@ async fn an_mp4_starts_with_its_index() {
     assert!(find(b"moov") < find(b"mdat"));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_ffmpeg_is_an_error_and_what_it_wrote_is_kept() {
     let Some(ffmpeg) = ffmpeg().await else { return };
@@ -394,16 +438,9 @@ async fn a_killed_ffmpeg_is_an_error_and_what_it_wrote_is_kept() {
     let page = Page::new((640, 480));
     let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
     let id = recording.info.recording_id.clone();
-    sleep(Duration::from_secs(4)).await;
-    let pid = recording.ffmpeg_pid.expect("a process") as i32;
-    // SAFETY: a plain libc call on the pid of the ffmpeg started above.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let took = film_something(&library, &recording).await;
     // It ends by itself: nobody has to stop it for the tab to be let go.
-    let mut waited = 0;
-    while !recording.over() && waited < 100 {
-        sleep(Duration::from_millis(100)).await;
-        waited += 1;
-    }
+    kill_ffmpeg(&recording).await;
     assert!(recording.over());
     let error = recording.stop().await.unwrap_err();
     assert!(error.contains("ffmpeg failed (signal: 9"), "{error}");
@@ -411,11 +448,12 @@ async fn a_killed_ffmpeg_is_an_error_and_what_it_wrote_is_kept() {
     let info = library.get(&id).unwrap();
     assert_eq!(info.state, RecordingState::Recovered);
     let probe = assert_true_to(&info);
-    assert!((1.0..=4.5).contains(&probe.seconds), "{probe:?}");
-    assert_eq!(*changes.0.lock().unwrap(), ["started", "finished"]);
+    assert!((0.3..=took + 0.5).contains(&probe.seconds), "{probe:?}");
+    assert_eq!(changes.first(2).await, ["started", "finished"]);
 }
 
-/// An `ffmpeg` that names the encoders and then does what `script` says.
+/// An `ffmpeg` that names the encoders and then does what `script` says;
+/// `exec ffmpeg "$@"` in it is the real one.
 #[cfg(unix)]
 async fn false_ffmpeg(dir: &Dir, script: &str) -> Ffmpeg {
     use std::os::unix::fs::PermissionsExt;
@@ -450,7 +488,7 @@ async fn an_error_repeats_ffmpegs_last_words() {
     assert!(library.list(None).is_empty());
     let left: Vec<_> = std::fs::read_dir(library.dir()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!(*changes.0.lock().unwrap(), ["started", "failed"]);
+    assert_eq!(changes.first(2).await, ["started", "failed"]);
 }
 
 #[cfg(unix)]
@@ -507,9 +545,416 @@ async fn the_callers_own_path_gets_the_video_and_only_the_record_is_ours() {
         std::fs::rename(&moved, &path).unwrap();
     }
 
-    assert!(!library.delete(&id).await.unwrap(), "the video stays");
+    assert!(!library.delete(&id).unwrap(), "the video stays");
     assert_eq!(std::fs::read(&path).unwrap(), video);
     assert!(library.list(None).is_empty());
+}
+
+/// The real ffmpeg, but no video can be written while `full` is there, as on
+/// a full disk.
+#[cfg(unix)]
+async fn ffmpeg_on_a_full_disk(dir: &Dir) -> Ffmpeg {
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let full = dir.0.join("full").display().to_string();
+    false_ffmpeg(
+        dir,
+        &format!(
+            "case \"$*\" in *.partial*) if [ -e '{full}' ]; then \
+             echo 'No space left on device' >&2; exit 1; fi;; esac\nexec ffmpeg \"$@\""
+        ),
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_that_no_video_can_be_made_of_is_kept_and_finished_later() {
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let ffmpeg = ffmpeg_on_a_full_disk(&dir).await;
+    planted(&dir, "rec-other", 1, 10);
+    let (library, changes) = library_with(&dir, WorkerConfig::default());
+    library.spawn_keeper();
+    let page = Page::new((640, 480));
+    let mine = dir.0.join("mine.mp4");
+    let asked = plan(Format::Mp4, Some(mine.clone()));
+    let recording = start(&library, &ffmpeg, asked, &page).await;
+    let id = recording.info.recording_id.clone();
+    sleep(Duration::from_secs(2)).await;
+    let error = recording.stop().await.unwrap_err();
+    let film = library.film_path(&id);
+    assert!(error.contains("No space left on device"), "{error}");
+    assert!(error.contains(&film.display().to_string()), "{error}");
+    assert!(film.exists() && !mine.exists());
+
+    let info = library.get(&id).unwrap();
+    assert_eq!(info.state, RecordingState::Unfinished);
+    assert!(info.in_worker && !info.missing);
+    assert_eq!(library.list(None)[0], info);
+    assert!((1_500..=2_600).contains(&info.duration_ms), "{info:?}");
+    assert_true_to(&info);
+    for error in [
+        library.read(&id, 0, 10).unwrap_err(),
+        library.finished(&id).unwrap_err(),
+    ] {
+        assert!(error.contains("is not lost"), "{error}");
+    }
+
+    // Another worker over the same folder still knows it.
+    let after = Dir::new();
+    let copy = after.0.join("recordings");
+    std::fs::create_dir(&copy).unwrap();
+    for name in [format!("{id}.json"), format!("{id}.part.mkv")] {
+        std::fs::copy(library.dir().join(&name), copy.join(&name)).unwrap();
+    }
+    let (next, _) = library_with(&after, WorkerConfig::default());
+    assert_eq!(next.get(&id).unwrap().state, RecordingState::Unfinished);
+    next.spawn_keeper();
+    let recovered = || next.get(&id).unwrap().state == RecordingState::Recovered;
+    wait_until(recovered).await;
+    assert_true_to(&next.get(&id).unwrap());
+    assert!(!next.film_path(&id).exists());
+
+    // And so does this one, as soon as something else is deleted.
+    assert!(library.delete("rec-other").unwrap());
+    let recovered = || library.get(&id).unwrap().state == RecordingState::Recovered;
+    wait_until(recovered).await;
+    let info = library.get(&id).unwrap();
+    assert!(info.note.as_ref().unwrap().contains("No space left"));
+    assert_eq!(
+        info.path,
+        library.own_path(&id, Format::Mp4).display().to_string()
+    );
+    assert_true_to(&info);
+    assert!(!film.exists() && !mine.exists());
+    assert_eq!(
+        changes.first(4).await,
+        ["started", "finished", "deleted", "finished"]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_film_can_be_deleted() {
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let ffmpeg = ffmpeg_on_a_full_disk(&dir).await;
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    let id = recording.info.recording_id.clone();
+    sleep(Duration::from_millis(700)).await;
+    assert!(recording.stop().await.is_err());
+    assert_eq!(library.delete(&id), Ok(true));
+    let left: Vec<_> = std::fs::read_dir(library.dir()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Record for 3 s, and longer on a machine so busy that nothing is on disk
+/// yet: a film that is cut before that has nothing to play. In seconds, how
+/// long it took.
+async fn film_something(library: &Library, recording: &Recording) -> f64 {
+    let began = Instant::now();
+    sleep(Duration::from_secs(3)).await;
+    let id = &recording.info.recording_id;
+    wait_until(|| library.get(id).is_ok_and(|info| info.size_bytes > 2_000)).await;
+    began.elapsed().as_secs_f64()
+}
+
+/// Kill the ffmpeg of `recording` and wait for the recorder to notice.
+#[cfg(unix)]
+async fn kill_ffmpeg(recording: &Recording) {
+    let pid = recording.ffmpeg_pid.expect("a process") as i32;
+    // SAFETY: a plain libc call on the pid of an ffmpeg this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    wait_until(|| recording.over()).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_whole_video_replaces_a_file_that_was_there() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let path = dir.0.join("take.mp4");
+    std::fs::write(&path, "an older take").unwrap();
+    let asked = || plan(Format::Mp4, Some(path.clone()));
+
+    let recording = start(&library, &ffmpeg, asked(), &page).await;
+    film_something(&library, &recording).await;
+    kill_ffmpeg(&recording).await;
+    let error = recording.stop().await.unwrap_err();
+    assert!(error.contains("signal: 9"), "{error}");
+    assert!(error.contains("was there before"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"an older take");
+    let info = library.list(None).remove(0);
+    assert!(info.in_worker && info.state == RecordingState::Recovered);
+    assert_true_to(&info);
+
+    // With nothing there, what is left of a recording does go there.
+    std::fs::remove_file(&path).unwrap();
+    let recording = start(&library, &ffmpeg, asked(), &page).await;
+    let id = recording.info.recording_id.clone();
+    film_something(&library, &recording).await;
+    kill_ffmpeg(&recording).await;
+    assert!(recording.stop().await.is_err());
+    let info = library.get(&id).unwrap();
+    assert_eq!(info.path, path.display().to_string());
+    assert_true_to(&info);
+
+    let recording = start(&library, &ffmpeg, asked(), &page).await;
+    sleep(Duration::from_millis(500)).await;
+    assert_true_to(&recording.stop().await.expect("a whole video"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_recordings_never_share_a_path_nor_touch_other_files() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let path = dir.0.join("take.mp4");
+    // Names a worker might have used for its own, and did not make.
+    let others = [".take.mp4.partial", ".take.mp4.probe"].map(|name| dir.0.join(name));
+    for other in &others {
+        std::fs::write(other, "somebody's").unwrap();
+    }
+    let checked = |path: &Path| check_path(&path.display().to_string(), &library);
+    checked(&path).unwrap();
+    let recording = start(
+        &library,
+        &ffmpeg,
+        plan(Format::Mp4, Some(path.clone())),
+        &page,
+    )
+    .await;
+    let first = recording.info.recording_id.clone();
+
+    // The same file by another way.
+    std::fs::create_dir(dir.0.join("sub")).unwrap();
+    let again = checked(&dir.0.join("sub/../take.mp4")).unwrap();
+    let mut rival = plan(Format::Mp4, Some(again));
+    rival.session_id = "b2".to_string();
+    let refused = Recording::start(
+        library.clone(),
+        ffmpeg.clone(),
+        rival,
+        page.frames.subscribe(),
+        Box::pin(async {}),
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert!(refused.contains(&first), "{refused}");
+    assert_eq!(library.list(None).len(), 1, "nothing is left of it");
+    assert!(library.take_outcome("b2").is_none());
+
+    sleep(Duration::from_millis(500)).await;
+    assert_true_to(&recording.stop().await.expect("the first one is whole"));
+    for other in &others {
+        assert_eq!(std::fs::read(other).unwrap(), b"somebody's");
+    }
+    // The place is free again.
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, Some(path)), &page).await;
+    sleep(Duration::from_millis(300)).await;
+    recording.stop().await.expect("a whole video");
+}
+
+/// A bus that never answers.
+struct Silence;
+
+#[async_trait]
+impl EventSink for Silence {
+    fn is_observed(&self, _kind: EventKind, _session_id: &str) -> bool {
+        true
+    }
+
+    async fn call(&self, _kind: EventKind, _event: Value) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_that_does_not_answer_holds_no_start_and_no_stop() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = Library::open(
+        &dir.0,
+        WorkerConfig::default().into_shared(),
+        Arc::new(Emitter::new(Arc::new(Silence))),
+    );
+    let page = Page::new((640, 480));
+    let whole = async {
+        let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+        sleep(Duration::from_millis(500)).await;
+        let info = recording.stop().await.expect("a whole video");
+        library.delete(&info.recording_id).unwrap()
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), whole).await;
+    assert_eq!(done, Ok(true));
+}
+
+/// The clock is paused: the limits pass at once.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn an_ffmpeg_that_hangs_is_given_up_and_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new();
+    let path = dir.0.join("ffmpeg");
+    let pid = dir.0.join("pid");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 600\n",
+        pid.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let probe = tokio::spawn(async move { Ffmpeg::at(&path).await });
+    // Real time, for the script to begin before the limit is let to pass.
+    for _ in 0..500 {
+        if pid.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        tokio::task::yield_now().await;
+    }
+    let error = probe.await.unwrap().unwrap_err();
+    assert!(error.contains("did not answer in 10 s"), "{error}");
+    let pid: i32 = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signal 0 only asks whether the script started above is there.
+    let there = || unsafe { libc::kill(pid, 0) } == 0;
+    for _ in 0..500 {
+        if !there() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(!there(), "it was left behind");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encoder_nobody_waits_for_any_more_is_ended() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let (encoding, feed) = ffmpeg
+        .encode(
+            Format::Mp4,
+            Size::new(640, 480),
+            &dir.0.join("film.mkv"),
+            Arc::default(),
+        )
+        .unwrap();
+    let pid = encoding.pid().unwrap() as i32;
+    // SAFETY: signal 0 only asks whether the ffmpeg started above is there.
+    let there = || unsafe { libc::kill(pid, 0) } == 0;
+    assert!(there());
+    drop(encoding);
+    let began = Instant::now();
+    while there() && began.elapsed() < Duration::from_secs(5) {
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!there(), "it goes on waiting for pictures");
+    // Its input was open all along: that did not end it.
+    drop(feed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_whose_record_was_not_written_is_found_at_the_next_start() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let first = library(&dir);
+    let page = Page::new((640, 480));
+    let theirs = dir.0.join("theirs.mp4");
+    let old = dir.0.join("old.mp4");
+    let mut ids = Vec::new();
+    for path in [None, Some(theirs.clone()), Some(old.clone())] {
+        let recording = start(&first, &ffmpeg, plan(Format::Mp4, path), &page).await;
+        let id = recording.info.recording_id.clone();
+        // The still is noted in the record too, whenever it is ready.
+        wait_until(|| first.get(&id).unwrap().has_poster).await;
+        // What stays on disk when the last write of the record fails.
+        let record = first.dir().join(format!("{id}.json"));
+        let begun = std::fs::read(&record).unwrap();
+        sleep(Duration::from_millis(500)).await;
+        recording.stop().await.unwrap();
+        std::fs::write(&record, begun).unwrap();
+        ids.push(id);
+    }
+    // This one is from before its recording: somebody else's.
+    let before = std::time::SystemTime::now() - Duration::from_secs(3_600);
+    let file = std::fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(before).unwrap();
+
+    let (next, changes) = library_with(&dir, WorkerConfig::default());
+    assert!(next.list(None).is_empty());
+    next.spawn_keeper();
+    changes.first(3).await;
+    for id in &ids[..2] {
+        let info = next.get(id).unwrap();
+        assert_eq!(info.state, RecordingState::Recovered);
+        assert_true_to(&info);
+    }
+    assert_eq!(
+        next.get(&ids[1]).unwrap().path,
+        theirs.display().to_string()
+    );
+    assert!(next.get(&ids[2]).is_err());
+    assert!(old.exists(), "not ours to delete");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_its_tab_ended_is_told_to_the_next_stop() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    sleep(Duration::from_millis(500)).await;
+    let info = recording.close().await.unwrap();
+    let mut told = library.take_outcome("b1").expect("an outcome");
+    let told = told.wait_for(Option::is_some).await.unwrap().clone();
+    assert_eq!(told, Some(Ok(info)));
+    assert!(library.take_outcome("b1").is_none(), "once");
+
+    // One that was stopped has told already.
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    sleep(Duration::from_millis(300)).await;
+    recording.stop().await.unwrap();
+    assert!(library.take_outcome("b1").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_recording_makes_room_for_itself() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    planted(&dir, "rec-big", 1, 1024 * 1024);
+    let config = WorkerConfig {
+        recordings_max_mb: 1,
+        ..WorkerConfig::default()
+    };
+    let (library, changes) = library_with(&dir, config);
+    library.spawn_keeper();
+    let page = Page::new((640, 480));
+    let recording = start(&library, &ffmpeg, plan(Format::Mp4, None), &page).await;
+    sleep(Duration::from_millis(500)).await;
+    let id = recording.stop().await.unwrap().recording_id;
+    changes.first(3).await;
+    let ids: Vec<String> = library
+        .list(None)
+        .into_iter()
+        .map(|i| i.recording_id)
+        .collect();
+    assert_eq!(ids, [id]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -545,6 +990,27 @@ fn a_wrong_path_is_refused_before_anything_is_recorded() {
     for ours in ["recordings/a.mp4", "recordings/../recordings/a.mp4"] {
         assert!(refused(dir.0.join(ours)).contains("keeps its own"));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let there = dir.0.join("there.mp4");
+        std::fs::write(&there, "protected").unwrap();
+        std::fs::set_permissions(&there, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // The superuser may write to anything.
+        if std::fs::File::options().append(true).open(&there).is_err() {
+            assert!(refused(there.clone()).contains("cannot replace"));
+        }
+        std::fs::set_permissions(&there, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link = dir.0.join("link.mp4");
+        symlink(&there, &link).unwrap();
+        // What a link leads to is what gets replaced.
+        let led = check_path(&link.display().to_string(), &library).unwrap();
+        assert_eq!(led, there.canonicalize().unwrap());
+        assert_eq!(std::fs::read(&there).unwrap(), b"protected");
+        std::fs::remove_file(&there).unwrap();
+        assert!(refused(link.clone()).contains("leads nowhere"));
+        std::fs::remove_file(&link).unwrap();
+    }
     let good = dir.0.join("a.mp4");
     let checked = check_path(&good.display().to_string(), &library);
     assert_eq!(checked, Ok(good));
@@ -570,7 +1036,7 @@ async fn the_library_lists_reads_and_deletes_by_id() {
     assert!(library.list(Some("b2")).is_empty());
     for error in [
         library.read(&id, 0, 1).unwrap_err(),
-        library.delete(&id).await.unwrap_err(),
+        library.delete(&id).unwrap_err(),
     ] {
         assert!(error.contains("still being recorded"), "{error}");
     }
@@ -603,7 +1069,7 @@ async fn the_library_lists_reads_and_deletes_by_id() {
     // An id is a name, never a way to a file.
     for name in ["../tabs", "/etc/hostname", "", "."] {
         assert!(library.get(name).unwrap_err().contains("no recording"));
-        assert!(library.delete(name).await.is_err());
+        assert!(library.delete(name).is_err());
     }
 
     // Another worker over the same folder finds it whole.
@@ -614,13 +1080,10 @@ async fn the_library_lists_reads_and_deletes_by_id() {
     );
     assert_eq!(again.get(&id).unwrap(), shown);
 
-    assert!(library.delete(&id).await.unwrap());
+    assert!(library.delete(&id).unwrap());
     let left: Vec<_> = std::fs::read_dir(library.dir()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!(
-        *changes.0.lock().unwrap(),
-        ["started", "finished", "deleted"]
-    );
+    assert_eq!(changes.first(3).await, ["started", "finished", "deleted"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -657,7 +1120,7 @@ async fn a_film_a_crash_cut_is_finished_at_the_next_start() {
     let page = Page::new((640, 480));
     let recording = start(&first, &ffmpeg, plan(Format::Mp4, None), &page).await;
     let id = recording.info.recording_id.clone();
-    sleep(Duration::from_secs(4)).await;
+    let took = film_something(&first, &recording).await;
 
     // What a crash leaves at this moment, in the folder of a new worker.
     let after = Dir::new();
@@ -680,18 +1143,14 @@ async fn a_film_a_crash_cut_is_finished_at_the_next_start() {
     assert!(next.list(None).is_empty(), "not shown before it is whole");
     assert!(next.get(&id).is_err());
     next.spawn_keeper();
-    let mut waited = 0;
-    while changes.0.lock().unwrap().len() < 2 && waited < 300 {
-        sleep(Duration::from_millis(100)).await;
-        waited += 1;
-    }
+    changes.first(2).await;
     let list = next.list(None);
     assert_eq!(list.len(), 1, "{list:?}");
     assert_eq!(list[0].recording_id, id);
     assert_eq!(list[0].state, RecordingState::Recovered);
     assert!(list[0].note.as_ref().unwrap().contains("worker ended"));
     let probe = assert_true_to(&list[0]);
-    assert!((1.0..=4.5).contains(&probe.seconds), "{probe:?}");
+    assert!((0.3..=took + 0.5).contains(&probe.seconds), "{probe:?}");
     let left = std::fs::read_dir(next.dir()).unwrap().count();
     assert_eq!(left, 3, "the video, its record and its still");
 
@@ -731,11 +1190,7 @@ async fn the_limits_delete_what_is_old_and_then_what_is_too_much() {
     };
     let (library, changes) = library_with(&dir, config);
     library.spawn_keeper();
-    let mut waited = 0;
-    while changes.0.lock().unwrap().len() < 2 && waited < 100 {
-        sleep(Duration::from_millis(50)).await;
-        waited += 1;
-    }
+    changes.first(2).await;
     let ids: Vec<String> = library
         .list(None)
         .into_iter()
@@ -750,6 +1205,12 @@ async fn the_limits_delete_what_is_old_and_then_what_is_too_much() {
 struct Shelf {
     absent: bool,
     refuses_at: Option<u64>,
+    /// Bytes it takes at a time; 64 KiB when 0.
+    chunk_bytes: u64,
+    /// Whose recording is deleted while the last chunk is on its way.
+    loses: Option<(Arc<Library>, String)>,
+    /// Held: the chunks wait for a permit.
+    gate: Option<tokio::sync::Semaphore>,
     calls: Mutex<Vec<String>>,
     started: Mutex<Value>,
     bytes: Mutex<Vec<u8>>,
@@ -774,7 +1235,11 @@ impl Storage for Shelf {
                 }
                 "storage::uploadStart" => {
                     *self.started.lock().unwrap() = input;
-                    Ok(json!({ "upload_id": "u1", "chunk_bytes": 1_000 }))
+                    let chunk_bytes = match self.chunk_bytes {
+                        0 => 64 * 1024,
+                        bytes => bytes,
+                    };
+                    Ok(json!({ "upload_id": "u1", "chunk_bytes": chunk_bytes }))
                 }
                 "storage::uploadChunk" => {
                     let mut bytes = self.bytes.lock().unwrap();
@@ -789,6 +1254,9 @@ impl Storage for Shelf {
                     }
                 }
                 "storage::uploadFinish" => {
+                    if let Some((library, id)) = &self.loses {
+                        library.delete(id).unwrap();
+                    }
                     let hash = Sha256::digest(&*self.bytes.lock().unwrap());
                     assert_eq!(input["sha256"], STANDARD.encode(hash));
                     Ok(json!({ "uri": "iii://storage/studio/demo/x.mp4", "size": 1 }))
@@ -797,45 +1265,62 @@ impl Storage for Shelf {
                 other => panic!("unexpected call of {other}"),
             }
         };
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            if let (Some(gate), "storage::uploadChunk") = (&self.gate, function) {
+                gate.acquire().await.unwrap().forget();
+            }
+            answer
+        })
     }
+}
+
+/// `keep` with nothing named.
+async fn keep_in(shelf: Arc<Shelf>, library: &Arc<Library>, id: &str) -> Result<Kept, String> {
+    keep(shelf, library.clone(), id.to_string(), None, None).await
+}
+
+/// Recordings of 150,000 bytes that tell where they are: two whole chunks of
+/// the shelf and one that is not.
+fn library_to_keep(dir: &Dir, ids: &[&str]) -> (Arc<Library>, Arc<Changes>, Vec<u8>) {
+    let bytes: Vec<u8> = (0..150_000_u32).map(|n| (n % 251) as u8).collect();
+    for id in ids {
+        planted(dir, id, 1, bytes.len());
+        let video = dir.0.join("recordings").join(format!("{id}.mp4"));
+        std::fs::write(video, &bytes).unwrap();
+    }
+    let (library, changes) = library_with(dir, WorkerConfig::default());
+    (library, changes, bytes)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recording_is_kept_in_storage_whole() {
     let dir = Dir::new();
-    planted(&dir, "rec-1", 1, 0);
-    planted(&dir, "rec-2", 1, 0);
-    // Bytes that tell where they are, and a last chunk that is not full.
-    let bytes: Vec<u8> = (0..4_321_u32).map(|n| (n % 251) as u8).collect();
-    let folder = dir.0.join("recordings");
-    for id in ["rec-1", "rec-2"] {
-        std::fs::write(folder.join(format!("{id}.mp4")), &bytes).unwrap();
-        let record = folder.join(format!("{id}.json"));
-        let json = std::fs::read_to_string(&record).unwrap();
-        let json = json.replace("\"size_bytes\":0", "\"size_bytes\":4321");
-        std::fs::write(&record, json).unwrap();
-    }
-    let (library, changes) = library_with(&dir, WorkerConfig::default());
+    let (library, changes, bytes) = library_to_keep(&dir, &["rec-1", "rec-2"]);
 
-    let shelf = Shelf::default();
-    let info = keep(&shelf, &library, "rec-1", None, Some("/demo/"))
+    let shelf = Arc::new(Shelf::default());
+    let folder = Some("/demo/".to_string());
+    let kept = keep(shelf.clone(), library.clone(), "rec-1".into(), None, folder)
         .await
         .unwrap();
-    let kept = info.kept.unwrap();
-    assert_eq!((&*kept.bucket, &*kept.key), ("studio", "demo/rec-1.mp4"));
-    assert_eq!(kept.uri.as_deref(), Some("iii://storage/studio/demo/x.mp4"));
+    let copy = kept.copy;
+    assert_eq!((&*copy.bucket, &*copy.key), ("studio", "demo/rec-1.mp4"));
+    assert_eq!(copy.uri.as_deref(), Some("iii://storage/studio/demo/x.mp4"));
+    assert_eq!(kept.size_bytes, 150_000);
     assert_eq!(*shelf.bytes.lock().unwrap(), bytes);
     let started = shelf.started.lock().unwrap().clone();
     assert_eq!(started["content_type"], "video/mp4");
-    assert_eq!(started["size"], 4_321);
+    assert_eq!(started["size"], 150_000);
+    let sent = shelf.calls.lock().unwrap().clone();
+    let chunks = sent.iter().filter(|c| *c == "storage::uploadChunk").count();
+    assert_eq!(chunks, 3);
     assert_eq!(library.get("rec-1").unwrap().kept.unwrap().bucket, "studio");
-    assert_eq!(*changes.0.lock().unwrap(), ["kept"]);
+    assert_eq!(changes.first(1).await, ["kept"]);
 
     // A bucket that is named is not looked for.
-    let shelf = Shelf::default();
-    let named = keep(&shelf, &library, "rec-2", Some("client"), None).await;
-    assert_eq!(named.unwrap().kept.unwrap().key, "recordings/rec-2.mp4");
+    let shelf = Arc::new(Shelf::default());
+    let bucket = Some("client".to_string());
+    let named = keep(shelf.clone(), library.clone(), "rec-2".into(), bucket, None).await;
+    assert_eq!(named.unwrap().copy.key, "recordings/rec-2.mp4");
     assert!(
         !shelf
             .calls
@@ -844,26 +1329,78 @@ async fn a_recording_is_kept_in_storage_whole() {
             .contains(&"storage::listBuckets".into())
     );
 
-    // Half an upload is given up, and the recording stays as it was.
-    let shelf = Shelf {
-        refuses_at: Some(2_000),
-        ..Shelf::default()
-    };
-    let error = keep(&shelf, &library, "rec-1", None, None)
-        .await
-        .unwrap_err();
-    assert!(error.contains("the bucket was removed"), "{error}");
-    let calls = shelf.calls.lock().unwrap().clone();
-    assert_eq!(calls.last().unwrap(), "storage::uploadAbort");
-
-    let shelf = Shelf {
+    let shelf = Arc::new(Shelf {
         absent: true,
         ..Shelf::default()
-    };
-    let error = keep(&shelf, &library, "rec-1", None, None)
-        .await
-        .unwrap_err();
+    });
+    let error = keep_in(shelf.clone(), &library, "rec-1").await.unwrap_err();
     assert!(error.contains("no storage worker"), "{error}");
-    let error = keep(&shelf, &library, "rec-1", None, Some("../x")).await;
+    let folder = Some("../x".to_string());
+    let error = keep(shelf, library.clone(), "rec-1".into(), None, folder).await;
     assert!(error.unwrap_err().contains("not a folder"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_an_upload_is_given_up() {
+    let dir = Dir::new();
+    let (library, _, _) = library_to_keep(&dir, &["rec-1"]);
+    for (shelf, words) in [
+        (
+            Shelf {
+                refuses_at: Some(65_536),
+                ..Shelf::default()
+            },
+            "the bucket was removed",
+        ),
+        // Pieces of a byte would be 150,000 calls.
+        (
+            Shelf {
+                chunk_bytes: 1,
+                ..Shelf::default()
+            },
+            "only 1 bytes at a time",
+        ),
+    ] {
+        let shelf = Arc::new(shelf);
+        let error = keep_in(shelf.clone(), &library, "rec-1").await.unwrap_err();
+        assert!(error.contains(words), "{error}");
+        let calls = shelf.calls.lock().unwrap().clone();
+        assert_eq!(calls.last().unwrap(), "storage::uploadAbort");
+        assert!(calls.len() < 6, "{calls:?}");
+        assert!(library.get("rec-1").unwrap().kept.is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_who_leaves_does_not_break_an_upload_off() {
+    let dir = Dir::new();
+    let (library, changes, bytes) = library_to_keep(&dir, &["rec-1"]);
+    let shelf = Arc::new(Shelf {
+        gate: Some(tokio::sync::Semaphore::new(1)),
+        ..Shelf::default()
+    });
+    let call = {
+        let (shelf, library) = (shelf.clone(), library.clone());
+        tokio::spawn(async move { keep_in(shelf, &library, "rec-1").await })
+    };
+    wait_until(|| shelf.calls.lock().unwrap().len() >= 4).await;
+    call.abort();
+    assert!(call.await.unwrap_err().is_cancelled());
+    shelf.gate.as_ref().unwrap().add_permits(10);
+    assert_eq!(changes.first(1).await, ["kept"]);
+    assert_eq!(*shelf.bytes.lock().unwrap(), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_deleted_while_it_is_sent_is_still_kept() {
+    let dir = Dir::new();
+    let (library, _, bytes) = library_to_keep(&dir, &["rec-1"]);
+    let shelf = Arc::new(Shelf {
+        loses: Some((library.clone(), "rec-1".to_string())),
+        ..Shelf::default()
+    });
+    let kept = keep_in(shelf.clone(), &library, "rec-1").await.unwrap();
+    assert_eq!(kept.copy.key, "recordings/rec-1.mp4");
+    assert_eq!(*shelf.bytes.lock().unwrap(), bytes);
+    assert!(library.get("rec-1").is_err());
 }

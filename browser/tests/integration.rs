@@ -4663,7 +4663,12 @@ async fn a_tab_is_recorded_in_real_time_and_kept() {
     sleep(Duration::from_millis(2_500)).await;
     let took = began.elapsed().as_secs_f64();
     call("browser::sessions::stop", json!({ "session_id": sid })).await;
+    let told = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(told["ok"], true, "{told}");
+    let again = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(again["ok"], false, "{again}");
     let listed = call("browser::recording::list", json!({})).await;
+    assert_eq!(listed["recordings"][0]["path"], told["path"], "{listed}");
     let list = listed["recordings"].as_array().expect("a list");
     assert_eq!(list.len(), 2, "{listed}");
     assert_eq!(list[0]["state"], "ready", "{listed}");

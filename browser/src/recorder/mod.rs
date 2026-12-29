@@ -29,7 +29,7 @@ use tokio::time::Instant;
 use crate::events::RecordingChange;
 use crate::session::{LatestFrame, Session, Sessions, jpeg_size, now_ms};
 use encoder::{Ffmpeg, Format, Size, finish_budget};
-use library::{Library, RecordingInfo, RecordingState, Running};
+use library::{Library, Outcome, RecordingInfo, RecordingState, Running};
 
 /// The longest `requested_by` and title a record keeps.
 const LABEL_CHARS: usize = 200;
@@ -79,8 +79,9 @@ pub struct Recording {
     pub info: RecordingInfo,
     /// The process to look at when a recording goes wrong.
     pub ffmpeg_pid: Option<u32>,
-    stop: watch::Sender<bool>,
-    outcome: watch::Receiver<Option<Result<RecordingInfo, String>>>,
+    library: Arc<Library>,
+    stop: watch::Sender<Option<Instant>>,
+    outcome: Outcome,
 }
 
 impl Recording {
@@ -101,12 +102,12 @@ impl Recording {
         let size = Size::of_film(Size::new(width, height), css);
 
         library.create_dir()?;
-        let id = library.new_id();
+        let id = Library::new_id();
         let path = match &plan.path {
             Some(path) => path.clone(),
             None => library.own_path(&id, plan.format),
         };
-        let (encoding, mut feed) = ffmpeg.encode(plan.format, size, &library.film_path(&id))?;
+        let place = plan.path.as_deref().map(place_of).transpose()?;
         let even = size.even();
         // An incognito tab leaves no trace of what it was: the video is what
         // the caller asked for, the page's name, address and still are not.
@@ -138,17 +139,17 @@ impl Recording {
             expires_ms: None,
             missing: false,
         };
-        let encoded = encoding.encoded();
+        let encoded = Arc::new(AtomicU64::new(0));
         let running = Running {
             began: Instant::now(),
-            encoded: Box::new(encoded),
+            encoded: encoded.clone(),
+            place,
         };
-        if let Err(error) = library.begin(info.clone(), running) {
-            drop(feed);
-            let _ = encoding.broken().await;
-            library.cancel(&id);
-            return Err(error);
-        }
+        library.begin(info.clone(), running)?;
+        let film = library.film_path(&id);
+        let (encoding, mut feed) = ffmpeg
+            .encode(plan.format, size, &film, encoded.clone())
+            .inspect_err(|_| library.cancel(&id))?;
         if !plan.incognito {
             let (library, id, picture) = (library.clone(), id.clone(), picture.clone());
             tokio::task::spawn_blocking(move || {
@@ -159,16 +160,17 @@ impl Recording {
         }
 
         let ffmpeg_pid = encoding.pid();
-        let (stop, stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(None);
         let (done, outcome) = watch::channel(None);
-        let session_id = info.session_id.clone();
+        library.changed(&id, &info.session_id, RecordingChange::Started);
+        library.follow(&info.session_id, outcome.clone());
+        let keeper = library.clone();
         tokio::spawn(async move {
-            library
-                .changed(&id, &session_id, RecordingChange::Started)
-                .await;
             let written = AtomicU64::new(0);
-            let encoded = encoding.encoded();
-            let left = || written.load(Ordering::Relaxed).saturating_sub(encoded());
+            let left = || {
+                let encoded = encoded.load(Ordering::Relaxed);
+                written.load(Ordering::Relaxed).saturating_sub(encoded)
+            };
             let mut pictures = TabPictures::new(frames);
             let filmed = tokio::select! {
                 end = clock::run(&mut feed, &mut pictures, picture, stopped.clone(), &written) => {
@@ -195,6 +197,7 @@ impl Recording {
         Ok(Self {
             info,
             ffmpeg_pid,
+            library: keeper,
             stop,
             outcome,
         })
@@ -207,50 +210,77 @@ impl Recording {
 
     /// Stop, and wait for the video. A video cut short is an error, which
     /// says what was kept of it.
-    pub async fn stop(mut self) -> Result<RecordingInfo, String> {
-        let _ = self.stop.send(true);
-        let result = match self.outcome.wait_for(Option::is_some).await {
-            Ok(result) => result.clone(),
-            Err(_) => None,
-        };
-        let info = result.ok_or("the recorder ended without a result")??;
-        match info.state {
-            RecordingState::Ready => Ok(info),
-            _ => Err(info.cut_short()),
-        }
+    pub async fn stop(self) -> Result<RecordingInfo, String> {
+        self.library.take_outcome(&self.info.session_id);
+        self.close().await
+    }
+
+    /// The same when nobody asked: the tab closed. The next stop of that
+    /// tab is still told how it came out.
+    pub async fn close(self) -> Result<RecordingInfo, String> {
+        let _ = self.stop.send(Some(Instant::now()));
+        came_out(self.outcome.clone()).await
+    }
+}
+
+/// Wait for a recording that was told to stop.
+async fn came_out(mut outcome: Outcome) -> Result<RecordingInfo, String> {
+    let result = match outcome.wait_for(Option::is_some).await {
+        Ok(result) => result.clone(),
+        Err(_) => None,
+    };
+    let info = result.ok_or("the recorder ended without a result")??;
+    match info.state {
+        RecordingState::Ready => Ok(info),
+        _ => Err(info.cut_short()),
     }
 }
 
 /// Resolves when a stopped recording has waited too long for the encoder.
-async fn overdue(mut stop: watch::Receiver<bool>, left: &(dyn Fn() -> u64 + Sync)) {
+async fn overdue(mut stop: clock::Stop, left: &(dyn Fn() -> u64 + Sync)) {
     clock::asked(&mut stop).await;
     tokio::time::sleep(finish_budget(left())).await;
 }
 
-/// The place a caller asks for, checked before anything is recorded, so a
-/// wrong one is not found out at the stop.
-pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
-    let given = Path::new(path.trim());
-    if !given.is_absolute() {
+/// `path` with nothing in it that has two names: whatever `..` and links
+/// lead to its folder.
+fn place_of(path: &Path) -> Result<PathBuf, String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!(
-            "the path '{path}' is not absolute; give the whole path, or leave `path` out to \
-             keep the recording in the worker"
+            "the path '{}' does not name a file",
+            path.display()
         ));
-    }
-    let (Some(folder), Some(_)) = (given.parent(), given.file_name()) else {
-        return Err(format!("the path '{path}' does not name a file"));
     };
-    // The folder itself, whatever `..` and links lead to it.
     let folder = folder.canonicalize().map_err(|e| {
         format!(
             "the folder '{}' cannot be used: {e}; create it first",
             folder.display()
         )
     })?;
+    Ok(folder.join(name))
+}
+
+/// The place a caller asks for, checked before anything is recorded, so a
+/// wrong one is not found out at the stop. Nothing that is there is touched.
+pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
+    let mut given = PathBuf::from(path.trim());
+    if !given.is_absolute() {
+        return Err(format!(
+            "the path '{path}' is not absolute; give the whole path, or leave `path` out to \
+             keep the recording in the worker"
+        ));
+    }
+    if given.is_symlink() {
+        // The file it leads to is the one to replace, not the link.
+        given = given
+            .canonicalize()
+            .map_err(|e| format!("'{path}' is a link that leads nowhere: {e}"))?;
+    }
+    let place = place_of(&given)?;
     if library
         .dir()
         .canonicalize()
-        .is_ok_and(|ours| folder.starts_with(ours))
+        .is_ok_and(|ours| place.starts_with(ours))
     {
         return Err(
             "that is the folder the worker keeps its own recordings in; leave `path` out to \
@@ -261,11 +291,28 @@ pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
     if given.is_dir() {
         return Err(format!("'{}' is a folder", given.display()));
     }
-    let probe = encoder::partial_of(given)?;
-    std::fs::File::create(&probe)
-        .map_err(|e| format!("cannot write in '{}': {e}", folder.display()))?;
+    if given.exists() {
+        if !given.is_file() {
+            return Err(format!("'{}' is not a file", given.display()));
+        }
+        // It is replaced at the end, and a file that is protected is not to
+        // be replaced.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&given)
+            .map_err(|e| format!("cannot replace '{}': {e}", given.display()))?;
+    }
+    let probe = given.with_file_name(format!(
+        ".browser-recording-{}.probe",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| format!("cannot write next to '{}': {e}", given.display()))?;
     let _ = std::fs::remove_file(probe);
-    Ok(given.to_path_buf())
+    Ok(given)
 }
 
 impl Sessions {
@@ -280,14 +327,7 @@ impl Sessions {
     ) -> Result<RecordingInfo, String> {
         let path = path.map(|p| check_path(p, &self.recordings)).transpose()?;
         let format = Format::choose(format, path.as_deref())?;
-        // Held to the end: two starts cannot both record.
-        let mut slot = session.recording.lock().await;
-        if let Some(running) = slot.as_ref().filter(|recording| !recording.over()) {
-            return Err(format!(
-                "session '{}' is already being recorded ({}); stop it first",
-                session.id, running.info.recording_id
-            ));
-        }
+        // Before the tab's lock: a stop and a close wait for it.
         let ffmpeg = Ffmpeg::find().await.map_err(|error| {
             if error == encoder::MISSING {
                 format!("{error}: {}", encoder::MISSING_HOW)
@@ -296,6 +336,14 @@ impl Sessions {
             }
         })?;
         ffmpeg.check(format)?;
+        // Held to the end: two starts cannot both record.
+        let mut slot = session.recording.lock().await;
+        if let Some(running) = slot.as_ref().filter(|recording| !recording.over()) {
+            return Err(format!(
+                "session '{}' is already being recorded ({}); stop it first",
+                session.id, running.info.recording_id
+            ));
+        }
         let frames = self.hold_frames(session).await?;
         let released: BoxFuture<'static, ()> = {
             let (sessions, session) = (self.clone(), session.clone());
@@ -333,11 +381,16 @@ impl Sessions {
         Ok(info)
     }
 
-    /// Stop a tab's recording and wait for its video. None when nothing was
-    /// recording.
+    /// Stop a tab's recording and wait for its video. One that ended because
+    /// the tab closed is told once too. None when there was none.
     pub async fn stop_recording(&self, session_id: &str) -> Option<Result<RecordingInfo, String>> {
-        let session = self.get(session_id)?;
-        let recording = session.recording.lock().await.take()?;
-        Some(recording.stop().await)
+        let running = match self.get(session_id) {
+            Some(session) => session.recording.lock().await.take(),
+            None => None,
+        };
+        match running {
+            Some(recording) => Some(recording.stop().await),
+            None => Some(came_out(self.recordings.take_outcome(session_id)?).await),
+        }
     }
 }

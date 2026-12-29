@@ -6,6 +6,7 @@
 //! whole video is there.
 
 use std::io::Read;
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -20,8 +21,12 @@ use crate::session::now_ms;
 
 /// The folder of a bucket recordings go to when the caller names none.
 const FOLDER: &str = "recordings";
-/// Half of what the storage worker takes at once: a bus message of 5 MB.
+/// A chunk of the video: 5.6 MB as base64 on the bus, which takes messages
+/// of 64 MB, and half of what the storage worker takes at once (8 MiB).
 const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Under this a video would take thousands of calls: whatever announces less
+/// is not a storage worker that can take it.
+const CHUNK_LEAST: u64 = 64 * 1024;
 const CALL_TIMEOUT_MS: u64 = 60_000;
 
 /// The storage worker, or what stands for it in the tests.
@@ -46,17 +51,44 @@ impl Storage for IIIClient {
     }
 }
 
+/// Where a recording was put.
+#[derive(Debug, Clone)]
+pub struct Kept {
+    pub copy: KeptCopy,
+    pub size_bytes: u64,
+}
+
 /// Copy recording `id` into `bucket` (the only one that takes writes when
 /// None) under `folder`, and remember where it went. The recording stays in
-/// the worker.
+/// the worker. It runs on a task of its own: a caller who goes away leaves
+/// no half upload behind.
 pub async fn keep(
+    storage: Arc<dyn Storage>,
+    library: Arc<Library>,
+    id: String,
+    bucket: Option<String>,
+    folder: Option<String>,
+) -> Result<Kept, String> {
+    let sending = async move {
+        let (bucket, folder) = (bucket.as_deref(), folder.as_deref());
+        send_recording(&*storage, &library, &id, bucket, folder).await
+    };
+    tokio::spawn(sending)
+        .await
+        .map_err(|e| format!("the upload broke off: {e}"))?
+}
+
+async fn send_recording(
     storage: &dyn Storage,
-    library: &Library,
+    library: &Arc<Library>,
     id: &str,
     bucket: Option<&str>,
     folder: Option<&str>,
-) -> Result<RecordingInfo, String> {
-    let (info, mut file) = library.open_video(id)?;
+) -> Result<Kept, String> {
+    let (info, file) = {
+        let (library, id) = (library.clone(), id.to_string());
+        on_disk(move || library.open_video(&id)).await?
+    };
     let key = key_of(&info, folder)?;
     let bucket = match bucket.map(str::trim).filter(|bucket| !bucket.is_empty()) {
         Some(bucket) => bucket.to_string(),
@@ -79,15 +111,21 @@ pub async fn keep(
         .ok_or("the storage worker opened no upload")?
         .to_string();
     let most = started["chunk_bytes"].as_u64().unwrap_or(CHUNK_BYTES);
-    let sent = send(
-        storage,
-        id,
-        &upload,
-        &mut file,
-        info.size_bytes,
-        most.clamp(1, CHUNK_BYTES),
-    )
-    .await;
+    let sent = if most < CHUNK_LEAST {
+        Err(format!(
+            "the storage worker takes only {most} bytes at a time, too few for a video"
+        ))
+    } else {
+        send(
+            storage,
+            id,
+            &upload,
+            file,
+            info.size_bytes,
+            most.min(CHUNK_BYTES),
+        )
+        .await
+    };
     let finished = match sent {
         Ok(finished) => finished,
         Err(error) => {
@@ -96,13 +134,17 @@ pub async fn keep(
             return Err(error);
         }
     };
-    let kept = KeptCopy {
+    let copy = KeptCopy {
         bucket,
         key,
         uri: finished["uri"].as_str().map(str::to_string),
         kept_ms: now_ms(),
     };
-    library.kept(id, kept).await
+    library.kept(id, copy.clone());
+    Ok(Kept {
+        copy,
+        size_bytes: info.size_bytes,
+    })
 }
 
 /// Send the whole file and commit it.
@@ -110,35 +152,47 @@ async fn send(
     storage: &dyn Storage,
     id: &str,
     upload: &str,
-    file: &mut std::fs::File,
+    mut file: std::fs::File,
     size: u64,
     chunk_bytes: u64,
 ) -> Result<Value, String> {
     let mut hash = Sha256::new();
     let mut offset = 0;
     while offset < size {
-        let mut chunk = Vec::new();
-        file.by_ref()
-            .take(chunk_bytes.min(size - offset))
-            .read_to_end(&mut chunk)
-            .map_err(|e| format!("cannot read the recording: {e}"))?;
-        if chunk.is_empty() {
+        let want = chunk_bytes.min(size - offset);
+        let read;
+        let body;
+        (file, hash, read, body) = on_disk(move || {
+            let mut chunk = Vec::new();
+            file.by_ref()
+                .take(want)
+                .read_to_end(&mut chunk)
+                .map_err(|e| format!("cannot read the recording: {e}"))?;
+            hash.update(&chunk);
+            Ok((file, hash, chunk.len() as u64, STANDARD.encode(&chunk)))
+        })
+        .await?;
+        if read == 0 {
             return Err("the recording got shorter while it was being sent".to_string());
         }
-        hash.update(&chunk);
-        let input = json!({
-            "upload_id": upload,
-            "offset": offset,
-            "body_base64": STANDARD.encode(&chunk),
-        });
+        let input = json!({ "upload_id": upload, "offset": offset, "body_base64": body });
         ask(storage, id, "storage::uploadChunk", input).await?;
-        offset += chunk.len() as u64;
+        offset += read;
     }
     let input = json!({
         "upload_id": upload,
         "sha256": STANDARD.encode(hash.finalize()),
     });
     ask(storage, id, "storage::uploadFinish", input).await
+}
+
+/// Work on the disk, and on megabytes at a time, off the async threads.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 async fn ask(

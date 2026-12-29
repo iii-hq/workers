@@ -49,9 +49,14 @@ fn tick_slot(elapsed: Duration) -> u64 {
     slot_at(elapsed + Duration::from_micros(500_000 / RATE))
 }
 
-/// Resolves once a recording is asked to stop, or whoever could ask is gone.
-pub async fn asked(stop: &mut watch::Receiver<bool>) {
-    let _ = stop.wait_for(|stop| *stop).await;
+/// When a recording was asked to stop, once it was.
+pub type Stop = watch::Receiver<Option<Instant>>;
+
+/// Resolves once a recording is asked to stop, or whoever could ask is gone,
+/// with the moment of it.
+pub async fn asked(stop: &mut Stop) -> Instant {
+    let at = stop.wait_for(Option::is_some).await;
+    at.ok().and_then(|at| *at).unwrap_or_else(Instant::now)
 }
 
 /// Film until `stop`, beginning with `first` in slot 0 and ending with the
@@ -61,7 +66,7 @@ pub async fn run<F: Film>(
     film: &mut F,
     pictures: &mut dyn Pictures,
     first: Vec<u8>,
-    mut stop: watch::Receiver<bool>,
+    mut stop: Stop,
     written: &AtomicU64,
 ) -> std::io::Result<()> {
     let began = Instant::now();
@@ -77,13 +82,13 @@ pub async fn run<F: Film>(
     loop {
         let stopping = tokio::select! {
             biased;
-            _ = asked(&mut stop) => true,
-            _ = ticks.tick() => false,
+            at = asked(&mut stop) => Some(at),
+            _ = ticks.tick() => None,
         };
-        let slot = if stopping {
-            slot_at(began.elapsed())
-        } else {
-            tick_slot(began.elapsed())
+        let slot = match stopping {
+            // The moment it was asked: the encoder may have held us since.
+            Some(at) => slot_at(at.saturating_duration_since(began)),
+            None => tick_slot(began.elapsed()),
         };
         if slot > last {
             if let Some(newer) = pictures.fresh() {
@@ -93,7 +98,7 @@ pub async fn run<F: Film>(
             written.fetch_add(1, Ordering::Relaxed);
             last = slot;
         }
-        if stopping {
+        if stopping.is_some() {
             return Ok(());
         }
     }
@@ -164,12 +169,12 @@ mod tests {
                 .collect(),
             shown: Some(0),
         };
-        let (stop, stopped) = watch::channel(false);
+        let (stop, stopped) = watch::channel(None);
         let written = AtomicU64::new(0);
         let shots = roll.shots.clone();
         tokio::spawn(async move {
             tokio::time::sleep(long).await;
-            let _ = stop.send(true);
+            let _ = stop.send(Some(Instant::now()));
         });
         let end = run(&mut roll, &mut pictures, vec![0], stopped, &written).await;
         let shots = shots.lock().unwrap().clone();
@@ -220,6 +225,17 @@ mod tests {
         // The picture nobody could film is skipped, the newest shows.
         assert!(shots.iter().all(|(_, picture)| *picture != 1));
         assert_eq!(shots.last(), Some(&(75, 2)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_the_encoder_makes_wait_adds_no_time() {
+        // Slot 15 takes 2 s, and the stop comes half a second into them.
+        let roll = Roll {
+            slow: Some((15, Duration::from_secs(2))),
+            ..Roll::default()
+        };
+        let (shots, _, _) = film(roll, Vec::new(), Duration::from_millis(1_500)).await;
+        assert_eq!(slots(&shots), (0..=15).chain([22]).collect::<Vec<_>>());
     }
 
     #[tokio::test(start_paused = true)]

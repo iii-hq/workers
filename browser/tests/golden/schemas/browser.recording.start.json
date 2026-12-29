@@ -18,7 +18,7 @@
         ]
       },
       "path": {
-        "description": "Where to put the video: an absolute path in a folder that exists, ending in the format's name. Left out, the worker keeps it.",
+        "description": "Where to put the video: an absolute path in a folder that exists, ending in the format's name. A file that is there is replaced when the recording stops, and only by a whole video. Left out, the worker keeps it.",
         "default": null,
         "type": [
           "string",

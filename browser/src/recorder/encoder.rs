@@ -25,10 +25,16 @@ const KEY_EVERY_S: u64 = 5;
 /// phone's view at three pixels per CSS pixel stays sharp, and any phone
 /// decodes it.
 const LONG_SIDE: u32 = 1920;
+/// ffmpeg is given this long to say which encoders it has.
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
 /// ffmpeg is given this long to finish once its input ends, plus
-/// [`FINISH_PER_PICTURE`] for each picture it still has to encode.
+/// [`FINISH_PER_PICTURE`] for each picture it still has to encode. It holds
+/// far fewer than [`FINISH_PICTURES`]: a pipe that is full takes no more.
 const FINISH_BASE: Duration = Duration::from_secs(10);
 const FINISH_PER_PICTURE: Duration = Duration::from_millis(250);
+const FINISH_PICTURES: u32 = 400;
+/// A killed ffmpeg is gone at once, unless the disk it writes to hangs.
+const KILL_LIMIT: Duration = Duration::from_secs(5);
 /// An ffmpeg that stopped taking pictures is given this long to say why.
 const BROKEN_GRACE: Duration = Duration::from_secs(2);
 /// The same for the copy into the final file, by its size.
@@ -203,11 +209,19 @@ impl Ffmpeg {
 
     pub async fn at(program: &Path) -> Result<Self, String> {
         // Its banner, with the version, goes to stderr.
-        let output = Command::new(program)
+        let asked = Command::new(program)
             .arg("-encoders")
             .stdin(Stdio::null())
-            .output()
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(PROBE_LIMIT, asked)
             .await
+            .map_err(|_| {
+                format!(
+                    "ffmpeg is on PATH and did not answer in {} s",
+                    PROBE_LIMIT.as_secs()
+                )
+            })?
             .map_err(|_| MISSING.to_string())?;
         if !output.status.success() {
             return Err(format!(
@@ -262,19 +276,19 @@ impl Ffmpeg {
         args
     }
 
-    /// Start encoding pictures into `output`.
+    /// Start encoding pictures into `output`. `encoded` counts the ones
+    /// done, for whoever shows the recording while it runs.
     pub fn encode(
         &self,
         format: Format,
         size: Size,
         output: &Path,
+        encoded: Arc<AtomicU64>,
     ) -> Result<(Encoding, Feed), String> {
-        let encoded = Arc::new(AtomicU64::new(0));
-        let count = encoded.clone();
         let args = self.encode_args(format, size, output);
         let mut running = self.run(args, Stdio::piped(), move |line| {
             if let Some(pictures) = progress_pictures(line) {
-                count.store(pictures, Ordering::Relaxed);
+                encoded.store(pictures, Ordering::Relaxed);
             }
         })?;
         let stdin = running
@@ -283,7 +297,7 @@ impl Ffmpeg {
             .take()
             .ok_or("ffmpeg started without an input")?;
         Ok((
-            Encoding { running, encoded },
+            Encoding(running),
             Feed {
                 stdin,
                 head: Some(matroska::head(size)),
@@ -291,18 +305,20 @@ impl Ffmpeg {
         ))
     }
 
-    /// Copy the film in `input` into a `format` file at `output`, which is
-    /// replaced only once the copy is whole.
+    /// Copy the film in `input` into a `format` file at `output`, by way of
+    /// `partial`, which is beside it and nobody else's: what is at `output`
+    /// is touched only once the copy is whole, and only if `replace`.
     pub async fn copy(
         &self,
         input: &Path,
         format: Format,
+        partial: &Path,
         output: &Path,
+        replace: bool,
     ) -> Result<Filmed, String> {
         let bytes = std::fs::metadata(input)
             .map_err(|_| "ffmpeg wrote nothing".to_string())?
             .len();
-        let partial = partial_of(output)?;
         let mut args = words("-y -hide_banner -loglevel error -nostats -i");
         args.push(file_arg(input));
         args.extend(words("-map 0:v:0 -c copy"));
@@ -310,37 +326,65 @@ impl Ffmpeg {
             // The index first: a player starts before the whole file came.
             args.extend(words("-movflags +faststart"));
         }
-        args.extend(["-f".into(), format.as_str().into(), file_arg(&partial)]);
-        // The same pictures once more as one line each: what the video holds
-        // is counted, not assumed.
-        args.extend(words("-map 0:v:0 -c copy -f framecrc pipe:1"));
-        let budget = COPY_BASE + Duration::from_secs(bytes / COPY_BYTES_PER_S);
-        let copied = async {
-            let content = Arc::new(Mutex::new(Content::default()));
-            let note = content.clone();
-            let take = move |line: &str| {
-                note.lock().unwrap_or_else(|p| p.into_inner()).note(line);
-            };
-            let running = self.run(args, Stdio::null(), take)?;
-            running.finish(budget).await?;
-            let size_bytes = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-            let content = *content.lock().unwrap_or_else(|p| p.into_inner());
+        args.extend(["-f".into(), format.as_str().into(), file_arg(partial)]);
+        // The same pictures once more, counted: what the video holds is not
+        // assumed.
+        let (content, ended) = self.count(args, bytes).await;
+        let copied = ended.map_err(|failure| failure.why).and_then(|()| {
+            let size_bytes = std::fs::metadata(partial).map(|m| m.len()).unwrap_or(0);
             if content.pictures == 0 || size_bytes == 0 {
                 return Err("ffmpeg left a file with no picture in it".to_string());
             }
-            std::fs::rename(&partial, output)
-                .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
-            Ok(Filmed {
-                frames: content.pictures,
-                duration_ms: content.length_ms(),
-                size_bytes,
-            })
-        }
-        .await;
+            put_in_place(partial, output, replace)?;
+            Ok(content.filmed(size_bytes))
+        });
         if copied.is_err() {
-            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(partial);
         }
         copied
+    }
+
+    /// What can be played of `file`; None when there is nothing. An error
+    /// when ffmpeg did not get to say.
+    pub async fn look(&self, file: &Path) -> Result<Option<Filmed>, String> {
+        let bytes = match std::fs::metadata(file) {
+            Ok(found) => found.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+        };
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let mut args = words("-hide_banner -loglevel error -nostats -i");
+        args.push(file_arg(file));
+        let (content, ended) = self.count(args, bytes).await;
+        match ended {
+            // A film that was cut may end in an error, after its pictures.
+            _ if content.pictures > 0 => Ok(Some(content.filmed(bytes))),
+            Err(failure) if !failure.answered => Err(failure.why),
+            _ => Ok(None),
+        }
+    }
+
+    /// Run `args`, which name an input of `bytes`, and count its pictures.
+    async fn count(&self, mut args: Vec<String>, bytes: u64) -> (Content, Result<(), Failure>) {
+        // One line for each.
+        args.extend(words("-map 0:v:0 -c copy -f framecrc pipe:1"));
+        let budget = COPY_BASE + Duration::from_secs(bytes / COPY_BYTES_PER_S);
+        let content = Arc::new(Mutex::new(Content::default()));
+        let note = content.clone();
+        let take = move |line: &str| {
+            note.lock().unwrap_or_else(|p| p.into_inner()).note(line);
+        };
+        let ended = match self.run(args, Stdio::null(), take) {
+            Ok(running) => running.finish(budget).await,
+            Err(why) => Err(Failure {
+                why,
+                answered: false,
+            }),
+        };
+        let content = *content.lock().unwrap_or_else(|p| p.into_inner());
+        (content, ended)
     }
 
     /// Start ffmpeg; `take` gets each line of its stdout.
@@ -355,7 +399,8 @@ impl Ffmpeg {
             .args(args)
             .stdin(stdin)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         // A Ctrl+C in the worker's terminal is the worker's to handle: it
         // stops its recordings itself. When the worker dies instead, the end
         // of its input ends ffmpeg.
@@ -399,15 +444,32 @@ pub struct Filmed {
     pub size_bytes: u64,
 }
 
-/// Where a file is written before it takes its name: beside it, so the
-/// rename is on one disk, and hidden.
-pub fn partial_of(output: &Path) -> Result<PathBuf, String> {
-    match (output.parent(), output.file_name()) {
-        (Some(folder), Some(name)) => {
-            Ok(folder.join(format!(".{}.partial", name.to_string_lossy())))
+/// Give the whole file at `partial` the name `output`. Unless `replace`, a
+/// file that is there stays, also one that came a moment ago.
+fn put_in_place(partial: &Path, output: &Path, replace: bool) -> Result<(), String> {
+    let mut held = false;
+    if !replace {
+        let taken = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output);
+        match taken {
+            Ok(_) => held = true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(format!(
+                    "{} was there before, and only a whole video replaces it",
+                    output.display()
+                ));
+            }
+            Err(e) => return Err(format!("cannot write {}: {e}", output.display())),
         }
-        _ => Err(format!("'{}' does not name a file", output.display())),
     }
+    std::fs::rename(partial, output).map_err(|e| {
+        if held {
+            let _ = std::fs::remove_file(output);
+        }
+        format!("cannot write {}: {e}", output.display())
+    })
 }
 
 /// `text` as arguments.
@@ -490,12 +552,28 @@ impl Content {
         }
     }
 
+    fn filmed(&self, size_bytes: u64) -> Filmed {
+        Filmed {
+            frames: self.pictures,
+            duration_ms: self.length_ms(),
+            size_bytes,
+        }
+    }
+
     fn length_ms(&self) -> u64 {
         match self.unit {
             Some((num, den)) if den > 0 => self.end * num * 1_000 / den,
             _ => 0,
         }
     }
+}
+
+/// Why an ffmpeg did not end well.
+struct Failure {
+    why: String,
+    /// It ended by itself, with a code: that is its answer about the file.
+    /// Not when it was ended, by us or by the machine.
+    answered: bool,
 }
 
 /// An ffmpeg process and what it says.
@@ -508,13 +586,17 @@ struct Running {
 impl Running {
     /// Wait for it to end by itself, at most `budget`; then it is killed.
     /// Anything but a clean end is an error with ffmpeg's last words.
-    async fn finish(mut self, budget: Duration) -> Result<(), String> {
+    async fn finish(mut self, budget: Duration) -> Result<(), Failure> {
+        let mut answered = false;
         let ended = match tokio::time::timeout(budget, self.child.wait()).await {
             Ok(Ok(status)) if status.success() => None,
-            Ok(Ok(status)) => Some(format!("ffmpeg failed ({status})")),
+            Ok(Ok(status)) => {
+                answered = status.code().is_some();
+                Some(format!("ffmpeg failed ({status})"))
+            }
             Ok(Err(e)) => Some(format!("ffmpeg was lost: {e}")),
             Err(_) => {
-                let _ = self.child.kill().await;
+                let _ = tokio::time::timeout(KILL_LIMIT, self.child.kill()).await;
                 Some(format!(
                     "ffmpeg did not finish in {} s and was ended",
                     budget.as_secs()
@@ -525,7 +607,7 @@ impl Running {
         for reader in self.readers {
             let _ = tokio::time::timeout(Duration::from_secs(2), reader).await;
         }
-        let Some(ended) = ended else {
+        let Some(mut why) = ended else {
             return Ok(());
         };
         let said = self
@@ -536,42 +618,32 @@ impl Running {
             .cloned()
             .collect::<Vec<_>>()
             .join("; ");
-        if said.is_empty() {
-            return Err(ended);
+        if !said.is_empty() {
+            let from = said.chars().count().saturating_sub(LAST_WORDS_CHARS);
+            why.push_str(": ");
+            why.extend(said.chars().skip(from));
         }
-        let from = said.chars().count().saturating_sub(LAST_WORDS_CHARS);
-        let said: String = said.chars().skip(from).collect();
-        Err(format!("{ended}: {said}"))
+        Err(Failure { why, answered })
     }
 }
 
 /// The ffmpeg a recording feeds.
-pub struct Encoding {
-    running: Running,
-    encoded: Arc<AtomicU64>,
-}
+pub struct Encoding(Running);
 
 impl Encoding {
-    /// The count of pictures encoded so far, for whoever shows the
-    /// recording while it runs.
-    pub fn encoded(&self) -> impl Fn() -> u64 + Send + Sync + use<> {
-        let encoded = self.encoded.clone();
-        move || encoded.load(Ordering::Relaxed)
-    }
-
     pub fn pid(&self) -> Option<u32> {
-        self.running.child.id()
+        self.0.child.id()
     }
 
     /// Its input ended: let it encode what it still holds.
     pub async fn finish(self, budget: Duration) -> Result<(), String> {
-        self.running.finish(budget).await
+        self.0.finish(budget).await.map_err(|failure| failure.why)
     }
 
     /// It stopped taking pictures before the recording was over: why.
     pub async fn broken(self) -> String {
-        match self.running.finish(BROKEN_GRACE).await {
-            Err(why) => why,
+        match self.0.finish(BROKEN_GRACE).await {
+            Err(failure) => failure.why,
             Ok(()) => "ffmpeg ended before the recording did".to_string(),
         }
     }
@@ -579,7 +651,8 @@ impl Encoding {
 
 /// How long ffmpeg may take to finish with `left` pictures to encode.
 pub fn finish_budget(left: u64) -> Duration {
-    FINISH_BASE + FINISH_PER_PICTURE * u32::try_from(left).unwrap_or(u32::MAX).min(100_000)
+    let left = u32::try_from(left).unwrap_or(FINISH_PICTURES);
+    FINISH_BASE + FINISH_PER_PICTURE * left.min(FINISH_PICTURES)
 }
 
 /// The input of an encoding ffmpeg. Dropping it ends the film.
@@ -755,7 +828,7 @@ mod tests {
     fn the_wait_grows_with_what_is_left() {
         assert_eq!(finish_budget(0), Duration::from_secs(10));
         assert_eq!(finish_budget(40), Duration::from_secs(20));
-        assert!(finish_budget(u64::MAX) > finish_budget(1_000));
+        assert_eq!(finish_budget(u64::MAX), Duration::from_secs(110));
     }
 
     #[test]
@@ -775,10 +848,6 @@ mod tests {
     #[test]
     fn a_path_is_always_a_file_to_ffmpeg() {
         assert_eq!(file_arg(Path::new("/tmp/-a:b.mp4")), "file:/tmp/-a:b.mp4");
-        assert_eq!(
-            partial_of(Path::new("/tmp/a.mp4")),
-            Ok(PathBuf::from("/tmp/.a.mp4.partial"))
-        );
     }
 
     #[test]
