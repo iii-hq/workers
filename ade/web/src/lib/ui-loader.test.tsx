@@ -862,6 +862,7 @@ describe('injectable UI script updates', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       let slow = deferred<void>()
       slow.resolve()
+      let ownWorker = slow
       let visits = 0
       const scripts: Record<string, SetupFn> = {
         // Asks its worker first, which is slow right after a break.
@@ -871,7 +872,7 @@ describe('injectable UI script updates', () => {
           host.configForms.register('llm-router', () => <p>{label}</p>)
         },
         'c/late.js': async (host) => {
-          await slow.promise
+          await ownWorker.promise
           host.pages.register({ id: 'late', title: 'Late', render: () => null })
         },
       }
@@ -907,7 +908,21 @@ describe('injectable UI script updates', () => {
       window.removeEventListener('beforeunload', unsaved)
       await vi.advanceTimersByTimeAsync(60_000)
       expect(renderCurrentForm()).toContain('visit 2')
-      expect(getExtPage('late')).not.toBe(late)
+      const second = getExtPage('late')
+      expect(second).not.toBe(late)
+
+      // The same while the page's own worker is waited for.
+      ownWorker = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 3')
+      window.addEventListener('beforeunload', unsaved)
+      ownWorker.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).toBe(second)
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).not.toBe(second)
       harness.stop()
     } finally {
       window.removeEventListener('beforeunload', unsaved)

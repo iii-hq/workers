@@ -552,6 +552,51 @@ it('knows its own save again whose answer comes while it looks', async () => {
   expect(draft).toBe('buy seeds')
 })
 
+it('knows its own save again whose answer comes only after three seconds', async () => {
+  await start()
+  await type('water the beds')
+  let answer = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(async (_id, words) => {
+    draft = words ?? ''
+    await new Promise<void>((resolve) => (answer = resolve))
+    return { draft: null } as never
+  })
+  await type('water the beds now')
+  await goes()
+  await type('water the roses now')
+  answersSlowly()
+  await act(async () => connect('connected'))
+  // It has stopped waiting and reads the session.
+  await wait(3_100)
+  await act(async () => answer())
+  await wait(8_000)
+  expect(text()).toBe('water the roses now')
+  expect(draft).toBe('water the roses now')
+})
+
+it('lets a save that waited go out only once it is clear what the session holds', async () => {
+  await start()
+  let giveUp = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        giveUp = () => reject(new Error('lost'))
+      }),
+  )
+  await type('water')
+  // It waits behind the first one.
+  await type('water the beds')
+  await goes()
+  draft = 'buy seeds'
+  const before = vi.mocked(setSessionDraft).mock.calls.length
+  await act(async () => connect('connected'))
+  await act(async () => giveUp())
+  expect(vi.mocked(setSessionDraft).mock.calls.length).toBe(before)
+  await wait(8_000)
+  expect(text()).toContain('buy seeds')
+  expect(text()).toContain('water the beds')
+})
+
 it('lets no save from before the break go out over a later one', async () => {
   await start()
   let giveUp = () => {}

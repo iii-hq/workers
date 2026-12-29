@@ -921,10 +921,17 @@ export function startUiLoader(
 
   // The workspace is in use while the pages are set up anew one after another,
   // and a setup may wait for its worker: somebody can be typing by then.
-  const keepWork = (pageId?: string) => {
-    if (hasUnsavedWork()) throw new Error('unsaved work: set up again later')
-    // What the page was opened with it has done already.
-    if (pageId !== undefined) forgetPanelContext(pageId)
+  const keepWork = () => {
+    let hasTaken = false
+    return (pageId?: string) => {
+      // Half a script would be worse: once a part of it is on screen, the
+      // rest follows.
+      if (!hasTaken && hasUnsavedWork())
+        throw new Error('unsaved work: set up again later')
+      hasTaken = true
+      // What the page was opened with it has done already.
+      if (pageId !== undefined) forgetPanelContext(pageId)
+    }
   }
   let againTimer: ReturnType<typeof setTimeout> | undefined
   // A setup may ask its worker, which can be slow right after a break. The
@@ -936,7 +943,7 @@ export function startUiLoader(
       if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
       const isDone =
         !hasUnsavedWork() &&
-        (await setUp(entry.path, entry.hash, entry.setup, keepWork))
+        (await setUp(entry.path, entry.hash, entry.setup, keepWork()))
       if (!isDone) failed.push(entry)
     }
     if (!active || failed.length === 0) return

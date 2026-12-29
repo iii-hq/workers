@@ -404,15 +404,25 @@ function realWatchApprovals(
         waiting.delete(key)
         seenPending.delete(key)
       }
+      // What an event told during a read is newer than the read's answer.
+      const reads = new Set<Set<string>>()
+      const heard = (key: string) => {
+        for (const told of reads) told.add(key)
+      }
 
       const offEvents = startApprovalEventsSubscription(
         client,
         subscriptionSessionId,
         {
-          onCreated: emitPending,
+          onCreated: (record) => {
+            heard(pendingApprovalKey(record))
+            emitPending(record)
+          },
           onResolved: (event) => {
             if (matcher(event)) {
-              settled(pendingApprovalKey(event))
+              const key = pendingApprovalKey(event)
+              heard(key)
+              settled(key)
               emit({ kind: 'approval-resolved', event })
             }
           },
@@ -422,17 +432,21 @@ function realWatchApprovals(
         // Only what waited before the read: one that comes in during it is
         // not in the answer yet.
         const before = [...waiting]
+        const told = new Set<string>()
+        reads.add(told)
         try {
           const records = await listPendingApprovals(
             client,
             subscriptionSessionId,
+            (page) => {
+              for (const record of page)
+                if (!told.has(pendingApprovalKey(record))) emitPending(record)
+            },
           )
           if (disposed) return
-          records.forEach(emitPending)
           const still = new Set(records.map(pendingApprovalKey))
           for (const [key, record] of before) {
-            // Asked for anew during the read, it is another one.
-            if (still.has(key) || waiting.get(key) !== record) continue
+            if (still.has(key) || told.has(key)) continue
             // Answered elsewhere while this page was away. What came of it
             // is in the transcript.
             settled(key)
@@ -446,6 +460,8 @@ function realWatchApprovals(
           if (import.meta.env.DEV) {
             console.warn('[real-backend] approval::list-pending recovery', err)
           }
+        } finally {
+          reads.delete(told)
         }
       }
       const offReturned = onEngineReturned(() => void recover())
@@ -571,8 +587,10 @@ async function* realStream(
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
     if (!opts?.approvalEventsExternallyManaged && approvalGateAvailable) {
-      void listPendingApprovals(client, approvalSubscriptionSessionId)
-        .then((records) => {
+      void listPendingApprovals(
+        client,
+        approvalSubscriptionSessionId,
+        (records) => {
           for (const record of records) {
             if (!approvalSessionMatcher(record)) continue
             pushPending(record.session_id, record.function_call_id, {
@@ -580,12 +598,12 @@ async function* realStream(
               record,
             })
           }
-        })
-        .catch((err) => {
-          if (import.meta.env.DEV) {
-            console.warn('[real-backend] approval::list-pending recovery', err)
-          }
-        })
+        },
+      ).catch((err) => {
+        if (import.meta.env.DEV) {
+          console.warn('[real-backend] approval::list-pending recovery', err)
+        }
+      })
     }
 
     // Kick off (or steer) the turn. A turn already running for this session

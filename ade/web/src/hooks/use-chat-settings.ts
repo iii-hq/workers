@@ -52,6 +52,8 @@ async function read(): Promise<void> {
   try {
     const settings = await getChatSettings()
     if (before === revision) set(settings)
+    // A change that was taken back counts too: what holds now is asked again.
+    else if (active) await read()
   } catch {
     // keep the last answer
   }
@@ -129,9 +131,12 @@ async function setSkipPermissions(on: boolean): Promise<void> {
       if (state.settings && was !== undefined) {
         set(withSkip(state.settings, was))
       }
+      const before = revision
       void getChatSettings().then(
         (settings) => {
-          if (seq === skipRequest) set(settings)
+          if (seq !== skipRequest) return
+          if (before === revision) set(settings)
+          else void read()
         },
         () => {
           // keep the rolled-back value
