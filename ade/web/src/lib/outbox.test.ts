@@ -210,3 +210,27 @@ it('brings a message to where it was when the page went away', async () => {
   expect(message).toMatchObject({ state: 'out', attachments: [plan] })
   expect(quick.size).toBe(0)
 })
+
+// Prevents: a message still being stored offered again, because the page went between its
+// copy and the note that it was out.
+it('keeps the words written at once until the database knows how far it came', async () => {
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  const waiting: (() => void)[] = []
+  const slowly = () => new Promise<void>((resolve) => waiting.push(resolve))
+  setOutboxStoreForTests({
+    ...store,
+    put: (message) => slowly().then(() => store.put(message)),
+    patch: (id, change) => slowly().then(() => store.patch(id, change)),
+  })
+  const kept = keepMessage({ ...plums, attachments: [plan] })
+  await settled()
+  void kept.out()
+  waiting.shift()?.()
+  await settled()
+  expect(rows.get('e_1')?.state).toBe('preparing')
+  expect([...quick.values()].join()).toContain('"state":"out"')
+  waiting.shift()?.()
+  await settled()
+  expect(rows.get('e_1')?.state).toBe('out')
+  expect(quick.size).toBe(0)
+})

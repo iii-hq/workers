@@ -280,9 +280,21 @@ export function keepMessage(
   const state = message.attachments.length > 0 ? 'preparing' : 'out'
   const copy: KeptMessage = { ...message, state, tab, at: Date.now() }
   firstWords.write(copy)
+  let written = false
   let steps = saysItLives()
     .then(() => at.put(copy))
-    .then(() => firstWords.forget(id))
+    .then(() => {
+      written = true
+    })
+  // Not before the last step so far: the words say how far it had come until then.
+  const forgetWords = () => {
+    const last = steps
+    const forget = () => {
+      if (written && last === steps) firstWords.forget(id)
+    }
+    last.then(forget, () => {})
+  }
+  forgetWords()
   let over = false
   const then = (step: () => Promise<void>) => {
     if (over) return
@@ -291,6 +303,7 @@ export function keepMessage(
     steps.catch((error) => {
       if (import.meta.env.DEV) console.warn('[outbox]', error)
     })
+    forgetWords()
   }
   steps.catch(() => {})
   return {

@@ -3842,18 +3842,22 @@ export function useConversations(
     [missingSessionIds],
   )
 
+  /** New chats whose session is being made for their first message. */
+  const startingRef = useRef(new Set<string>())
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
-      const pending = draft ? undefined : unsentDraft(conversations, activeId)
+      // One whose first message is on its way is not unsent any more.
+      const unsent = conversations.filter((c) => !startingRef.current.has(c.id))
+      const pending = draft ? undefined : unsentDraft(unsent, activeId)
       if (pending) {
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
-        // A notice belongs to the words or files still in the box. Without any
-        // there is nothing it could be about.
+        // A notice is about the words or files still in the box, or names files
+        // that are not. Without any there is nothing it could be about.
         const text =
           draftTextsRef.current.get(pending.id) ?? pending.draftText ?? ''
         const files =
@@ -3861,7 +3865,12 @@ export function useConversations(
           pending.draftAttachments ??
           []
         if (pending.messages.length > 0 && !text && files.length === 0) {
-          patchConversation(pending.id, (c) => ({ ...c, messages: [] }))
+          patchConversation(pending.id, (c) => ({
+            ...c,
+            messages: c.messages.filter(
+              (m) => m.role === 'system' && m.namesFiles,
+            ),
+          }))
         }
         setActiveId(pending.id)
         requestComposerFocus()
@@ -4714,6 +4723,7 @@ export function useConversations(
       const harness = getChatCapabilities().harnesses
         ? (conv.harness ?? getHarnessCatalog().default)
         : DEFAULT_HARNESS_ID
+      startingRef.current.add(id)
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4765,6 +4775,8 @@ export function useConversations(
           console.warn('[conversations] session::ensure failed', err)
         }
         throw err
+      } finally {
+        startingRef.current.delete(id)
       }
     },
     [

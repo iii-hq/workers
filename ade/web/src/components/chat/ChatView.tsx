@@ -4269,9 +4269,8 @@ export function ChatView({
       if (unsure) rememberUnsure(copy)
       // A chat with nothing in it stays that way, unless there is something to do.
       if (isNewChat && lostFiles.length === 0) return
-      onAppendMessage(
-        id,
-        makeSystemNotice(
+      onAppendMessage(id, {
+        ...makeSystemNotice(
           [
             unsure
               ? 'The page was closed while your message was being sent. It is back in the composer, but it may have arrived: look before you send it again.'
@@ -4282,7 +4281,8 @@ export function ChatView({
           ].join(' '),
           'warn',
         ),
-      )
+        ...(lostFiles.length > 0 ? { namesFiles: true } : {}),
+      })
     },
   })
 
