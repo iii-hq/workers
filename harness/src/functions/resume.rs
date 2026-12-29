@@ -37,10 +37,13 @@ pub const RESUME_DESC: &str = "Internal: the person's Resume. A chat whose last 
      No message is added to the chat. `turn_id` from harness::resume::get names the turn it is \
      about: with another one since, or a running one, nothing happens (`already`).";
 
-/// What the agent reads. A turn that was cut can have done more than it says.
+/// What the agent reads. A turn that was cut can have done more than it says, and
+/// after a crash the end of its history can be gone, a commit it made among it.
 pub(crate) const GO_ON: &str = "Continue where you left off. Your last turn was cut short, so a \
      command or other action it started may have finished or may still be running. Check before \
-     you repeat one.";
+     you repeat one. The end of your history may be missing too: a commit you don't remember that \
+     fits your task, branch and time is probably your own, so go on from it. Leave commits and \
+     uncommitted changes that aren't part of your task alone.";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
