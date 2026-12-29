@@ -925,6 +925,25 @@ async fn a_failed_checkout_leaves_a_branch_with_a_commit_of_its_own() {
     assert_eq!(sh(&r.repo, &["rev-parse", "a"]), theirs);
 }
 
+// Prevents: another branch going because the new one's name leads to it by now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_checkout_leaves_the_branch_a_name_leads_to() {
+    let r = repos();
+    commit(&r.repo, ".gitattributes", "*.no filter=no");
+    let start = commit(&r.repo, "file.no", "cannot be checked out");
+    sh(&r.repo, &["branch", "keep"]);
+    let leads = "git symbolic-ref refs/heads/a refs/heads/keep; false";
+    sh(&r.repo, &["config", "filter.no.smudge", leads]);
+    sh(&r.repo, &["config", "filter.no.required", "true"]);
+    let mut req = ask(&r.repo, Some("a"));
+    req.from_remote = false;
+    assert_eq!(create(req, cfg(), None).await.unwrap_err().code, "S216");
+    assert_eq!(sh(&r.repo, &["rev-parse", "keep"]), start);
+    let all = sh(&r.repo, &["for-each-ref", "--format=%(refname:short)"]);
+    assert!(!all.lines().any(|name| name == "a"), "{all}");
+}
+
 /// Git does not call a locked worktree without a folder gone.
 #[tokio::test]
 async fn a_locked_worktree_without_its_folder_is_not_handed_out() {
