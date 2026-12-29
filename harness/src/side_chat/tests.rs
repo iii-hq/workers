@@ -2133,6 +2133,17 @@ async fn side_chat_metrics_exclude_copied_history() {
     assert_eq!(value["forked"]["turns"], 2);
 }
 
+/// Prevents: a side chat opened on a stopped conversation counting as stopped
+/// itself, so that an observer it creates before its first turn expires unsaid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_of_a_stopped_conversation_is_not_stopped() {
+    let fake = Fake::with_conversation().await;
+    let mut parent = fake.turn(MAIN).await.unwrap();
+    parent.stopped_at = Some(5);
+    assert!(parent.was_stopped());
+    assert!(!seeded_record(&parent, "s_side").was_stopped());
+}
+
 /// Prevents: P156: a side chat's header naming the account its
 /// conversation's Claude Code runs on (the fork copies the metadata): the
 /// side chat runs on none of it, so it drops `account_in_use`.
