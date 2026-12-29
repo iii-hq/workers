@@ -236,6 +236,13 @@ describe('the chat list’s row forms', () => {
       ).not.toBeNull()
     })
 
+    it('leaves a sub-agent the sign alone', () => {
+      const agent = chat('Digs', { parentId: 'Loose', status: 'working' })
+      render({ grouping: 'recent' }, { conversations: alone({}, [agent]) })
+      const status = row('Digs').querySelector('[data-status="working"]')
+      expect(status?.querySelector('.sr-only')?.textContent).toBe('Working')
+    })
+
     it('says its status in words on one line too', () => {
       const conversations = alone({ status: 'working' })
       render({ grouping: 'recent', rows: 'compact' }, { conversations })
