@@ -32,7 +32,7 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import {
-  forgetPanelContexts,
+  forgetPanelContext,
   requestPanelOpen,
   requestScreenOpen,
 } from '@/lib/panel-context'
@@ -100,6 +100,9 @@ interface LoadedScript {
   setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
+  /** Runs before a page or a form of it takes the place of the one on screen;
+   *  throws when that must not happen now. */
+  beforeTaking?: (pageId?: string) => void
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
 }
@@ -242,6 +245,7 @@ function makeHost(
     },
     pages: {
       register(page) {
+        entry.beforeTaking?.(page.id)
         const Body = page.render
         return track(
           registerExtPage({
@@ -377,6 +381,7 @@ function makeHost(
     },
     configForms: {
       register(configurationId, component, options) {
+        entry.beforeTaking?.()
         const Form = component
         return track(
           registerExtConfigForm({
@@ -395,6 +400,7 @@ function makeHost(
     },
     providerConfigForms: {
       register(providerId, component) {
+        entry.beforeTaking?.()
         const Form = component
         return track(
           registerExtProviderConfigForm({
@@ -742,6 +748,7 @@ export function startUiLoader(
     path: string,
     hash: string,
     setup: SetupFn,
+    beforeTaking?: (pageId?: string) => void,
   ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
@@ -752,11 +759,14 @@ export function startUiLoader(
       setup,
       cleanups,
       screenDisposed: false,
+      ...(beforeTaking ? { beforeTaking } : {}),
     }
     try {
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
       const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      // From now on it is a page like any other, and may register more.
+      entry.beforeTaking = undefined
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
       return true
@@ -909,6 +919,13 @@ export function startUiLoader(
     })
   })
 
+  // The workspace is in use while the pages are set up anew one after another,
+  // and a setup may wait for its worker: somebody can be typing by then.
+  const keepWork = (pageId?: string) => {
+    if (hasUnsavedWork()) throw new Error('unsaved work: set up again later')
+    // What the page was opened with it has done already.
+    if (pageId !== undefined) forgetPanelContext(pageId)
+  }
   let againTimer: ReturnType<typeof setTimeout> | undefined
   // A setup may ask its worker, which can be slow right after a break. The
   // page from before it stays until then, so it has to be tried again.
@@ -917,9 +934,10 @@ export function startUiLoader(
     for (const entry of entries) {
       if (!active) return
       if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
-      if (!(await setUp(entry.path, entry.hash, entry.setup))) {
-        failed.push(entry)
-      }
+      const isDone =
+        !hasUnsavedWork() &&
+        (await setUp(entry.path, entry.hash, entry.setup, keepWork))
+      if (!isDone) failed.push(entry)
     }
     if (!active || failed.length === 0) return
     clearTimeout(againTimer)
@@ -940,7 +958,6 @@ export function startUiLoader(
     // Set up anew a page loses what was typed into it and not saved, and a
     // dictation ends: too much for a blink of the connection.
     if (briefly) return
-    forgetPanelContexts()
     enqueue(() => {
       // Also a try that the run before this one still ordered: this one
       // covers every page.

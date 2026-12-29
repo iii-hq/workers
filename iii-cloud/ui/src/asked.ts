@@ -125,9 +125,19 @@ export const clearRefusal = () => {
   if (launch?.kind === 'refused') setLaunch(null)
 }
 
-/** The page closed. The console opens it anew after a lost connection, so what was lost with that is still said. */
-export const leaveRefusal = () => {
+/** The screen a refusal that outlives its page was pressed on. */
+let leftOn: string | null = null
+
+/** The page closed on `route`. The console opens it anew after a lost connection, so what was lost with that is still said. */
+export const leaveRefusal = (route: string | null) => {
+  leftOn = route
   if (launch?.kind === 'refused' && !launch.lost) setLaunch(null)
+}
+
+/** The page opened on `route`: a refusal from another screen goes. */
+export const returnToRefusal = (route: string) => {
+  if (leftOn !== null && leftOn !== route) clearRefusal()
+  leftOn = null
 }
 
 export const isLaunching = () => launch?.kind === 'launching'
