@@ -2,7 +2,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { act, type ComponentProps, type ReactNode } from 'react'
+import { act, Activity, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -368,6 +368,53 @@ describe('ImageResizePage', () => {
   const button = (label: string) =>
     [...container.querySelectorAll('button')].find((b) => b.textContent === label) as HTMLButtonElement
   const submit = () => act(async () => button('Resize').click())
+
+  it('restores options, previews, download and one command registration after hiding', async () => {
+    let n = 0
+    URL.createObjectURL = vi.fn(() => `blob:${++n}`)
+    let finish!: (result: ResizeResult) => void
+    const call = vi.fn(
+      () =>
+        new Promise<ResizeResult>((resolve) => {
+          finish = resolve
+        }),
+    )
+    const host = { iii: { call } } as unknown as Host
+    let active = 0
+    const commands = {
+      register: () => {
+        active++
+        return () => {
+          active--
+        }
+      },
+    }
+    const show = (mode: 'hidden' | 'visible') =>
+      act(async () => {
+        root.render(
+          <Activity mode={mode}>
+            <ImageResizePage host={host} commands={commands} />
+          </Activity>,
+        )
+      })
+    await show('visible')
+    await pick(photo)
+    await type('width', '200')
+    await submit()
+    expect(container.querySelector('[data-unmount-when-left]')).not.toBeNull()
+    await act(async () => finish(RESULT))
+    expect(container.querySelector('[data-unmount-when-left]')).toBeNull()
+    expect(container.querySelector('a')?.href).toBe('blob:2')
+    await show('hidden')
+    expect(active).toBe(0)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+    await show('visible')
+    expect(active).toBe(1)
+    expect(container.querySelector<HTMLInputElement>('#width')?.value).toBe('200')
+    expect(container.querySelector('img')?.src).toBe('blob:3')
+    expect(container.querySelector('a')?.href).toBe('blob:4')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
 
   it("leaves an invalid option to its field's own alert and moves focus there", async () => {
     await mount(vi.fn())
