@@ -1,0 +1,218 @@
+{
+  "description": "Create an auth key (key_type=auth) for adding devices, or an OAuth client (key_type=client). The value is stored in the secrets worker as secret://<store_as>, readable by this worker and the listed consumers, and only that reference is returned; nothing is created when the name is taken. Give each key its own description: after an error that says a key may exist, that is how to find it with keys::list and all=true before trying again.",
+  "function_id": "tailscale::keys::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "KeyType": {
+        "oneOf": [
+          {
+            "description": "An auth key, for adding devices.",
+            "enum": [
+              "auth"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An OAuth client (trust credential).",
+            "enum": [
+              "client"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "consumers": {
+        "default": [],
+        "description": "Workers besides this one that may read the stored value.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": {
+        "default": null,
+        "description": "What it is for, at most 50 letters, digits, spaces and hyphens. Unique, so an uncertain create can be told from other keys.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ephemeral": {
+        "default": false,
+        "description": "Auth keys: devices it adds are removed once offline.",
+        "type": "boolean"
+      },
+      "expiry_seconds": {
+        "default": null,
+        "description": "Auth keys: seconds until it expires (Tailscale's default is 90 days).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "key_type": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/KeyType"
+          }
+        ],
+        "description": "`auth` (default) or `client`."
+      },
+      "preauthorized": {
+        "default": false,
+        "description": "Auth keys: devices it adds need no approval.",
+        "type": "boolean"
+      },
+      "reusable": {
+        "default": false,
+        "description": "Auth keys: usable more than once.",
+        "type": "boolean"
+      },
+      "scopes": {
+        "default": [],
+        "description": "OAuth clients: scopes to grant, such as `devices:core:read`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "store_as": {
+        "description": "Secret name to store the new value under (`secret://<store_as>`); must not exist yet.",
+        "type": "string"
+      },
+      "tags": {
+        "default": [],
+        "description": "Tags for the devices it adds, or that the client may set (required with the scopes `devices:core` and `auth_keys`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "store_as"
+    ],
+    "title": "CreateInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Key": {
+        "properties": {
+          "created": {
+            "description": "When it was created (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Description given at creation.",
+            "type": "string"
+          },
+          "ephemeral": {
+            "description": "Auth keys: devices it adds are removed once offline; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expires": {
+            "description": "When it expires (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Key id.",
+            "type": "string"
+          },
+          "invalid": {
+            "description": "Whether it can no longer be used; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "key_type": {
+            "description": "`auth` (adds devices), `client` (an OAuth client), `api` (an API access token) or `federated`; null when the API does not say.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preauthorized": {
+            "description": "Auth keys: devices it adds need no approval; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reusable": {
+            "description": "Auth keys: usable more than once; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "revoked": {
+            "description": "When it was revoked, if it was.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "description": "OAuth clients: granted scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "description": "Tags given to the devices it adds, or that an OAuth client may set.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "id",
+          "scopes",
+          "tags"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "key": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Key"
+          }
+        ],
+        "description": "The new key, without its value."
+      },
+      "secret": {
+        "description": "Where the value is kept: `secret://<store_as>`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "key",
+      "secret"
+    ],
+    "title": "CreateOutput",
+    "type": "object"
+  }
+}

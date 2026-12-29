@@ -85,6 +85,14 @@ wins:
 
 Rules 3 and 4 fail closed, rule 5 fails open; a stamp another worker forges
 only narrows delivery. A dropped call writes no `observer_fired` record.
+
+One more rule holds a conversation with limits (chat-harnesses H73): a binding
+that stays (`once: false`) is not told of what its own session did, nor a
+descendant of it (rule 3), nor of a `session::*` event about one of them. It
+would notify itself for as long as nobody looks. A `once` binding and a sub-agent's
+report still are. What a worker does in answer to such a call carries no stamp, so
+a loop through it is not seen (rule 5).
+
 Attribution is by session id, so a harness under the same worker name in
 another namespace is told apart. Limits: a call another worker relays
 (`fp::batch`, `workflow::*`, an MCP bridge) is that worker's call and
@@ -336,9 +344,18 @@ boot (`bindings/gc.rs`):
    both connections declare the worker name `harness` in the same namespace.
    When the id is held some other way (`OBSERVER_ID_CONFLICT`), the harness
    disposes that observer through `engine::observers::dispose` and observes
-   again.
+   the stored binding again. It does so under the topology lock and only while
+   the observer it keeps for the id is a refused one: a spawn that runs again
+   may have replaced it.
 4. **Catch up** — a one-shot `state::on-changed` observer that never delivered reads
-   its watched key and delivers the value it missed.
+   its watched key and delivers the value it missed. When a read or the claim
+   fails, or the worker of the harness that runs the session is not there and no
+   turn runs there to queue behind, it tries again, at most a minute apart, until
+   the binding fired, was removed or ran out. These tries send no claim-failure
+   notice. A dispatch that fails after the claim is not tried again, as for a
+   live event. A condition that passes only once, such as `state::barrier`, is
+   used up by a try whose claim then fails, so the next try skips and the value
+   is not delivered.
 
 Within one process the SDK replays observers across reconnects. Every
 `engine::on-workers-changed` call reruns the binding pass: orphan disposal,

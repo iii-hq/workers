@@ -203,7 +203,7 @@ mod tests {
             mode,
             always_allow: always_allow.iter().map(|f| entry(None, f)).collect(),
             approved_always: approved_always.iter().map(|f| entry(None, f)).collect(),
-            mode_set_at: 0,
+            ..Default::default()
         }
     }
 
