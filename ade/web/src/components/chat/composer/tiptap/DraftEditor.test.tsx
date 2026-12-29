@@ -4,8 +4,11 @@ import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
+import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+import { markdownSelection } from './draft'
 
 const file = (id: string): Attachment => ({
   id,
@@ -496,6 +499,77 @@ const paste = (text: string) =>
     Object.assign(event, { clipboardData: { getData: () => text, files: [] } })
     view.someProp('handlePaste', (f) => f(view, event, Slice.empty, false))
   })
+
+// Prevents: code pasted into a list or a quote read as its next lines. `|` is
+// the caret, before and after.
+it.each([
+  ['1. a| b\n2. c', '1. a\n```ts\nx\n```\n| b\n\n2. c'],
+  ['1. a\n2. |b\n3. c', '1. a\n```ts\nx\n```\n2. |b\n3. c'],
+  ['- |', '- \n```ts\nx\n```\n|'],
+  ['> a|\n> b', '> a\n```ts\nx\n```\n|\n> b'],
+])(
+  'ends the list or quote in %j with a pasted code block',
+  async (marked, expected) => {
+    const value = marked.replace('|', '')
+    const handle = await open(value)
+    const editor = handle.editor()!
+    const map = () => serializeEditorDoc(editor.state.doc)
+    const at = flatToPm(map(), markdownToFlat(map(), marked.indexOf('|')))
+    await act(async () => editor.commands.setTextSelection(at))
+    await paste('```ts\nx\n```')
+    const caret = markdownSelection(editor.state).start
+    const text = map().value
+    expect(`${text.slice(0, caret)}|${text.slice(caret)}`).toBe(expected)
+    await act(async () => editor.commands.undo())
+    expect(map().value).toBe(value)
+  },
+)
+
+// Prevents: a paste over a whole list that throws and brings nothing.
+it.each(['---\n- a\n- b', '- a\n- b', '- a\n- b\n```\nxx\n```'])(
+  'puts a pasted code block over all of the list in %j',
+  async (value) => {
+    const handle = await open(value)
+    const editor = handle.editor()!
+    let from = -1
+    let to = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === 'a') from = pos
+      if (node.text === 'b') to = pos + 1
+    })
+    await act(async () => editor.commands.setTextSelection({ from, to }))
+    await paste('```ts\ny\n```')
+    expect(handle.read().text).toContain('```ts\ny\n```')
+    expect(handle.read().text).not.toMatch(/^- [ab]/m)
+    await type('z')
+    expect(handle.read().text).toMatch(/```ts\ny\n```\nz/)
+  },
+)
+
+// Prevents: Tab that leaves the box with a list and code selected.
+it('nests the selected items with Tab, and leaves code between them alone', async () => {
+  const handle = await open('- a\n```yaml\nsteps:\n  - b\n```\n- c')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.selectAll())
+  await press('Tab')
+  expect(saved()).toBe('  - a\n```yaml\nsteps:\n  - b\n```\n  - c')
+})
+
+// Prevents: a line that is cut and pasted back joined to the next one.
+it('copies a line with its break, but without the next marker', async () => {
+  const handle = await open('- one\n- two')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.setTextSelection({ from: 3, to: 10 }))
+  const setData = vi.fn()
+  await act(async () => {
+    const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+    Object.assign(event, { clipboardData: { setData, files: [] } })
+    editor.view.someProp('handleDOMEvents', (events) =>
+      events.copy?.(editor.view, event),
+    )
+  })
+  expect(setData).toHaveBeenCalledWith('text/plain', '- one\n')
+})
 
 // A drag leaves the code styled; a caret in it shows its backticks, which
 // count one place each.
