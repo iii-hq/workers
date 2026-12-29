@@ -46,10 +46,14 @@ describe('the ids found last time', () => {
       ],
     }))
     expect(rememberedHiddenIds()).toEqual(new Set(['a::turn']))
-    await read(async () => {
+    const failed = await read(async () => {
       throw new Error('down')
     })
+    expect(failed).toEqual(new Set(['a::turn']))
     expect(rememberedHiddenIds()).toEqual(new Set(['a::turn']))
+    // An answer without any is an answer.
+    await read(async () => ({ functions: [{ function_id: 'a::turn' }] }))
+    expect(rememberedHiddenIds()).toEqual(new Set())
   })
 
   it('are nothing where the browser keeps nothing', async () => {

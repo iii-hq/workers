@@ -62,9 +62,8 @@ function parseTraceHiddenIds(res: unknown): ReadonlySet<string> {
 
 /**
  * Same ids, whatever the Set instances. A refetch parses a fresh Set even
- * when nothing changed, and react-query's structural sharing only reuses
- * plain objects and arrays — callers that key memos (and the span-filter
- * verdict caches) on the set's identity use this to keep the old instance.
+ * when nothing changed: callers that key memos (and the span-filter verdict
+ * caches) on the set's identity use this to keep the old instance.
  */
 export function sameHiddenIdSet(
   previous: ReadonlySet<string> | undefined,
@@ -76,8 +75,8 @@ export function sameHiddenIdSet(
 }
 
 /**
- * Function ids registered with `trace_hidden: true`. Resolves to the empty
- * set on any failure — the traces page then simply hides nothing by default.
+ * Function ids registered with `trace_hidden: true`. On any failure the ones
+ * found last time, or none: the traces page then hides nothing by default.
  */
 export async function fetchTraceHiddenFunctionIds(
   connect: EngineConnect,
@@ -85,10 +84,12 @@ export async function fetchTraceHiddenFunctionIds(
     (await connect()).call(FUNCTIONS_LIST_RPC, { include_internal: true }),
 ): Promise<ReadonlySet<string>> {
   try {
-    const ids = parseTraceHiddenIds(await listFunctions())
-    if (ids.size > 0) rememberHiddenIds(ids)
+    const answer = await listFunctions()
+    const ids = parseTraceHiddenIds(answer)
+    if (Array.isArray((answer as { functions?: unknown } | null)?.functions))
+      rememberHiddenIds(ids)
     return ids
   } catch {
-    return EMPTY_HIDDEN_IDS
+    return rememberedHiddenIds() ?? EMPTY_HIDDEN_IDS
   }
 }

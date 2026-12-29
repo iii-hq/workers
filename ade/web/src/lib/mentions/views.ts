@@ -107,8 +107,12 @@ export async function requestMentionView(
   if (!provider && known) {
     // Before saying that nobody provides it: look through every function.
     await getMentionRuntime().whenQuiet?.()
-    known = await loadMentionProviders({ all: true })
+    // Its worker may have started meanwhile.
     provider = findMentionProvider(name)
+    if (!provider) {
+      known = await loadMentionProviders({ all: true })
+      provider = findMentionProvider(name)
+    }
   }
   if (!provider) {
     settle(

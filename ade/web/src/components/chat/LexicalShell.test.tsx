@@ -529,6 +529,21 @@ describe('composer keyboard submission with a typeahead', () => {
       expect(document.body.textContent).toContain('loading functions')
       await pressEnter(typed.editable, {})
       expect(typed.onSubmit).not.toHaveBeenCalled()
+
+      // Loaded, and nothing is called that: it is text like any other.
+      functionsLoading.mockReturnValue(false)
+      await act(async () => {
+        typed.editor.update(
+          () => {
+            $getRoot().getAllTextNodes()[0].setTextContent('@shell::exe')
+            $getRoot().selectEnd()
+          },
+          { discrete: true },
+        )
+      })
+      await settle()
+      await pressEnter(typed.editable, {})
+      expect(typed.onSubmit).toHaveBeenCalledTimes(1)
     } finally {
       functionsLoading.mockReturnValue(false)
     }

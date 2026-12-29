@@ -5,8 +5,12 @@ import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 const NONE: FunctionEntry[] = []
 
 let entries: FunctionEntry[] = NONE
-/** The first read is under way: what is known is not nothing, but unknown. */
+/** Nothing is known yet and a read is under way. */
 let loading = false
+/** The newest read: only it says when loading is over. */
+let newest = 0
+/** A read that takes longer than this no longer holds anybody up. */
+const LOADING_MAX_MS = 5_000
 /** Surfaces on the real engine: without one, nothing is read. */
 let followers = 0
 const listeners = new Set<() => void>()
@@ -43,21 +47,29 @@ function same(a: FunctionEntry[], b: FunctionEntry[]): boolean {
  */
 export async function loadFunctionsCatalog(): Promise<void> {
   if (followers === 0) return
-  if (entries === NONE && !loading) {
-    loading = true
+  const read = ++newest
+  const loaded = () => {
+    if (read !== newest) return
+    loading = false
     emit()
   }
+  loading = entries === NONE
+  emit()
+  const timer = setTimeout(loaded, LOADING_MAX_MS)
   try {
     const next = await fetchFunctionsCatalog()
-    if (!same(entries, next)) entries = next
+    if (!same(entries, next)) {
+      entries = next
+      emit()
+    }
   } catch {
     // keep the last known answer
   }
-  loading = false
-  emit()
+  clearTimeout(timer)
+  loaded()
 }
 
-/** Whether the functions are being read for the first time. */
+/** Whether the functions are being read and none is known yet. */
 export function useFunctionsLoading(): boolean {
   return useSyncExternalStore(subscribe, getLoading, getLoading)
 }

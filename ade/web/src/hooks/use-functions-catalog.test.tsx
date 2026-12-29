@@ -39,33 +39,40 @@ it('reads nothing until somebody opens the list', async () => {
   expect(chat()).toEqual([])
   expect(fetchFunctionsCatalog).not.toHaveBeenCalled()
 
+  // Two reads at once: the older one failing does not say that it is over.
+  let fail = (_error: Error) => {}
   let answer = (_rows: FunctionEntry[]) => {}
-  fetchFunctionsCatalog.mockReturnValueOnce(
-    new Promise<FunctionEntry[]>((resolve) => {
-      answer = resolve
-    }),
-  )
-  let reading = Promise.resolve()
+  fetchFunctionsCatalog
+    .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+  let first: Promise<void> | undefined
+  let second: Promise<void> | undefined
   act(() => {
-    reading = loadFunctionsCatalog()
+    first = loadFunctionsCatalog()
+    second = loadFunctionsCatalog()
+  })
+  expect(isLoading).toBe(true)
+  await act(async () => {
+    fail(new Error('lost'))
+    await first
   })
   expect(isLoading).toBe(true)
   await act(async () => {
     answer([])
-    await reading
+    await second
   })
   expect(isLoading).toBe(false)
 
   const rows = () => [{ id: 'a::b', description: 'does b' }]
   fetchFunctionsCatalog.mockImplementation(async () => rows())
   await act(loadFunctionsCatalog)
-  const first = chat()
-  expect(first).toEqual(rows())
+  const known = chat()
+  expect(known).toEqual(rows())
   // Nothing changed: nothing to draw again.
   await act(loadFunctionsCatalog)
-  expect(chat()).toBe(first)
+  expect(chat()).toBe(known)
 
   fetchFunctionsCatalog.mockRejectedValue(new Error('down'))
   await act(loadFunctionsCatalog)
-  expect(chat()).toBe(first)
+  expect(chat()).toBe(known)
 })
