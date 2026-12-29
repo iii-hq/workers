@@ -20,7 +20,7 @@ test:
 ui:
 	$(PNPM) --dir ui build
 	mkdir -p assets
-	cp ui/dist/page.js ui/dist/styles.css assets/
+	cp ui/dist/page.js ui/dist/page-body.js ui/dist/styles.css assets/
 
 catalog:
 	$(GO) run . --catalog

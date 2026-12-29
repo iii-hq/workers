@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Host, PageCommand } from '@iii-dev/console-ui'
-import { act, useEffect, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
+import { Activity, act, useEffect, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WhatsAppPage } from '../src/page'
@@ -84,7 +84,12 @@ vi.mock('../src/cloud', () => ({
     return <section data-cloud><p>Cloud API fixture</p><p>{draft}</p><textarea aria-label="Cloud test message" value={draft} onChange={(event) => setDraft(event.target.value)} /><button onClick={() => setDraft('Saved Cloud draft')}>Draft Cloud message</button></section>
   },
 }))
-vi.mock('../src/messages', () => ({ MessageBrowser: () => <p>Phone messages fixture</p> }))
+vi.mock('../src/messages', () => ({
+  MessageBrowser: ({ connected }: { connected: boolean }) => {
+    const [draft, setDraft] = useDraftState(`${useDraftScope()}:conversation`, '', Boolean)
+    return <section>Phone messages fixture<textarea aria-label="Conversation draft" value={draft} onChange={(event) => setDraft(event.target.value)} /><button disabled={!connected}>Send</button></section>
+  },
+}))
 vi.mock('../src/groups', () => ({ GroupBrowser: () => <p>Phone groups fixture</p> }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -104,15 +109,23 @@ async function render(initial: Session[] = [session('support')]) {
     }
     throw new Error(`Unexpected function: ${id}`)
   })
-  const observe = vi.fn((_source: unknown, _target: string) => () => {})
+  const off = vi.fn()
+  const observe = vi.fn((_source: unknown, _target: string) => off)
   const host = { iii: { call, on: () => () => {}, observe, browserId: 'test' } } as unknown as Host
   const setDirty = vi.fn()
   const container = document.createElement('div'); document.body.append(container)
   const root = createRoot(container)
-  await act(async () => root.render(<WhatsAppPage host={host} configurationId="transport-test" paneId="pane" commands={commands} setDirty={setDirty} />))
+  const show = async (mode: 'visible' | 'hidden', key = 'first', configurationId = 'transport-test') => {
+    await act(async () => root.render(
+      <Activity mode={mode}>
+        <WhatsAppPage key={key} host={host} configurationId={configurationId} paneId="pane" commands={commands} setDirty={setDirty} />
+      </Activity>,
+    ))
+  }
+  await show('visible')
   cleanups.push(() => { act(() => root.unmount()); container.remove() })
   return {
-    container, call, observe, setDirty,
+    container, call, observe, off, show, setDirty,
     async click(label: string) {
       const button = Array.from(container.querySelectorAll('button')).find((item) => item.getAttribute('aria-label') === label || item.textContent === label)
       expect(button, `Missing button: ${label}`).toBeDefined()
@@ -156,6 +169,79 @@ describe('WhatsApp transport navigation', () => {
       filters: { 'input.kind': { $in: ['session.connected', 'session.disconnected', 'session.paired', 'session.failed', 'session.logged_out', 'pairing.qr'] } },
     })
     expect(target).toMatch(/^iii::whatsapp-ui::sessions::.+::test$/)
+  })
+
+  it('resumes the session form with one observer and waits for a fresh answer before acting', async () => {
+    const view = await render()
+    await view.click('New session')
+    await view.typeSessionName('unfinished')
+    expect(view.container.querySelector('[data-unmount-when-left]')).toBeNull()
+    await view.show('hidden')
+    expect(view.off).toHaveBeenCalledTimes(1)
+    const answer = Promise.withResolvers<Session[]>()
+    view.call.mockReturnValueOnce(answer.promise)
+    await view.show('visible')
+    expect(view.observe).toHaveBeenCalledTimes(2)
+    expect(view.off).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('input')?.value).toBe('unfinished')
+    expect(view.container.textContent).toContain('Updating…')
+    const remove = view.container.querySelector<HTMLButtonElement>('[aria-label="Remove session"]')!
+    expect(remove.disabled).toBe(true)
+    await view.click('Create session')
+    expect(view.mutationCalls()).toHaveLength(0)
+    await act(async () => answer.resolve([session('support')]))
+    expect(remove.disabled).toBe(false)
+    expect(view.container.querySelector('input')?.value).toBe('unfinished')
+    expect(view.container.textContent).not.toContain('Updating…')
+    await view.click('Messages')
+    expect(view.container.querySelector('[data-unmount-when-left]')).not.toBeNull()
+  })
+
+  it('shows only settled accounts on reopening and scopes them to the worker', async () => {
+    const view = await render([session('saved'), { ...session('linking'), status: 'pairing' }, { ...session('busy'), status: 'starting' }])
+    expect(view.container.querySelector('[data-unmount-when-left]')).not.toBeNull()
+    expect(view.container.querySelector('select')?.options).toHaveLength(4)
+    const answer = Promise.withResolvers<Session[]>()
+    view.call.mockReturnValueOnce(answer.promise)
+    await view.show('visible', 'second')
+    expect(Array.from(view.container.querySelectorAll('option'), (option) => option.value)).toEqual(['', 'saved'])
+    expect(view.container.querySelector('select')?.disabled).toBe(false)
+    expect(view.container.querySelector('[data-session]')).toBeNull()
+    await act(async () => answer.resolve([session('new')]))
+    expect(view.container.querySelector('select')?.value).toBe('new')
+    const other = Promise.withResolvers<Session[]>()
+    view.call.mockReturnValueOnce(other.promise)
+    await view.show('visible', 'third', 'another-worker')
+    expect(view.container.querySelector('select')).toBeNull()
+    await act(async () => other.resolve([]))
+  })
+
+  it('keeps edits with the confirmed session through a failed refresh and recovery', async () => {
+    const first = { ...session('support'), status: 'connected' as const }
+    const view = await render([first])
+    await view.click('Messages')
+    const editor = () => view.container.querySelector<HTMLTextAreaElement>('[aria-label="Conversation draft"]')!
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor(), text)
+      editor().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await type('First')
+    view.call.mockRejectedValueOnce(new Error('Unavailable'))
+    await view.click('Refresh sessions')
+    expect(editor().value).toBe('First')
+    expect(view.container.querySelector<HTMLButtonElement>('section button')?.disabled).toBe(true)
+    await type('First and second')
+    await view.click('Try again')
+    expect(editor().value).toBe('First and second')
+    view.call.mockResolvedValueOnce([{ ...first, created_at_ms: 2 }])
+    await view.click('Refresh sessions')
+    expect(editor().value).toBe('')
+  })
+
+  it('closes the groups view when the workspace is left', async () => {
+    const view = await render()
+    await view.click('Groups')
+    expect(view.container.querySelector('[data-unmount-when-left]')).not.toBeNull()
   })
 
   it('opens session creation after the narrow menu closes and restores focus on cancel', async () => {

@@ -59,6 +59,7 @@ async function render(currentStatus = status, narrow = false, tunnelEnabled = fa
     if (id === 'whatsapp::cloud::tunnel::stop') tunnelEnabled = false
     if (id === 'whatsapp::cloud::tunnel::status' || id === 'whatsapp::cloud::tunnel::stop') return { enabled: tunnelEnabled, status: tunnelEnabled ? 'ready' : 'stopped', tunnel_id: 'webhooks', public_url: null, webhook_url: null, webhook_path: status.webhook_path, error: null }
     if (id === 'whatsapp::cloud::chats::list') return { chats, next_cursor: null, coverage }
+    if (id === 'whatsapp::cloud::templates::get') return approved
     if (id === 'whatsapp::cloud::templates::list') return { templates: [approved], next_cursor: null }
     if (id === 'whatsapp::cloud::messages::list') return pending.shift() ?? (input.cursor
       ? { messages: [message(input.chat_id!, 'middle', 2000), message(input.chat_id!, 'old', 1000)], next_cursor: null, coverage }
@@ -303,6 +304,19 @@ describe('Cloud conversation context', () => {
     await view.click('Use an approved template')
     expect(view.container.querySelector<HTMLSelectElement>('[aria-label="Cloud message type"]')?.value).toBe('template')
     expect(view.call.mock.calls.some(([id]) => id.includes('send_'))).toBe(false)
+  })
+
+  it('keeps the account draft and reads templates again when the API version changes', async () => {
+    const view = await render()
+    await view.click('Use an approved template')
+    await view.fill('Recipient', 'US.ENT.Customer123')
+    await view.fill('Cloud message template', 'approved')
+    await view.fill('Body parameter customer — {{customer}}', 'Ada')
+    view.setStatus({ ...status, api_version: 'v27.0' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.querySelector<HTMLInputElement>('[id$="-recipient"]')?.value).toBe('US.ENT.Customer123')
+    expect(view.container.querySelector<HTMLInputElement>('[id$="-body:customer"]')?.value).toBe('Ada')
+    expect(view.call.mock.calls.filter(([id]) => id.endsWith('templates::list'))).toHaveLength(2)
   })
 
   it('keeps the template draft and selected mode during a failed status refresh and recovery', async () => {

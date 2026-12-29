@@ -167,6 +167,20 @@ export function CloudComposer({ host, chat, ready, onDirty, onSent, onCheckConve
     try {
       const target = groupId !== null ? { group_id: groupId } : { chat_id: chatId }
       const messageNamespace = groupId !== null ? 'whatsapp::cloud::groups::messages' : 'whatsapp::cloud::messages'
+      if (mode === 'template' && selected) {
+        try {
+          const latest = await host.iii.call<CloudTemplate>('whatsapp::cloud::templates::get', { template_id: selected.id })
+          if (!current()) return
+          if (latest.id !== selected.id || latest.status !== 'APPROVED' || latest.name !== selected.name ||
+            latest.language !== selected.language || (latest.parameter_format ?? null) !== (selected.parameter_format ?? null) ||
+            JSON.stringify(latest.components ?? []) !== JSON.stringify(selected.components)) {
+            throw new Error('The template changed. Refresh templates and review your message before sending.')
+          }
+        } catch (cause) {
+          if (current()) setSendError({ message: errorMessage(cause), uncertain: false })
+          return
+        }
+      }
       let result: CloudSent
       if (mode === 'attachment') {
         let media = uploaded

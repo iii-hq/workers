@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
@@ -101,10 +102,16 @@ func TestRegistryStrictRequestsAndTransportMetadata(t *testing.T) {
 	}
 }
 func TestUIAssetsAreEmbeddedAndAllowlisted(t *testing.T) {
-	for _, path := range []string{"whatsapp/page.js", "whatsapp/styles.css"} {
+	for _, path := range []string{"whatsapp/page.js", "whatsapp/page-body.js", "whatsapp/styles.css"} {
 		response, err := uiContent(context.Background(), UIRequest{path})
 		if err != nil || len(response.Content) < 100 || response.ContentType == "" {
 			t.Fatalf("missing asset %s %v", path, err)
+		}
+		if path == "whatsapp/page.js" && !strings.Contains(response.Content, "whatsapp/page-body.js") {
+			t.Fatal("page.js must load the page module")
+		}
+		if path == "whatsapp/page-body.js" && !strings.Contains(response.Content, "export") {
+			t.Fatal("page module has no exports")
 		}
 	}
 	for _, path := range []string{"../config.yaml", "whatsapp/../page.js", "/whatsapp/page.js", "assets/page.js"} {

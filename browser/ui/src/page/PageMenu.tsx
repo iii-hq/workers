@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@iii-dev/console-ui'
 import { EllipsisVertical, Minus, Plus, RefreshCw } from '@iii-workers/icons'
+import { useLayoutEffect, useRef } from 'react'
 import { cn } from '../lib/cn'
 
 export interface PageMenuActions {
@@ -50,13 +51,23 @@ export function PageMenu({
   devtoolsOpen,
   canSendToChat,
 }: PageMenuProps) {
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const run = (action: keyof PageMenuActions) => {
+    if (mounted.current) actions[action]()
+  }
   const row = (
     label: string,
     action: keyof PageMenuActions,
     options: { disabled?: boolean } = {},
   ) => (
     <DropdownMenuItem
-      onSelect={() => actions[action]()}
+      onSelect={() => run(action)}
       disabled={options.disabled}
     >
       {label}
@@ -88,7 +99,7 @@ export function PageMenu({
             <button
               type="button"
               className="br-ui-chrome-btn"
-              onClick={actions.zoomOut}
+              onClick={() => run('zoomOut')}
               disabled={zoom <= 50}
               aria-label="zoom out"
               title="zoom out"
@@ -104,7 +115,7 @@ export function PageMenu({
             <button
               type="button"
               className="br-ui-chrome-btn"
-              onClick={actions.zoomIn}
+              onClick={() => run('zoomIn')}
               disabled={zoom >= 200}
               aria-label="zoom in"
               title="zoom in"
@@ -114,7 +125,7 @@ export function PageMenu({
             <button
               type="button"
               className="br-ui-chrome-btn"
-              onClick={actions.zoomReset}
+              onClick={() => run('zoomReset')}
               disabled={zoom === 100}
               aria-label="reset zoom"
               title="reset zoom"
