@@ -222,17 +222,29 @@ describe('what is asked of the worker', () => {
     expect(change({ newChat: false })?.target).toEqual({ agent: { prompt: 'Do it', model: 'm' } })
   })
 
-  it('keeps the check with its input when changing chats or rebasing an edit', () => {
+  it('leaves the stored check alone when editing a name, prompt, model or chat', () => {
+    const only_if = JSON.parse('{"function_id":"acme::pending","input":{"id":9007199254740993}}')
+    const { change } = open({}, { prompt: 'Do it', model: 'm', only_if })
+    expect(change({ name: 'New' })).toEqual({ id: 'a', revision: 3, name: 'New' })
+    expect(change({ prompt: 'Again' })?.target).toEqual({ agent: { prompt: 'Again', model: 'm' } })
+    expect(change({ runsAs: 'model:n' })?.target).toEqual({ agent: { prompt: 'Do it', model: 'n' } })
+    expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main' } })
+  })
+
+  it('sends an explicit removal and keeps the check with its input when rebasing an edit', () => {
     const only_if = { function_id: 'acme::pending', namespace: 'shop', input: { team: 3 } }
     const { draft, change } = open({}, { prompt: 'Do it', model: 'm', only_if })
     expect(change()).toBeNull()
-    expect(change({ chat: 'main' })?.target).toEqual({ agent: { prompt: 'Do it', session_id: 'main', only_if } })
     expect(change({ chat: 'main', onlyIf: undefined })?.target).toEqual({
       agent: { prompt: 'Do it', session_id: 'main', only_if: null },
     })
     const onlyIf = { functionId: 'acme::other', namespace: '', input: '' }
     expect(change({ onlyIf })?.target).toEqual({
       agent: { prompt: 'Do it', model: 'm', only_if: { function_id: 'acme::other' } },
+    })
+    const changedInput = { functionId: 'acme::pending', namespace: 'shop', input: '[7]' }
+    expect(change({ onlyIf: changedInput })?.target).toEqual({
+      agent: { prompt: 'Do it', model: 'm', only_if: { ...only_if, input: [7] } },
     })
     const now = { ...draft, onlyIf }
     expect(rebased({ ...draft, name: 'New' }, draft, now).onlyIf).toEqual(onlyIf)

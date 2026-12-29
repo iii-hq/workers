@@ -7,6 +7,7 @@ import type { Draft } from './draft'
 
 type Check = NonNullable<Draft['onlyIf']>
 type Choice = Pick<Check, 'functionId' | 'namespace'>
+const emptyCheck: Check = { functionId: '', namespace: '', input: '' }
 const keyOf = ({ functionId, namespace }: Choice) => JSON.stringify([functionId, namespace])
 
 /** The same function can be registered in more than one namespace. */
@@ -53,18 +54,12 @@ export function OnlyIf({
   if (value?.functionId && !choices.some((option) => keyOf(option) === keyOf(value))) choices.unshift(value)
   return (
     <>
-      <Field
-        label="Only if"
-        htmlFor={id}
-        hint="Check for work before starting the agent. Run now skips this check."
-      >
+      <Field label="Only if" htmlFor={id} hint="Check before starting the agent. Run now skips the check.">
         <Switch
           id={id}
           aria-label="Only if"
           checked={enabled}
-          onChange={(event) =>
-            onChange(event.target.checked ? { functionId: '', namespace: '', input: '' } : undefined)
-          }
+          onChange={(event) => onChange(event.target.checked ? emptyCheck : undefined)}
         />
       </Field>
       {value ? (

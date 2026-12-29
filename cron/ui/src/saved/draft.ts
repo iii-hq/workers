@@ -229,6 +229,8 @@ function checkKey(check: Draft['onlyIf']): string | undefined {
 }
 
 function conditionFor(check: Draft['onlyIf'], before?: Draft): Json {
+  // Let the worker keep unchanged input. JSON numbers may have lost precision here.
+  if (before && checkKey(check) === checkKey(before.onlyIf)) return {}
   if (!check) return before?.onlyIf ? { only_if: null } : {}
   return {
     only_if: {

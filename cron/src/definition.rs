@@ -904,13 +904,16 @@ mod tests {
 
     #[test]
     fn older_editors_keep_only_if_until_it_is_explicitly_removed() {
-        let check = json!({ "function_id": "acme::pending", "namespace": "shop", "input": [3] });
+        let check = json!({ "function_id": "acme::pending", "namespace": "shop", "input": { "id": 9007199254740993_u64 } });
         let target = json!({ "agent": { "prompt": "Look", "model": "m", "only_if": check } });
         let saved = made(Wanted {
             target: Some(serde_json::from_value(target).unwrap()),
             ..wanted()
         })
         .unwrap();
+        let rename = crate::manage::update_request(json!({ "id": "s1", "name": "New" })).unwrap();
+        let renamed = saved.changed(rename.wanted(None), 0, now()).unwrap();
+        assert_eq!(json!(renamed.target)["agent"]["only_if"], check);
         let update = |from: &Definition, target: Value| {
             let request =
                 crate::manage::update_request(json!({ "id": "s1", "target": target })).unwrap();
