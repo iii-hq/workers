@@ -618,12 +618,12 @@ export function ChatPanel({
     removalWaitRef.current = wait
     setRemovalPending(true)
     setRemovalError(null)
-    const afterDelete = atDelete(target)
+    const { keepJobs, after } = atDelete(target)
     try {
-      await remove(target.id, { signal: wait.signal })
-      afterDelete(true)
+      await remove(target.id, { signal: wait.signal, keepJobs })
+      after(true)
     } catch (error) {
-      afterDelete(false)
+      after(false)
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
       }

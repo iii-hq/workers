@@ -186,6 +186,8 @@ describe('servers a chat leaves behind', () => {
       .filter(([fn]) => fn === 'shell::servers::stop')
       .map(([, payload]) => payload)
 
+  const kept = () => mocks.remove.mock.lastCall?.[1]?.keepJobs
+
   beforeEach(async () => {
     refuse = false
     // Its own, its sub-agent's, and another chat's.
@@ -227,6 +229,7 @@ describe('servers a chat leaves behind', () => {
     expect(tick()?.checked).toBe(true)
     await click('Stop and delete')
     expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(kept()).toBe(false)
     expect(stopped()).toEqual([{ id: 's-5173' }])
 
     mocks.call.mockClear()
@@ -235,7 +238,79 @@ describe('servers a chat leaves behind', () => {
     await act(async () => tick()?.click())
     await click('Stop and delete')
     expect(mocks.remove).toHaveBeenCalledTimes(2)
+    expect(kept()).toBe(true)
     expect(stopped()).toEqual([])
+  })
+
+  it('takes no other choice once their stop went with a deletion', async () => {
+    mocks.remove.mockRejectedValue(new Error('no'))
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // It left them running, so the person may still change their mind.
+    expect(tick()?.disabled).toBe(false)
+    await act(async () => tick()?.click())
+    await click('Retry stop and delete')
+    expect(kept()).toBe(false)
+    // The harness may have ended them by now, or do it any moment.
+    expect(tick()?.disabled).toBe(true)
+    await click('Close')
+    await click('Request removal')
+    expect(tick()?.disabled).toBe(true)
+    expect(tick()?.checked).toBe(true)
+  })
+
+  it('keeps the tick away when the list is gone at the click', async () => {
+    await click('Request removal')
+    await act(async () => dialog()?.querySelector('input')?.click())
+    await act(async () => setChatCapabilitiesForTests({}))
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+  })
+
+  it('stops only what it may when another needs its own question', async () => {
+    servers = [
+      server(5173, 'child2'),
+      server(5174, 'child2', { ask_first: true }),
+    ]
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    const tick = () => dialog()?.querySelector('input')
+    expect(tick()?.disabled).toBe(false)
+    await click('Stop and delete')
+    expect(kept()).toBe(true)
+    // What was agreed to is done, so nothing can be changed meanwhile.
+    expect(tick()?.disabled).toBe(true)
+    await act(async () => deletion.resolve())
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  it('leaves the background jobs of a chat without servers to their end', async () => {
+    servers = [server(6000, 'child1')]
+    await click('Request removal')
+    await click('Stop and delete')
+    expect(kept()).toBe(false)
+  })
+
+  it("names a side chat's servers, which goes with its chat", async () => {
+    const side = {
+      ...conversation('side', 'parent'),
+      sessionMetadata: { side_chat_of: 'grandchild1' },
+    }
+    mocks.useConversationsCtx.mockReturnValue({
+      ...mocks.useConversationsCtx(),
+      conversations: [
+        side,
+        ...mocks.useConversationsCtx().conversations,
+        conversation('helper', 'side'),
+      ],
+    })
+    servers = [server(5173, 'side'), server(5174, 'helper')]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('2 servers still run')
   })
 
   it('says so when they were read only after the chat was deleted', async () => {
@@ -251,6 +326,7 @@ describe('servers a chat leaves behind', () => {
     await click('Stop and delete')
     await act(async () => answer())
     // Nobody was asked, so nothing is stopped.
+    expect(kept()).toBe(true)
     expect(stopped()).toEqual([])
     expect(host.textContent).toContain('1 server still runs')
     expect(host.textContent).toContain('which was deleted')
@@ -282,6 +358,7 @@ describe('servers a chat leaves behind', () => {
       await click('Stop and delete')
       // The chat goes all the same, and the question has said it already.
       expect(mocks.remove).toHaveBeenCalledOnce()
+      expect(kept()).toBe(true)
       expect(stopped()).toEqual([])
       expect(host.textContent).not.toContain(said)
     },
@@ -443,6 +520,7 @@ describe('servers a chat leaves behind', () => {
     expect(dialog()?.textContent).toContain('1 server still runs')
     expect(dialog()?.querySelector('input')).toBeNull()
     await click('Stop and delete')
+    expect(kept()).toBe(true)
     expect(stopped()).toEqual([])
   })
 })
@@ -644,6 +722,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     expect(mocks.remove).toHaveBeenCalledTimes(1)
     expect(mocks.remove).toHaveBeenCalledWith('child2', {
       signal: expect.any(AbortSignal),
+      keepJobs: false,
     })
     expect(button('Stopping and deleting…').disabled).toBe(true)
     expect(button('Cancel').disabled).toBe(true)

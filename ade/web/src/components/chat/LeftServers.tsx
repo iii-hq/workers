@@ -7,6 +7,7 @@ import {
   type RunningServer,
   stopServer,
 } from '@/lib/backend/servers'
+import { sideChatOf } from '@/lib/chat-aside'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import { samePlace } from '@/lib/running-servers'
@@ -17,7 +18,6 @@ import {
   serversStillRun,
 } from '@/lib/server-rows'
 import type { Conversation } from '@/types/chat'
-import { collectSubagentDescendants } from './active-subagents'
 
 /** What goes on after its chat is out of sight. */
 interface Left {
@@ -37,8 +37,25 @@ type Look = Pick<Left, 'servers' | 'unknown'>
 
 const NOT_CHECKED = 'Running servers could not be checked'
 
+/** The chat and all that a deletion takes with it: sub-agents and side chats. */
+function familyOf(
+  chatId: string,
+  conversations: readonly Conversation[],
+): Set<string> {
+  const family = new Set([chatId])
+  for (let before = 0; before < family.size; ) {
+    before = family.size
+    for (const chat of conversations) {
+      // A side chat of a sub-agent has a copy of its parent link.
+      const owner = sideChatOf(chat) ?? chat.parentId
+      if (owner && family.has(owner)) family.add(chat.id)
+    }
+  }
+  return family
+}
+
 /**
- * The servers of a chat and its sub-agents. Where the IDE worker isn't there,
+ * The servers of a chat, its sub-agents and side chats. Where the IDE worker isn't there,
  * or can't read ports, there are none to speak of: the console shows none of
  * them anywhere.
  */
@@ -47,12 +64,7 @@ async function serversOf(
   conversations: readonly Conversation[],
 ): Promise<Look> {
   if (!getChatCapabilities().servers) return { servers: [] }
-  const family = new Set([
-    chatId,
-    ...collectSubagentDescendants(conversations, chatId).descendants.map(
-      ({ conversation }) => conversation.id,
-    ),
-  ])
+  const family = familyOf(chatId, conversations)
   try {
     const { servers } = await listServers(false)
     return {
@@ -123,21 +135,25 @@ function names(servers: readonly RunningServer[]): string {
 }
 
 /**
- * What happens to a chat's servers when it leaves the list: they run on, and
- * the person is told, with a way to stop them.
+ * What happens to a chat's servers when it leaves the list. Archived, they run
+ * on, and the person is told, with a way to stop them. Deleted, they stop if the
+ * person was asked and left the tick.
  */
 export function useLeftServers(conversations: readonly Conversation[]): {
   afterArchive: (chatId: string) => void
   /** Read them for the question before a delete; undefined: no question. */
   lookBeforeDelete: (chatId: string | undefined) => void
   /**
-   * At the click on Delete: what to do once the chat is gone. Only what the
-   * question had by then, with its tick, is stopped. The question stays as it
-   * is meanwhile, and gets what was found since when the chat isn't deleted.
+   * At the click on Delete: whether the deletion leaves the chat's background
+   * jobs running, and what to do once the chat is gone. Only what the question
+   * had by then, with its tick, is stopped, and the jobs end only with a yes to
+   * all it named. The question stays as it is meanwhile, and gets what was found
+   * since when the chat isn't deleted.
    */
-  atDelete: (
-    chat: Pick<Conversation, 'id' | 'title'>,
-  ) => (deleted: boolean) => void
+  atDelete: (chat: Pick<Conversation, 'id' | 'title'>) => {
+    keepJobs: boolean
+    after: (deleted: boolean) => void
+  }
   /** The part of that question about them. */
   ofDeleted: ReactNode
   notice: ReactNode
@@ -146,6 +162,9 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   /** What the question says; nothing until it was looked. */
   const [asked, setAsked] = useState<Look | null>(null)
   const [stopToo, setStopToo] = useState(true)
+  const [deleting, setDeleting] = useState(false)
+  /** Chats whose jobs a failed deletion may have ended: no other choice left. */
+  const [settled, setSettled] = useState<ReadonlySet<string>>(new Set())
   const latest = useRef({ conversations, asked, stopToo })
   latest.current = { conversations, asked, stopToo }
   const looking = useRef<{
@@ -180,6 +199,7 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     }
     setAsked(null)
     setStopToo(true)
+    setDeleting(false)
     const found = serversOf(chatId, latest.current.conversations)
     looking.current = { chat: chatId, found }
     void found.then((look) => {
@@ -193,11 +213,20 @@ export function useLeftServers(conversations: readonly Conversation[]): {
       const { asked: question, stopToo: stop } = latest.current
       const look = looking.current
       look.deleting = true
+      setDeleting(true)
+      const stops = (server: RunningServer) => stop && canStopHere(server)
+      // By what the question said. Where servers can't be listed at all it names
+      // none, and the jobs end as with any deletion.
+      const keepJobs =
+        !question || Boolean(question.unknown) || !question.servers.every(stops)
       const tell = (rest: Rest) =>
         say({ chatId, chat, gone: 'deleted', ...rest })
-      return (deleted: boolean) => {
+      const after = (deleted: boolean) => {
         if (!deleted) {
           look.deleting = false
+          setDeleting(false)
+          if (!keepJobs && question.servers.length > 0)
+            setSettled((chats) => new Set(chats).add(chatId))
           void look.found.then((found) => {
             if (looking.current === look && look.chat && !look.deleting)
               setAsked(found)
@@ -209,11 +238,10 @@ export function useLeftServers(conversations: readonly Conversation[]): {
           void look.found.then(tell)
           return
         }
-        const stoppable = question.servers.filter(canStopHere)
-        // The tick may have been taken away while the chat was deleted.
-        if (stop && latest.current.stopToo && stoppable.length > 0)
-          void stopAll(stoppable).then(tell)
+        const stoppable = question.servers.filter(stops)
+        if (stoppable.length > 0) void stopAll(stoppable).then(tell)
       }
+      return { keepJobs, after }
     },
     [say],
   )
@@ -223,7 +251,12 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     lookBeforeDelete,
     atDelete,
     ofDeleted: asked ? (
-      <OfDeleted look={asked} stopToo={stopToo} onStopToo={setStopToo} />
+      <OfDeleted
+        look={asked}
+        stopToo={stopToo}
+        onStopToo={setStopToo}
+        fixed={deleting || settled.has(looking.current.chat ?? '')}
+      />
     ) : null,
     notice: left.map((entry) => (
       <LeftNotice
@@ -240,10 +273,13 @@ function OfDeleted({
   look: { servers, unknown },
   stopToo,
   onStopToo,
+  fixed,
 }: {
   look: Look
   stopToo: boolean
   onStopToo: (stop: boolean) => void
+  /** The choice went with a deletion. */
+  fixed: boolean
 }) {
   // It is no reason against deleting the chat: any that run go on.
   if (unknown)
@@ -262,6 +298,7 @@ function OfDeleted({
       {servers.some(canStopHere) ? (
         <Checkbox
           checked={stopToo}
+          disabled={fixed}
           onChange={(event) => onStopToo(event.target.checked)}
           label={count === 1 ? 'Stop it too' : 'Stop them too'}
         />

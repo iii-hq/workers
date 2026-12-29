@@ -44,7 +44,8 @@
   started from the chat or its sub-agents. A click opens one in iii's browser beside the chat, its
   button stops it; what this chat didn't start is only stopped after a question. One that ended by
   itself stays with its last lines until you close it. Archiving a chat says which servers go on;
-  deleting it stops them too, unless you take the tick away. Needs an IDE worker with
+  deleting it stops them too, unless you take the tick away. Everything it runs in the background
+  goes on then, and also when one of them needs its own question. Needs an IDE worker with
   `shell::servers::list`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the

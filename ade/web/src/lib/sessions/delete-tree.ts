@@ -14,6 +14,8 @@ export interface DeleteSessionTreeOptions {
   /** Stops this browser's wait, never the backend operation. */
   signal?: AbortSignal
   timeoutMs?: number
+  /** Leave what the deleted chats started in the background running. */
+  keepJobs?: boolean
 }
 
 export const DELETE_TREE_WAIT_MS = 120_000
@@ -42,7 +44,11 @@ function isSnapshot(value: unknown): value is SessionTreeDeletionSnapshot {
  */
 export function deleteSessionTree(
   sessionId: string,
-  { signal, timeoutMs = DELETE_TREE_WAIT_MS }: DeleteSessionTreeOptions = {},
+  {
+    signal,
+    timeoutMs = DELETE_TREE_WAIT_MS,
+    keepJobs = false,
+  }: DeleteSessionTreeOptions = {},
 ): Promise<SessionTreeDeletionSnapshot> {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -134,7 +140,10 @@ export function deleteSessionTree(
       )
       const accepted = await client.call<SessionTreeDeletionSnapshot>(
         'harness::delete-session-tree',
-        { session_id: sessionId },
+        {
+          session_id: sessionId,
+          ...(keepJobs ? { keep_jobs: true } : {}),
+        },
       )
       if (settled) return
       if (!isSnapshot(accepted) || accepted.session_id !== sessionId) {
