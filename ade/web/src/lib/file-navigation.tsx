@@ -33,6 +33,9 @@ export const FileMessageContext = createContext<string | undefined>(undefined)
 export interface FileLinkPlace {
   path: string
   relative: string | null
+  /** What a message of the chat calls it: `relative` only while the chat still
+      works in that folder, else it would name a file of the new one. */
+  name: string
 }
 
 /** What the menu of a file link does besides opening the file. */
@@ -246,7 +249,9 @@ export function ChatFileNavigation({
     const locate: FileLinkActions['locate'] = (ref, messageId) => {
       const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
-      return { path, relative: relativePath(path, directory.path) }
+      const relative = relativePath(path, directory.path)
+      const moved = directory.path !== workingDir
+      return { path, relative, name: moved ? path : (relative ?? path) }
     }
     return {
       attach: (file) => {
@@ -277,7 +282,7 @@ export function ChatFileNavigation({
         await take(path)
       },
     }
-  }, [chatId, enabled, directoryOf, confirm])
+  }, [chatId, workingDir, enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
       <FileLinkActionsContext.Provider value={actions}>

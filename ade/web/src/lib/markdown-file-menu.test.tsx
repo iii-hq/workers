@@ -3,9 +3,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Message } from '@/types/chat'
 import { onComposerAttach, registerComposer } from './composer-insert'
 import type { DownloadOptions } from './download-file'
-import { ChatFileNavigation } from './file-navigation'
+import { ChatFileNavigation, FileMessageContext } from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -175,6 +176,54 @@ describe('a link to a picture', () => {
     await act(async () => control('Add to message')?.click())
     expect(viewer()?.textContent).toContain('Not added')
     expect(taken.own).toHaveBeenCalledTimes(1)
+  })
+
+  it('has its full path in a chat that has moved to another folder', async () => {
+    readFileBlob.mockResolvedValue(new Blob(['picture']))
+    const taken = vi.fn()
+    const leave = [
+      registerComposer('own', 'chat'),
+      onComposerAttach(taken, 'own'),
+    ]
+    const messages: Message[] = [
+      { id: 'before', role: 'assistant', createdAt: 0, content: '' },
+      {
+        id: 'move',
+        role: 'system',
+        kind: 'working-dir',
+        createdAt: 1,
+        content: '',
+        scope: { path: '/new', previousPath: '/work', cause: 'selected' },
+      },
+      { id: 'after', role: 'assistant', createdAt: 2, content: '' },
+    ]
+    const add = async (messageId: string) => {
+      await act(() =>
+        root.render(
+          <ChatFileNavigation
+            chatId="chat"
+            workingDir="/new"
+            enabled
+            messages={messages}
+            historyComplete
+          >
+            <FileMessageContext.Provider value={messageId}>
+              <Markdown>[the picture](out/a.png)</Markdown>
+            </FileMessageContext.Provider>
+          </ChatFileNavigation>,
+        ),
+      )
+      await act(async () => container.querySelector('button')?.click())
+      await act(async () => control('Add to message')?.click())
+      await act(async () => control('Close')?.click())
+    }
+    await add('before')
+    await add('after')
+    expect(taken.mock.calls.map(([[file]]) => file.name)).toEqual([
+      '/work/out/a.png',
+      'out/a.png',
+    ])
+    for (const each of leave) each()
   })
 
   it('can go to the IDE from there', async () => {

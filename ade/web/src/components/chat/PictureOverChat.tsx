@@ -57,10 +57,10 @@ export function PictureOverChat({
   const ready = loaded && 'src' in loaded ? loaded : null
   const addToMessage = () => {
     if (!actions || !ready) return
-    // Its path in the project: a name alone can be two pictures.
-    const { path, relative } = actions.locate(reference)
+    // A path, not a name alone: that can be two pictures.
+    const called = actions.locate(reference).name
     const { blob } = ready
-    const file = new File([blob], relative ?? path, { type: blob.type })
+    const file = new File([blob], called, { type: blob.type })
     const { notice } = splitOversized([file])
     setNote(
       notice ??
