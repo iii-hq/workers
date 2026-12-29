@@ -4,6 +4,8 @@ mod support;
 
 use acp_client::{config::RawConfig, manager::Manager, runtime::SESSION_SCOPE};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use support::{Started, ask_open_echo, boot_with_options, eventually};
 
@@ -120,14 +122,57 @@ async fn between_turns(s: &Started, session: &str) {
     println!("background reply written and second command declined");
 }
 
+/// The launcher keeps a checksum to compare with the command's environment.
+/// Neither the environment nor the generated password is printed.
+fn launcher() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("opencode");
+    std::fs::write(
+        &file,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = serve ]; then
+    [ "${#OPENCODE_PASSWORD}" = 43 ]
+    printf %s "$OPENCODE_PASSWORD" | sha256sum > "$0.check"
+fi
+exec opencode "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+async fn command_environment(s: &Started, cli: &tempfile::TempDir, session: &str) {
+    send(s, "env", "run: env > seen").await;
+    permission(s, "env", "env > seen", "Allow once").await;
+    assert_eq!(completed(s, "env").await, session);
+    let path = s.folder.path().join("seen");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let stamp = std::fs::read_to_string(cli.path().join("opencode.check")).unwrap();
+    let digest = stamp.split_whitespace().next().unwrap();
+    assert_eq!(digest.len(), 64);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("TEST_COMMAND_VALUE=made-up-open-code-sample-32918"));
+    assert!(!text.contains("OPENCODE_PASSWORD"));
+    assert!(
+        !bytes
+            .windows(43)
+            .any(|part| format!("{:x}", Sha256::digest(part)) == digest)
+    );
+    println!("command environment checked");
+}
+
 /// Prevents a green run through the ACP fallback: the server must take a
 /// message while a command runs, and the model must act on that message.
 #[tokio::test]
 #[ignore = "runner only: tests/real-opencode-server.sh"]
 async fn a_real_chat_asks_stops_steers_and_resumes() {
     let port = std::env::var("TOLD_MODEL_PORT").unwrap();
-    let entry =
-        json!({"command":"opencode","args":["acp"],"env":{"OPENCODE_DISABLE_AUTOUPDATE":"1"}});
+    let cli = launcher();
+    let entry = json!({"command":cli.path().join("opencode"),"args":["acp"],
+        "env":{"OPENCODE_DISABLE_AUTOUPDATE":"1","TEST_COMMAND_VALUE":"made-up-open-code-sample-32918"}});
     let config =
         json!({"opencode_server":true,"auto_allow":null,"auto_detect":false,"iii_cli":false});
     let mut options = acp_client::manager::ManagerOptions::default();
@@ -146,6 +191,7 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     assert!(s.manager.cache("fake").await.unwrap().direct);
     assert!(json!(s.host.transcript("s")).to_string().contains("Done."));
     println!("turn completed");
+    command_environment(&s, &cli, &session).await;
     send(&s, "no", "run: touch denied").await;
     permission(&s, "no", "touch denied", "Reject").await;
     assert_eq!(completed(&s, "no").await, session);

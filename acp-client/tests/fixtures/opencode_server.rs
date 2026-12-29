@@ -96,6 +96,12 @@ pub(super) fn serve() {
             "/api/agent" => json!({"data":[{"id":"build","name":"Build","mode":"primary"}]}),
             "/api/command" => json!({"data":[{"name":"local","description":"A local action"}]}),
             "/api/session/ses_chat/command" => Value::Null,
+            "/api/session?parentID=ses_chat&limit=128" => json!({"data":[
+                {"id":"ses_child","parentID":"ses_chat","title":"Inspect"},
+                {"id":"ses_other","parentID":"ses_unknown"}
+            ]}),
+            "/api/session?parentID=ses_child&limit=128" => json!({"data":[]}),
+            "/api/session/active" if exists("still-active") => json!({"data":{"ses_child":{}}}),
             "/api/session/active" => json!({"data":{}}),
             "/api/session/ses_chat" if exists("busy") => {
                 answer(stream, "503 Unavailable", json!({}));
@@ -137,7 +143,34 @@ pub(super) fn serve() {
                 match body["text"].as_str().unwrap() {
                     "withdraw" => {
                         send(s, "session.execution.succeeded", json!({}));
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"assistantMessageID":"tail","ordinal":0,"text":"Before withdrawal"}),
+                        );
+                        answer(
+                            stream,
+                            "200 OK",
+                            json!({"data":{"id":key,"sessionID":"ses_chat"}}),
+                        );
+                        for _ in 0..400 {
+                            if exists("withdraw-now") {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
                         send(s, "session.inbox.cancelled", json!({"inboxID":key}));
+                        continue;
+                    }
+                    "resumed-child" => {
+                        for (child, key) in [("ses_other", "foreign"), ("ses_child", "per_again")] {
+                            send(s, "session.execution.started", json!({"sessionID":child}));
+                            send(
+                                s,
+                                "permission.asked",
+                                json!({"sessionID":child,"id":key,"action":"shell","resources":["echo again"]}),
+                            );
+                        }
                     }
                     "again" | "stop-both" => {
                         let child = json!({"sessionID":"ses_child"});
@@ -297,6 +330,14 @@ pub(super) fn serve() {
                 json!({"data":{"id":key,"sessionID":"ses_chat"}})
             }
             "/api/session/ses_chat/interrupt" => json!({"interrupted":true}),
+            "/api/session/ses_other/permission/foreign/reply" => json!({}),
+            "/api/session/ses_child/interrupt" if exists("http-error") => {
+                answer(stream, "503 Unavailable", json!({}));
+                continue;
+            }
+            "/api/session/ses_child/interrupt" if exists("still-active") => {
+                json!({"interrupted":true})
+            }
             "/api/session/ses_child/interrupt" => json!({"interrupted":false}),
             "/api/session/ses_child/permission/per_again/reply" => {
                 let s = events.as_mut().unwrap();
@@ -313,7 +354,7 @@ pub(super) fn serve() {
                 send(s, "session.execution.succeeded", json!({}));
                 json!({})
             }
-            "/api/session/ses_chat/inbox/msg_2" => json!({}),
+            "/api/session/ses_chat/inbox/msg_1" | "/api/session/ses_chat/inbox/msg_2" => json!({}),
             "/api/session/ses_chat/permission/per_bg/reply" => json!({}),
             "/api/session/ses_chat/form/frm_1/reply"
             | "/api/session/ses_chat/permission/per_1/reply" => {

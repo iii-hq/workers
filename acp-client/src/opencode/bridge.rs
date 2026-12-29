@@ -118,14 +118,26 @@ impl Chat {
         }
     }
 
+    fn progress(&mut self) {
+        if let Some(deadline) = &mut self.deadline {
+            *deadline = Instant::now() + Duration::from_secs(45);
+        }
+    }
+
     async fn heard(&mut self, server: &Server, line: &str) -> Result<(), Refusal> {
         let frame: Value = serde_json::from_str(line).map_err(|_| lost())?;
         match (frame["method"].as_str(), frame.get("id")) {
             (Some(method), Some(number)) => {
-                let result = self
+                let mut result = self
                     .session
                     .request(server, method, &frame["params"], self.active)
                     .await;
+                if method == "session/resume" && result.is_ok() {
+                    match Children::restore(server, &self.session.key).await {
+                        Ok(children) => self.children = children,
+                        Err(error) => result = Err(error),
+                    }
+                }
                 let begun = method == "session/prompt" && result.is_ok();
                 if begun {
                     let message = result.as_ref().ok().and_then(|r| r["messageId"].as_str());
@@ -153,8 +165,12 @@ impl Chat {
             (Some("session/cancel"), None) => {
                 let (stopped, withdrawn) = tokio::join!(
                     self.children.interrupt(server, &self.session.key),
-                    self.followups
-                        .stop(&mut self.out, server, &self.session.key),
+                    self.followups.stop(
+                        &mut self.out,
+                        server,
+                        &self.session.key,
+                        self.awaiting.take()
+                    ),
                 );
                 // No idle frame on an unconfirmed stop. EOF makes the
                 // worker retire the process and reopen the session next time.
@@ -212,8 +228,19 @@ impl Chat {
                 .observe(&mut self.out, &self.session.key, session, name, data)
                 .await?
         {
+            if matches!(name, "permission.asked" | "form.created") {
+                return super::cards::decline(
+                    server,
+                    &mut self.out,
+                    &self.session.key,
+                    data,
+                    name == "form.created",
+                )
+                .await;
+            }
             return Ok(());
         }
+        self.progress();
         if own && matches!(name, "session.inbox.delivered" | "session.inbox.cancelled") {
             let settled = self
                 .followups
@@ -263,9 +290,10 @@ impl Chat {
             }
             "permission.asked" | "form.created" => {
                 if !self.active && own {
-                    return super::cards::decline_between(
+                    return super::cards::decline(
                         server,
                         &mut self.out,
+                        &self.session.key,
                         data,
                         name == "form.created",
                     )
@@ -326,5 +354,27 @@ impl Chat {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message can join a command that runs for minutes before the next
+    /// model call. Only silence should consume the delivery timeout.
+    #[tokio::test(start_paused = true)]
+    async fn progress_renews_the_delivery_deadline() {
+        let (pipe, _peer) = tokio::io::duplex(256);
+        let (_, writer) = tokio::io::split(pipe);
+        let mut chat = Chat::new(Out(writer), true, json!({}));
+        chat.deadline = Some(Instant::now() + Duration::from_secs(45));
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_secs(40)).await;
+            assert!(chat.deadline.unwrap() > Instant::now());
+            chat.progress();
+        }
+        tokio::time::advance(Duration::from_secs(46)).await;
+        assert!(chat.deadline.unwrap() < Instant::now());
     }
 }

@@ -68,7 +68,11 @@ impl Followups {
         out: &mut Out,
         server: &Server,
         session: &str,
+        first: Option<String>,
     ) -> Result<(), Refusal> {
+        if let Some(id) = first {
+            self.pending.insert(id, 0);
+        }
         // Delete is a no-op for a message already read. Don't leave a queued
         // follow-up to run when someone resumes the session.
         for (id, number) in std::mem::take(&mut self.pending) {
@@ -93,7 +97,11 @@ impl Followups {
 }
 
 async fn warn(out: &mut Out, session: &str, number: usize) {
-    let title = format!("OpenCode did not confirm reading follow-up #{number} of this turn.");
+    let title = if number == 0 {
+        "OpenCode did not confirm reading the first message of this turn.".to_string()
+    } else {
+        format!("OpenCode did not confirm reading follow-up #{number} of this turn.")
+    };
     out.update(
         session,
         json!({"sessionUpdate":"notice","severity":"warning","title":title}),

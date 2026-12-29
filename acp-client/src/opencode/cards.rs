@@ -144,9 +144,10 @@ impl Cards {
 
 /// A background command can start a new execution without a worker turn.
 /// There is then no turn to hold a question card.
-pub(super) async fn decline_between(
+pub(super) async fn decline(
     server: &Server,
     out: &mut Out,
+    root: &str,
     data: &Value,
     form: bool,
 ) -> Result<(), Refusal> {
@@ -157,13 +158,15 @@ pub(super) async fn decline_between(
         form: form.then_some(Value::Null),
     };
     card.answer(server, &Value::Null).await?;
-    let title = if form {
+    let title = if session != root {
+        "OpenCode asked on an unknown session, so the request was declined."
+    } else if form {
         "OpenCode asked a question between turns, so it was cancelled."
     } else {
         "OpenCode asked for permission between turns, so it was declined."
     };
     out.update(
-        session,
+        root,
         json!({"sessionUpdate":"notice","severity":"warning","title":title}),
     )
     .await;

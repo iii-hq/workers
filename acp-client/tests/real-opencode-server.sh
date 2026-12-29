@@ -29,3 +29,12 @@ XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
   XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
   HOME="$home" TMPDIR="$home/tmp" PATH="$home/npm/node_modules/.bin:$PATH" \
   ACP_TEST_PATIENCE_S=90 cargo test --locked --all-features --test real_opencode_server -- --ignored --nocapture
+
+# Check binary stores too. Keep the temporary home and all matches private.
+status=0
+LC_ALL=C grep -raF 'made-up-open-code-sample-32918' "$home" >/dev/null || status=$?
+case "$status" in
+  1) echo 'temporary home checked' ;;
+  0) echo 'the temporary home retained the sample value' >&2; exit 1 ;;
+  *) exit "$status" ;;
+esac

@@ -15,6 +15,49 @@ struct Child {
 }
 
 impl Children {
+    /// On resume no creation event is replayed. Follow only links rooted
+    /// in this chat, checking each result against the parent we asked for.
+    pub(super) async fn restore(server: &Server, root: &str) -> Result<Self, Refusal> {
+        let mut known = Self::default();
+        let mut parents = vec![root.to_string()];
+        while let Some(parent) = parents.pop() {
+            let page = server
+                .get(&format!("session?parentID={parent}&limit=128"))
+                .await?;
+            if page["cursor"]["next"].is_string() {
+                return Err(too_much());
+            }
+            for info in page["data"].as_array().ok_or_else(lost)? {
+                if info["parentID"] != parent {
+                    continue;
+                }
+                let key = id(&info["id"])?;
+                if key == root || known.0.contains_key(key) {
+                    continue;
+                }
+                known.remember(key, &parent, info)?;
+                parents.push(key.into());
+            }
+        }
+        Ok(known)
+    }
+
+    fn remember(&mut self, key: &str, parent: &str, info: &Value) -> Result<(), Refusal> {
+        if self.0.len() >= 128 && !self.0.contains_key(key) {
+            return Err(too_much());
+        }
+        self.0.entry(key.into()).or_insert_with(|| Child {
+            parent: parent.into(),
+            title: info["title"]
+                .as_str()
+                .or(info["agent"].as_str())
+                .unwrap_or("OpenCode")
+                .into(),
+            running: false,
+        });
+        Ok(())
+    }
+
     pub(super) fn parent(&self, session: &str) -> Option<&str> {
         self.0.get(session).map(|child| child.parent.as_str())
     }
@@ -31,19 +74,7 @@ impl Children {
             && let Some(parent) = data["parentID"].as_str()
             && (parent == root || self.0.contains_key(parent))
         {
-            let key = id(&data["sessionID"])?;
-            if self.0.len() >= 128 && !self.0.contains_key(key) {
-                return Err(too_much());
-            }
-            self.0.entry(key.into()).or_insert_with(|| Child {
-                parent: parent.into(),
-                title: data["title"]
-                    .as_str()
-                    .or(data["agent"].as_str())
-                    .unwrap_or("OpenCode")
-                    .into(),
-                running: false,
-            });
+            self.remember(id(&data["sessionID"])?, parent, data)?;
         }
         let Some(child) = self.0.get_mut(session) else {
             return Ok(false);

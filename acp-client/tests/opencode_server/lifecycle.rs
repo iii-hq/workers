@@ -167,11 +167,27 @@ async fn steering_is_offered_before_a_turn_and_after_another_probe() {
 /// A child's second execution need not have another session.created.
 #[tokio::test]
 async fn a_returning_child_can_ask_and_answer() {
+    for words in ["again", "resumed-child"] {
+        child_asks(words).await;
+    }
+}
+
+async fn child_asks(words: &str) {
     let (_dir, s) = start(true, "2.6.7").await;
     support::sessions_echo(&s.host);
     support::messages_echo(&s.host);
     ask_open_echo(&s.host);
-    s.turn("s", "t", json!({"message":message("again")}))
+    if words == "resumed-child" {
+        s.turn("s", "before", json!({"message":message("child")}))
+            .await
+            .unwrap();
+        assert_eq!(s.completed("s", "before").await["status"], "completed");
+        eventually("idle stop", || async {
+            s.manager.list().await.agents[0].live_sessions == 0
+        })
+        .await;
+    }
+    s.turn("s", "t", json!({"message":message(words)}))
         .await
         .unwrap();
     let card = || {
@@ -193,6 +209,17 @@ async fn a_returning_child_can_ask_and_answer() {
         calls(&s, "/api/session/ses_child/permission/per_again/reply")[0]["decision"],
         "reject"
     );
+    if words == "resumed-child" {
+        assert_eq!(
+            calls(&s, "/api/session/ses_other/permission/foreign/reply")[0]["decision"],
+            "reject"
+        );
+        assert!(
+            json!(s.host.transcript("s"))
+                .to_string()
+                .contains("unknown session")
+        );
+    }
     let child = acp_client::subagents::child_session_id("s", "ses_child");
     assert!(
         json!(s.host.transcript(&child))
@@ -206,7 +233,14 @@ async fn a_returning_child_can_ask_and_answer() {
 /// process in use on the next turn.
 #[tokio::test]
 async fn an_unconfirmed_stop_retires_the_server() {
+    for failure in ["no", "http-error", "still-active"] {
+        stop_both(failure).await;
+    }
+}
+
+async fn stop_both(failure: &str) {
     let (_dir, s) = start(true, "2.6.7").await;
+    std::fs::write(s.folder.path().join(failure), "").unwrap();
     support::sessions_echo(&s.host);
     support::messages_echo(&s.host);
     s.turn("s", "stop", json!({"message":message("stop-both")}))
@@ -289,11 +323,49 @@ async fn an_early_success_waits_for_the_followup_to_be_withdrawn() {
             .unwrap()["accepted"],
         true
     );
+    eventually("output before the withdrawal", || async {
+        s.host
+            .transcript("s")
+            .iter()
+            .any(|e| e.to_string().contains("Before withdrawal"))
+    })
+    .await;
+    let rows = s.host.transcript("s");
+    let tail = rows
+        .iter()
+        .find(|e| e.to_string().contains("Before withdrawal"))
+        .unwrap();
+    assert!(tail["id"].as_str().unwrap().starts_with("e_t_"));
+    assert!(!tail["id"].as_str().unwrap().contains("_after"));
+    assert!(!s.host.reports("s").iter().any(|r| r["kind"] == "completed"));
+    std::fs::write(s.folder.path().join("withdraw-now"), "").unwrap();
     assert_eq!(s.completed("s", "t").await["status"], "completed");
     assert!(
         json!(s.host.transcript("s"))
             .to_string()
             .contains("follow-up #1")
     );
+    s.manager.shutdown().await;
+}
+
+/// A prompt joining an earlier execution can still be waiting for delivery
+/// when Stop arrives, even if it was the first message from this turn.
+#[tokio::test]
+async fn stop_also_removes_the_first_unread_message() {
+    let (_dir, s) = start(true, "2.6.7").await;
+    s.turn("s", "t", json!({"message":message("queued")}))
+        .await
+        .unwrap();
+    eventually("inbox admission", || async {
+        !calls(&s, "/api/session/ses_chat/prompt").is_empty()
+    })
+    .await;
+    let cancel = json!({"session_id":"s","turn_id":"t","_caller_worker_id":"w"});
+    s.host
+        .invoke("acp-fake::harness::cancel", cancel)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s", "t").await["status"], "cancelled");
+    assert_eq!(calls(&s, "/api/session/ses_chat/inbox/msg_1").len(), 1);
     s.manager.shutdown().await;
 }

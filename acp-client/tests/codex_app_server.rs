@@ -465,3 +465,24 @@ async fn a_sign_in_with_a_code_and_a_sign_out_need_no_adapter() {
     assert_eq!(row.state, "sign_in");
     assert_eq!(sent(&lab.codex, "account/logout").len(), 1);
 }
+
+/// The OpenCode setting must not register steering for a Codex entry
+/// where the worker's protocol switch ruled it out.
+#[tokio::test]
+async fn turning_off_v2_keeps_codex_steering_off() {
+    let lab = Lab::new(Some(app_server("0.179.0"))).await;
+    let raw = json!({"agents":{}, "protocol_v2":false, "codex_app_server":true});
+    lab.manager.apply_config(RawConfig::from_value(&raw)).await;
+    assert!(
+        !lab.host
+            .registered_ids()
+            .iter()
+            .any(|id| id == "acp-found::harness::steer")
+    );
+    assert_eq!(
+        lab.manager.describe("found").await.unwrap()["capabilities"]["steer"],
+        false
+    );
+    assert_eq!(lab.says("direct").await, "direct");
+    lab.manager.shutdown().await;
+}
