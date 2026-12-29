@@ -9,6 +9,14 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A schedule's message survives a provider that is away.** With `options.carry_on` on
+  `harness::send`, a turn that fails at a usage limit, because the provider gives no
+  answer or because it wants a new sign-in runs again by itself, with no second message:
+  after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
+  `harness::on-turn-completed` say so (`waiting_for_provider`), and
+  `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
+  its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
+  code `llm.auth_expired`.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.
@@ -136,6 +144,19 @@
   project's file checked and a clean answer, and the agent delivered a file that
   starts nothing. A call that names another file is refused
   (`compose_validate_file_not_read`) and says the file was not read.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

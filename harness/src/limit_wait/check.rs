@@ -65,11 +65,22 @@ pub struct CheckResponse {
 
 /// Why a message would not get an answer now. More reasons may follow: treat one
 /// you don't know as not ready.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotReady {
     /// The provider's usage limit.
+    #[default]
     Limit,
+    /// The provider gave no answer: it is down, busy or can't be reached.
+    ProviderAway,
+    /// It wants a new sign-in, or a key that works.
+    SignedOut,
+}
+
+impl NotReady {
+    pub(super) fn is_limit(&self) -> bool {
+        *self == Self::Limit
+    }
 }
 
 const READY: CheckResponse = CheckResponse {
@@ -83,10 +94,10 @@ const READY: CheckResponse = CheckResponse {
     account: None,
 };
 
-fn at_limit(wait: &Wait, until_ms: Option<i64>, provider_named: bool) -> CheckResponse {
+fn not_ready(wait: &Wait, until_ms: Option<i64>, provider_named: bool) -> CheckResponse {
     CheckResponse {
         ready: false,
-        reason: Some(NotReady::Limit),
+        reason: Some(wait.shown.reason),
         until_ms,
         provider_named: provider_named && until_ms.is_some(),
         met_at_ms: Some(wait.met_at_ms()),
@@ -100,12 +111,13 @@ fn at_limit(wait: &Wait, until_ms: Option<i64>, provider_named: bool) -> CheckRe
 /// holds it, and a message would not find it free.
 fn of_waiting(wait: &Wait, now: i64) -> CheckResponse {
     let due = wait.shown.due_at_ms.filter(|at| *at > now);
-    at_limit(wait, due, wait.shown.step.is_none())
+    not_ready(wait, due, wait.shown.step.is_none())
 }
 
 /// What the limits met with the same model on the same account say. The latest
 /// time ahead counts: a week can be used up behind the five hours. Without one
-/// nobody knows whether the limit still holds: only a message tells.
+/// nobody knows whether the limit still holds, or the provider is still away: only a
+/// message tells.
 fn of_met<'a>(
     waits: impl Iterator<Item = &'a Wait>,
     answered_at_ms: Option<i64>,
@@ -117,7 +129,7 @@ fn of_met<'a>(
         .partition(|wait| wait.shown.resets_at_ms.is_some());
     let last = timed.into_iter().max_by_key(|wait| wait.shown.resets_at_ms);
     match last.filter(|wait| wait.shown.resets_at_ms > Some(now)) {
-        Some(wait) => at_limit(wait, wait.shown.resets_at_ms, true),
+        Some(wait) => not_ready(wait, wait.shown.resets_at_ms, true),
         None => CheckResponse {
             met_at_ms: untimed.into_iter().map(Wait::met_at_ms).max(),
             ..READY

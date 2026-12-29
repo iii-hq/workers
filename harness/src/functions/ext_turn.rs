@@ -109,6 +109,9 @@ pub struct TurnOpts {
     /// message may not be a command of its agent's (`!ls`, `/login`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// `options.carry_on` of the turn's message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
     /// The harness's own worker tells of work its agent already does
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
@@ -146,6 +149,8 @@ impl TurnOpts {
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
         let limits = own.limits.take();
+        // The harness's own to keep.
+        own.carry_on = false;
         own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
@@ -271,6 +276,9 @@ pub struct ExtTurnRecord {
     /// [`TurnOpts::person`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// [`TurnOpts::carry_on`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
 }
 
 impl ExtTurnRecord {
@@ -304,6 +312,7 @@ impl ExtTurnRecord {
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
             person: false,
+            carry_on: false,
             already_runs: false,
         }
     }
@@ -745,6 +754,7 @@ pub async fn send(
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
+        carry_on: options.carry_on.unwrap_or_default(),
         already_runs: from_own_worker(&target),
     };
     // Before a session is made, or anything is written in one.
@@ -870,6 +880,11 @@ pub async fn send(
         let had = record.limits.is_some();
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
+        // The refused message failed again before it had what this one asks for: it
+        // goes first, so this one gets its answer only if that is carried on.
+        if opts.carry_on && record.status == TurnStatus::Failed {
+            Box::pin(crate::limit_wait::foreign_turn_ended(deps, record)).await;
+        }
     }
     let steered = match last
         .as_ref()
@@ -904,6 +919,7 @@ pub async fn send(
                 written_at: None,
                 turn_opts: Some(opts),
                 voice,
+                carry_on: false,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -994,6 +1010,7 @@ async fn keep_now(
     }
     let limits = opts.limits.take();
     next.limits = in_force(record.limits.as_ref(), limits.as_ref()).cloned();
+    next.carry_on |= opts.carry_on;
     if next == *record {
         return Ok(());
     }
@@ -1158,6 +1175,7 @@ pub(crate) async fn delegate(
             written_at: None,
             turn_opts: Some(opts),
             voice: None,
+            carry_on: false,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -1204,6 +1222,7 @@ async fn queue_notification(
         written_at: None,
         turn_opts: None,
         voice: None,
+        carry_on: false,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -1449,6 +1468,7 @@ async fn launch(
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
+        carry_on: opts.carry_on,
     };
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;
@@ -1757,7 +1777,16 @@ pub async fn report(
                 error_notice: None,
                 context: req.context,
                 harness_ended: false,
-                failure: req.failure.filter(|_| status == TurnStatus::Failed),
+                failure: req
+                    .failure
+                    .or_else(|| {
+                        (req.error_kind == Some(ErrorKind::AuthRequired)).then(|| TurnFailure {
+                            code: "llm.auth_expired".into(),
+                            retryable: false,
+                            details: None,
+                        })
+                    })
+                    .filter(|_| status == TurnStatus::Failed),
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,
@@ -2097,8 +2126,7 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
-    let waiting_for_limit =
-        crate::limit_wait::waiting_after(deps, session_id, turn_id, done.status).await;
+    let waits = crate::limit_wait::waiting_after(deps, session_id, turn_id, done.status).await;
     deps.events
         .emit_completed(
             session_id,
@@ -2113,7 +2141,7 @@ async fn settle(
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
-            waiting_for_limit.as_ref(),
+            waits,
         )
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
@@ -2230,8 +2258,13 @@ async fn relaunch_locked(
     by: Trier,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    let carry_on = failed.carry_on
+        && (by == Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     let opts = TurnOpts {
         person: failed.person,
+        carry_on,
         ..failed.opts()
     };
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;
@@ -2669,6 +2702,7 @@ pub async fn status(
         &record.turn_id,
         record.status,
         record.failure.as_ref(),
+        record.carry_on,
     )
     .await?;
     if end == crate::limit_wait::EndNoted::Since
@@ -2683,10 +2717,11 @@ pub async fn status(
     } else {
         None
     };
-    let waiting_for_limit =
+    let waits =
         crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
             .await?;
-    let goes_on = waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let goes_on = waits.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let (waiting_for_limit, waiting_for_provider) = crate::limit_wait::WaitsFor::fields(waits);
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -2728,6 +2763,7 @@ pub async fn status(
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
         waiting_for_limit,
+        waiting_for_provider,
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))

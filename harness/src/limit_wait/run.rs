@@ -236,8 +236,9 @@ async fn ends_as(
     }
     // The person picked another account meanwhile, for the chat, its project or
     // everything. That limit is not its, and nothing starts by itself on what
-    // they only just chose.
-    Ok((next != wait.picked).then_some(WaitState::Off))
+    // they only just chose. What a send asked for goes on without them.
+    let goes_on = next == wait.picked || wait.shown.by == AskedBy::Send;
+    Ok((!goes_on).then_some(WaitState::Off))
 }
 
 /// A question or a permission is open in the chat, or a call held for approval.

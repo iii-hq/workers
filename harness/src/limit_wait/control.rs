@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, store};
+use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, decide, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -37,6 +37,9 @@ pub struct CarryOnRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct DontWaitRequest {
     pub session_id: String,
+    /// Only a wait this one asked for; any, when absent.
+    #[serde(default)]
+    pub by: Option<AskedBy>,
 }
 
 /// What `harness::status` says of a chat that carries on by itself.
@@ -46,8 +49,67 @@ pub struct WaitingForLimit {
     /// the past, something else holds the chat.
     pub until_ms: i64,
     /// The provider named that time. False: the chat tries again after 2, 5
-    /// and 15 minutes.
+    /// and 15 minutes, and one a send asked to carry on after 30 and then every
+    /// hour, for a day.
     pub provider_named: bool,
+    /// When the chat began to wait (epoch ms).
+    pub since_ms: i64,
+    /// How often it has tried again in vain.
+    pub tries: u32,
+}
+
+/// What `harness::status` says of a chat that carries on by itself once its
+/// provider answers, or somebody has signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingForProvider {
+    /// `provider_away` or `signed_out`.
+    pub reason: NotReady,
+    /// When it tries next (epoch ms); in the past, something else holds the chat.
+    pub until_ms: i64,
+    /// When the chat began to wait (epoch ms).
+    pub since_ms: i64,
+    /// How often it has tried again in vain: 0 after the first failure.
+    pub tries: u32,
+}
+
+/// What a chat waits for that carries on by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitsFor {
+    Limit(WaitingForLimit),
+    Provider(WaitingForProvider),
+}
+
+impl WaitsFor {
+    fn of(wait: &LimitWait) -> Option<Self> {
+        let until_ms = wait.due_at_ms?;
+        let (since_ms, tries) = (wait.since_ms, wait.tries);
+        Some(if wait.reason.is_limit() {
+            Self::Limit(WaitingForLimit {
+                until_ms,
+                provider_named: wait.step.is_none(),
+                since_ms,
+                tries,
+            })
+        } else {
+            Self::Provider(WaitingForProvider {
+                reason: wait.reason,
+                until_ms,
+                since_ms,
+                tries,
+            })
+        })
+    }
+
+    /// As the two fields of a report or an event, of which one is there.
+    pub(crate) fn fields(
+        waits: Option<Self>,
+    ) -> (Option<WaitingForLimit>, Option<WaitingForProvider>) {
+        match waits {
+            Some(Self::Limit(limit)) => (Some(limit), None),
+            Some(Self::Provider(provider)) => (None, Some(provider)),
+            None => (None, None),
+        }
+    }
 }
 
 /// Whether the chat carries on by itself after its failed turn `turn_id`, and
@@ -57,7 +119,7 @@ pub(crate) async fn waiting(
     session_id: &str,
     turn_id: &str,
     status: TurnStatus,
-) -> Result<Option<WaitingForLimit>, HarnessError> {
+) -> Result<Option<WaitsFor>, HarnessError> {
     if status != TurnStatus::Failed || !deps.limit_waits.has(session_id) {
         return Ok(None);
     }
@@ -66,12 +128,7 @@ pub(crate) async fn waiting(
         .map(|wait| wait.shown)
         .filter(|wait| wait.state == WaitState::Waiting)
         .filter(|wait| wait.turn_id == turn_id)
-        .and_then(|wait| {
-            Some(WaitingForLimit {
-                until_ms: wait.due_at_ms?,
-                provider_named: wait.step.is_none(),
-            })
-        }))
+        .and_then(|wait| WaitsFor::of(&wait)))
 }
 
 /// [`waiting`] for the event of the turn's end. Unreadable, the end is told as the last
@@ -81,7 +138,7 @@ pub(crate) async fn waiting_after(
     session_id: &str,
     turn_id: &str,
     status: TurnStatus,
-) -> Option<WaitingForLimit> {
+) -> Option<WaitsFor> {
     waiting(deps, session_id, turn_id, status)
         .await
         .unwrap_or_else(|error| {
@@ -109,10 +166,11 @@ pub(crate) async fn end_noted(
     turn_id: &str,
     status: TurnStatus,
     failure: Option<&TurnFailure>,
+    asked_by_send: bool,
 ) -> Result<EndNoted, HarnessError> {
     let known = deps.limit_waits.has(session_id);
     let at_limit = failure.is_some_and(|failure| failure.code == crate::accounts::USAGE_LIMIT_CODE);
-    if status != TurnStatus::Failed || !(known || at_limit) {
+    if status != TurnStatus::Failed || !(known || at_limit || asked_by_send) {
         return Ok(EndNoted::Yes);
     }
     if known
@@ -135,8 +193,9 @@ pub async fn list(deps: &Deps, req: LimitsListRequest) -> Result<LimitsListRespo
         Some(session_id) => store::get(deps, session_id).await?.into_iter().collect(),
         None => store::all(deps).await?,
     };
+    let at_limit = waits.into_iter().map(|wait| wait.shown);
     Ok(LimitsListResponse {
-        waits: waits.into_iter().map(|wait| wait.shown).collect(),
+        waits: at_limit.filter(|wait| wait.reason.is_limit()).collect(),
     })
 }
 
@@ -187,7 +246,10 @@ pub async fn dont_wait(
     deps: &Deps,
     req: DontWaitRequest,
 ) -> Result<Option<LimitWait>, HarnessError> {
-    let wait = refuse_wait(deps, &req.session_id, None).await?;
+    let wait = refuse_wait(deps, &req.session_id, |wait| {
+        req.by.is_none_or(|by| by == wait.shown.by)
+    })
+    .await?;
     Ok(wait.map(|wait| wait.shown))
 }
 
@@ -201,7 +263,10 @@ pub(crate) async fn stopped(
     turn_id: Option<&str>,
 ) -> Result<(), HarnessError> {
     if deps.limit_waits.has(session_id) {
-        refuse_wait(deps, session_id, turn_id).await?;
+        refuse_wait(deps, session_id, |wait| {
+            turn_id.is_none_or(|id| id == wait.shown.turn_id)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -209,10 +274,10 @@ pub(crate) async fn stopped(
 async fn refuse_wait(
     deps: &Deps,
     session_id: &str,
-    turn_id: Option<&str>,
+    is_meant: impl Fn(&Wait) -> bool,
 ) -> Result<Option<Wait>, HarnessError> {
     leave(deps, session_id, WaitState::Off, |wait| {
-        let meant = turn_id.is_none_or(|id| id == wait.shown.turn_id);
+        let meant = is_meant(wait);
         wait.person_said_no |= meant;
         meant
     })
@@ -253,6 +318,49 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) -> Result<(), H
         }
     }
     all
+}
+
+/// Whether the chat waits because a send asked for it: whoever starts the answer
+/// meanwhile starts it for that send too.
+pub(crate) async fn for_a_send(deps: &Deps, session_id: &str) -> bool {
+    if !deps.limit_waits.has(session_id) {
+        return false;
+    }
+    let wait = store::get(deps, session_id).await.ok().flatten();
+    wait.is_some_and(|wait| {
+        wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send
+    })
+}
+
+/// llm-router says that `provider` was registered, found or is there again. The
+/// chats that wait for a sign-in there look again now.
+pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
+    if !deps.limit_waits.any() {
+        return;
+    }
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats that wait for a sign-in");
+            return;
+        }
+    };
+    let now = AgentMessage::now_ms();
+    for wait in waits {
+        let shown = &wait.shown;
+        if shown.reason != NotReady::SignedOut || shown.provider.as_deref() != Some(provider) {
+            continue;
+        }
+        let looked = store::update(deps, &shown.session_id, |wait| {
+            Ok(wait.cloned().map(|mut wait| {
+                decide::signed_in(&mut wait, now);
+                wait
+            }))
+        });
+        if let Err(error) = looked.await {
+            tracing::warn!(session_id = %shown.session_id, %error, "could not wake a chat that waits for a sign-in");
+        }
+    }
 }
 
 /// Where `applies` says so, the chat no longer starts by itself, and `state`

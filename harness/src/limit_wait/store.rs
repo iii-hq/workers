@@ -99,7 +99,10 @@ async fn written(deps: &Deps, session_id: &str, wait: Option<&Wait>) {
     deps.limit_waits.changed.notify_one();
     let event = LimitsChangedEvent {
         session_id: session_id.to_string(),
-        wait: wait.map(|wait| wait.shown.clone()),
+        // What else a chat waits for is on `harness::status`.
+        wait: wait
+            .map(|wait| wait.shown.clone())
+            .filter(|wait| wait.reason.is_limit()),
     };
     crate::events::emit_void(&deps.iii, ON_CHANGED_FN, json!(event)).await;
 }

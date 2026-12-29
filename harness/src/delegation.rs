@@ -435,6 +435,7 @@ pub(crate) async fn spawn(
         instructions: None,
         limits,
         person: false,
+        carry_on: false,
         already_runs: false,
     };
     // A stop that came while the child was being set up.

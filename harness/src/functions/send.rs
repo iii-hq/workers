@@ -159,6 +159,13 @@ pub struct SendOptions {
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult: Option<crate::side_chat::consult::ConsultOptions>,
+    /// Nobody sits in front of this message, as with a schedule's: a turn that
+    /// answers it and fails at the provider's usage limit goes on by itself, and so
+    /// does one that got no answer because the provider is away or wants a new
+    /// sign-in, unless it had written something. `harness::status` says so meanwhile
+    /// (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -1498,7 +1505,11 @@ pub async fn inject(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| TurnOptions {
+            // Its message asked for that, not this notification.
+            carry_on: false,
+            ..rec.options
+        })
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
@@ -1907,6 +1918,7 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        carry_on: options.carry_on,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2486,6 +2498,7 @@ fn build_options(
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
         agent_extensions: Vec::new(),
+        carry_on: opts.carry_on.unwrap_or_default(),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -3216,6 +3229,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
+                        | (!queued && r.options.carry_on_with(options.carry_on))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3539,6 +3553,8 @@ pub(crate) async fn seed_new(
         // Finalize it as failed so the error is visible and the session
         // accepts new sends.
         let mut record = record;
+        // Whoever sent it hears the error, and sends it again or not.
+        record.options.carry_on &= opening.by == crate::limit_wait::Trier::Harness;
         Box::pin(turn_loop::fail_unenqueued_turn(deps, &mut record, &error)).await;
         return Err(error);
     }
@@ -4413,6 +4429,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: 0,
             }
         }
@@ -4435,6 +4452,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
                 queued_at: at,
             }
         }
@@ -4478,6 +4496,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
             queued_at: 4242,
         };
         let before = (
@@ -4575,6 +4594,7 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            carry_on: false,
         }
     }
 
