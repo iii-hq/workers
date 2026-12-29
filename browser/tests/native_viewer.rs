@@ -2015,6 +2015,98 @@ async fn calls_at_once_over_a_tab_asleep_load_its_page_once() {
     client.shutdown_async().await;
 }
 
+/// A server that answers `/` at once with a page whose picture never comes.
+async fn serve_endless() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("a port");
+    let url = format!("http://{}/", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0; 2048];
+            let read = tokio::io::AsyncReadExt::read(&mut socket, &mut request).await;
+            if request[..read.unwrap_or(0)].starts_with(b"GET / ") {
+                let page = "<!doctype html><meta name=viewport content='width=device-width'>\
+                    <h1>here</h1><img src=/never>";
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{page}",
+                    page.len()
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, answer.as_bytes()).await;
+            }
+            open.push(socket);
+        }
+    });
+    url
+}
+
+/// A viewer over a tab that sleeps has its size and its stream while the page
+/// still loads, whichever of the two calls wakes the tab.
+#[tokio::test]
+async fn a_viewer_of_a_tab_asleep_does_not_wait_for_its_load() {
+    let Some(h) = boot("  max_sessions: 2\n  default_timeout_ms: 1000\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let started = json!({ "url": serve_endless().await, "timeout_ms": 1000 });
+    let started = call(&client, "browser::sessions::start", started).await;
+    let id = started["session_id"]
+        .as_str()
+        .expect("a session")
+        .to_string();
+    let phone =
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true });
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+    for resize_first in [true, false] {
+        for _ in 0..2 {
+            open(&client, &serve_html(STATIC_PAGE)).await;
+        }
+        sleep(Duration::from_millis(500)).await;
+        let listed = call(&client, "browser::sessions::list", json!({})).await;
+        assert_eq!(listed["sessions"][0]["active"], false, "{listed}");
+        let began = Instant::now();
+        let after = Duration::from_millis(50);
+        tokio::join!(
+            async {
+                sleep(if resize_first { Duration::ZERO } else { after }).await;
+                call(&client, "browser::resize", phone.clone()).await;
+                assert!(
+                    began.elapsed() < Duration::from_secs(4),
+                    "the size took {:?}",
+                    began.elapsed()
+                );
+            },
+            async {
+                sleep(if resize_first { after } else { Duration::ZERO }).await;
+                call(&client, "browser::stream::start", viewer.clone()).await;
+                assert!(
+                    began.elapsed() < Duration::from_secs(4),
+                    "the stream took {:?}",
+                    began.elapsed()
+                );
+            },
+        );
+        let there = json!({
+            "session_id": id,
+            "expression": "innerWidth === 412 && document.querySelector('h1')?.textContent === 'here'",
+        });
+        // An error while the page is between two documents.
+        while !try_call(&client, "browser::evaluate", there.clone())
+            .await
+            .is_ok_and(|there| there["value"] == true)
+        {
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "the page never came"
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+        call(&client, "browser::stream::stop", viewer.clone()).await;
+    }
+    client.shutdown_async().await;
+}
+
 /// Four pure colours, each a quarter of the page.
 const COLOUR_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
 content='width=device-width'><style>body{margin:0;height:100vh;background:\

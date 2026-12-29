@@ -2476,7 +2476,6 @@ impl Sessions {
         if loading {
             let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
             let load = async {
-                // Another call may be the one that opens the page.
                 drop(session.navigation_turn().await);
                 session.page.wait_for_navigation().await
             };
@@ -2515,13 +2514,16 @@ impl Sessions {
         // Of calls that come at once, the one that opened the page loads it.
         // A second navigation would load it twice, or never end: to a url
         // with a fragment, the page is there already and loads nothing.
-        let Some(turn) = turn else {
-            return Ok((session, true));
-        };
-        session.clear_navigation_error();
-        let navigation = session.navigate_in_turn(&url, turn).await;
-        let _ = session.take_navigation_error();
-        Ok((session, matches!(navigation, Ok(None))))
+        // The load goes on by itself: who only watches does not wait for it.
+        if let Some(turn) = turn {
+            let opened = session.clone();
+            tokio::spawn(async move {
+                opened.clear_navigation_error();
+                let _ = opened.navigate_in_turn(&url, turn).await;
+                let _ = opened.take_navigation_error();
+            });
+        }
+        Ok((session, true))
     }
 
     /// Open the page for `tab` in the shared browser (launching it if needed)
