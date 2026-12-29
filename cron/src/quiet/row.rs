@@ -33,7 +33,7 @@ fn schedule_of(chat: &Value) -> Option<&str> {
 
 fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
     let schedule = schedule_of(after)?;
-    if after["status"] != "done" || after["status_reason"] == "stopped" {
+    if after["status"] != "done" || !after["status_reason"].is_null() {
         return None;
     }
     let through = after["updated_at"].as_i64()?;
@@ -48,7 +48,7 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
             return None;
         }
         let updated = before["updated_at"].as_i64()?;
-        let quiet = &before["metadata"]["cron_quiet"];
+        let quiet = &before["metadata"]["quiet_turn"];
         let carried = quiet["through"] == updated && before["status"] == "done";
         let previous = if carried {
             quiet["previous"].as_i64()?
@@ -91,7 +91,7 @@ pub(crate) async fn remember(
     if let Some(mark) = mark(before, after, messages) {
         let patch = json!({
             "session_id": after["session_id"],
-            "set": { "cron_quiet": mark },
+            "set": { "quiet_turn": mark },
             "touch": false,
         });
         // A later message makes the mark stale, even if the patch lands last.
@@ -117,7 +117,7 @@ mod tests {
         });
         let first = mark(&Value::Null, &chat, &messages).unwrap();
         assert_eq!(first, json!({"previous":1, "through":5}));
-        chat["metadata"]["cron_quiet"] = first;
+        chat["metadata"]["quiet_turn"] = first;
         let mut next = chat.clone();
         next["updated_at"] = json!(10);
         next["message_count"] = json!(4);
@@ -126,7 +126,7 @@ mod tests {
         let question = mark(&chat, &next, &messages).unwrap();
         assert_eq!(question["awaiting_answer"], true);
         chat["status_reason"] = Value::Null;
-        chat["metadata"]["cron_quiet"]["awaiting_answer"] = json!(true);
+        chat["metadata"]["quiet_turn"]["awaiting_answer"] = json!(true);
         assert_eq!(
             mark(&chat, &next, &messages).unwrap()["awaiting_answer"],
             true

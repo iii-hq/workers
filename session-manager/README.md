@@ -117,11 +117,21 @@ calls `session::on-meta-updated` once, with the merged metadata, and answers
 lists; the write and its event happen all the same. Write metadata with
 `patch-meta` unless you mean to replace it all.
 
-With `order: "updated_desc"`, `session::list` accepts `chat_list: true` to
-keep quiet scheduled checks in place before paging. A finished chat whose
-`metadata.cron_quiet.through` matches `updated_at` sorts by
-`metadata.cron_quiet.previous`. The returned `updated_at` stays unchanged.
-Keep the same option on the next page.
+### Quiet turns
+
+Any worker can use `session::patch-meta` with `touch: false` to set
+`quiet_turn: { previous, through, awaiting_answer? }` in metadata after a
+successful turn with nothing to report. Both times are epoch milliseconds.
+`previous` is the row's place before the turn (at earliest `created_at`).
+`through` is the session's own `updated_at` at the finish, later than
+`previous` and no later than now. A later message invalidates the mark.
+
+With `order: "updated_desc"`, pass `chat_list: true` on every page of
+`session::list` to sort a finished chat with no pending work by `previous`.
+The console can clear the unread mark for that exact finish only.
+It can't make a failure, a question or an approval quiet.
+`awaiting_answer: true` keeps an earlier question visible and the row in
+place at its latest time. Neither the session status nor `updated_at` changes.
 
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`

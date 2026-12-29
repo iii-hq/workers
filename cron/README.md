@@ -482,12 +482,9 @@ With `target.agent.quiet: true` the agent is told, after the prompt, to answer
 that ends with this sentence and nothing else is `ok` with `quiet: true`, in
 `cron::runs::list` and in `cron::on-run`, so that a client can leave it alone.
 The chat keeps its place in the console and gains no unread Done mark. An
-earlier unread answer stays unread. Cron writes `metadata.cron_quiet` with
-`session::patch-meta` (`touch: false`). Its `previous` is the time to show in the
-list, carried over consecutive quiet runs, or the creation time of a new chat.
-Its `through` is the finished session's `updated_at`, both in epoch milliseconds.
-If the chat was waiting for an answer, `awaiting_answer: true` keeps that
-question visible. Cron waits briefly for the chat to finish and checks the
+earlier unread answer stays unread. Cron marks the session with
+[`quiet_turn`](../session-manager/README.md#quiet-turns), carrying the row's
+time over consecutive quiet runs. Cron waits briefly for the chat to finish and checks the
 answer again if it had to wait. A later update makes the mark stale. If the
 chat never finishes or a read or the patch fails, the list behaves as usual.
 
@@ -617,13 +614,13 @@ again by itself: its failure is the run's.
 
 An older worker still runs ordinary schedules, including `at` (saved as an
 expression). It lists a schedule as `broken` and leaves it alone if its agent
-has `harness`, `each_run` or `quiet` saved, or its log has a pending `waiting`.
+has `harness`, `each_run`, `quiet` or `only_if` saved, or its log has a pending `waiting`.
 Nothing is deleted by reading it. Upgrade again and it picks up where it left off.
 
 Before going back, pause schedules whose chat was replaced after deletion.
-The older worker uses the original chat id. It also drops `quiet` and
-`waited_for` from past runs and `answered_at` from hourly counts when it
-rewrites a log. Back up State first. To stay on the older version, use the
+The older worker uses the original chat id. When it rewrites a log it drops
+`quiet`, `waited_for`, `nothing_to_do` and `previous_session_id` from past runs
+and `answered_at` from hourly counts. Back up State first. To stay on the older version, use the
 newer one to end pending waits by pausing and save the schedules again
 without the new settings. Resume only those you want to run.
 

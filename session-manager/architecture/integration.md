@@ -151,7 +151,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
-//   chat_list: true with updated_desc sorts a quiet scheduled check by metadata.cron_quiet.previous
+//   chat_list: true with updated_desc sorts a quiet turn by metadata.quiet_turn.previous
 //              while through matches updated_at. Keep the option on each page. The returned
 //              updated_at is unchanged.
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)

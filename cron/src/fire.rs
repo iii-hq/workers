@@ -1836,7 +1836,7 @@ mod tests {
                         patches,
                         [json!({
                             "session_id": harness.sent()["session_id"],
-                            "set": { "cron_quiet": { "previous": 10, "through": 30 } },
+                            "set": { "quiet_turn": { "previous": 10, "through": 30 } },
                             "touch": false,
                         })]
                     );

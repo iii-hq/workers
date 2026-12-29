@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { storageKeys } from '@/lib/engine-storage'
-import { ofSchedule, quietRun } from '@/lib/quiet-run'
+import { quietRun } from '@/lib/quiet-run'
 import type { Conversation } from '@/types/chat'
 
 /** Older consoles read and write only the plain list of ids. */
@@ -17,9 +17,12 @@ type Row = Pick<
   | 'statusReason'
   | 'parentId'
   | 'depth'
+  | 'kind'
+  | 'serverActivityAt'
   | 'sessionMetadata'
   | 'serverStatusUpdatedAt'
->
+> &
+  Partial<Pick<Conversation, 'createdAt' | 'messages'>>
 type Statuses = ReadonlyMap<string, Conversation['status']>
 type Finish = { id: string; at: number }
 
@@ -59,8 +62,8 @@ function write(key: string, value: string | null): boolean {
 function scheduled(c: Row): boolean {
   // A new chat can finish before its metadata arrives.
   return (
-    ofSchedule(c) ||
-    (!c.sessionMetadata && c.serverStatusUpdatedAt !== undefined)
+    c.kind === 'automation' ||
+    ((!c.kind || !c.sessionMetadata) && c.serverStatusUpdatedAt !== undefined)
   )
 }
 
@@ -143,7 +146,7 @@ function update(
   }
   for (const [key, { id, at }] of dated) {
     const run = quiet.get(id)
-    if (visible.has(id) || (run && run.previous < at && at <= run.through)) {
+    if (visible.has(id) || run?.through === at) {
       forget(key)
     }
   }

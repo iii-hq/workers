@@ -294,10 +294,14 @@ describe('the time of a conversation is its session updated_at (D50)', () => {
 
 describe('a scheduled check in the chat list', () => {
   const finish = (at: number) => `${SCHEDULED_UNSEEN_PREFIX}${id}:${at}`
-  const schedule = { cron_schedule: 'daily' }
-  const initial = { ...meta, metadata: schedule }
-  const quiet = { ...schedule, cron_quiet: { previous: 2, through: 30 } }
-  const finished = { ...meta, metadata: quiet, updated_at: 30 }
+  const schedule = { source: 'reports' }
+  const initial: SessionMeta = {
+    ...meta,
+    kind: 'automation',
+    metadata: schedule,
+  }
+  const quiet = { ...schedule, quiet_turn: { previous: 2, through: 30 } }
+  const finished = { ...initial, metadata: quiet, updated_at: 30 }
   const other = { ...meta, session_id: 'other', updated_at: 10 }
   const away = new Set<string>()
 
@@ -347,19 +351,19 @@ describe('a scheduled check in the chat list', () => {
     expect(host.textContent).toBe(before)
   })
 
-  it('agrees with a reload after a write just before the verdict', async () => {
+  it('keeps a different finish unread across a write and reload', async () => {
     await load(initial)
     await status('working', 20)
     await status('done', 30)
     expect(localStorage.getItem(finish(30))).toBe('1')
-    const metadata = { ...schedule, cron_quiet: { previous: 2, through: 31 } }
+    const metadata = { ...schedule, quiet_turn: { previous: 2, through: 31 } }
     const snapshot = { ...finished, updated_at: 31, metadata }
     vi.mocked(getSession).mockResolvedValue(snapshot)
     const calls = vi.mocked(getSession).mock.calls.length
     await patch(schedule, 31)
     await patch(metadata, 35)
-    expect(host.textContent).toBe(`other ${id} 2 idle`)
-    expect(localStorage.getItem(finish(30))).toBeNull()
+    expect(host.textContent).toBe(`${id} other 30 finished`)
+    expect(localStorage.getItem(finish(30))).toBe('1')
     await vi.waitFor(() =>
       expect(api.conversationRecords.find((c) => c.id === id)?.updatedAt).toBe(
         31,
@@ -367,7 +371,7 @@ describe('a scheduled check in the chat list', () => {
     )
     expect(getSession).toHaveBeenCalledTimes(calls + 1)
     const live = host.textContent
-    expect(live).toBe(`other ${id} 2 idle`)
+    expect(live).toBe(`other ${id} 2 finished`)
     await load(snapshot)
     expect(host.textContent).toBe(live)
   })
@@ -392,16 +396,16 @@ describe('a scheduled check in the chat list', () => {
   it('keeps a question visible after a check and reload', async () => {
     const metadata = {
       ...schedule,
-      cron_quiet: { ...quiet.cron_quiet, awaiting_answer: true },
+      quiet_turn: { ...quiet.quiet_turn, awaiting_answer: true },
     }
     await load({ ...initial, status_reason: 'awaiting answer' })
     expect(host.textContent).toBe(`other ${id} 2 question`)
     await status('working', 20)
     await status('done', 30)
     await patch(metadata, 35)
-    expect(host.textContent).toBe(`other ${id} 2 question`)
+    expect(host.textContent).toBe(`${id} other 30 question`)
     await load({ ...finished, metadata })
-    expect(host.textContent).toBe(`other ${id} 2 question`)
+    expect(host.textContent).toBe(`${id} other 30 question`)
     await status('working', 40)
     await status('done', 50)
     expect(host.textContent).toBe(`${id} other 50 finished`)
@@ -434,7 +438,7 @@ describe('a scheduled check in the chat list', () => {
     await status('done', 30)
     expect(host.textContent).toBe(`${id} other 30 finished`)
     await status('working', 40)
-    await patch({ ...schedule, cron_quiet: { previous: 30, through: 50 } }, 55)
+    await patch({ ...schedule, quiet_turn: { previous: 30, through: 50 } }, 55)
     await status('done', 50)
     expect(host.textContent).toBe(`${id} other 30 finished`)
   })
@@ -444,7 +448,7 @@ describe('a scheduled check in the chat list', () => {
     await status('working', 20)
     await status('done', 30)
     expect(host.textContent).toBe(`${id} other 30 finished`)
-    await patch({ ...schedule, cron_quiet: { previous: '2', through: 30 } }, 35)
+    await patch({ ...schedule, quiet_turn: { previous: '2', through: 30 } }, 35)
     expect(host.textContent).toBe(`${id} other 30 finished`)
     await act(async () => root.render(<List open />))
     await act(async () => root.render(<List />))

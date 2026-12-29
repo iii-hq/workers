@@ -11,7 +11,7 @@ import {
 import { chatListRow } from './quiet-run'
 
 const id = 'daily'
-const schedule = { cron_schedule: id }
+const schedule = { source: 'reports' }
 const away = new Set<string>()
 const quiet = { previous: 10, through: 30 }
 
@@ -23,13 +23,14 @@ function chat(
   return {
     id,
     title: 'Daily',
+    kind: 'automation',
     model: null,
     messages: [],
     createdAt: 1,
     status,
     serverStatusUpdatedAt: at,
     updatedAt: at + 60_000, // This browser's clock is ahead.
-    sessionMetadata: { ...schedule, cron_quiet: verdict },
+    sessionMetadata: { ...schedule, quiet_turn: verdict },
   }
 }
 
@@ -108,7 +109,7 @@ it('keeps a finding written between reading and removing a quiet mark', () => {
   expect(b.state()).toBe('read')
 })
 
-it('uses server time and removes only the covered interval', () => {
+it('uses server time and removes only the exact finish', () => {
   const reader = tab()
   reader.show(chat('working', 20))
   reader.show(chat('done', 30))
@@ -120,7 +121,7 @@ it('uses server time and removes only the covered interval', () => {
   expect(reader.state()).toBe('read')
   for (const at of [10, 20, 30, 50]) localStorage.setItem(key(at), '1')
   notify(key(20))
-  expect([10, 20, 30, 50].map(stored)).toEqual(['1', null, null, '1'])
+  expect([10, 20, 30, 50].map(stored)).toEqual(['1', '1', null, '1'])
 })
 
 it('an older console and a scheduled check keep each other’s marks', () => {
@@ -195,7 +196,7 @@ it('keeps a finding in this tab when storage fills up', () => {
 it('takes a chat made for one run like the lasting one', () => {
   const oneRun = (at: number, verdict?: typeof quiet): Conversation => ({
     ...chat('done', at, verdict),
-    sessionMetadata: { cron_schedule_run: 'daily', cron_quiet: verdict },
+    sessionMetadata: { quiet_turn: verdict },
   })
   const device = tab()
   device.show(chat('working', 20))
@@ -204,4 +205,82 @@ it('takes a chat made for one run like the lasting one', () => {
   device.show(oneRun(30, quiet))
   expect(device.state()).toBe('read')
   expect(chatListRow(oneRun(30, quiet)).updatedAt).toBe(10)
+})
+
+it('dates a finish even before the chat metadata arrives', () => {
+  const reader = tab()
+  reader.show(chat('working', 20))
+  reader.show({
+    ...chat('done', 30),
+    kind: undefined,
+    sessionMetadata: undefined,
+  })
+  expect(stored(30)).toBe('1')
+  reader.show(chat('done', 30, quiet))
+  expect(reader.state()).toBe('read')
+})
+
+it('keeps the place and unread finish when a mark cannot apply', () => {
+  const reader = tab()
+  const row = chat('done', 30, quiet)
+  const call = {
+    id: 'c',
+    role: 'function-call' as const,
+    createdAt: 25,
+    functionId: 'reports::send',
+    input: {},
+  }
+  const future = Date.now() + 60_000
+  const cases: Record<string, Partial<Conversation>> = {
+    failed: { status: 'error' },
+    stopped: { statusReason: 'stopped' },
+    question: {
+      statusReason: 'awaiting answer',
+      sessionMetadata: { quiet_turn: { ...quiet, awaiting_answer: false } },
+    },
+    card: {
+      messages: [
+        {
+          ...call,
+          functionId: 'harness::ask',
+          output: { status: 'awaiting_answer' },
+        },
+      ],
+    },
+    approval: { messages: [{ ...call, pendingApproval: true }] },
+    working: { status: 'working' },
+    person: {
+      messages: [{ role: 'user', id: 'u', createdAt: 31, content: 'Wait' }],
+    },
+    later: { serverActivityAt: 31 },
+    earlier: { createdAt: 11 },
+    reversed: {
+      sessionMetadata: { quiet_turn: { previous: 31, through: 30 } },
+    },
+    empty: { sessionMetadata: { quiet_turn: { previous: 30, through: 30 } } },
+    stale: { serverStatusUpdatedAt: 31 },
+    future: {
+      serverStatusUpdatedAt: future,
+      sessionMetadata: { quiet_turn: { ...quiet, through: future } },
+    },
+    pending: {
+      sessionMetadata: { quiet_turn: { ...quiet, awaiting_answer: true } },
+    },
+    invalid: {
+      sessionMetadata: { quiet_turn: { ...quiet, awaiting_answer: 'no' } },
+    },
+  }
+  for (const [name, patch] of Object.entries(cases)) {
+    const changed = { ...row, ...patch }
+    const at = changed.serverStatusUpdatedAt ?? 30
+    localStorage.setItem(key(at), '1')
+    reader.show(changed)
+    notify(key(at))
+    const shown = chatListRow(changed)
+    expect(shown.updatedAt, name).toBe(row.updatedAt)
+    expect(shown.status, name).toBe(changed.status)
+    if (name !== 'pending')
+      expect(shown.statusReason, name).toBe(changed.statusReason)
+    expect(stored(at), name).toBe('1')
+  }
 })
