@@ -109,6 +109,12 @@ fn classify(function_id: &str, error: &iii_sdk::errors::Error) -> CallError {
     }
 }
 
+/// Whether nobody was there to take the call of `function_id`: not when a function it called
+/// itself is missing.
+pub(crate) fn is_absent(function_id: &str, error: &iii_sdk::errors::Error) -> bool {
+    matches!(classify(function_id, error), CallError::Absent)
+}
+
 /// Whether `message` is about other functions than `function_id`. The SDK of
 /// a worker that lacks a function names none.
 fn names_another(function_id: &str, message: &str) -> bool {

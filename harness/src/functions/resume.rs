@@ -369,7 +369,9 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // through lets it go. Read before the turn starts, which can end the wait.
     let release = match crate::limit_wait::queue::still_waits(deps, session_id).await {
         true => held_queue::Release::Message,
-        false => held_queue::Release::Resume,
+        // Only the queue goes on: that is about all of it.
+        false if how == How::Release => held_queue::Release::Resume,
+        false => held_queue::Release::GoOn,
     };
     // The turn goes on first, then what waited behind it, as it was written.
     let turn_id = if how == How::Release {

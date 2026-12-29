@@ -294,7 +294,7 @@ async fn call_optional(
     }
 }
 
-pub(crate) fn is_not_registered(error: &iii_sdk::errors::Error) -> bool {
+fn is_not_registered(error: &iii_sdk::errors::Error) -> bool {
     if let iii_sdk::errors::Error::Remote { code, .. } = error
         && (code == "function_not_found" || code == "NOT_FOUND")
     {

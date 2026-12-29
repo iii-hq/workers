@@ -185,6 +185,15 @@ async fn a_message_the_agent_may_have_waits_for_the_person() {
         assert_eq!(waits(queued(&stack).await), held, "{how}");
         assert_eq!(stack.calls(STEER).len(), 1, "{how}");
         assert_eq!(stack.calls(TURN).len(), 1, "{how}");
+
+        // The agent had read it after all: it is in the chat, and nothing waits.
+        reports(&stack, &turn, json!({ "read": ["e_idem_k2"] })).await;
+        assert!(queued(&stack).await.is_empty(), "{how}");
+        let chat = stack.appended("s1");
+        let ids: Vec<_> = chat.iter().map(|e| e["entry_id"].clone()).collect();
+        assert_eq!(ids, ["e_idem_k1", "e_idem_k2"], "{how}");
+        let read = json!([{ "entry_id": "e_idem_k2", "state": "read" }]);
+        assert_eq!(marks(&stack).await, read, "{how}");
     }
 }
 

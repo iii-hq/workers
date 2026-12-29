@@ -2861,8 +2861,9 @@ the message in `harness::turn::report { read }` once the agent has it. `harness:
 `unconfirmed` when the turn ended first or the worker reported it `lost`, `joined` when the worker does not tell. A refusal
 queues it as before. When the worker answers with an error or not at all, or the chat cannot
 write down what it took, the agent can have the message: a person's own then waits held
-(`held_for: "unconfirmed"`) until they send it again, if their client shows such messages
-(`options.hold_on_restart`); any other is queued, or refused, as before. A turn being stopped, a message
+(`held_for: "unconfirmed"`) until they send it again (`harness::send_queued`, or
+`harness::resume_queued` for the whole queue; `harness::resume` of a stopped chat leaves it) or
+the worker reports it as `read`, if their client shows such messages (`options.hold_on_restart`); any other is queued, or refused, as before. A turn being stopped, a message
 queued before this one (unless that waits for the turn's end, `after_turn`), a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start

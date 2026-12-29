@@ -1615,7 +1615,7 @@ pub(crate) async fn offer(
         Ok(Err(error)) => {
             tracing::warn!(session_id = %record.session_id, %function_id, %error, "steer failed; the message waits in the queue");
             // Nobody was there to take it.
-            match crate::accounts::is_not_registered(&error) {
+            match crate::accounts_facade::is_absent(&function_id, &error) {
                 true => Offer::Refused,
                 false => Offer::Unanswered,
             }
@@ -2177,7 +2177,11 @@ pub async fn report(
     };
     // The worker says it again after an error. Not with an end: a mark in the chat never
     // costs a turn that.
-    if let Err(error) = crate::steered::told(deps, session_id, &req.read, &req.lost).await {
+    let told = async {
+        confirmed(deps, session_id, &req.turn_id, &req.read).await?;
+        crate::steered::told(deps, session_id, &req.read, &req.lost).await
+    };
+    if let Err(error) = Box::pin(told).await {
         if matches!(req.kind, ReportKind::Progress) {
             return Err(error);
         }
@@ -2255,6 +2259,31 @@ pub async fn report(
         stale: false,
         live_turn_id: None,
     })
+}
+
+/// The agent has read these. One that waits for the person because nobody knew that
+/// ([`HeldFor::Unconfirmed`]) is in the chat now, and not in the queue. The caller holds the
+/// session lock.
+async fn confirmed(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    read: &[String],
+) -> Result<(), HarnessError> {
+    if read.is_empty() {
+        return Ok(());
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for row in crate::state::list_queued(&deps.iii, session_id, timeout).await? {
+        if row.held_for != Some(HeldFor::Unconfirmed) || !read.contains(&row.entry_id) {
+            continue;
+        }
+        let (entry_id, origin) = (row.entry_id.as_str(), row.origin.as_ref());
+        append_user(deps, session_id, &row.message, entry_id, origin).await?;
+        crate::state::swap_queued(&deps.iii, &row, None, timeout).await?;
+        crate::steered::taken(deps, session_id, turn_id, entry_id, true).await;
+    }
+    Ok(())
 }
 
 /// A worker's restart cut the turn: what the person queued was written for that moment,

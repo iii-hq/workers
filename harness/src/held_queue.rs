@@ -89,8 +89,11 @@ pub(crate) enum Release<'a> {
     /// The person's next message, or `harness::resume` of a chat that waits for its
     /// limit. What waits for that stays: one more try does not lift it.
     Message,
-    /// The person's Resume: all of them.
+    /// The person's Resume of the queue: all of them.
     Resume,
+    /// The person's Resume of a chat that stopped: its turn goes on, and what waited behind
+    /// it. Not what the agent may have already: that is sent again only on its own.
+    GoOn,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,
     /// The person's "Send now" ([`crate::functions::send_queued`]): the message with this
@@ -98,6 +101,12 @@ pub(crate) enum Release<'a> {
     One(&'a str),
     /// The person is done editing the message with this entry id.
     Edited(&'a str),
+}
+
+/// Whether `row` keeps what stands alone behind it waiting. Not one the agent may have: it
+/// waits for nobody but the person, and the chat goes on past it.
+pub(crate) fn holds_up(row: &QueuedMessage) -> bool {
+    row.held && row.held_for != Some(HeldFor::Unconfirmed)
 }
 
 impl Release<'_> {
@@ -113,6 +122,7 @@ impl Release<'_> {
                 Self::Edited(entry_id) => edited && row.entry_id == entry_id,
                 Self::Message => !for_limit && !unconfirmed && !edited,
                 Self::Resume => true,
+                Self::GoOn => !unconfirmed,
                 Self::Limit => for_limit,
                 Self::One(_) => false,
             }
@@ -523,7 +533,11 @@ pub(crate) fn release<'a>(
                     // wrote it is still about it.
                     Release::Limit => row.written_at,
                     // What stands alone gives the stamp to what follows it, whoever sent it.
-                    Release::Message | Release::Resume | Release::One(_) | Release::Edited(_) => {
+                    Release::Message
+                    | Release::Resume
+                    | Release::GoOn
+                    | Release::One(_)
+                    | Release::Edited(_) => {
                         let stamped = row.written_at.is_some() || row.alone.is_some();
                         stamped.then_some(at)
                     }

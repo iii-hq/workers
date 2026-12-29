@@ -960,12 +960,13 @@ async fn queue_clear(
     // Refused now, not when its turn comes: nobody could get the queue going again.
     crate::fresh::check_clearable(deps, session_id).await?;
     let options = req.options.as_ref();
-    let any_held = rows.iter().any(|row| row.held);
+    let any_held = rows.iter().any(crate::held_queue::holds_up);
     let arrives_held = any_held || expected_held();
     // Behind messages that all wait for a usage limit it waits along with them.
     let all_for_limit = rows
         .iter()
-        .all(|row| !row.held || row.held_for == Some(HeldFor::Limit));
+        .filter(|row| crate::held_queue::holds_up(row))
+        .all(|row| row.held_for == Some(HeldFor::Limit));
     let at_limit = any_held && all_for_limit && !expected_held();
     let row = crate::state::QueuedMessage {
         id: line_id.to_string(),

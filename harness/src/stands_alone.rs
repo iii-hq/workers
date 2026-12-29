@@ -106,13 +106,14 @@ pub(crate) fn has_own_turn(row: &QueuedMessage) -> bool {
 }
 
 /// What of the queue `rows` goes on without the person, in order: not the held ones, and
-/// nothing from a message that stands alone on when a held one stands before it.
+/// nothing from a message that stands alone on when a held one stands before it
+/// ([`crate::held_queue::holds_up`]).
 pub(crate) fn due(rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
     let mut held = false;
     let mut due = Vec::new();
     for row in rows {
         if row.held {
-            held = true;
+            held |= crate::held_queue::holds_up(&row);
         } else if held && row.alone.is_some() {
             break;
         } else {
@@ -398,6 +399,22 @@ mod tests {
             row("b", false, false),
         ];
         assert_eq!(ids(due(queue)), ["a"]);
+    }
+
+    // Prevents: `/clear` and what is written after it stuck behind a message that only the
+    // person can send again, in a chat that says nothing of it.
+    #[test]
+    fn one_the_agent_may_have_holds_nothing_up() {
+        let unconfirmed = QueuedMessage {
+            held_for: Some(crate::held_queue::HeldFor::Unconfirmed),
+            ..row("unconfirmed", true, false)
+        };
+        let queue = vec![
+            unconfirmed,
+            row("clear", false, true),
+            row("b", false, false),
+        ];
+        assert_eq!(ids(due(queue)), ["clear", "b"]);
     }
 
     // Prevents: a held `/clear` stopping what comes in after it.
