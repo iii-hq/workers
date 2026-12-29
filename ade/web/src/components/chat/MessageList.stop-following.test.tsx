@@ -32,16 +32,19 @@ afterEach(async () => {
 it.each([
   ['at once', false],
   ['after it was empty', true],
-])('stops following its end when a worker asks for it, and says that it heard: %s', async (_, empty) => {
-  if (empty) await act(() => root.render(<MessageList messages={[]} />))
-  await act(() => root.render(<MessageList messages={messages} />))
-  const list = container.querySelector<HTMLElement>('[data-message-list]')
-  if (!list) throw new Error('no list')
-  // jsdom lays nothing out: a list that is longer than its window.
-  Object.defineProperty(list, 'scrollHeight', { value: 5_000 })
-  Object.defineProperty(list, 'clientHeight', { value: 500 })
-  const ask = new CustomEvent(STOP_FOLLOWING, { cancelable: true })
-  await act(() => list.dispatchEvent(ask))
-  expect(ask.defaultPrevented).toBe(true)
-  expect(list.dataset.tailScroll).toBe('paused')
-})
+])(
+  'stops following its end when a worker asks for it, and says that it heard: %s',
+  async (_, empty) => {
+    if (empty) await act(() => root.render(<MessageList messages={[]} />))
+    await act(() => root.render(<MessageList messages={messages} />))
+    const list = container.querySelector<HTMLElement>('[data-message-list]')
+    if (!list) throw new Error('no list')
+    // jsdom lays nothing out: a list that is longer than its window.
+    Object.defineProperty(list, 'scrollHeight', { value: 5_000 })
+    Object.defineProperty(list, 'clientHeight', { value: 500 })
+    const ask = new CustomEvent(STOP_FOLLOWING, { cancelable: true })
+    await act(() => list.dispatchEvent(ask))
+    expect(ask.defaultPrevented).toBe(true)
+    expect(list.dataset.tailScroll).toBe('paused')
+  },
+)

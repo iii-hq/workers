@@ -99,8 +99,8 @@ import {
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
-  scrollTopAfterPrepend,
   STOP_FOLLOWING,
+  scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
   type TailGlideWrite,
