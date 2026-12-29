@@ -51,11 +51,42 @@ function frameSize(width, height, density) {
   return { width: even(width * density), height: even(height * density) }
 }
 
+/** How long a job on a tab may take before the next has its turn and its
+ * caller an error: one that never ends would hold every later stream of the
+ * tab. Under the worker's own limit for a call (`CALL_TIMEOUT`), with the
+ * offer's addresses to come. */
+const TAB_JOB_MS = 3000
+
+/** `work`, or an error when it takes too long; `late` gets what it brings
+ * after that. */
+function inTime(work, late) {
+  return new Promise((resolve, reject) => {
+    let over = false
+    const timer = setTimeout(() => {
+      over = true
+      reject(new Error('Chromium did not answer for the tab in time'))
+    }, TAB_JOB_MS)
+    work.then(
+      (value) => {
+        clearTimeout(timer)
+        if (over) late?.(value)
+        else resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
 /** Capture work runs one job at a time per tab: opening, resizing and
  * reopening a capture must never interleave. */
 const tabJobs = new Map()
-function onTab(tabId, job) {
-  const next = (tabJobs.get(tabId) ?? Promise.resolve()).catch(() => {}).then(job)
+function onTab(tabId, job, late) {
+  const next = (tabJobs.get(tabId) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => inTime(job(), late))
   const tail = next.catch(() => {})
   tabJobs.set(tabId, tail)
   tail.then(() => {
@@ -265,17 +296,20 @@ async function attachDebugger(tabId) {
   // The watcher runs in an isolated world the page cannot see, on this
   // document and every one after it. Without `Page` on a new document gets no
   // script, and without `Runtime` its world gets no binding.
-  await send('Page.enable').catch(() => {})
-  await send('Runtime.enable').catch(() => {})
-  await send('Runtime.addBinding', {
+  // Sent in order and not awaited: the page's main thread answers them, and a
+  // page that is busy (or stuck) must not hold the stream that shows it.
+  const settle = (method, params) => void send(method, params).catch(() => {})
+  settle('Page.enable')
+  settle('Runtime.enable')
+  settle('Runtime.addBinding', {
     name: '__iiiLiveWatch',
     executionContextName: 'iii-live',
-  }).catch(() => {})
-  await send('Page.addScriptToEvaluateOnNewDocument', {
+  })
+  settle('Page.addScriptToEvaluateOnNewDocument', {
     source: WATCHER,
     worldName: 'iii-live',
     runImmediately: true,
-  }).catch(() => {})
+  })
   return debuggee
 }
 
@@ -782,6 +816,7 @@ function closeStream(id, reason) {
   const stream = streams.get(id)
   if (!stream) return false
   streams.delete(id)
+  clearTimeout(stream.unanswered)
   stopPad(stream)
   const lifted = dropHand(stream)
   try {
@@ -800,6 +835,10 @@ function closeStream(id, reason) {
   emit({ event: 'closed', stream_id: id, reason })
   return true
 }
+
+/** How long a stream waits for its viewer's answer. The offer may never have
+ * reached it, and the tab would stay captured for nobody. */
+const ANSWER_MS = 30_000
 
 async function openStream(options) {
   const {
@@ -823,7 +862,11 @@ async function openStream(options) {
   const ceiling = screen
     ? frameSize(Math.max(width, screen.width), Math.max(height, screen.height), density)
     : size
-  const capture = await onTab(tabId, () => acquireCapture(tabId, size, fps, ceiling))
+  const capture = await onTab(
+    tabId,
+    () => acquireCapture(tabId, size, fps, ceiling),
+    () => releaseCapture(tabId),
+  )
   const stream = {
     id,
     tabId,
@@ -906,6 +949,7 @@ async function openStream(options) {
     stream.bitrates = { startKbps, minKbps, maxKbps }
     await pc.setLocalDescription(await pc.createOffer())
     await waitForIce(pc, 1500, iceServers.length > 0)
+    stream.unanswered = setTimeout(() => closeStream(id, 'unanswered'), ANSWER_MS)
     return {
       sdp: pc.localDescription.sdp,
       frame_width: size.width,
@@ -921,6 +965,7 @@ async function openStream(options) {
 async function answerStream({ stream_id: id, sdp }) {
   const stream = streams.get(id)
   if (!stream) throw new Error(`unknown stream ${id}`)
+  clearTimeout(stream.unanswered)
   const { startKbps, minKbps, maxKbps } = stream.bitrates
   await stream.pc.setRemoteDescription({
     type: 'answer',

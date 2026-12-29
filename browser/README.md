@@ -1445,7 +1445,9 @@ keep the video path close to a local window:
   The offer does not wait for the addresses only TCP would use, and a tab
   that sleeps is shown (and sized) while its page loads. On one machine the
   first frame is there 0.3 to 0.4 s after `browser::stream::start`, 1.0 to
-  1.7 s after it wakes a tab.
+  1.7 s after it wakes a tab. A page busy with its own script holds none of
+  it, a host that stopped answering is replaced (its viewers' next renewal
+  says `alive: false`), and what does not open in 5 s is an error.
 - **No lock-in after a long scroll.** Once a region has repainted steadily
   for about a second (a held scroll), Chromium's tab capture keeps only
   frames that repaint that region, and for 250 ms after it stops drops every

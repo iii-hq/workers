@@ -47,6 +47,7 @@ use crate::functions::frame::ViewerLease;
 use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
+use crate::live::CallError;
 use crate::pdf_render::{RenderGuard, RenderSlots};
 use crate::pull::Pulls;
 use crate::sharp::{Next, Rest};
@@ -387,6 +388,8 @@ struct Viewer {
 /// extension host, and the lease that keeps it (and the tab) alive.
 struct StreamViewer {
     stream_id: String,
+    /// The host that sends it: the stream is gone when that closed.
+    host: Arc<crate::live::LiveHost>,
     expires_at: std::time::Instant,
     /// Frame pixels it wants per CSS pixel, already held to the browser's
     /// `frame_density`.
@@ -3966,7 +3969,7 @@ impl Sessions {
                 let sessions = self.clone();
                 let shared = shared.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = sessions.live_host(&shared).await {
+                    if let Err(error) = sessions.live_host(&shared, None).await {
                         tracing::warn!(%error, "webrtc live view host did not open");
                     }
                 });
@@ -3980,31 +3983,33 @@ impl Sessions {
         }
     }
 
-    /// The browser's live-view host, opened on first use.
+    /// The browser's live-view host, opened on first use, or another one in
+    /// place of `gone`: the page can close while Chromium stays up, or hang.
     async fn live_host(
         self: &Arc<Self>,
         shared: &Arc<SharedBrowser>,
+        gone: Option<&Arc<crate::live::LiveHost>>,
     ) -> Result<Arc<crate::live::LiveHost>, String> {
         if !shared.live_loaded.load(Ordering::Relaxed) {
             return Err("the webrtc live view is not loaded in this browser".to_string());
         }
         let mut slot = shared.live_host.lock().await;
         if let Some(host) = slot.as_ref() {
-            // The host page can close while Chromium stays up: a host that
-            // no longer answers is replaced instead of handed out again.
-            if host.call("list", serde_json::Value::Null).await.is_ok() {
+            // Another viewer may have found out before this one.
+            if !gone.is_some_and(|gone| Arc::ptr_eq(gone, host)) {
                 return Ok(host.clone());
             }
             tracing::warn!("webrtc live view host stopped answering; opening a new one");
             if let Some(dead) = slot.take() {
-                dead.close().await;
+                dead.close(&*shared.browser.lock().await).await;
             }
         }
         let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url());
         params.new_window = Some(true);
         params.background = Some(true);
-        let page = open_page(shared, params)
+        let page = tokio::time::timeout(crate::live::CALL_TIMEOUT, open_page(shared, params))
             .await
+            .map_err(|_| "the live-view host did not open in time".to_string())?
             .map_err(|e| format!("cannot open the live-view host: {e}"))?;
         let sessions = Arc::downgrade(self);
         let runtime = tokio::runtime::Handle::current();
@@ -4093,7 +4098,7 @@ impl Sessions {
             return Err(format!("webrtc live view unavailable: {refusal}"));
         }
         let shared = session.shared_browser().ok_or("no shared browser")?;
-        let host = self.live_host(&shared).await?;
+        let mut host = self.live_host(&shared, None).await?;
         let cfg = self.config.load_full();
         let density = request.scale.min(shared.frame_density).max(0.5);
         let (width, height) = session.viewport();
@@ -4113,41 +4118,48 @@ impl Sessions {
         // Held across the open so a renew, stop or lapse of this viewer
         // never interleaves with it.
         let mut streams = session.streams.lock().await;
-        if let Some(previous) = streams.remove(&request.viewer_id) {
-            // A reconnect: the viewer's old connection goes first.
-            let _ = host
-                .call(
-                    "close",
-                    serde_json::json!({ "stream_id": previous.stream_id, "reason": "replaced" }),
-                )
-                .await;
+        // A reconnect: the viewer's old connection goes first.
+        let previous = streams
+            .remove(&request.viewer_id)
+            .map(|p| serde_json::json!({ "stream_id": p.stream_id, "reason": "replaced" }));
+        let args = serde_json::json!({
+            "stream_id": stream_id,
+            "target_id": session.target_id(),
+            "width": width,
+            "height": height,
+            "density": density,
+            "fps": 60,
+            "max_bitrate_kbps": cfg.live_view_max_kbps(),
+            "ice_servers": ice_servers,
+            "input": !session.read_only,
+            "screen": request.screen.map(|(width, height)| {
+                serde_json::json!({ "width": width, "height": height })
+            }),
+        });
+        let open = async |host: &crate::live::LiveHost| {
+            if let Some(previous) = &previous {
+                host.call("close", previous.clone()).await?;
+            }
+            host.call("open", args.clone()).await
+        };
+        let mut offer = open(&host).await;
+        // Once more, with a new host in place of one that hangs.
+        if matches!(offer, Err(CallError::Gone(_))) {
+            offer = match self.live_host(&shared, Some(&host)).await {
+                Ok(fresh) => {
+                    host = fresh;
+                    open(&host).await
+                }
+                Err(error) => Err(CallError::Failed(error)),
+            };
         }
-        let offer = host
-            .call(
-                "open",
-                serde_json::json!({
-                    "stream_id": stream_id,
-                    "target_id": session.target_id(),
-                    "width": width,
-                    "height": height,
-                    "density": density,
-                    "fps": 60,
-                    "max_bitrate_kbps": cfg.live_view_max_kbps(),
-                    "ice_servers": ice_servers,
-                    "input": !session.read_only,
-                    "screen": request.screen.map(|(width, height)| {
-                        serde_json::json!({ "width": width, "height": height })
-                    }),
-                }),
-            )
-            .await;
         let offer = match offer {
             Ok(offer) => offer,
             Err(error) => {
                 session
                     .stream_viewers
                     .store(streams.len(), Ordering::Relaxed);
-                return Err(error);
+                return Err(error.to_string());
             }
         };
         let field = |name: &str| {
@@ -4180,6 +4192,7 @@ impl Sessions {
                 request.viewer_id.clone(),
                 StreamViewer {
                     stream_id,
+                    host,
                     expires_at,
                     density,
                 },
@@ -4214,20 +4227,20 @@ impl Sessions {
         viewer_id: &str,
         sdp: &str,
     ) -> Result<(), String> {
-        let stream_id = {
+        let (stream_id, host) = {
             let streams = session.streams.lock().await;
             streams
                 .get(viewer_id)
-                .map(|viewer| viewer.stream_id.clone())
+                .filter(|viewer| !viewer.host.closed())
+                .map(|viewer| (viewer.stream_id.clone(), viewer.host.clone()))
                 .ok_or_else(|| format!("no live-view stream for viewer '{viewer_id}'; start one"))?
         };
-        let shared = session.shared_browser().ok_or("no shared browser")?;
-        let host = self.live_host(&shared).await?;
         host.call(
             "answer",
             serde_json::json!({ "stream_id": stream_id, "sdp": sdp }),
         )
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -4243,7 +4256,7 @@ impl Sessions {
         let (alive, moved) = {
             let mut streams = session.streams.lock().await;
             match streams.get_mut(viewer_id) {
-                Some(viewer) => {
+                Some(viewer) if !viewer.host.closed() => {
                     viewer.expires_at =
                         std::time::Instant::now() + std::time::Duration::from_millis(lease_ms);
                     let mut moved = None;
@@ -4256,7 +4269,7 @@ impl Sessions {
                     }
                     (true, moved)
                 }
-                None => (false, None),
+                _ => (false, None),
             }
         };
         if alive {
@@ -4344,7 +4357,7 @@ impl Sessions {
                 let mut streams = session.streams.lock().await;
                 let ids: Vec<String> = streams
                     .iter()
-                    .filter(|(_, viewer)| viewer.expires_at <= now)
+                    .filter(|(_, viewer)| viewer.expires_at <= now || viewer.host.closed())
                     .map(|(id, _)| id.clone())
                     .collect();
                 let lapsed = ids.iter().filter_map(|id| streams.remove(id)).collect();

@@ -1931,6 +1931,63 @@ async fn a_viewer_of_vp8_alone_starts_with_the_whole_picture() {
     client.shutdown_async().await;
 }
 
+/// What cannot answer does not hold a stream back: neither a page whose
+/// script never ends for a while, nor a host that hangs, which is replaced
+/// (and the streams it sent are told as gone).
+#[tokio::test]
+async fn a_stream_starts_over_a_page_or_a_host_that_hangs() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let viewer = |viewer: &str| json!({ "session_id": id, "viewer_id": viewer, "scale": 1 });
+    // The browser's host page is there from here on.
+    call(&client, "browser::stream::start", viewer("first")).await;
+    let renewed = call(&client, "browser::stream::renew", viewer("first")).await;
+    assert_eq!(renewed["alive"], true);
+
+    let busy = "setTimeout(() => { const t = Date.now(); while (Date.now() - t < 8000); }, 0)";
+    evaluate(&client, &id, busy).await;
+    sleep(Duration::from_millis(200)).await;
+    let began = Instant::now();
+    call(&client, "browser::stream::start", viewer("second")).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(4), "the page held it {took:?}");
+
+    let hung = open_pages(&h).await;
+    let hung = hung.iter().find(|page| is_live_host(page)).expect("a host");
+    let url = hung["webSocketDebuggerUrl"].as_str().expect("a debugger");
+    let (mut debugger, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("a debugger");
+    let forever = json!({
+        "id": 1, "method": "Runtime.evaluate", "params": { "expression": "for (;;) {}" }
+    });
+    futures::SinkExt::send(&mut debugger, forever.to_string().into())
+        .await
+        .expect("sent");
+    let began = Instant::now();
+    let offer = call(&client, "browser::stream::start", viewer("third")).await;
+    let took = began.elapsed();
+    assert!(
+        offer["sdp"]
+            .as_str()
+            .is_some_and(|sdp| sdp.starts_with("v=0"))
+    );
+    assert!(took < Duration::from_secs(8), "the host held it {took:?}");
+    let renewed = call(&client, "browser::stream::renew", viewer("first")).await;
+    assert_eq!(renewed["alive"], false, "its host is gone");
+    let renewed = call(&client, "browser::stream::renew", viewer("third")).await;
+    assert_eq!(renewed["alive"], true);
+    let hosts = open_pages(&h).await;
+    let hosts: Vec<_> = hosts.iter().filter(|page| is_live_host(page)).collect();
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    assert_ne!(hosts[0]["id"], hung["id"]);
+    client.shutdown_async().await;
+}
+
 /// A Chromium that closed with a window open (the live view's host is always
 /// one) does not open it again at its next launch, next to the worker's own.
 #[tokio::test]

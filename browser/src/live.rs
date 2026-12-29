@@ -29,10 +29,12 @@
 //! stay on the screencast.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chromiumoxide::Page;
+use chromiumoxide::cdp::browser_protocol::target;
 use chromiumoxide::cdp::js_protocol::runtime;
+use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,9 +51,15 @@ const HOST_JS: &str = include_str!("../live-view/host.js");
 /// The CDP binding the host reports stream events through.
 pub const EVENT_BINDING: &str = "__iiiLiveEvent";
 
-/// How long one host call may take. Opening a stream waits for its ICE
-/// candidates (at most 1.5 s in the host).
-const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one host call may take. Opening a stream waits for Chromium to
+/// capture the tab (at most 3 s in the host, `TAB_JOB_MS`) and for its ICE
+/// candidates (at most 1.5 s).
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// A call that takes longer than this asks the host whether it is there.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// How long the host may take to say so, on a loaded machine too. Its script
+/// has nothing long to do: past this it hangs.
+const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn host_url() -> String {
     format!("chrome-extension://{EXTENSION_ID}/host.html")
@@ -151,10 +159,28 @@ pub enum HostEvent {
     },
 }
 
+/// Why a host call brought nothing.
+#[derive(Debug)]
+pub enum CallError {
+    /// The host is not there: its page closed, or hangs. Another one may do.
+    Gone(String),
+    /// The host is there, and could not.
+    Failed(String),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone(reason) | Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// The extension's host page in the worker's browser, driven over CDP.
 pub struct LiveHost {
     page: Page,
     events: tokio::task::JoinHandle<()>,
+    closed: AtomicBool,
 }
 
 impl Drop for LiveHost {
@@ -206,7 +232,11 @@ impl LiveHost {
                 }
             }
         });
-        let host = Self { page, events };
+        let host = Self {
+            page,
+            events,
+            closed: AtomicBool::new(false),
+        };
         // The host script defines `iiiLive` as it loads; a page that is
         // not the host (an extension that failed to load shows an error
         // page) is refused here instead of on the first stream.
@@ -217,8 +247,34 @@ impl LiveHost {
         Ok(host)
     }
 
-    /// `iiiLive.<method>(<args>)` on the host, awaited, by value.
-    pub async fn call(&self, method: &str, args: Value) -> Result<Value, String> {
+    /// `iiiLive.<method>(<args>)` on the host, awaited, by value. A host that
+    /// hangs is found out long before the call's own time is up.
+    pub async fn call(&self, method: &str, args: Value) -> Result<Value, CallError> {
+        tokio::select! {
+            biased;
+            answer = tokio::time::timeout(CALL_TIMEOUT, self.evaluate(method, args)) => {
+                answer.unwrap_or_else(|_| {
+                    Err(CallError::Failed(format!("live-view host call {method} timed out")))
+                })
+            }
+            () = self.hangs() => Err(CallError::Gone(format!(
+                "the live-view host stopped answering during {method}"
+            ))),
+        }
+    }
+
+    /// Ends when the host no longer answers.
+    async fn hangs(&self) {
+        loop {
+            tokio::time::sleep(PATIENCE).await;
+            let answer = self.evaluate("list", Value::Null);
+            if !matches!(tokio::time::timeout(ALIVE_TIMEOUT, answer).await, Ok(Ok(_))) {
+                return;
+            }
+        }
+    }
+
+    async fn evaluate(&self, method: &str, args: Value) -> Result<Value, CallError> {
         let expression = format!(
             "globalThis.iiiLive.{method}({})",
             serde_json::to_string(&args).unwrap_or_else(|_| "null".to_string())
@@ -228,24 +284,51 @@ impl LiveHost {
             .await_promise(true)
             .return_by_value(true)
             .build()
-            .map_err(|e| e.to_string())?;
-        let evaluated = tokio::time::timeout(CALL_TIMEOUT, self.page.execute(params))
+            .map_err(CallError::Failed)?;
+        let evaluated = self
+            .page
+            .execute(params)
             .await
-            .map_err(|_| format!("live-view host call {method} timed out"))?
-            .map_err(|e| format!("live-view host call {method}: {e}"))?;
+            .map_err(|e| CallError::Gone(format!("live-view host call {method}: {e}")))?;
         if let Some(exception) = &evaluated.result.exception_details {
             let message = exception
                 .exception
                 .as_ref()
                 .and_then(|e| e.description.clone())
                 .unwrap_or_else(|| exception.text.clone());
-            return Err(first_line(&message).to_string());
+            return Err(CallError::Failed(first_line(&message).to_string()));
         }
         Ok(evaluated.result.result.value.clone().unwrap_or(Value::Null))
     }
 
-    pub async fn close(&self) {
-        let _ = self.page.clone().close().await;
+    /// End a host that no longer answers, and its streams with it. Back once
+    /// its page is gone.
+    pub async fn close(&self, browser: &Browser) {
+        self.closed.store(true, Ordering::Relaxed);
+        // The one command a script that never ends lets through. An extension
+        // has one process: the next host would hang behind it as well.
+        let stop = self
+            .page
+            .execute(runtime::TerminateExecutionParams::default());
+        let _ = tokio::time::timeout(PATIENCE, stop).await;
+        let id = self.page.target_id();
+        let gone = async {
+            let _ = browser
+                .execute(target::CloseTargetParams::new(id.clone()))
+                .await;
+            while let Ok(open) = browser.execute(target::GetTargetsParams::default()).await
+                && open.target_infos.iter().any(|open| open.target_id == *id)
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        if tokio::time::timeout(ALIVE_TIMEOUT, gone).await.is_err() {
+            tracing::warn!("a live-view host that hangs did not close");
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 }
 
