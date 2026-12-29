@@ -236,7 +236,7 @@ function SavedRow({
             {waits ? <Badge variant="warn">Waiting</Badge> : null}
             {status && !broken ? (
               <Badge variant={wentWrong(status) ? 'alert' : status === 'ok' ? 'ok' : 'default'}>
-                {status === 'ok' && last?.quiet ? 'Nothing to report' : RUN_LABELS[status]}
+                {status === 'ok' && last?.quiet ? 'Nothing to report' : (RUN_LABELS[status] ?? status)}
               </Badge>
             ) : null}
             {chat && open ? (
