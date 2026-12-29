@@ -17,6 +17,8 @@ export interface Engine {
 }
 
 const run = promisify(execFile)
+/** Compose stops its workers one after another, each in up to 10 seconds. */
+const STOP_MS = 25_000
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -31,7 +33,8 @@ export async function startEngine(iii: string): Promise<Engine> {
   const port = await freePort()
   const url = `ws://127.0.0.1:${port}`
   // Nothing here may reach an engine or a home folder that is not this test's.
-  const env = { ...process.env, HOME: folder, III_URL: url, III_ENGINE_WS_URL: url }
+  const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith('III_'))
+  const env = { ...Object.fromEntries(inherited), HOME: folder, III_URL: url, III_ENGINE_WS_URL: url }
   const started: ChildProcess[] = []
   const start = (program: string, args: string[]) => {
     const child = spawn(program, args, { cwd: folder, stdio: 'ignore', env })
@@ -58,7 +61,9 @@ export async function startEngine(iii: string): Promise<Engine> {
         if (child.exitCode !== null || child.signalCode !== null) continue
         const gone = new Promise((resolve) => child.once('exit', resolve))
         child.kill()
+        const late = setTimeout(() => child.kill('SIGKILL'), STOP_MS)
         await gone
+        clearTimeout(late)
       }
       rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     },

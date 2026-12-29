@@ -30,7 +30,9 @@ function consoleHost(sdk: ISdk) {
       const observer = sdk.observe({ ...source, capture: ['output'] }, target)
       return () => void observer.dispose()
     },
-    addConnectionStateListener: (listener: (state: unknown) => void) => sdk.addConnectionStateListener(listener),
+    // The page looks again when it is connected. Without that, only the events
+    // tell it that something changed, and they are what is tried here.
+    addConnectionStateListener: () => () => {},
   }
   return { host: { iii } as unknown as Host, called }
 }
@@ -69,7 +71,15 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
     const file = path.join(engine.folder, 'worker-compose.yaml')
     writeFileSync(file, `namespace: default\ncontainers:\n${worker('ide', III_IDE_BIN)}${worker('document', III_DOCUMENT_BIN)}`)
     engine.start(III_BIN ?? '', ['compose', '--engine', engine.url, '--up', '-f', file])
-    await vi.waitFor(() => engine.call('document::detect', { bytes_base64: 'YSxiCg==', file_name: 'a.csv' }), { timeout: 90_000, interval: 500 })
+    // `down`, `add` and the like are there once the whole project is.
+    await vi.waitFor(
+      async () => {
+        const { projects } = await engine.call('compose::list', {})
+        expect(projects[0].containers.map(({ state }: { state: string }) => state)).toEqual(['ready', 'ready'])
+        await engine.call('engine::functions::info', { function_id: 'compose::down' })
+      },
+      { timeout: 90_000, interval: 500 },
+    )
     sdk = registerWorker(engine.url)
   }, 100_000)
 
@@ -78,9 +88,9 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
   })
 
   afterAll(async () => {
-    await sdk?.shutdown()
+    await sdk?.shutdown().catch(() => {})
     await engine?.stop()
-  })
+  }, 60_000)
 
   it('starts the one that is stopped, and reads the file', async () => {
     await engine.call('compose::down', { container: 'document' })
@@ -89,7 +99,6 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
     expect(state).toMatchObject({ is: 'stopped' })
     if (state) await bringWorker(page.host, state)
     expect((await read()).body).toContain('# Orchard plan')
-    // Without the events only the last look, after 90 seconds, would find it.
   }, 60_000)
 
   it('adds the one that is not there, from the registry, and reads the file', async () => {
@@ -99,7 +108,8 @@ describe.runIf(III_BIN && III_IDE_BIN && III_DOCUMENT_BIN)('the missing document
     const state = await readWorkerState(page.host)
     if (state) await bringWorker(page.host, state)
     expect((await read()).body).toContain('# Orchard plan')
-    // It followed the events: a look at the start, and one for each of them.
+    // Without the events it would still wait: a look at the start, and one for
+    // the end of the operation.
     expect(times('compose::add')).toBe(1)
     expect(times('compose::operation')).toBeLessThanOrEqual(4)
   }, 180_000)
