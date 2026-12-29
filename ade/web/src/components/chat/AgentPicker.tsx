@@ -2,6 +2,7 @@ import { Select as SelectPrimitive } from '@base-ui/react/select'
 import { Check, type LucideProps } from '@iii-workers/icons'
 import { type ComponentType, useCallback, useState } from 'react'
 import {
+  Select,
   SelectContent,
   SelectTrigger,
   SelectValue,
@@ -126,7 +127,7 @@ export function AgentPicker({
   const TriggerIconComp = agentIcon(selectedEntry?.icon ?? null)
 
   return (
-    <SelectPrimitive.Root
+    <Select
       value={
         selectedId === null
           ? 'default'
@@ -168,6 +169,6 @@ export function AgentPicker({
           />
         ))}
       </SelectContent>
-    </SelectPrimitive.Root>
+    </Select>
   )
 }

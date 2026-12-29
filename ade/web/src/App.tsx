@@ -2067,6 +2067,8 @@ export function ConfigurationOverlay({
   return (
     <Dialog
       open
+      // Settings is a route: Back steps from a section to the list, then out.
+      closeOnBack={false}
       // A full-page sheet has no "outside": a press on a worker form's
       // portaled popup (a select's list, a menu) must not close settings.
       // Back and Escape are the ways out.

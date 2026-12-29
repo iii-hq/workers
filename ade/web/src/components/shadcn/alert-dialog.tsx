@@ -1,10 +1,14 @@
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { cn } from '@/lib/utils'
 
 function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
-  return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return (
+    <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} {...back} />
+  )
 }
 
 function AlertDialogTrigger({ ...props }: AlertDialogPrimitive.Trigger.Props) {

@@ -26,6 +26,7 @@ import {
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -552,6 +553,23 @@ export function ModelPicker({
     setAddProviderOpen(false)
   }
 
+  function closeProviderConfiguration() {
+    configurationGuard.tryNavigate(() => {
+      returnFocusRef.current = configurationOriginRef.current
+      setConfigurationProvider(null)
+    })
+  }
+
+  // Android's Back goes back a page first, as the page's own arrow does.
+  useCloseOnBack(
+    open && activePage !== 'models',
+    () => {
+      if (activePage === 'provider') closeProviderConfiguration()
+      else if (!addProviderBusy) closeAddProvider()
+    },
+    activePage,
+  )
+
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       playUiSound('tick')
@@ -884,12 +902,7 @@ export function ModelPicker({
               }
               description="Credentials and provider-specific settings."
               backButtonRef={providerBackRef}
-              onBack={() =>
-                configurationGuard.tryNavigate(() => {
-                  returnFocusRef.current = configurationOriginRef.current
-                  setConfigurationProvider(null)
-                })
-              }
+              onBack={closeProviderConfiguration}
             />
             <ProviderConfigurationPanel
               providerId={renderedConfigurationProvider}

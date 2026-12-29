@@ -2,6 +2,7 @@ import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
+import { Popover } from '@/components/shadcn/popover'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -320,11 +321,7 @@ export function Selector<T extends string>({
  locks scrolling to its content, and this list is portalled outside
  it: without a lock of its own on top, every wheel and touch scroll
  over the list is cancelled and a long catalog cannot be reached. */}
-      <PopoverPrimitive.Root
-        open={open}
-        onOpenChange={(next) => setOpen(next)}
-        modal
-      >
+      <Popover open={open} onOpenChange={(next) => setOpen(next)} modal>
         <PopoverPrimitive.Trigger
           render={
             <button
@@ -567,7 +564,7 @@ export function Selector<T extends string>({
             </PopoverPrimitive.Positioner>
           </PortalScope>
         </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
+      </Popover>
       {validationMessage ? (
         <p id={validationId} className={uiClasses.fieldError}>
           {validationMessage}
