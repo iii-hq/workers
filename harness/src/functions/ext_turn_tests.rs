@@ -306,6 +306,7 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN
+            | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
@@ -414,6 +415,7 @@ impl Stack {
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
+                        || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();

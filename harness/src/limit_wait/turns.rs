@@ -174,6 +174,11 @@ const SIGN_IN_CODES: [&str; 2] = ["llm.auth_expired", "router/provider_auth_expi
 /// is too long as well as a server that is down.
 const UNEXPLAINED_CODE: &str = "llm.generation_failed";
 
+/// Whether `code` alone says that a new sign-in is needed.
+pub(crate) fn is_sign_in(code: &str) -> bool {
+    SIGN_IN_CODES.contains(&code)
+}
+
 fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_started: bool) -> How {
     if status != TurnStatus::Failed || stopped {
         return How::Over;
@@ -198,7 +203,12 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
         {
             How::Unreached
         }
-        Some(failure) if SIGN_IN_CODES.contains(&failure.code.as_str()) => How::SignedOut,
+        Some(failure)
+            if is_sign_in(&failure.code)
+                || (failure.details.as_ref()).is_some_and(|details| details.signed_out) =>
+        {
+            How::SignedOut
+        }
         // A provider that is busy or answered too late may have been asked,
         // and paid.
         Some(failure) if failure.retryable && failure.code == UNEXPLAINED_CODE => How::Unexplained,

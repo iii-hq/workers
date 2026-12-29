@@ -1769,6 +1769,20 @@ pub async fn report(
                     "the turn record of session {session_id} changed during its report"
                 )));
             }
+            let signed_out = req.error_kind == Some(ErrorKind::AuthRequired);
+            let failure = match req.failure {
+                Some(mut own) => {
+                    if signed_out && !crate::limit_wait::is_sign_in(&own.code) {
+                        own.details.get_or_insert_with(Default::default).signed_out = true;
+                    }
+                    Some(own)
+                }
+                None => signed_out.then(|| TurnFailure {
+                    code: "llm.auth_expired".into(),
+                    retryable: false,
+                    details: None,
+                }),
+            };
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {
                 status,
@@ -1777,16 +1791,7 @@ pub async fn report(
                 error_notice: None,
                 context: req.context,
                 harness_ended: false,
-                failure: req
-                    .failure
-                    .or_else(|| {
-                        (req.error_kind == Some(ErrorKind::AuthRequired)).then(|| TurnFailure {
-                            code: "llm.auth_expired".into(),
-                            retryable: false,
-                            details: None,
-                        })
-                    })
-                    .filter(|_| status == TurnStatus::Failed),
+                failure: failure.filter(|_| status == TurnStatus::Failed),
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,

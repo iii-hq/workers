@@ -2175,7 +2175,7 @@ carries on with every client closed, and all of them say the same.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait] }` |
+| `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait], provider_waits?: [wait] }` |
 | `harness::usage-limits::check` | `{ session_id?, provider?, model?, harness?, account?, answered_at_ms? }` | `{ ready, reason?, until_ms?, provider_named?, met_at_ms?, provider?, model?, account? }` |
 | `harness::usage-limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
 | `harness::usage-limits::dont-wait` | `{ session_id, by? }` | the wait, `off`, or `null` |
@@ -2183,9 +2183,12 @@ carries on with every client closed, and all of them say the same.
 All four are internal, and agents are denied them. A wait is `{ session_id,
 turn_id, harness?, provider?, model?, account?, reason?, window?, since_ms,
 resets_at_ms?, state, by, due_at_ms?, step?, trying?, tries?, last_tried_at_ms?,
-can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change.
-`list` and `on-changed` are about usage limits only, not about what else [a
-message nobody sits in front of](#a-message-nobody-sits-in-front-of) waits for.
+can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change
+as `{ session_id, wait }`. What else [a message nobody sits in front
+of](#a-message-nobody-sits-in-front-of) waits for has the same fields and a
+`reason`, `provider_away` or `signed_out`, and stands apart, so that nobody takes
+it for a limit: in `list` as `provider_waits`, in the event as `provider_wait`,
+with `wait: null`.
 
 `check` says whether a message sent now would meet a limit the harness knows of,
 so that a schedule doesn't run into it. While a chat waits, its own wait says
@@ -2291,7 +2294,7 @@ setting says, and not only at a usage limit:
 |---|---|
 | `limit` | of a usage limit, as above |
 | `provider_away` | the provider is down, busy or can't be reached, or the worker of another harness is away, after the turn's own retries |
-| `signed_out` | the provider or the agent wants a new sign-in or key (`llm.auth_expired`, `router/provider_auth_expired`, a report's `error_kind: "auth_required"`) |
+| `signed_out` | the provider or the agent wants a new sign-in or key (`llm.auth_expired`, `router/provider_auth_expired`, a report's `error_kind: "auth_required"`; with a code of the provider's own, the turn's `failure.details` say `signed_out: true`) |
 
 The same wait goes from one to the other as the tries meet them; `since_ms` stays.
 Without a time from the provider it tries after 2, 5, 15 and 30 minutes and then every

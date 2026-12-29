@@ -813,9 +813,17 @@ async fn a_send_carries_on_after_a_provider_that_was_away() {
     let event = stack.calls(crate::events::ON_TURN_COMPLETED_FN).pop();
     let event = event.unwrap();
     assert!(event["waiting_for_provider"].is_object() && event["terminal"] == false);
-    // It stands at no limit, so nobody hears that it does.
+    // It stands at no limit, so nobody hears that it does, but what it waits for.
     let heard = &stack.calls(crate::limit_wait::ON_CHANGED_FN)[told..];
     assert!(heard.iter().all(|event| event["wait"].is_null()));
+    let last = &heard.last().unwrap()["provider_wait"];
+    assert_eq!(
+        (&last["reason"], &last["turn_id"]),
+        (&json!("provider_away"), &json!(turn))
+    );
+    let listed = crate::limit_wait::list(&stack.deps, Default::default()).await;
+    let listed = json!(listed.unwrap());
+    assert_eq!(listed, json!({ "waits": [], "provider_waits": [last] }));
 
     came(&stack, "s1", 0).await;
     round(&stack).await;

@@ -97,7 +97,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone; for a provider's own code, that it wants a new sign-in."
           },
           "retryable": {
             "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
@@ -128,6 +128,10 @@
               "integer",
               "null"
             ]
+          },
+          "signed_out": {
+            "description": "The provider wants a new sign-in, whatever code it says so with.",
+            "type": "boolean"
           },
           "usage_limit": {
             "description": "The Claude Code account reached its plan's usage limit.",

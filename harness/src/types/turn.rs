@@ -605,7 +605,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -625,6 +626,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from

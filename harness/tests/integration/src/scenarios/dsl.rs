@@ -258,6 +258,24 @@ impl Scenario {
         self
     }
 
+    /// [`Self::probe_after_parked`], and the response has to contain `expected`.
+    pub(super) fn probe_after_parked_matching(
+        self,
+        parked: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    ) -> Self {
+        let mut scenario = self.probe_after_parked(parked, function_id, payload);
+        if let Some(action) = scenario.probe_actions.last_mut() {
+            action.expected_output = Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            });
+        }
+        scenario
+    }
+
     /// Release `gate` once `parked` turns completed parked and a generation
     /// entered the gate: holds a child until its parent has parked.
     pub(super) fn release_gate_after_parked(self, parked: usize, gate: &str) -> Self {
@@ -684,6 +702,7 @@ pub(super) struct Send {
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
     metadata: Option<Value>,
+    carry_on: Option<bool>,
 }
 
 impl Send {
@@ -697,6 +716,7 @@ impl Send {
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
             metadata: None,
+            carry_on: None,
         }
     }
 
@@ -728,6 +748,13 @@ impl Send {
     /// changes the runtime aid in the system prompt: match prompts by regex.
     pub(super) fn metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// Say that nobody sits in front of the message (`options.carry_on`), so the
+    /// harness runs its failed answer again where that may pass.
+    pub(super) fn carry_on(mut self) -> Self {
+        self.carry_on = Some(true);
         self
     }
 
@@ -793,6 +820,7 @@ impl Send {
                 }),
                 agent: self.agent,
                 metadata: self.metadata,
+                carry_on: self.carry_on,
             },
         }
     }
@@ -2039,8 +2067,7 @@ fn truncated_function_call_frames(
 
 fn error_kind_code(kind: ErrorKind) -> &'static str {
     match kind {
-        // As the router says it: the harness knows a sign-in by its code.
-        ErrorKind::AuthExpired => "router/provider_auth_expired",
+        ErrorKind::AuthExpired => "auth_expired",
         ErrorKind::RateLimited => "rate_limited",
         ErrorKind::ContextOverflow => "context_overflow",
         ErrorKind::Transient => "transient",

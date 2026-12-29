@@ -251,6 +251,13 @@
       }
     },
     "properties": {
+      "provider_waits": {
+        "description": "The chats a send asked to carry on (`options.carry_on`) whose provider is away or wants a sign-in (`reason`), the first one first. Absent for none.",
+        "items": {
+          "$ref": "#/definitions/LimitWait"
+        },
+        "type": "array"
+      },
       "waits": {
         "description": "The one that hit its limit first comes first.",
         "items": {

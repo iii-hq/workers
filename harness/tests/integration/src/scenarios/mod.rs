@@ -44,6 +44,7 @@ mod oversized_function_result;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
 mod provider_startup_timeout;
+mod provider_wait_carries_on;
 mod queued_message_edit_unqueue;
 mod quiet_schedule;
 mod repeated_failed_call_breaker;
@@ -153,6 +154,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
         usage_limit_carries_on::scenario(),
+        provider_wait_carries_on::scenario(),
     ];
     fixtures.extend(provider_family_errors::scenarios());
     fixtures
@@ -165,7 +167,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 71);
+        assert_eq!(fixtures.len(), 72);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
