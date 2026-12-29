@@ -119,6 +119,26 @@ async fn resume_starts_one_turn_in_an_idle_chat() {
     assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"]);
 }
 
+// Prevents: messages that joined a turn told from it, or those that started one shown as joined,
+// when the person's next message takes along what was held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_next_message_takes_along_joins_the_turn_that_waits() {
+    let all = ["e_idem_k1", "e_idem_k2", "e_idem_k3"];
+    for (status, joined) in [
+        (TurnStatus::AwaitingFunctions, &all[..]),
+        (TurnStatus::Completed, &[]),
+    ] {
+        let stack = restarted(status).await;
+
+        write(&stack, "third", "k3").await;
+
+        assert_eq!(transcript(&stack), all, "{status:?}");
+        let marks = crate::steered::list(&stack.deps, "s", None).await;
+        let marked: Vec<_> = marks.into_iter().map(|row| row.entry_id).collect();
+        assert_eq!(marked, joined, "{status:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_gives_them_to_the_turn_that_runs() {
     let stack = restarted(TurnStatus::Running).await;
