@@ -46,6 +46,7 @@ mod provider_recovery_exhausted;
 mod provider_startup_timeout;
 mod queued_message_edit_unqueue;
 mod quiet_schedule;
+mod quiet_schedule_own_agent;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
@@ -125,6 +126,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
         quiet_schedule::scenario(),
+        quiet_schedule_own_agent::scenario(),
         schedule_in_other_harness::scenario(),
         set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
@@ -159,7 +161,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 68);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
