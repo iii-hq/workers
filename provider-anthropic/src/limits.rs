@@ -19,9 +19,15 @@
 //!
 //! A 429 with `rejected` is the limit: `rate_limited` plus `error_details
 //! {usage_limit: true, window?, resets_at_ms?}`, which the router does not
-//! retry. Any other 429 stays a plain, retried `rate_limited`.
+//! retry.
+//!
+//! A gateway that shares several accounts and has none left answers a 429 of
+//! its own, without those headers. Its `Retry-After` is when the first account
+//! is back, so it counts before any other time, and a 429 that asks for
+//! [`LONG_PAUSE_MS`] or more is a limit too. Any other 429 stays a plain,
+//! retried `rate_limited`.
 use llm_router::types::events::{ErrorDetails, UsageWindow};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 pub const UNIFIED_STATUS: &str = "anthropic-ratelimit-unified-status";
 pub const UNIFIED_CLAIM: &str = "anthropic-ratelimit-unified-representative-claim";
@@ -31,6 +37,10 @@ pub const UNIFIED_WEEK_RESET: &str = "anthropic-ratelimit-unified-7d-reset";
 
 /// The status Claude Code reads as "the limit is reached".
 const REJECTED: &str = "rejected";
+
+/// A 429 that asks to wait this long is no busy moment: retries within one
+/// answer cannot outlast it.
+pub const LONG_PAUSE_MS: u64 = 120_000;
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
@@ -80,6 +90,31 @@ pub fn usage_limit_details(status: u16, headers: &HeaderMap) -> Option<ErrorDeta
         .and_then(unix_seconds_to_ms)
         .or_else(|| window_reset.and_then(unix_seconds_to_ms));
     Some(ErrorDetails::usage_limit(window, resets_at_ms))
+}
+
+/// How long a `Retry-After` in seconds asks to wait. The date form, which no
+/// known gateway sends, says nothing here.
+fn pause_ms(headers: &HeaderMap) -> Option<u64> {
+    unix_seconds_to_ms(header(headers, RETRY_AFTER.as_str())?)
+}
+
+/// The details of a 429 that waiting solves, or nothing for any other
+/// response: a used-up plan ([`usage_limit_details`]) or a long pause.
+pub fn limit_details(status: u16, headers: &HeaderMap, now_ms: i64) -> Option<ErrorDetails> {
+    if status != 429 {
+        return None;
+    }
+    let pause = pause_ms(headers);
+    let back_at = pause.and_then(|pause| u64::try_from(now_ms).ok()?.checked_add(pause));
+    match usage_limit_details(status, headers) {
+        Some(mut details) => {
+            details.resets_at_ms = back_at.or(details.resets_at_ms);
+            Some(details)
+        }
+        None => pause
+            .filter(|pause| *pause >= LONG_PAUSE_MS)
+            .map(|_| ErrorDetails::usage_limit(None, back_at)),
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +227,42 @@ mod tests {
             &headers(&[(UNIFIED_STATUS, "rejected"), (UNIFIED_RESET, "-5")]),
         );
         assert_eq!(negative, Some(ErrorDetails::usage_limit(None, None)));
+    }
+
+    /// The pool's first account counts, not the one that answered last.
+    #[test]
+    fn retry_after_goes_before_the_accounts_own_reset() {
+        let mut pairs = vec![
+            (UNIFIED_STATUS, "rejected"),
+            (UNIFIED_CLAIM, "seven_day"),
+            (UNIFIED_RESET, "1800000000"),
+        ];
+        let reset = |pairs: &[(&str, &str)]| {
+            let details = limit_details(429, &headers(pairs), 1_000).unwrap();
+            assert_eq!(details.window, Some(UsageWindow::Week));
+            details.resets_at_ms
+        };
+        assert_eq!(reset(&pairs), Some(1_800_000_000_000));
+        pairs.push(("retry-after", "30"));
+        assert_eq!(reset(&pairs), Some(31_000));
+    }
+
+    #[test]
+    fn a_long_pause_is_a_limit_and_a_short_one_is_not() {
+        let asks =
+            |status, pause| limit_details(status, &headers(&[("retry-after", pause)]), 1_000);
+        let limit = Some(ErrorDetails::usage_limit(None, Some(121_000)));
+        assert_eq!(asks(429, "120"), limit);
+        for (status, pause) in [
+            (429, "119"),
+            (429, "-600"),
+            (429, "Fri, 25 Dec 2026 23:00:00 GMT"),
+            (503, "600"),
+            (200, "600"),
+        ] {
+            assert_eq!(asks(status, pause), None, "{status} {pause}");
+        }
+        assert_eq!(limit_details(429, &HeaderMap::new(), 1_000), None);
     }
 
     #[test]
