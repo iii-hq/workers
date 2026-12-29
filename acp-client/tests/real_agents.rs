@@ -317,6 +317,52 @@ async fn pi_rpc_steers_stops_and_resumes_the_same_conversation() {
     s.manager.shutdown().await;
 }
 
+/// Without the old session file pi opens a new session in the same process,
+/// after the extension said it is there. The new session has to ask too.
+#[tokio::test]
+#[ignore = "needs a real program: tests/real-agents.sh"]
+async fn pi_rpc_asks_in_the_session_that_replaces_a_lost_one() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("pi-rpc") {
+        return;
+    }
+    let real = Real::boot().await;
+    real.on("manual");
+    let s = &real.s;
+    let folder = real.folder("lost", json!({}));
+    let session_id = || {
+        let row = s
+            .host
+            .state_value(acp_client::runtime::SESSION_SCOPE, "lost")
+            .unwrap();
+        row["acp_session_id"].as_str().unwrap().to_string()
+    };
+    real.say(("lost", "one"), &folder, "hello", false).await;
+    let old = session_id();
+    pi_rpc::idle(s).await;
+
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let mut removed = 0;
+    for project in std::fs::read_dir(home.join(".pi/agent/sessions")).unwrap() {
+        for file in std::fs::read_dir(project.unwrap().path()).unwrap() {
+            let file = file.unwrap();
+            if file.file_name().to_string_lossy().contains(&old) {
+                std::fs::remove_file(file.path()).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1, "pi's session file");
+
+    let asked = real.say(("lost", "two"), &folder, &run(MAKE), false).await;
+    let shown = json!(s.host.transcript("lost")).to_string();
+    assert_ne!(session_id(), old, "{shown}");
+    assert!(shown.contains("no_resume"), "{shown}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains(MAKE), "{asked:?}");
+    assert!(!made(&folder), "a no holds");
+    s.manager.shutdown().await;
+}
+
 /// pi-acp must find a session it did not create. After it writes a
 /// message, direct pi must be able to find that same session again.
 #[tokio::test]
