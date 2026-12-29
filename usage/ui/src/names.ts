@@ -1,4 +1,4 @@
-/** Agents and models by the names the model picker has for them. */
+/** Agents, providers and models by the names the model picker has for them. */
 
 import { shown } from './usage'
 
@@ -8,7 +8,9 @@ const NAMES: Readonly<Record<string, string>> = {
   'acp-opencode': 'OpenCode',
   anthropic: 'Anthropic',
   antigravity: 'Antigravity',
+  claude: 'Claude',
   'claude-code': 'Claude Code',
+  codex: 'Codex',
   deepseek: 'DeepSeek',
   gemini: 'Gemini',
   'github-copilot': 'GitHub Copilot',

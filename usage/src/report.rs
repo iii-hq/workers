@@ -113,7 +113,7 @@ pub fn day(field: &str, text: &str) -> Result<i64, Error> {
 }
 
 /// The first and the last day of `asked`.
-fn window(asked: &ReportRequest, today: i64) -> Result<(i64, i64), Error> {
+pub fn window(asked: &ReportRequest, today: i64) -> Result<(i64, i64), Error> {
     let to = asked
         .to
         .as_deref()

@@ -48,12 +48,36 @@ for each day. An agent may call it too: "what did I use most this week?" is one 
 
 ## In the console
 
-The page **Usage** draws the same numbers: cost, tokens or calls per day for the last 7, 30 or 90 days, and a table by
+The page **Usage** draws the same numbers: cost, tokens or calls per day for the last 7, 30 or 90 days or 12 months (then a bar is a week), and a table by
 model, by agent or by day; calls by group and function, or by day. It is the place to throw counted calls away, after a question
-that says how many. The browser keeps nothing of it but which view and period you chose.
+that says how many. The browser keeps nothing of it but what you chose: view, period, and the switch below.
 
 A click on a model shows it alone: day by day, what a million of its tokens cost, and how much of its input came from the
 cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again.
+
+## What was used outside iii
+
+Another worker may know what your other tools used. Then the page has a switch, **In iii** and **Everywhere**. iii's own chats
+may be among that worker's numbers, and it can't say which. So the two are never added: for each provider and day either
+its numbers count or the harness's. The page says where they are from, up to when, and how much of them was in iii.
+
+**To be such a worker,** register `<worker>::usage::source`. It is asked `{ from, to }`, two days in UTC, at most 366 apart,
+and answers
+
+```json
+{ "title": "All my tools", "until_ms": 1798459200000,
+  "covers": [{ "provider": "claude", "agents": ["claude-code", "anthropic"], "whole": true }],
+  "days": [{ "day": "2026-12-28", "complete": true, "models": [
+    { "provider": "claude", "model": "claude-opus-5-6", "requests": 12, "failed": 0, "unpriced": 0,
+      "input": 41000, "cache_read": 902000, "cache_write": 38000, "output": 12000, "cost_usd": 1.21 }] }] }
+```
+
+- `covers` names, for each provider, every agent of iii with even one turn that you counted too, as the harness calls it.
+  `whole` is false when one of them also has turns that you didn't see. An agent you leave out is counted twice.
+- `until_ms`: up to when you know everything. A day you know in part has `complete: false`.
+- `input` is without the cache. Leave `cost_usd` out when nobody knows it; `unpriced` says of how many requests.
+- Any other field is refused with the whole answer: no accounts, no hours, no texts.
+- It says what somebody used in all their tools. So register it with `observable(false)`; agents may not call it.
 
 ## An export for an estimate
 

@@ -1,7 +1,7 @@
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { DayChart } from './chart'
 import { ShareBar } from './share-bar'
-import { amount, atLeast, type Bands, cacheHit, chart, kinds, only, percent, type Report, tokens } from './usage'
+import { amount, atLeast, type Bands, cacheHit, chart, kinds, only, percent, type Spent, tokens } from './usage'
 
 /** One model: what it used over the period, day by day and by kind. */
 export function ModelDialog({
@@ -10,13 +10,16 @@ export function ModelDialog({
   name,
   bands,
   view,
+  turns,
   onClose,
 }: {
-  report: Report
+  report: Spent
   model: string
   name: string
   bands: Bands
   view: 'cost' | 'tokens'
+  /** False: nobody counted them. */
+  turns: boolean
   onClose: () => void
 }) {
   if (!report.models) return null
@@ -31,8 +34,8 @@ export function ModelDialog({
   const facts: [string, string][] = [
     ['Cost', atLeast(used.cost_usd, 'cost', used.complete)],
     ['Tokens', atLeast(count, 'tokens', used.complete)],
-    ['Turns', amount(used.turns, 'calls')],
   ]
+  if (turns) facts.push(['Turns', amount(used.turns, 'calls')])
   if (priced && count > 0) {
     const each = amount((used.cost_usd / count) * 1_000_000, 'cost')
     facts.push(['Per 1M tokens', used.complete ? each : `about ${each}`])

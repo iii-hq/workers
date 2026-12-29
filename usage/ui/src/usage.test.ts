@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { type Source, sourceOf, told } from './everywhere'
 import { agentName, modelName } from './names'
 import {
   amount,
@@ -101,6 +102,23 @@ describe('the chart', () => {
     expect(chart(report({ models: null }), 'calls')).not.toBeNull()
   })
 
+  it('draws many days as weeks, and each day once', () => {
+    const { from, to } = period(364, Date.UTC(2026, 11, 28))
+    const days = [
+      { day: '2026-12-27', calls: 30, complete: true },
+      { day: '2026-12-28', calls: 12, complete: true },
+      { day: '2026-12-15', calls: 5, complete: true },
+    ]
+    const columns = chart(report({ from, to, calls: { ...report().calls, days } }), 'calls')?.columns ?? []
+    expect(columns).toHaveLength(52)
+    expect(columns[51]).toMatchObject({ day: '2026-12-22', to, total: 42, complete: false })
+    expect(columns[49]).toMatchObject({ day: '2026-12-08', to: '2026-12-14', bands: undefined })
+    expect(columns[50].total).toBe(5)
+    const uneven = chart(report({ from: '2026-09-03', to, calls: { ...report().calls, days } }), 'calls')?.columns ?? []
+    expect(uneven[0]).toMatchObject({ day: '2026-09-03', to: '2026-09-07' })
+    expect(uneven.reduce((sum, column) => sum + column.total, 0)).toBe(47)
+  })
+
   it('ends on a round number that no bar passes', () => {
     expect([0, 0.03, 1, 7, 12, 199, 200, 5001].map(top)).toEqual([1, 0.05, 1, 10, 20, 200, 200, 10_000])
   })
@@ -119,6 +137,40 @@ describe('the table', () => {
       ['2026-12-28', 6, false],
       ['2026-12-27', 0, true],
     ])
+  })
+})
+
+describe('what was used outside iii', () => {
+  const source: Source = {
+    worker: 'other',
+    title: 'All my\u202etools',
+    until_ms: Date.UTC(2026, 11, 28, 15, 4),
+    providers: ['claude'],
+    in_iii: { tokens: 12, of: 100 },
+    fits: true,
+    iii_from: '2026-12-20',
+  }
+
+  it('is taken from nobody while there are several and none was picked', () => {
+    expect(sourceOf(['a'], undefined)).toBe('a')
+    expect(sourceOf(['a', 'b'], undefined)).toBeNull()
+    expect(sourceOf(['a', 'b'], 'b')).toBe('b')
+    expect(sourceOf(['a', 'b'], 'gone')).toBeNull()
+    expect(sourceOf([], 'gone')).toBeNull()
+  })
+
+  it('says whose numbers they are, and no share where it does not fit', () => {
+    expect(told(source, '2026-12-20')).toEqual([
+      'From All my\\u{202e}tools (other), up to 2026-12-28 15:04 UTC.',
+      '12% of these tokens were in iii, on the days that both know.',
+    ])
+    const wrong = told({ ...source, in_iii: null, fits: false }, '2026-12-01').join(' ')
+    expect(wrong).not.toContain('%')
+    expect(wrong).toContain('less than iii counted')
+    expect(wrong).toContain('since 2026-12-20')
+    expect(told({ ...source, in_iii: null, iii_missing: 'No.' }, '2026-12-20')[1]).toBe(
+      "iii's own chats are not in it: No.",
+    )
   })
 })
 

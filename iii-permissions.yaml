@@ -817,6 +817,10 @@ rules:
   - '!usage::forget'
   # An export is for the person: the page has it.
   - '!usage::export'
+  # What a person used outside iii too is for them: the page shows it. A worker
+  # that knows it is asked by the usage worker alone.
+  - '!usage::everywhere'
+  - '!*::usage::source'
   - '!usage::state::*'
   - usage::report
   # canvas: agents draw and answer; a person deletes, sends the notes and

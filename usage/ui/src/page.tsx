@@ -25,6 +25,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { DayChart, tone } from './chart'
+import { type Everywhere, type Source, sourceOf, told, Where } from './everywhere'
 import { ExportDialog } from './export'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
 import { ModelDialog } from './model'
@@ -46,6 +47,7 @@ import {
   type Report,
   rows,
   shown,
+  type Spent,
   takes,
   tokens,
   type View,
@@ -64,15 +66,24 @@ const BY: { value: By; label: string; icon: ReactNode }[] = [
 
 export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: Host } & Partial<PageRenderProps>) {
   const [choice, setChoice] = useState<Choice>(readChoice)
-  const [answer, setAnswer] = useState<{ days: Days; report: Report } | null>(null)
+  const [answer, setAnswer] = useState<{ asked: string; report?: Report; everywhere?: Everywhere & Spent } | null>(null)
+  // The workers that know what was used outside iii; null until that is known.
+  const [sources, setSources] = useState<string[] | null>(null)
   const [failure, setFailure] = useState<{ headline: string; detail: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const [round, setRound] = useState(0)
   const [exporting, setExporting] = useState(false)
   const { confirm, dialog } = useConfirm()
-  const { view, days } = choice
-  // Another period's numbers are never shown under this one.
-  const report = answer?.days === days ? answer.report : null
+  const { days } = choice
+  const outside = choice.where === 'everywhere' && sources?.length !== 0
+  // Calls are iii's own.
+  const view = outside && choice.view === 'calls' ? 'cost' : choice.view
+  const source = sourceOf(sources ?? [], choice.source)
+  // Numbers of another period or place are never shown under this one.
+  const asked = `${days} ${outside ? (source ?? '') : 'in iii'}`
+  const { report, everywhere } = answer?.asked === asked ? answer : {}
+  const looking = sources === null
+  const toPick = outside && !looking && source === null
 
   const choose = (next: Partial<Choice>) => {
     const chosen = { ...choice, ...next }
@@ -89,11 +100,43 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new `round` asks again.
   useEffect(() => {
     let gone = false
+    host.iii
+      .call('usage::everywhere', { only_sources: true })
+      .then((next) => (next as Everywhere).sources)
+      // Without an answer the page has what was used in iii.
+      .catch(() => [])
+      .then((found) => {
+        if (!gone) setSources(found)
+      })
+    return () => {
+      gone = true
+    }
+  }, [host, round])
+
+  const askEverywhere = useCallback(
+    async (count: Days, worker: string) => {
+      const window = period(count, Date.now())
+      return { ...window, ...((await host.iii.call('usage::everywhere', { ...window, source: worker })) as Everywhere) }
+    },
+    [host],
+  )
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new `round` asks again.
+  useEffect(() => {
+    if (outside && source === null) {
+      setLoading(looking)
+      return
+    }
+    let gone = false
     setLoading(true)
-    ask(days)
+    const answers =
+      outside && source !== null
+        ? askEverywhere(days, source).then((next) => ({ asked, everywhere: next }))
+        : ask(days).then((next) => ({ asked, report: next }))
+    answers
       .then((next) => {
         if (gone) return
-        setAnswer({ days, report: next })
+        setAnswer(next)
         setFailure(null)
       })
       .catch((why) => {
@@ -105,7 +148,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
     return () => {
       gone = true
     }
-  }, [ask, days, round])
+  }, [ask, askEverywhere, asked, days, outside, looking, round, source])
   const reload = () => setRound((last) => last + 1)
 
   const throwAway = async () => {
@@ -134,7 +177,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
       <PageHeader
         icon={<ChartColumn />}
         title="Usage"
-        description="What was used on this engine"
+        description={outside ? 'What was used in iii and outside it' : 'What was used on this engine'}
         actions={
           <IconButton label="Refresh" variant="ghost" disabled={loading} onClick={reload}>
             <RefreshCw className={loading ? uiClasses.spin : undefined} />
@@ -145,18 +188,23 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
       <PageBody side={panelSide}>
         <PageMain className="usage-ui-main">
           <div className="usage-ui-content">
+            {sources && sources.length > 0 ? (
+              <div className="usage-ui-choices">
+                <Where choice={choice} sources={sources} onChange={choose} />
+              </div>
+            ) : null}
             <div className="usage-ui-choices">
               <SegmentedControl
                 aria-label="What to look at"
                 value={view}
-                options={VIEWS}
+                options={outside ? VIEWS.filter((option) => option.value !== 'calls') : VIEWS}
                 onChange={(next) => choose({ view: next })}
               />
               <SegmentedControl
                 aria-label="Period"
                 variant="radio"
                 value={String(days)}
-                options={DAYS.map((count) => ({ value: String(count), label: `${count} days` }))}
+                options={DAYS.map((count) => ({ value: String(count), label: count > 300 ? '12 months' : `${count} days` }))}
                 onChange={(next) => choose({ days: Number(next) as Days })}
               />
             </div>
@@ -172,13 +220,24 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                 }
               />
             ) : null}
-            {report ? (
+            {toPick ? (
+              <EmptyState
+                icon={ChartColumn}
+                title="Whose numbers?"
+                description="Several workers know what was used outside iii. Pick one above: they may have counted the same work."
+              />
+            ) : null}
+            {report || everywhere ? (
               <div className="usage-ui-report" aria-busy={loading}>
-                {view === 'calls' ? (
+                {report && view === 'calls' ? (
                   <CallsView report={report} onThrowAway={() => void throwAway()} />
-                ) : (
+                ) : null}
+                {report && view !== 'calls' ? (
                   <ModelsView report={report} view={view} onExport={() => setExporting(true)} />
-                )}
+                ) : null}
+                {everywhere && view !== 'calls' ? (
+                  <ModelsView key="everywhere" report={everywhere} view={view} source={everywhere.source} />
+                ) : null}
                 <p className="usage-ui-note">
                   Days are UTC. ≥ and a striped bar mean at least: something of that time was not counted or not
                   reported. A dotted line is a day nobody counted.
@@ -196,7 +255,18 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   )
 }
 
-function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' | 'tokens'; onExport: () => void }) {
+function ModelsView({
+  report,
+  view,
+  source,
+  onExport,
+}: {
+  report: Spent
+  view: 'cost' | 'tokens'
+  /** The worker that knows what was used outside iii too. It doesn't know turns. */
+  source?: Source | null
+  onExport?: () => void
+}) {
   const [chosen, setChosen] = useState<By>('model')
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const [open, setOpen] = useState<string | null>(null)
@@ -227,10 +297,12 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
   const measure = (row: { cost: number; tokens: number }) => (view === 'cost' ? row.cost : row.tokens)
   const total = table.reduce((sum, row) => sum + measure(row), 0)
   const share = (row: { cost: number; tokens: number }) => (total > 0 ? measure(row) / total : 0)
+  const inIii = (name: string) => source && !source.providers.includes(agentOf(name))
   const left = [...out].map((name) => (name === OTHER ? 'the others' : agentName(name, agents)))
   return (
     <>
       <Totals models={models} view={view} />
+      {source ? <p className="usage-ui-note">{told(source, report.from).join(' ')}</p> : null}
       {left.length > 0 ? <p className="usage-ui-note">Without {left.join(', ')}.</p> : null}
       {drawn ? (
         <DayChart chart={drawn} view={view} hidden={out} onToggle={bands.names.length > 1 ? toggle : undefined} />
@@ -252,7 +324,7 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
                 <TableHead className="usage-ui-number">Cost</TableHead>
                 <TableHead className="usage-ui-number">Tokens</TableHead>
                 {by === 'day' ? null : <TableHead className="usage-ui-number usage-ui-share">Share</TableHead>}
-                <TableHead className="usage-ui-number">Turns</TableHead>
+                {source ? null : <TableHead className="usage-ui-number">Turns</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -268,6 +340,7 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
                     ) : (
                       row.name
                     )}
+                    {by !== 'day' && inIii(row.name) ? <span className="usage-ui-note"> only in iii</span> : null}
                     {by !== 'day' && measure(row) > 0 ? (
                       <div className="usage-ui-part" aria-hidden>
                         <i
@@ -284,18 +357,20 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
                       {measure(row) > 0 ? percent(share(row)) : null}
                     </TableCell>
                   )}
-                  <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>
+                  {source ? null : <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>}
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </TableViewport>
         {table.length === 0 ? <p className="usage-ui-note">No model was used in this time.</p> : null}
-        <div>
-          <Button size="sm" variant="secondary" onClick={onExport}>
-            Export for an estimate…
-          </Button>
-        </div>
+        {onExport ? (
+          <div>
+            <Button size="sm" variant="secondary" onClick={onExport}>
+              Export for an estimate…
+            </Button>
+          </div>
+        ) : null}
       </section>
       {open ? (
         <ModelDialog
@@ -304,6 +379,7 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
           name={modelName(open, agents)}
           bands={bands}
           view={view}
+          turns={!source}
           onClose={() => setOpen(null)}
         />
       ) : null}

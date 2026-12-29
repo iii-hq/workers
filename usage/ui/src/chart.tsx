@@ -6,7 +6,7 @@ import { type Chart, type Column, amount, atLeast, OTHER, top, type View } from 
 export const tone = (name: string, names: string[]) => (name === OTHER ? 'other' : String(names.indexOf(name)))
 
 /**
- * One bar per day. The day under the pointer, tapped, or chosen with the arrow
+ * One bar per day or week. The one under the pointer, tapped, or chosen with the arrow
  * keys is read out below it, with each agent's share.
  */
 export function DayChart({
@@ -30,11 +30,13 @@ export function DayChart({
   const last = columns.length - 1
   const label = view === 'cost' ? 'Cost' : view === 'tokens' ? 'Tokens' : 'Calls'
   const called = (name: string) => (name === OTHER ? 'Other' : agentName(name, names))
+  const each = columns[0]?.to ? 'week' : 'day'
+  const when = (column: Column) => (column.to ? `${column.day} to ${column.to}` : column.day)
   const total = (column: Column) => (column.bands ? atLeast(column.total, view, column.complete) : 'Not counted')
   const said = (column: Column) => {
     const shares = view === 'calls' ? [] : (column.bands ?? []).filter((band) => band.value > 0)
     return [
-      `${column.day}: ${total(column)}`,
+      `${when(column)}: ${total(column)}`,
       ...shares.map((band) => `${called(band.name)} ${amount(band.value, view)}`),
     ].join(', ')
   }
@@ -62,7 +64,7 @@ export function DayChart({
         aria-valuenow={at < 0 ? last : at}
         aria-valuetext={said(day ?? columns[last])}
         onKeyDown={onKeyDown}
-        aria-label={`${label} per day, up to ${amount(max, view)}`}
+        aria-label={`${label} per ${each}, up to ${amount(max, view)}`}
         onPointerLeave={(event) => {
           if (event.pointerType === 'mouse') setPicked(null)
         }}
@@ -91,16 +93,18 @@ export function DayChart({
       </div>
       <div className="usage-ui-ends" aria-hidden>
         <span>{columns[0]?.day}</span>
-        <span>{columns[columns.length - 1]?.day}</span>
+        <span>{columns[last]?.to ?? columns[last]?.day}</span>
       </div>
       <figcaption className="usage-ui-readout">
         {day ? (
           <>
-            <span>{day.day}</span>
+            <span>{when(day)}</span>
             <strong>{total(day)}</strong>
           </>
         ) : (
-          <span>{label} per day</span>
+          <span>
+            {label} per {each}
+          </span>
         )}
         {onToggle
           ? names.map((name) => {

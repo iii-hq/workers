@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::engine::Engine;
+use crate::everywhere::{self, EverywhereRequest};
 use crate::export::{self, ExportRequest};
 use crate::keeper::{Keeper, now_ms};
 use crate::report::{self, Other, ReportRequest, bad_request, day, only};
@@ -17,6 +18,7 @@ use crate::report::{self, Other, ReportRequest, bad_request, day, only};
 pub const REPORT_FN: &str = "usage::report";
 pub const FORGET_FN: &str = "usage::forget";
 pub const EXPORT_FN: &str = "usage::export";
+pub const EVERYWHERE_FN: &str = "usage::everywhere";
 
 const REPORT_DESCRIPTION: &str = "What was used on this engine from day `from` to day `to` (UTC, the last 30 days when \
      left out): `calls`, how often functions were called, by day, function and group; `models`, the turns, tokens and \
@@ -28,6 +30,10 @@ const FORGET_DESCRIPTION: &str = "Throws away the calls counted from day `from` 
 const EXPORT_DESCRIPTION: &str = "For a person to hand over, for an estimate: the tokens and the cost of finished weeks, \
      by provider and model, rounded. It has no calls and no function, and a model that isn't on a list of public ones is \
      \"other model\". The Usage page of the console shows it and saves it as a file.";
+
+const EVERYWHERE_DESCRIPTION: &str = "For the Usage page: the tokens and the cost of all that was used from day `from` to day \
+     `to`, also outside iii, by day and model. Another worker has to know them: one with a function \
+     `<worker>::usage::source`. For each provider and day either its numbers count or the harness's, never both.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ForgetRequest {
@@ -78,6 +84,11 @@ pub fn register(
         let engine = asks.clone();
         async move { export::export(engine.as_ref(), &asked, now_ms()).await }
     });
+    let asks = engine.clone();
+    let everywhere = RegisterFunction::new_async(move |asked: EverywhereRequest| {
+        let engine = asks.clone();
+        async move { everywhere::everywhere(engine.as_ref(), &asked, now_ms()).await }
+    });
     let keeper = keeper.clone();
     let forget = RegisterFunction::new_async(move |asked: ForgetRequest| {
         let keeper = keeper.clone();
@@ -103,6 +114,14 @@ pub fn register(
                 .metadata(json!({ "internal": true }))
                 // An export is an answer to whoever asked for it, not an event
                 // to follow.
+                .observable(false),
+        ),
+        iii.register_function(
+            EVERYWHERE_FN,
+            everywhere
+                .description(EVERYWHERE_DESCRIPTION)
+                .metadata(json!({ "internal": true }))
+                // As with an export: an answer, not an event.
                 .observable(false),
         ),
     ]

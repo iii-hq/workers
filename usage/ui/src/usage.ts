@@ -21,9 +21,15 @@ export interface Models extends Used {
   days?: { day: string; complete: boolean; by_model: ModelUsed[] }[]
 }
 
-export interface Report {
+/** The tokens and the cost of some days. */
+export interface Spent {
   from: string
   to: string
+  models: Models | null
+  models_missing?: string
+}
+
+export interface Report extends Spent {
   calls: {
     complete: boolean
     total: number
@@ -33,8 +39,6 @@ export interface Report {
     functions: { function: string; calls: number }[]
     functions_left_out: number
   }
-  models: Models | null
-  models_missing?: string
 }
 
 const DAY_MS = 86_400_000
@@ -84,6 +88,8 @@ export function agentOf(model: string): string {
 
 export interface Column {
   day: string
+  /** The last day of a column that is several. */
+  to?: string
   /** Undefined: nobody counted that day. */
   bands?: { name: string; value: number }[]
   total: number
@@ -153,13 +159,42 @@ export function percent(share: number): string {
   return `${share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`
 }
 
+/** Days in a chart; with more, a bar is a week. */
+const BARS = 100
+const WEEK = 7
+
+/** Sums of seven days each, the last one up to the last day. */
+function weeks(columns: Column[]): Column[] {
+  const first = columns.length % WEEK
+  const starts = Array.from({ length: Math.ceil(columns.length / WEEK) }, (_, n) => (first ? first - WEEK : 0) + n * WEEK)
+  return starts.map((start) => {
+    const days = columns.slice(Math.max(0, start), start + WEEK)
+    const counted = days.filter((day) => day.bands)
+    const sums = new Map<string, number>()
+    for (const { name, value } of counted.flatMap((day) => day.bands ?? [])) add(sums, name, value)
+    return {
+      day: days[0].day,
+      to: days[days.length - 1].day,
+      bands: counted.length > 0 ? [...sums].map(([name, value]) => ({ name, value })) : undefined,
+      total: counted.reduce((sum, day) => sum + day.total, 0),
+      complete: days.every((day) => day.complete),
+    }
+  })
+}
+
 /**
  * Null: there are no numbers by day. `bands` are those of all models when
  * `report` has only some.
  */
-export function chart(report: Report, view: View, bands?: Bands): Chart | null {
+export function chart(report: Spent & { calls?: Report['calls'] }, view: View, bands?: Bands): Chart | null {
+  const drawn = byDay(report, view, bands)
+  return drawn && drawn.columns.length > BARS ? { ...drawn, columns: weeks(drawn.columns) } : drawn
+}
+
+function byDay(report: Spent & { calls?: Report['calls'] }, view: View, bands?: Bands): Chart | null {
   const days = daysOf(report)
   if (view === 'calls') {
+    if (!report.calls) return null
     const counted = new Map(report.calls.days.map((day) => [day.day, day]))
     const columns = days.map((day): Column => {
       const found = counted.get(day)

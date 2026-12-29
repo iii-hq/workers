@@ -775,6 +775,10 @@ fn forbidden_unprefixed_step(
                 // over.
                 | "usage::forget"
                 | "usage::export"
+                // What they used outside iii is theirs to see. `usage::source`
+                // is the end of `<worker>::usage::source`.
+                | "usage::everywhere"
+                | "usage::source"
                 // A person's own: who has the wheel and what shape the desktop
                 // takes for them, ending a run, and how long pictures of their
                 // screen are kept.

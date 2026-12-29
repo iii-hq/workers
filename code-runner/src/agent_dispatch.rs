@@ -113,6 +113,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::options::set",
             "::harness::options::reset",
             "::harness::options::on-changed",
+            // What a person used outside iii: the usage worker asks for it.
+            "::usage::source",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -128,8 +130,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || HOME_PERSONS.contains(&function_id)
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
-        // What was counted is the person's to throw away and to hand over.
-        || ["usage::forget", "usage::export"].contains(&function_id)
+        // What was counted is the person's to throw away and to hand over, and
+        // what they used outside iii is theirs to see.
+        || ["usage::forget", "usage::export", "usage::everywhere"].contains(&function_id)
         || [
             "harness::state::",
             "harness::handoff::",

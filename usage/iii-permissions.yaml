@@ -7,6 +7,10 @@ rules:
   - '!usage::forget'
   # An export is for the person: the page has it.
   - '!usage::export'
+  # What a person used outside iii too is for them: the page shows it. A worker
+  # that knows it is asked by the usage worker alone.
+  - '!usage::everywhere'
+  - '!*::usage::source'
   - '!usage::state::*'
   # Sums only: no chat, no message and not who called.
   - usage::report
