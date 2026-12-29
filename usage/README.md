@@ -46,6 +46,12 @@ iii call usage::report from=2026-12-01 to=2026-12-28
 Without `from` and `to` it answers the last 30 days, and with `by_day=true` `models` also has `days`, the same numbers
 for each day. An agent may call it too: "what did I use most this week?" is one call.
 
+## In the console
+
+The page **Usage** draws the same numbers: cost, tokens or calls per day for the last 7, 30 or 90 days, and a table by
+model, by agent or by day; calls by group and function. It is the place to throw counted calls away, after a question
+that says how many. The browser keeps nothing of it but which view and period you chose.
+
 ## What the numbers say
 
 - **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it. The

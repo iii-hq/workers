@@ -10,3 +10,4 @@ pub mod models;
 pub mod names;
 pub mod records;
 pub mod report;
+pub mod ui;

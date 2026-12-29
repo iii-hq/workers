@@ -1,0 +1,198 @@
+/** What `usage::report` answers, and the numbers the page makes of it. */
+
+export type View = 'cost' | 'tokens' | 'calls'
+export type By = 'model' | 'agent' | 'day'
+
+export interface Used {
+  turns: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  cost_usd: number
+}
+
+export type ModelUsed = Used & { model: string }
+
+export interface Models extends Used {
+  complete: boolean
+  by_model: ModelUsed[]
+  /** Left out by a harness that is too old for it. */
+  days?: { day: string; complete: boolean; by_model: ModelUsed[] }[]
+}
+
+export interface Report {
+  from: string
+  to: string
+  calls: {
+    complete: boolean
+    total: number
+    days: { day: string; calls: number; complete: boolean }[]
+    groups: { group: string; calls: number }[]
+    groups_left_out: number
+    functions: { function: string; calls: number }[]
+    functions_left_out: number
+  }
+  models: Models | null
+  models_missing?: string
+}
+
+const DAY_MS = 86_400_000
+const NAME_LENGTH = 80
+/** Colours there are for agents; the rest are drawn together. */
+const AGENTS = 6
+export const OTHER = 'Other'
+
+/**
+ * A name from anybody, as text for the page: characters that show nothing or
+ * turn the text around are written out, and it has an end.
+ */
+export function shown(name: string): string {
+  const visible = Array.from(name.slice(0, 4 * NAME_LENGTH), (c) =>
+    /[\p{C}\p{Zl}\p{Zp}]/u.test(c) || (/\p{Zs}/u.test(c) && c !== ' ')
+      ? `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`
+      : c,
+  )
+  const text = visible.join('')
+  return text.length > NAME_LENGTH ? `${text.slice(0, NAME_LENGTH)}…` : text
+}
+
+/** The first and the last of `count` UTC days that end today. */
+export function period(count: number, now: number): { from: string; to: string } {
+  const label = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  return { from: label(now - (count - 1) * DAY_MS), to: label(now) }
+}
+
+function daysOf({ from, to }: { from: string; to: string }): string[] {
+  const days: string[] = []
+  for (let ms = Date.parse(from); ms <= Date.parse(to); ms += DAY_MS) {
+    days.push(new Date(ms).toISOString().slice(0, 10))
+  }
+  return days
+}
+
+export function tokens(used: Used): number {
+  return used.input_tokens + used.output_tokens + used.cache_read_tokens + used.cache_write_tokens
+}
+
+/** Of the harness's `<provider>::<model>`: an agent such as `acp-codex`. */
+export function agentOf(model: string): string {
+  return model.split('::')[0] || 'unknown'
+}
+
+export interface Column {
+  day: string
+  /** Undefined: nobody counted that day. */
+  bands?: { name: string; value: number }[]
+  total: number
+  complete: boolean
+}
+
+export interface Chart {
+  /** In the order they are drawn, the largest first. */
+  names: string[]
+  columns: Column[]
+}
+
+/** Null: there are no numbers by day. */
+export function chart(report: Report, view: View): Chart | null {
+  const days = daysOf(report)
+  if (view === 'calls') {
+    const counted = new Map(report.calls.days.map((day) => [day.day, day]))
+    const columns = days.map((day): Column => {
+      const found = counted.get(day)
+      if (!found) return { day, total: 0, complete: false }
+      const bands = [{ name: 'Calls', value: found.calls }]
+      return { day, bands, total: found.calls, complete: found.complete }
+    })
+    return { names: ['Calls'], columns }
+  }
+  if (!report.models?.days) return null
+  const value = (used: Used) => (view === 'cost' ? used.cost_usd : tokens(used))
+  const all = new Map<string, number>()
+  for (const day of report.models.days) {
+    for (const used of day.by_model) add(all, agentOf(used.model), value(used))
+  }
+  const agents = [...all].sort((a, b) => b[1] - a[1]).map(([name]) => name)
+  const own = new Set(agents.slice(0, AGENTS))
+  const names = agents.length > AGENTS ? [...own, OTHER] : agents
+  const counted = new Map(report.models.days.map((day) => [day.day, day]))
+  const columns = days.map((day): Column => {
+    const found = counted.get(day)
+    if (!found) return { day, total: 0, complete: false }
+    const sums = new Map<string, number>()
+    for (const used of found.by_model) {
+      const agent = agentOf(used.model)
+      add(sums, own.has(agent) ? agent : OTHER, value(used))
+    }
+    const bands = names.map((name) => ({ name, value: sums.get(name) ?? 0 }))
+    const total = bands.reduce((sum, band) => sum + band.value, 0)
+    return { day, bands, total, complete: found.complete }
+  })
+  return { names, columns }
+}
+
+function add(sums: Map<string, number>, name: string, value: number): void {
+  sums.set(name, (sums.get(name) ?? 0) + value)
+}
+
+export interface Row {
+  name: string
+  turns: number
+  tokens: number
+  cost: number
+  complete: boolean
+}
+
+/** The table's rows, the highest first; days the newest first. */
+export function rows(models: Models, by: By, view: View): Row[] {
+  const sum = (name: string, used: Used[], complete: boolean): Row => ({
+    name,
+    turns: used.reduce((n, u) => n + u.turns, 0),
+    tokens: used.reduce((n, u) => n + tokens(u), 0),
+    cost: used.reduce((n, u) => n + u.cost_usd, 0),
+    complete,
+  })
+  if (by === 'day') {
+    const days = models.days ?? []
+    return days.map((day) => sum(day.day, day.by_model, day.complete)).reverse()
+  }
+  const groups = new Map<string, ModelUsed[]>()
+  for (const used of models.by_model) {
+    const name = by === 'agent' ? agentOf(used.model) : used.model
+    groups.set(name, [...(groups.get(name) ?? []), used])
+  }
+  const list = [...groups].map(([name, used]) => sum(name, used, models.complete))
+  const order = (row: Row) => (view === 'cost' ? row.cost : row.tokens)
+  return list.sort((a, b) => order(b) - order(a) || b.tokens - a.tokens)
+}
+
+/** The next number up of 1, 2 or 5 and zeros: the top of a chart. */
+export function top(peak: number): number {
+  if (!(peak > 0)) return 1
+  const unit = 10 ** Math.floor(Math.log10(peak))
+  return ([1, 2, 5].find((step) => step * unit >= peak) ?? 10) * unit
+}
+
+const short = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+const whole = new Intl.NumberFormat('en')
+
+export function amount(value: number, view: View): string {
+  if (view !== 'cost') return value < 10_000 ? whole.format(value) : short.format(value)
+  if (value > 0 && value < 0.01) return '<$0.01'
+  return value < 1_000 ? `$${value.toFixed(2)}` : `$${short.format(value)}`
+}
+
+/** `amount`, marked when something is missing in it. */
+export function atLeast(value: number, view: View, complete: boolean): string {
+  return complete ? amount(value, view) : `≥ ${amount(value, view)}`
+}
+
+/** What throwing away takes, for a question. */
+export function takes(report: Report): string {
+  const { days, total } = report.calls
+  const from = days[0]?.day
+  const to = days[days.length - 1]?.day
+  const when = from === to ? `on ${from}` : `on ${days.length} days, ${from} to ${to}`
+  return `${whole.format(total)} counted calls ${when}`
+}

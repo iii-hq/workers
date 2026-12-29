@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest'
+import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
+
+const used = (model: string, cost: number, input = 10): ModelUsed => ({
+  model,
+  turns: 1,
+  input_tokens: input,
+  output_tokens: 1,
+  cache_read_tokens: 2,
+  cache_write_tokens: 3,
+  cost_usd: cost,
+})
+
+const report = (more: Partial<Report> = {}): Report => ({
+  from: '2026-12-26',
+  to: '2026-12-28',
+  calls: {
+    complete: false,
+    total: 1234,
+    days: [
+      { day: '2026-12-27', calls: 34, complete: false },
+      { day: '2026-12-28', calls: 1200, complete: true },
+    ],
+    groups: [],
+    groups_left_out: 0,
+    functions: [],
+    functions_left_out: 0,
+  },
+  models: {
+    ...used('', 6),
+    complete: false,
+    by_model: [used('a::x', 1), used('b::y', 3), used('a::z', 2)],
+    days: [
+      { day: '2026-12-27', complete: true, by_model: [] },
+      { day: '2026-12-28', complete: false, by_model: [used('b::y', 3), used('a::z', 2), used('a::x', 1)] },
+    ],
+  },
+  ...more,
+})
+
+describe('the chart', () => {
+  it('tells a day without use from one nobody counted', () => {
+    for (const view of ['cost', 'calls'] as const) {
+      const columns = chart(report(), view)?.columns ?? []
+      expect(columns.map((column) => column.day)).toEqual(['2026-12-26', '2026-12-27', '2026-12-28'])
+      expect(columns[0].bands).toBeUndefined()
+      expect(columns[1].bands).toBeDefined()
+    }
+    expect(chart(report(), 'cost')?.columns.map((column) => column.complete)).toEqual([false, true, false])
+  })
+
+  it('adds up models by agent and draws the many small ones together', () => {
+    const day = chart(report(), 'cost')?.columns[2]
+    expect(day?.total).toBe(6)
+    expect(day?.bands).toEqual([
+      { name: 'b', value: 3 },
+      { name: 'a', value: 3 },
+    ])
+    const many = report()
+    const by_model = Array.from({ length: 9 }, (_, n) => used(`agent${n}::m`, 9 - n))
+    if (many.models) many.models.days = [{ day: '2026-12-28', complete: true, by_model }]
+    const drawn = chart(many, 'cost')
+    expect(drawn?.names).toHaveLength(7)
+    expect(drawn?.columns[2].bands?.at(-1)).toEqual({ name: OTHER, value: 3 + 2 + 1 })
+    expect(drawn?.columns[2].total).toBe(45)
+  })
+
+  it('has no days with an older harness, and none without one', () => {
+    const old = report()
+    if (old.models) old.models.days = undefined
+    expect(chart(old, 'cost')).toBeNull()
+    expect(chart(report({ models: null }), 'tokens')).toBeNull()
+    expect(chart(report({ models: null }), 'calls')).not.toBeNull()
+  })
+
+  it('ends on a round number that no bar passes', () => {
+    expect([0, 0.03, 1, 7, 12, 199, 200, 5001].map(top)).toEqual([1, 0.05, 1, 10, 20, 200, 200, 10_000])
+  })
+})
+
+describe('the table', () => {
+  it('has the highest first, and the newest day', () => {
+    const { models } = report()
+    if (!models) throw new Error('no models')
+    expect(rows(models, 'model', 'cost').map((row) => row.name)).toEqual(['b::y', 'a::z', 'a::x'])
+    expect(rows(models, 'agent', 'tokens').map((row) => [row.name, row.tokens])).toEqual([
+      ['a', 32],
+      ['b', 16],
+    ])
+    expect(rows(models, 'day', 'cost').map((row) => [row.name, row.cost, row.complete])).toEqual([
+      ['2026-12-28', 6, false],
+      ['2026-12-27', 0, true],
+    ])
+  })
+})
+
+describe('what is written', () => {
+  it('shows a name as text with an end', () => {
+    expect(shown('acp-codex::gpt 5.5')).toBe('acp-codex::gpt 5.5')
+    expect(shown('a\u202eb\u200bc\nd\u00a0e')).toBe('a\\u{202e}b\\u{200b}c\\u{a}d\\u{a0}e')
+    expect(shown('<b>x</b>')).toBe('<b>x</b>')
+    expect(shown('x'.repeat(5000))).toBe(`${'x'.repeat(80)}…`)
+  })
+
+  it('marks what is known at least', () => {
+    expect(atLeast(0, 'cost', false)).toBe('≥ $0.00')
+    expect(atLeast(12.5, 'cost', true)).toBe('$12.50')
+    expect(amount(0.004, 'cost')).toBe('<$0.01')
+    expect(amount(7_120_400, 'tokens')).toBe('7.1M')
+    expect(amount(9_999, 'calls')).toBe('9,999')
+  })
+
+  it('says how many days and calls are thrown away', () => {
+    expect(takes(report())).toBe('1,234 counted calls on 2 days, 2026-12-27 to 2026-12-28')
+  })
+
+  it('counts days in UTC, today among them', () => {
+    expect(period(7, Date.UTC(2026, 11, 28, 23, 59))).toEqual({ from: '2026-12-22', to: '2026-12-28' })
+    expect(period(90, Date.UTC(2026, 11, 28)).from).toBe('2026-09-30')
+  })
+})

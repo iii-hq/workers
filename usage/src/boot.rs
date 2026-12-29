@@ -36,6 +36,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let engine: Arc<dyn Engine> = Arc::new(Live(iii.clone()));
     let keeper = Keeper::new(engine.clone());
     let functions = functions::register(&iii, &engine, &keeper);
+    crate::ui::register(&iii);
     let tends = keeper.clone();
     BootHandle {
         functions,
