@@ -49,8 +49,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::allowed_workers::{AllowedWorkers, Registrant};
+use crate::allowed_workers::AllowedWorkers;
 use crate::for_observer;
+use crate::registrant::{self, Registrant};
 
 /// The asset function: one observer per asset; the console calls it once per
 /// observer to fetch the asset's content.
@@ -70,9 +71,6 @@ pub const CODE_NOT_ALLOWED: &str = "UI_ASSET_NOT_ALLOWED";
 /// Rejection of an asset observer whose args name an invalid path.
 const CODE_INVALID_ARGS: &str = "INVALID_ARGS";
 
-/// The connection id the engine gives for an observer of its own.
-const ENGINE_OWNED: &str = "00000000-0000-0000-0000-000000000000";
-
 /// Max bytes per fetched asset. Multi-MiB assets are a bundling smell; the
 /// cap keeps a misbehaving worker from ballooning ADE worker memory.
 const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
@@ -80,6 +78,9 @@ const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
 /// Content-fetch budget per asset: 2 attempts × 3s + 250ms backoff ≈ 6.5s
 /// worst case. The fetch runs inside the serialized queue, so the budget
 /// bounds how long one slow worker holds up every later asset.
+/// A worker started without a name of its own has a new one each time.
+const REFUSED_MAX: usize = 50;
+
 const FETCH_ATTEMPTS: u32 = 2;
 const FETCH_TIMEOUT_MS: u64 = 3_000;
 const FETCH_BACKOFF_MS: u64 = 250;
@@ -228,13 +229,20 @@ struct RegistryInner {
     /// on restores the UI without worker restarts.
     disabled_workers: HashSet<String>,
     /// Workers the list of allowed workers kept out, and why, by the name the
-    /// engine has for them. For the settings page only.
+    /// engine has for them. For the settings page only, and at most
+    /// [`REFUSED_MAX`]; the log names every one.
     refused: HashMap<String, String>,
     /// The list itself, as it was written.
     allowed: Option<Vec<String>>,
 }
 
 impl RegistryInner {
+    fn note_refused(&mut self, worker: String, reason: String) {
+        if self.refused.len() < REFUSED_MAX || self.refused.contains_key(&worker) {
+            self.refused.insert(worker, reason);
+        }
+    }
+
     fn is_enabled(&self, path: &str) -> bool {
         !self.disabled_workers.contains(worker_of(path))
     }
@@ -363,7 +371,7 @@ pub trait UiBus: Send + Sync + 'static {
     /// it was rejected or removed first.
     async fn accepted(&self, observer_id: &str) -> bool;
     /// The worker that made the observer, asked of the engine right now.
-    async fn registrant(&self, observer_id: &str) -> Result<Registrant, String>;
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String>;
     /// Call `ade::ui::asset` with `{path}` for one asset observer; its
     /// deliver hook calls the observer's target (the worker's content
     /// function) and answers `{content, content_type?}`.
@@ -404,20 +412,6 @@ struct SdkBus {
     observers: Arc<Observers>,
 }
 
-impl SdkBus {
-    /// Asks the engine about an observer or the worker behind it.
-    async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, String> {
-        let request = CallRequest {
-            function_id: function_id.to_string(),
-            payload,
-            action: None,
-            timeout_ms: Some(FETCH_TIMEOUT_MS),
-        };
-        let answer = self.iii.call(request).await;
-        answer.map_err(|error| format!("the engine did not say whose it is: {error}"))
-    }
-}
-
 #[async_trait]
 impl UiBus for SdkBus {
     async fn accepted(&self, observer_id: &str) -> bool {
@@ -427,33 +421,8 @@ impl UiBus for SdkBus {
         }
     }
 
-    async fn registrant(&self, observer_id: &str) -> Result<Registrant, String> {
-        let observer = self
-            .ask("engine::observers::get", json!({ "id": observer_id }))
-            .await?;
-        let connection = observer["worker"]["worker_id"].as_str().unwrap_or_default();
-        let listed = self.ask("engine::workers::list", json!({})).await?;
-        // By connection: a name can stand there more than once.
-        let worker = listed["workers"]
-            .as_array()
-            .and_then(|workers| workers.iter().find(|worker| worker["id"] == connection));
-        let text = |value: &Value| value.as_str().map(str::to_string);
-        let own_namespace = self.iii.namespace();
-        let own_namespace = own_namespace.as_deref().unwrap_or("default");
-        match worker {
-            Some(worker) => Ok(Registrant {
-                name: text(&worker["name"]).ok_or("its worker has no name")?,
-                version: text(&worker["version"]),
-                same_namespace: worker["namespace"] == own_namespace,
-            }),
-            // One the engine made itself, for a page of its own.
-            None if connection == ENGINE_OWNED => Ok(Registrant {
-                name: text(&observer["worker"]["worker_name"]).ok_or("its worker has no name")?,
-                version: None,
-                same_namespace: false,
-            }),
-            None => Err("its worker is gone".to_string()),
-        }
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String> {
+        registrant::of_observer(&self.iii, observer_id, path).await
     }
 
     async fn fetch_content(&self, observer_id: &str, path: &str) -> Result<FetchedContent, String> {
@@ -629,7 +598,7 @@ impl Processor {
         let Some(allowed) = &self.allowed else {
             return true;
         };
-        let (worker, reason) = match self.bus.registrant(observer_id).await {
+        let (worker, reason) = match self.bus.registrant(observer_id, path).await {
             Ok(worker) => match allowed.admit(&worker, path) {
                 Ok(()) => {
                     self.registry.lock().refused.remove(&worker.name);
@@ -641,7 +610,7 @@ impl Processor {
         };
         tracing::warn!(path = %path, worker = ?worker, %reason, "ui asset not loaded");
         if let Some(worker) = worker {
-            self.registry.lock().refused.insert(worker, reason.clone());
+            self.registry.lock().note_refused(worker, reason.clone());
         }
         self.bus.reject(observer_id, CODE_NOT_ALLOWED, &reason);
         false
@@ -1301,7 +1270,7 @@ mod tests {
             !self.refused.lock().unwrap().contains(observer_id)
         }
 
-        async fn registrant(&self, observer_id: &str) -> Result<Registrant, String> {
+        async fn registrant(&self, observer_id: &str, _: &str) -> Result<Registrant, String> {
             let registrants = self.registrants.lock().unwrap();
             let (name, version) = registrants
                 .get(observer_id)
@@ -1310,7 +1279,7 @@ mod tests {
             Ok(Registrant {
                 name: name.to_string(),
                 version: Some(version.to_string()),
-                same_namespace: true,
+                own: false,
             })
         }
 

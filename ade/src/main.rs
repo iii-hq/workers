@@ -120,7 +120,7 @@ async fn main() -> Result<()> {
             metadata: Some(WorkerMetadata {
                 runtime: "rust".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                name: "ade".to_string(),
+                name: ade::registrant::OWN_NAME.to_string(),
                 os: std::env::consts::OS.to_string(),
                 pid: Some(std::process::id()),
                 telemetry: None,
@@ -209,7 +209,7 @@ async fn main() -> Result<()> {
                 "loading the pages of these workers and the ADE's own only"
             );
         }
-        let (registry, control) = ui_assets::start(&iii, cli.allowed_ui_workers);
+        let (registry, control) = ui_assets::start(&iii, cli.allowed_ui_workers.clone());
         (Some(registry), Some(control))
     } else {
         tracing::info!("injectable_ui disabled — skipping the ade::ui::* functions and /ui routes");
@@ -242,7 +242,8 @@ async fn main() -> Result<()> {
     }
 
     let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
-        .with_cloud(ade::cloud::Cloud::from_env());
+        .with_cloud(ade::cloud::Cloud::from_env())
+        .with_allowed_workers(cli.allowed_ui_workers);
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

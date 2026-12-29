@@ -1866,6 +1866,29 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
     assert_eq!(served("integration-allowed/page.js").await, 200);
     assert_eq!(served("integration-pinned/page.js").await, 200);
     assert_eq!(served("integration-other/page.js").await, 404);
+    for (client, name, expected) in [
+        (&allowed, "integration-allowed", 200),
+        (&other, "integration-other", 403),
+    ] {
+        let mut asked = recording_content(client, &format!("{name}::ui-file"), "a file");
+        // Registered once the engine has answered something sent after it.
+        client
+            .call(CallRequest {
+                function_id: "engine::workers::list".into(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(5_000),
+            })
+            .await
+            .expect("list the workers");
+        let url = format!(
+            "http://127.0.0.1:{}/ui-files/{name}/a.html",
+            harness.http_port
+        );
+        let response = reqwest::get(url).await.expect("GET a file");
+        assert_eq!(response.status(), expected, "{name}");
+        assert_eq!(asked.try_recv().is_ok(), expected == 200, "{name}");
+    }
     console_assets_served(&harness.client).await;
 
     let manifest = harness

@@ -10,13 +10,17 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::registrant::Registrant;
+
 /// Where the list is set, as the settings page says it.
 pub const SET_WITH: &str = "--allowed-ui-workers or III_CONSOLE_ALLOWED_UI_WORKERS";
 
-/// The path every page of the console itself starts with, and the name its
-/// worker has.
+/// The path every page of the ADE itself starts with. Nobody else gets it, on
+/// the list or not.
 const OWN_PATH: &str = "console";
-const OWN_NAME: &str = "ade";
+
+/// Workers whose pages start with something else than their name.
+const OTHER_PATHS: [(&str, &str); 2] = [("claude-code", "claude"), ("onboarding", "learn-iii")];
 
 /// The list. Empty: only the console's own pages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -29,25 +33,16 @@ struct AllowedWorker {
     version: Option<String>,
 }
 
-/// The worker behind an asset, as the engine names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Registrant {
-    pub name: String,
-    pub version: Option<String>,
-    /// In the console's own namespace.
-    pub same_namespace: bool,
-}
-
 impl AllowedWorkers {
     /// Whether an asset at `path` that `worker` registered is loaded; the
     /// reason why not otherwise.
     pub fn admit(&self, worker: &Registrant, path: &str) -> Result<(), String> {
         let name = worker.name.as_str();
         let owner = path.split('/').next().unwrap_or(path);
-        if name == OWN_NAME && owner == OWN_PATH && worker.same_namespace {
+        if worker.own && owner == OWN_PATH {
             return Ok(());
         }
-        if owner != name {
+        if owner == OWN_PATH || (owner != name && !OTHER_PATHS.contains(&(name, owner))) {
             return Err(format!("'{path}' is not a path of the worker '{name}'"));
         }
         let mut versions = Vec::new();
@@ -112,10 +107,7 @@ impl FromStr for AllowedWorker {
                 "'{text}' is no worker: write its name, or name@version, and commas between them"
             ));
         }
-        let is_version = |c: char| c.is_ascii_alphanumeric() || ".-+".contains(c);
-        if version.is_some_and(|version| {
-            !version.starts_with(|c: char| c.is_ascii_digit()) || !version.chars().all(is_version)
-        }) {
+        if version.is_some_and(|version| !is_whole_version(version)) {
             return Err(format!(
                 "'{text}' names no version: write it in full, such as {name}@1.4.0, or leave it out"
             ));
@@ -127,6 +119,21 @@ impl FromStr for AllowedWorker {
     }
 }
 
+/// Three numbers, and what may follow: `1.4.0`, `1.5.0-rc.1`, `1.5.0rc1`.
+fn is_whole_version(version: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    let mut parts = version.splitn(3, '.');
+    let [Some(major), Some(minor), Some(rest)] = [parts.next(), parts.next(), parts.next()] else {
+        return false;
+    };
+    digits(major)
+        && digits(minor)
+        && rest.starts_with(|c: char| c.is_ascii_digit())
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +142,7 @@ mod tests {
         Registrant {
             name: name.to_string(),
             version: Some(version.to_string()),
-            same_namespace: true,
+            own: false,
         }
     }
 
@@ -198,24 +205,45 @@ mod tests {
     fn an_empty_list_leaves_the_consoles_own_pages() {
         for text in ["", "  "] {
             let list = list(text);
-            assert_eq!(
-                list.admit(&worker("ade", "1.0.0"), "console/form.js"),
-                Ok(())
-            );
+            let own = Registrant {
+                own: true,
+                ..worker("my-ade", "1.0.0")
+            };
+            assert_eq!(list.admit(&own, "console/form.js"), Ok(()));
+            assert!(list.admit(&own, "state/page.js").is_err());
             assert!(
                 list.admit(&worker("state", "1.0.0"), "state/page.js")
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn no_entry_gives_the_ades_own_path_away() {
+        let list = list("ade,console");
+        for name in ["ade", "console"] {
             assert!(
-                list.admit(&worker("console", "1.0.0"), "console/form.js")
+                list.admit(&worker(name, "1.0.0"), "console/form.js")
                     .is_err()
             );
-            let elsewhere = Registrant {
-                same_namespace: false,
-                ..worker("ade", "1.0.0")
-            };
-            assert!(list.admit(&elsewhere, "console/form.js").is_err());
         }
+    }
+
+    #[test]
+    fn two_workers_have_a_path_of_another_name() {
+        let list = list("claude-code,onboarding,claude");
+        for (name, path) in OTHER_PATHS {
+            assert_eq!(list.admit(&worker(name, "1.0.0"), path), Ok(()));
+        }
+        assert!(
+            list.admit(&worker("onboarding", "1.0.0"), "claude/x.js")
+                .is_err()
+        );
+        assert!(
+            super::AllowedWorkers::default()
+                .admit(&worker("claude-code", "1.0.0"), "claude/x.js")
+                .is_err()
+        );
     }
 
     #[test]
@@ -231,6 +259,10 @@ mod tests {
             "state@^1.0.0",
             "state@latest",
             "state@1.x x",
+            "state@1",
+            "state@1.4",
+            "state@1.4.x",
+            "state@1..0",
             "[\"state\"]",
             "*",
         ] {

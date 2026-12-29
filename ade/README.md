@@ -357,9 +357,14 @@ ade --allowed-ui-workers state,kanban@1.4.0   # or III_CONSOLE_ALLOWED_UI_WORKER
 - An entry is a worker's name, for any version, or `name@version` for exactly that one. A name can
   stand there with several versions. The empty list loads only the ADE's own pages; without the
   option every connected worker's are loaded.
-- The list covers scripts, styles and modules. The ADE asks the engine whose each one is when it is
-  registered; its path has to start with that worker's name (`state/page.js`). Without an answer it
-  isn't loaded. The worker finds `UI_ASSET_NOT_ALLOWED` on its observer, and keeps running.
+- The list covers scripts, styles and modules, and the files a worker serves under `/ui-files`. The
+  ADE asks the engine whose each one is, for a page when it is registered; its path has to start with
+  that worker's name (`state/page.js`; `claude-code` and `onboarding` have a path of their own).
+  Without an answer it isn't loaded. The worker finds `UI_ASSET_NOT_ALLOWED` on its observer, and
+  keeps running.
+- The version is the one `engine::workers::list` shows. Many workers report their SDK's there, not
+  their own: look before you write one down. Workers built into the engine have none, so leave it out.
+- A name counts in every namespace.
 - It holds until the next start. No function and no stored configuration changes it; the settings
   form shows it. A list with a mistake in it stops the start.
 - Names and versions are what a worker says of itself. Decide at the engine's listener who may

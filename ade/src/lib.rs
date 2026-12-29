@@ -16,6 +16,7 @@ pub mod onboarding;
 pub mod origin;
 pub mod probe;
 pub mod proxy;
+pub mod registrant;
 pub mod server;
 pub mod telemetry;
 pub mod ui;
