@@ -15,6 +15,7 @@ export const GENERAL_ANCHOR = {
   diffLayout: 'settings-general-diff-layout',
   diffColors: 'settings-general-diff-colors',
   diffWhitespace: 'settings-general-diff-whitespace',
+  diffFiles: 'settings-general-diff-files',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -96,6 +97,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Diffs'],
     keywords: ['spaces', 'tabs', 'indent', 'line ends', 'diff'],
     anchor: A.diffWhitespace,
+  },
+  {
+    key: 'diff-files',
+    label: 'Default diff file state',
+    trail: ['Diffs'],
+    description: 'Start with files expanded or collapsed.',
+    keywords: ['fold', 'collapse', 'expand', 'open', 'closed', 'code'],
+    anchor: A.diffFiles,
   },
   {
     key: 'notifications',

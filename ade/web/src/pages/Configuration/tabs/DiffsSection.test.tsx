@@ -39,6 +39,18 @@ it('starts as diffs always looked', () => {
   expect(document.documentElement.dataset.diffColorScheme).toBeUndefined()
 })
 
+it('saves whether files start folded', async () => {
+  const state = () => control('Default diff file state')?.textContent
+  expect(state()).toContain('Expanded')
+  await act(async () => control('Default diff file state')?.click())
+  const choice = [
+    ...document.querySelectorAll<HTMLElement>('[role=option]'),
+  ].find(({ textContent }) => textContent === 'Collapsed')
+  await act(async () => choice?.click())
+  expect(readDiffPrefs().diffFilesCollapsed).toBe(true)
+  expect(state()).toContain('Collapsed')
+})
+
 it('saves the whitespace switch for this device', async () => {
   await act(async () => control('Hide whitespace changes')?.click())
   expect(readDiffPrefs().diffIgnoreWhitespace).toBe(true)
@@ -59,4 +71,13 @@ it('follows a change made in a diff or in another tab, colours included', async 
   })
   expect(control('Diff layout')?.textContent).toContain('Stacked')
   expect(document.documentElement.dataset.diffColorScheme).toBeUndefined()
+})
+
+it('keeps a setting it doesn’t know, of a newer page', () => {
+  localStorage.setItem('iii::diff-prefs', '{"newer":true}')
+  writeDiffPrefs({ diffLayout: 'split' })
+  expect(JSON.parse(localStorage.getItem('iii::diff-prefs') ?? '')).toEqual({
+    newer: true,
+    diffLayout: 'split',
+  })
 })

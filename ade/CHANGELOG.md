@@ -56,6 +56,8 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **Comments on the lines of a pull request, sent as one review.** Choose lines with the pointer or
   the keyboard; they wait until you send them. After a push they stay, say that they were written on
   an earlier commit, and go to the same lines again while those say the same. Answer and resolve
@@ -81,6 +83,11 @@
   When no answer comes back it says that it may have been done, looks, and never repeats it by
   itself. A comment, a review or an answer you
   began is kept on this device until it is sent.
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -118,6 +125,13 @@
   and issues here" in Settings turns it off.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
+- **Files can start collapsed** in the Code tab of a pull request: "Default diff file state" in
+  Settings, with the other diff settings.
+- **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
+  tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in
+  the order of a review: source, then tests, then lock files and what else is generated.
+- **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
+  out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
