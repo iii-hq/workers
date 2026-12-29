@@ -8,6 +8,7 @@
  * |------------------|-----------------------------|----------------------------------------------|
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `archive`        | `session::archive`          | chats are archived per browser                |
+ * | `pins`           | `session::pin`              | chats are pinned per browser                  |
  * | `snooze`         | `session::snooze`           | no Snooze anywhere                            |
  * | `chatGroups`     | `session::groups::save`     | no groups of chats anywhere                   |
  * | `needsYou`       | `harness::needs-you::list`  | no Working section and no Snooze              |
@@ -59,6 +60,8 @@ export interface ChatCapabilities {
   patchMeta: boolean
   /** `session::archive`: chats are archived for every device, not per browser. */
   archive: boolean
+  /** `session::pin`: chats are pinned for every device, not per browser. */
+  pins: boolean
   /** `session::snooze`: chats can be put to sleep, for every device. */
   snooze: boolean
   /** `session::groups::save`: groups of chats, for every device. */
@@ -129,6 +132,7 @@ type FunctionCapability = Exclude<
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
   archive: 'session::archive',
+  pins: 'session::pin',
   snooze: 'session::snooze',
   chatGroups: 'session::groups::save',
   needsYou: 'harness::needs-you::list',
@@ -153,6 +157,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   loaded: false,
   patchMeta: false,
   archive: false,
+  pins: false,
   snooze: false,
   chatGroups: false,
   needsYou: false,
@@ -248,6 +253,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     loaded: true,
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     archive: ids.has(CAPABILITY_FUNCTIONS.archive),
+    pins: ids.has(CAPABILITY_FUNCTIONS.pins),
     snooze: ids.has(CAPABILITY_FUNCTIONS.snooze),
     chatGroups: ids.has(CAPABILITY_FUNCTIONS.chatGroups),
     needsYou: ids.has(CAPABILITY_FUNCTIONS.needsYou),

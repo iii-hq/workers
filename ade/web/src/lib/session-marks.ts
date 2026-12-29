@@ -97,6 +97,15 @@ export function createSessionMarks<Mark>({
     /** The sessions known to carry a mark. */
     marked: (): string[] =>
       [...entries].filter(([, e]) => e.mark !== undefined).map(([id]) => id),
+    /** Every mark there is, with what this tab has asked for. */
+    shown(): [string, Mark][] {
+      const found: [string, Mark][] = []
+      for (const id of new Set([...entries.keys(), ...wishes.keys()])) {
+        const mark = get(id)
+        if (mark !== undefined) found.push([id, mark])
+      }
+      return found
+    },
     /** Whether anything was heard of the session since `began`. */
     newsSince: (id: string, began: number) =>
       (entries.get(id)?.newsAt ?? 0) > began,

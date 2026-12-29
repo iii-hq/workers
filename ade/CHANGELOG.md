@@ -62,6 +62,11 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Pinned chats are the same on every device.** The engine keeps the pins and their order
+  (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
+  browser before go there when it opens the console, in their order. An archived chat keeps its pin
+  and is back in its place once it is unarchived. With a session-manager without `session::pin`
+  they stay in the browser, as before.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
