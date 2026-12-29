@@ -6,7 +6,7 @@
  * `THIRD_PARTY_NOTICES.md`.
  */
 
-import { Alignment } from './align'
+import { Alignment, type TextRange } from './align'
 import type { Passage, Reader } from './reader'
 import { blockAround, offsetAt, rangeAt, shownText, wordUnder } from './shown'
 
@@ -58,6 +58,8 @@ export class Lights {
   private clicked: ReturnType<typeof setTimeout> | undefined
   private returning: ReturnType<typeof setTimeout> | undefined
   private word: Range | null = null
+  /** The same in what is said. */
+  private said: TextRange | null = null
   private away: 'above' | 'below' | null = null
   private readonly awayListeners = new Set<() => void>()
   private passage: Passage | null = null
@@ -144,7 +146,8 @@ export class Lights {
     const heard = this.reader.getHeard()
     // A dash or an emoji by itself has no word on the page to find: the last one stays lit.
     const silent = heard && !/[\p{L}\p{N}]/u.test(heard.text.slice(heard.word.start, heard.word.end))
-    if (silent && heard.passage === this.passage && this.lit.length) return
+    const stays = silent && heard.passage === this.passage
+    if (stays && this.lit.length && this.wordOnPage) return
     this.clear()
     if (!heard) {
       this.word = null
@@ -166,13 +169,16 @@ export class Lights {
     }
     const shown = shownText(elements)
     const from = heard.passage.shownFrom ?? 0
-    const place = this.align(heard.text, shown.value.slice(from)).shownAt(heard.word.start, heard.word.end)
+    // Drawn anew under a dash: the word before it lights up there.
+    const said = (stays && this.said) || heard.word
+    const place = this.align(heard.text, shown.value.slice(from)).shownAt(said.start, said.end)
     const word = place && rangeAt(shown, { start: place.start + from, end: place.end + from })
     if (!word) return
     this.add('block', -2, blockAround(word))
     this.add('word', -1, word)
     this.watch(elements[0].closest<HTMLElement>('[data-message-list]'))
     this.word = word
+    this.said = said
     this.goAlong(word)
     this.measure()
   }

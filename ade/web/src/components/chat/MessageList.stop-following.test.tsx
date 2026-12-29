@@ -29,7 +29,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('stops following its end when a worker asks for it, and says that it heard', async () => {
+it.each([
+  ['at once', false],
+  ['after it was empty', true],
+])('stops following its end when a worker asks for it, and says that it heard: %s', async (_, empty) => {
+  if (empty) await act(() => root.render(<MessageList messages={[]} />))
   await act(() => root.render(<MessageList messages={messages} />))
   const list = container.querySelector<HTMLElement>('[data-message-list]')
   if (!list) throw new Error('no list')

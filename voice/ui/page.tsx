@@ -22,6 +22,7 @@ import type { ComposerCapableChat, ReplyCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
 import { PlayerElsewhere, playerInChat } from './src/read/player'
+import { quietForDictation } from './src/read/quiet'
 import { Reading } from './src/read/reading'
 import { readReply } from './src/read/reply-button'
 import { whileReadable } from './src/read/while-readable'
@@ -72,14 +73,7 @@ export default function setup(host: Host) {
   chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
   chat?.registerTurnSummary?.(playerInChat(reading))
   chat?.registerTurnSummary?.(createVoiceTurnSummary(host, reading))
-  // The microphone would hear the voice. An answer that is only now read waits too; what somebody asks for while
-  // they dictate does not.
-  const offDictation = [
-    controller.subscribe(() => { if (controller.listening) reading.playback.pause() }),
-    reading.playback.subscribe(() => {
-      if (controller.listening && reading.playback.getState().phase === 'loading' && !reading.reader.now()?.asked) reading.playback.pause()
-    }),
-  ]
+  const offDictation = quietForDictation(controller, reading)
   host.overlays?.register({
     id: 'voice-dictation',
     render: () => (
@@ -94,7 +88,7 @@ export default function setup(host: Host) {
 
   return () => {
     withdrawReading()
-    for (const off of offDictation) off()
+    offDictation()
     reading.dispose()
     keys.dispose()
     asSaid.end()

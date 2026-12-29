@@ -4,7 +4,7 @@ import { Lights } from './light'
 import type { Heard, Passage, Reader } from './reader'
 import { offsetAt, rangeAt, selectionPlace, shownText, wordUnder } from './shown'
 
-const SAID = 'One two three. Four five.'
+const SAID = 'One two three. Four five. — Six.'
 /** Where a word is on the page: jsdom lays nothing out. */
 let boxes: Record<string, { top: number; bottom: number } | undefined> = {}
 let caret: { offsetNode: Node; offset: number } | null = null
@@ -106,6 +106,19 @@ describe('the light', () => {
     hear('two')
     expect(scrolled).not.toHaveBeenCalled()
     expect(list.dataset.tailScroll).toBe('following')
+  })
+  it('goes to the new place of its word while a dash is heard, when the reply is drawn anew', () => {
+    const { hear } = rig()
+    hear('five')
+    hear('—')
+    expect(lit('word')).toEqual(['five'])
+    const again = document.createElement('p')
+    again.id = 'said'
+    again.textContent = SAID
+    document.querySelector('#said')!.replaceWith(again)
+    hear('—')
+    expect(lit('word')).toEqual(['five'])
+    expect([...(CSS.highlights as unknown as Map<string, Set<Range>>).get('voice-read-word')!][0].startContainer).toBe(again.firstChild)
   })
 })
 

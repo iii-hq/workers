@@ -183,8 +183,8 @@ export class BrowserPlayback {
       audio.onseeked = this.tell
       // The keys of a headset or a keyboard pause it too. Its end is a pause as well, and none of ours.
       const playing = audio
-      audio.onpause = () => { if (!playing.ended && this.state.phase === 'speaking') this.pause() }
-      // Its event can come after a pause that was pressed meanwhile.
+      // Both events come late: by then the other may have been pressed.
+      audio.onpause = () => { if (playing.paused && !playing.ended && this.state.phase === 'speaking') this.pause() }
       audio.onplay = () => { if (this.state.phase === 'paused' && !playing.paused) this.resume() }
       audio.onended = () => {
         if (operation !== this.operation || this.audio !== audio) return
