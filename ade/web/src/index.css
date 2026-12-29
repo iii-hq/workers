@@ -864,13 +864,13 @@
     --stage-night-top: oklch(0.597533 0.120694 43.455);
     --stage-night-mid: oklch(0.437763 0.101287 34.86);
     --stage-night-bottom: oklch(0.264269 0.055858 26.548);
-    --stage-night-highlight: oklch(0.851007 0.061294 53.805);
+    --stage-night-highlight: oklch(0.705592 0.137369 43.176);
     --stage-night-secondary: oklch(0.560789 0.10645 42.953);
     --stage-night-tertiary: oklch(0.476228 0.106656 24.165);
     --stage-night-line: oklch(0.945058 0.033906 58.824);
     --stage-night-glow-highlight: var(--stage-night-highlight);
     --stage-night-glow-secondary: var(--stage-night-secondary);
-    --stage-night-sparkle: var(--stage-night-line);
+    --stage-night-sparkle: var(--stage-night-highlight);
   }
 
   html,
