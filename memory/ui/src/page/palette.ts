@@ -11,7 +11,7 @@
  */
 
 import type { Host, PaletteSourceRow } from '@iii-dev/console-ui'
-import { listBanks, listMemories } from './memory-data'
+import { listBanks, listMemories } from './memory-lists'
 
 const ROWS = 30
 const MEMORIES_PER_BANK = 100
