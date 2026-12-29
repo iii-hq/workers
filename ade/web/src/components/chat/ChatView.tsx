@@ -5064,6 +5064,7 @@ export function ChatView({
           conversationId={conversation.id}
         />
         <ChatFileNavigation
+          chatId={conversation.id}
           messages={conversation.messages}
           historyComplete={
             conversation.hydrated !== false &&

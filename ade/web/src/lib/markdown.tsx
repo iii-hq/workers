@@ -11,6 +11,7 @@ import {
   useContext,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -22,6 +23,7 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { FileChoiceMenu } from '@/components/chat/FileChoiceMenu'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
@@ -49,6 +51,7 @@ import {
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { FilesOpenContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { SeveralFilesError } from '@/lib/find-chat-file'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
@@ -284,6 +287,11 @@ function splitMention(
 const linkClassName =
   'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
+/** Where somebody can write: a field, the message box, the IDE's editor, which is
+    neither in Chrome, or a page in a frame, which doesn't say. */
+const WRITING =
+  'input, textarea, iframe, [role="textbox"], [contenteditable]:not([contenteditable="false"])'
+
 /**
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
@@ -305,11 +313,49 @@ function FileReferenceButton({
   title: string
 }) {
   const openFile = useOpenMessageFile()
+  const button = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState<string | null>(null)
+  const [choice, setChoice] = useState<{
+    of: SeveralFilesError
+    open: boolean
+  }>()
   const id = useId()
+  const open = async (path?: string) => {
+    setError(null)
+    // Somebody who began to write meanwhile, also when they are back by then, no
+    // longer waits for a menu. The focus also moves by itself: a menu that closes
+    // gives it back to its own link.
+    const isWriting = (at: EventTarget | null) =>
+      at instanceof Element && at.closest(WRITING) !== null
+    const focused = document.activeElement
+    let left = false
+    const onFocus = ({ target }: FocusEvent) => {
+      if (target !== focused && isWriting(target)) left = true
+    }
+    document.addEventListener('focusin', onFocus)
+    try {
+      if (problem) throw new Error(problem)
+      if (reference) await openFile?.(path ? { ...reference, path } : reference)
+    } catch (cause) {
+      if (cause instanceof SeveralFilesError) {
+        const now = document.activeElement
+        if (!left && (now === focused || !isWriting(now)))
+          setChoice({ of: cause, open: true })
+        return
+      }
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Could not open this file. Try again.',
+      )
+    } finally {
+      document.removeEventListener('focusin', onFocus)
+    }
+  }
   return (
     <>
       <Pressable
+        ref={button}
         className={cn(
           look === 'link' &&
             'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
@@ -320,22 +366,19 @@ function FileReferenceButton({
         )}
         title={title}
         aria-describedby={error ? id : undefined}
-        onClick={async () => {
-          setError(null)
-          try {
-            if (problem) throw new Error(problem)
-            if (reference) await openFile?.(reference)
-          } catch (cause) {
-            setError(
-              cause instanceof Error
-                ? cause.message
-                : 'Could not open this file. Try again.',
-            )
-          }
-        }}
+        onClick={() => void open()}
       >
         <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
+      {choice ? (
+        <FileChoiceMenu
+          choice={choice.of}
+          open={choice.open}
+          onOpenChange={(open) => setChoice({ ...choice, open })}
+          link={button}
+          onChoose={(path) => void open(path)}
+        />
+      ) : null}
       {error ? (
         <span
           id={id}

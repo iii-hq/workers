@@ -147,6 +147,12 @@ export interface Attachment {
 interface BaseMessage {
   id: string
   createdAt: number
+  /**
+   * The folder the harness worked in when it wrote this, null for none. Absent
+   * on what the person wrote, on entries from before the harness recorded it,
+   * and on those of other agents.
+   */
+  root?: string | null
 }
 
 export interface UserMessage extends BaseMessage {

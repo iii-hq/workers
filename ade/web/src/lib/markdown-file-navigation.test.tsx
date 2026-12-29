@@ -5,10 +5,44 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '@/components/chat/MessageList'
 import type { Message } from '@/types/chat'
-import { ChatFileNavigation, openChatFile } from './file-navigation'
+import type { AgentFolders } from './agent-folders'
+import {
+  ChatFileNavigation,
+  openChatFile,
+  resolveChatFile,
+} from './file-navigation'
+import { SeveralFilesError } from './find-chat-file'
 import { Markdown } from './markdown'
+import { onPaletteOpenRequest } from './palette/open-request'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
+import type { SubAgentFolders } from './sub-agent-folders'
 import { registerExtPage } from './ui-slots'
+
+const mocks = vi.hoisted(() => ({
+  findChatFile:
+    vi.fn<
+      (
+        path: string,
+        folder: string,
+        invoke?: undefined,
+        worked?: () => Promise<AgentFolders>,
+        subAgents?: () => Promise<SubAgentFolders>,
+      ) => Promise<string>
+    >(),
+  subAgentFolders: vi.fn(),
+  fetchCallArguments: vi.fn(),
+}))
+const { findChatFile, fetchCallArguments, subAgentFolders } = mocks
+vi.mock('./find-chat-file', async (original) => ({
+  ...(await original<typeof import('./find-chat-file')>()),
+  findChatFile: mocks.findChatFile,
+}))
+vi.mock('./sessions/api', () => ({
+  fetchCallArguments: mocks.fetchCallArguments,
+}))
+vi.mock('./sub-agent-folders', () => ({
+  subAgentFolders: mocks.subAgentFolders,
+}))
 
 let container: HTMLDivElement
 let root: Root
@@ -19,6 +53,11 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   resetPanelContextForTests()
   opened.mockReset()
+  findChatFile
+    .mockReset()
+    .mockImplementation(async (path, folder) =>
+      resolveChatFile({ path }, folder),
+    )
   removePage = registerExtPage({
     id: 'ide',
     title: 'IDE',
@@ -535,5 +574,219 @@ describe('chat file navigation', () => {
       ])
     }
     expect(await links('See /w/a.ts:12-15')).toHaveLength(1)
+  })
+
+  it('opens the file a short path means, with its line', async () => {
+    findChatFile.mockResolvedValue('/repo/packages/api/src/gate.ts')
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'See [the gate](gate.ts:12)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    await click()
+    expect(findChatFile.mock.lastCall?.slice(0, 2)).toEqual([
+      'gate.ts',
+      '/repo',
+    ])
+    expectFile('/repo/packages/api/src/gate.ts', 12, 12)
+  })
+
+  it('tells where the agent worked, also from calls the page left out', async () => {
+    fetchCallArguments.mockResolvedValue(new Map([['c1', { cwd: '/other' }]]))
+    const messages: Message[] = [
+      {
+        id: 'e1:0',
+        role: 'function-call',
+        functionId: 'shell::exec',
+        functionCallId: 'c1',
+        input: undefined,
+        unloaded: true,
+        createdAt: 0,
+      },
+      { id: 'e2', role: 'assistant', content: 'See `gate.ts`', createdAt: 7 },
+    ]
+    await render(
+      <ChatFileNavigation
+        chatId="chat"
+        workingDir="/repo"
+        enabled
+        messages={messages}
+        historyComplete
+      >
+        <MessageList messages={messages} />
+      </ChatFileNavigation>,
+    )
+    await click('button[title^="open gate.ts"]')
+    expect(await findChatFile.mock.lastCall?.[3]?.()).toEqual({
+      folders: ['/other'],
+      former: [],
+      complete: true,
+    })
+    expect(fetchCallArguments).toHaveBeenCalledWith('chat', ['e1'])
+    // Its sub-agents are asked for only when the lookup wants them.
+    expect(subAgentFolders).not.toHaveBeenCalled()
+    await findChatFile.mock.lastCall?.[4]?.()
+    expect(subAgentFolders).toHaveBeenCalledExactlyOnceWith('chat', 7)
+  })
+
+  describe('when several files fit', () => {
+    const files = ['/other/web/x.ts', '/repo/api/x.ts']
+    const rows = () => [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    /** Clicks the link and waits for the menu. */
+    async function ask(more: SeveralFilesError['more'] = false) {
+      findChatFile.mockRejectedValue(
+        new SeveralFilesError(files, '/repo', more, 'x.ts'),
+      )
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts:7)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click()
+      await vi.waitFor(() =>
+        expect(rows()).toHaveLength(more === 'here' ? 3 : 2),
+      )
+    }
+
+    it('shows them in a menu, with their folders, and opens the chosen one', async () => {
+      const before = 'See the x'
+      await ask()
+      expect(rows().map((row) => row.textContent)).toEqual([
+        'x.ts/other/web',
+        'x.tsapi',
+      ])
+      // Nothing is put into the reply.
+      expect(container.textContent).toBe(before)
+      expect(document.body.textContent).not.toContain('More files')
+      expect(opened).not.toHaveBeenCalled()
+      await act(async () => rows()[1].click())
+      expectFile('/repo/api/x.ts', 7, 7)
+      expect(opened).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it('leads to the search when there are more', async () => {
+      // Where the search gives the keyboard back to when it closes.
+      let opener: Element | null = null
+      const searched = vi.fn(() => {
+        opener = document.activeElement
+      })
+      const stop = onPaletteOpenRequest(searched)
+      await ask('here')
+      expect(rows()[2].textContent).toBe('More files fit: search repo')
+      await act(async () => rows()[2].click())
+      await vi.waitFor(() =>
+        expect(searched).toHaveBeenCalledExactlyOnceWith({ query: '#x.ts' }),
+      )
+      expect(opened).not.toHaveBeenCalled()
+      expect(rows()).toHaveLength(0)
+      expect(opener).toBe(container.querySelector('button'))
+      stop()
+    })
+
+    it('only says so when the search does not find them', async () => {
+      await ask('elsewhere')
+      const menu = document.querySelector('[role="menu"]')
+      const said = menu?.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(said)?.textContent).toBe(
+        'More files may fit',
+      )
+    })
+
+    it.each([
+      ['who writes by now', '<textarea></textarea>', false],
+      ['who wrote and came back', '<textarea></textarea>', true],
+      ['in the message box', '<p contenteditable tabindex="0"></p>', false],
+      ['in the IDE', '<div role="textbox" tabindex="0"></div>', false],
+      ['in a page of its own', '<iframe tabindex="0"></iframe>', false],
+    ])(
+      'opens no menu under the hands of somebody %s',
+      async (_, html, back) => {
+        document.body.insertAdjacentHTML('beforeend', html)
+        const box = document.body.lastElementChild as HTMLElement
+        const link = () => container.querySelector('button')
+        findChatFile.mockImplementationOnce(async () => {
+          box.focus()
+          if (back) link()?.focus()
+          throw new SeveralFilesError(files, '/repo', false, 'x.ts')
+        })
+        await render(
+          <ChatFileNavigation workingDir="/repo" enabled>
+            <Markdown>{'See [the x](x.ts)'}</Markdown>
+          </ChatFileNavigation>,
+        )
+        link()?.focus()
+        await click()
+        expect(document.activeElement).toBe(back ? link() : box)
+        expect(rows()).toHaveLength(0)
+        box.remove()
+      },
+    )
+
+    it('shows the menu when the last one gives the focus back to its own link', async () => {
+      const last = document.body.appendChild(document.createElement('button'))
+      findChatFile.mockImplementationOnce(async () => {
+        last.focus()
+        throw new SeveralFilesError(files, '/repo', false, 'x.ts')
+      })
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      container.querySelector('button')?.focus()
+      await click()
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+      last.remove()
+    })
+
+    it('shows the menu after the question about the folder', async () => {
+      findChatFile.mockRejectedValue(
+        new SeveralFilesError(files, '/repo', false, 'x.ts'),
+      )
+      const messages: Message[] = [
+        { id: 'old', role: 'assistant', content: 'See `x.ts`', createdAt: 0 },
+      ]
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled messages={messages}>
+          <MessageList messages={messages} />
+        </ChatFileNavigation>,
+      )
+      const link = container.querySelector<HTMLButtonElement>(
+        'button[title^="open x.ts"]',
+      )
+      link?.focus()
+      await act(async () => link?.click())
+      const accept = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Open file',
+      )
+      accept?.focus()
+      await act(async () => accept?.click())
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    })
+
+    it('shows no menu for a link that another click has left behind', async () => {
+      let refuse = (_: Error) => {}
+      findChatFile.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = reject
+        }),
+      )
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts) and [the y](/repo/y.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click('button')
+      await click('button:nth-of-type(2)')
+      expectFile('/repo/y.ts')
+      await act(async () =>
+        refuse(new SeveralFilesError(files, '/repo', false, 'x.ts')),
+      )
+      expect(rows()).toHaveLength(0)
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
   })
 })

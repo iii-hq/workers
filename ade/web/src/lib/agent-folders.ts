@@ -1,0 +1,267 @@
+/**
+ * The folders an agent worked in before a reply. A reply names files from where
+ * the agent stood, and that isn't always the chat's folder: it ran `cd` into
+ * another checkout, or a command with a folder of its own.
+ */
+import type { FunctionCallMessage, Message } from '@/types/chat'
+import { entryIdOfMessage } from './sessions/entry-mapper'
+
+export interface AgentFolders {
+  /** Where its commands went. */
+  folders: string[]
+  /** The chat's own folders at the time, when they are not among those. */
+  former: string[]
+  /** False when a call, or where a command went, could not be read: there may
+      be another folder. Messages the page hasn't loaded don't count. */
+  complete: boolean
+}
+
+/** More than these are not where the agent is any more. */
+const FOLDERS = 8
+/** How many calls are asked for whose arguments the page doesn't have. */
+const CALLS = 200
+
+/** A redirection, a word with its quotes, what ends a command, or a comment. */
+const TOKEN =
+  /\d*(?:<<<|<<|>>|<>|>\||[<>])&?|(?:[^\s;&|()<>"'\\#]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'|(?<=\S)#)+|[;&|()\n]|#[^\n]*/g
+/** What may stand before a command, and changes nothing about where it runs. */
+const BEFORE = /^(?:\w+=.*|[{!]|if|then|else|while|do|exec)$/
+/** Programs that run the one they are given, after options of their own. */
+const RUNS = /^(?:time|timeout|env|sudo|nohup|nice|ionice|setsid|stdbuf)$/
+/** Which of their options go to a folder first, and which have a value in the
+    next word. */
+const OPTIONS: Record<string, { to?: RegExp; valued?: RegExp }> = {
+  env: {
+    to: /^(?:-[i0v]*C|--chdir(?:=|$))(.*)$/,
+    valued: /^(?:-[i0v]*[uS]|--unset)$/,
+  },
+  sudo: {
+    to: /^(?:-[ABbEHiKkNnPSsVv]*D|--chdir(?:=|$))(.*)$/,
+    valued:
+      /^(?:-[ABbEHiKkNnPSsVv]*[ugphrtTURC]|--(?:user|group|prompt|host|chroot))$/,
+  },
+  timeout: { valued: /^(?:-[ks]|--(?:kill-after|signal))$/ },
+  nice: { valued: /^(?:-n|--adjustment)$/ },
+  ionice: { valued: /^-[cn]$/ },
+  stdbuf: { valued: /^-[ioe]$/ },
+  time: { valued: /^-[fo]$/ },
+}
+/** The programs whose words name a folder. */
+const GOES = /^(?:git|cd|pushd|(?:ba|da|z|k)?sh)$/
+/** Programs that run what they are given on another disk. */
+const ELSEWHERE = /^(?:docker|podman|nerdctl|kubectl|ssh|chroot)$/
+const SHELL = /^(?:ba|da|z|k)?sh$/
+/** A command in the middle of a text: only the shell sees where it ends. */
+const WITHIN = /\$\([^)]*\b(?:cd|pushd|git\s+-C)\s/
+
+const nameOf = (program = '') => program.slice(program.lastIndexOf('/') + 1)
+
+const unquoted = (word: string) =>
+  word.replace(
+    /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
+    (_, double, single, escaped) =>
+      double?.replace(/\\(["\\$`])/g, '$1') ?? single ?? escaped,
+  )
+
+/** Every folder that commands go through. A command between two of them could
+    have run in either, so all of them count. */
+class Trail {
+  readonly folders: string[] = []
+  /** False once a command goes where only the shell knows. */
+  complete = true
+
+  /** Goes to `path` from `from`; null when that isn't known from here. */
+  go(path: string, from: string | null): string | null {
+    // A variable, a pattern, or up through what may be a symlink.
+    if (
+      /[$`*?[\]{}\\\n~]|^-|^\/\//.test(path) ||
+      (!path.startsWith('/') && /(?:^|\/)\.\.(?:\/|$)/.test(path))
+    ) {
+      this.complete = false
+      return null
+    }
+    // Below an unknown folder: the chat's, or one that counts already.
+    if (!path.startsWith('/') && from === null) return null
+    const names: string[] = []
+    const whole = path.startsWith('/') ? path : `${from}/${path}`
+    for (const name of whole.split('/')) {
+      if (name === '..') names.pop()
+      else if (name !== '' && name !== '.') names.push(name)
+    }
+    const folder = `/${names.join('/')}`
+    this.folders.push(folder)
+    return folder
+  }
+
+  /** Where programs like `env -C /repo` and `sudo -D /repo` run the one they are
+      given, and which word that is. Its own options, `curl -D -`, are none of
+      theirs. */
+  wrapped(words: string[], start: number, at: string | null) {
+    let from = at
+    let i = start
+    while (RUNS.test(nameOf(words[i]))) {
+      const program = nameOf(words[i])
+      const { to, valued } = OPTIONS[program] ?? {}
+      for (i += 1; /^-|^\w+=/.test(words[i] ?? ''); i += 1) {
+        if (words[i] === '--') {
+          i += 1
+          break
+        }
+        const folder = to?.exec(words[i])?.[1]
+        if (folder !== undefined)
+          from = this.go(folder || (words[++i] ?? '~'), from)
+        else if (valued?.test(words[i])) i += 1
+      }
+      // How long it waits.
+      if (program === 'timeout') i += 1
+    }
+    return { from, start: i }
+  }
+
+  /** Runs one command in `at` and says where it leaves the shell. What a
+      program other than these does with its words, they are only words. */
+  command(argv: string[], at: string | null): string | null {
+    // Where it runs; the shell itself stays where it is.
+    let from = at
+    let start = 0
+    let through = false
+    const next = (fits: (word: string) => boolean) =>
+      argv.findIndex((word, i) => i >= start && fits(word))
+    for (;;) {
+      start = next((word) => !BEFORE.test(word))
+      const name = nameOf(argv[start])
+      if (RUNS.test(name)) {
+        through = true
+        ;({ from, start } = this.wrapped(argv, start, from))
+        continue
+      }
+      if (start < 0 || !through || GOES.test(name) || ELSEWHERE.test(name))
+        break
+      // Another program that runs one, like `xargs`, or an option not known here.
+      start = next((word) => GOES.test(nameOf(word)) || RUNS.test(nameOf(word)))
+      if (start < 0) break
+    }
+    const [program, ...words] = start < 0 ? [] : argv.slice(start)
+    const name = nameOf(program)
+    if (name === 'cd' || name === 'pushd') {
+      const to = words.find((word) => !/^-(?:[LPe@]+|-)$/.test(word))
+      // Back to where it was: that counts already.
+      return to === '-' ? null : this.go(to ?? '~', from)
+    }
+    if (name === 'popd') return null
+    if (name === 'git') {
+      let there = from
+      for (let i = 0; words[i]?.startsWith('-'); i += 1) {
+        if (words[i] === '-C') there = this.go(words[++i] ?? '~', there)
+        else if (words[i] === '-c') i += 1
+      }
+    } else if (SHELL.test(name)) {
+      const flag = words.findIndex((word) => /^-\w*c$/.test(word))
+      const body = flag < 0 ? undefined : words[flag + 1]
+      if (body !== undefined) this.script(body, from)
+    }
+    return at
+  }
+
+  script(script: string, from: string | null): void {
+    if (/`[^`]*\b(?:cd|pushd|git\s+-C)\s/.test(script)) this.complete = false
+    let at = from
+    /** Where the shell is again after a `)`. */
+    const outer: (string | null)[] = []
+    let words: string[] = []
+    let redirected = false
+    const end = () => {
+      at = this.command(words, at)
+      words = []
+      redirected = false
+    }
+    for (const { 0: token, index } of script.matchAll(TOKEN)) {
+      if (/^\d*<<$/.test(token.replace('&', ''))) {
+        // Text for a program follows, and only the shell sees where it ends.
+        if (/\b(?:cd|pushd|git)\b/.test(script.slice(index)))
+          this.complete = false
+        break
+      }
+      if (/^\d*[<>]/.test(token)) redirected = true
+      else if (/^[;&|()\n]$/.test(token)) {
+        end()
+        if (token === '(') outer.push(at)
+        else if (token === ')') at = outer.pop() ?? null
+      } else if (redirected) redirected = false
+      else if (!token.startsWith('#')) {
+        if (!token.startsWith("'") && WITHIN.test(token)) this.complete = false
+        words.push(unquoted(token))
+      }
+    }
+    end()
+  }
+
+  /** What a call's arguments say about where it ran. */
+  call(input: unknown, depth = 0): this {
+    if (!input || typeof input !== 'object' || depth > 3) return this
+    const { cwd, args, ...rest } = input as Record<string, unknown>
+    // In a sandbox a path names another disk.
+    const target = rest.target as { sandbox_id?: unknown } | null | undefined
+    if (rest.sandbox_id || target?.sandbox_id) return this
+    // The arguments of a recorded call may be wrapped in those of another.
+    for (const value of Object.values(input))
+      if (!Array.isArray(value)) this.call(value, depth + 1)
+    const at = typeof cwd === 'string' ? this.go(cwd, null) : null
+    const command = rest.command ?? rest.cmd
+    if (Array.isArray(command) || Array.isArray(args)) {
+      // No shell reads these: each is one word, whatever is in it.
+      const words = [command, args].flat()
+      this.command(
+        words.filter((word) => typeof word === 'string'),
+        at,
+      )
+    } else if (typeof command === 'string') this.script(command, at)
+    return this
+  }
+}
+
+/** Where one call ran. */
+export function foldersOfCall(input: unknown): Omit<AgentFolders, 'former'> {
+  const { folders, complete } = new Trail().call(input)
+  return { folders: [...new Set(folders)], complete }
+}
+
+/**
+ * The folders the calls before `messageId` worked in, the latest first. `load`
+ * gets the arguments of the calls the page left out, by call id, from the
+ * entries they are in.
+ */
+export async function agentFolders(
+  messages: readonly Message[],
+  messageId: string | undefined,
+  load: (entryIds: string[]) => Promise<ReadonlyMap<string, unknown>>,
+): Promise<AgentFolders> {
+  const reply = messages.findIndex((message) => message.id === messageId)
+  const calls = messages
+    .slice(0, Math.max(reply, 0))
+    .filter(
+      (message): message is FunctionCallMessage =>
+        message.role === 'function-call',
+    )
+  const leftOut = calls.filter((call) => call.unloaded).slice(-CALLS)
+  const ids = new Set(leftOut.map((call) => entryIdOfMessage(call.id)))
+  const loaded =
+    ids.size > 0 ? await load([...ids]).catch(() => undefined) : undefined
+  const trail = new Trail()
+  for (const call of calls) {
+    const id = call.functionCallId ?? ''
+    if (!call.unloaded) trail.call(call.input)
+    else if (loaded?.has(id)) trail.call(loaded.get(id))
+    else trail.complete = false
+  }
+  const folders = [...new Set(trail.folders.reverse())]
+  // A command without a folder of its own ran in the chat's.
+  const roots = calls.flatMap(({ root }) => root ?? []).reverse()
+  const former = [...new Set(roots)].filter((root) => !folders.includes(root))
+  return {
+    folders: folders.slice(0, FOLDERS),
+    former: former.slice(0, FOLDERS),
+    complete:
+      trail.complete && Math.max(folders.length, former.length) <= FOLDERS,
+  }
+}

@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ide/**'
+      - 'ade/web/src/lib/find-chat-file*'
       - '.github/workflows/ide-e2e.yml'
 
 concurrency:
@@ -81,6 +82,15 @@ jobs:
         env:
           III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
         run: III_BIN="$(command -v iii)" cargo test --locked --test turn_retention -- --ignored --nocapture
+
+      # The console finds the file a link means with this worker's answers.
+      - name: File links with the real IDE worker
+        env:
+          III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
+          III_E2E_REQUIRE: '1'
+        run: |
+          pnpm --filter 'chat-app...' install --frozen-lockfile
+          III_BIN="$(command -v iii)" pnpm --dir ade/web exec vitest run src/lib/find-chat-file.real.test.ts
 
       # Reuse the binary built by the default suite — saves ~40s of cargo build.
       - name: Run jailed harness (2 cases, S-C1 regression)

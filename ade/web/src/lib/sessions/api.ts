@@ -20,6 +20,7 @@ import type {
 } from '@/lib/attachments/store'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { unwrapFunctionCall } from './entry-mapper'
 import type {
   SessionKind,
   SessionMeta,
@@ -492,6 +493,26 @@ export async function fetchTranscriptRange(
     if (!next || page.length === 0) return items
     cursor = next
   }
+}
+
+/** The arguments of the calls in these entries, by call id and as the page
+    shows them, for a reader that needs them without the calls. */
+export async function fetchCallArguments(
+  sessionId: string,
+  entryIds: string[],
+): Promise<Map<string, unknown>> {
+  const items = await fetchTranscriptRange(sessionId, { entryIds })
+  return new Map(
+    items.flatMap(({ message }) =>
+      message?.role === 'assistant'
+        ? message.content.flatMap((block) =>
+            block.type === 'function_call'
+              ? [[block.id, unwrapFunctionCall(block).input] as const]
+              : [],
+          )
+        : [],
+    ),
+  )
 }
 
 /**
