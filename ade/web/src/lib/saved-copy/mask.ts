@@ -105,8 +105,9 @@ export function masked(text: string): string {
   return out
 }
 
-/** The end of a database address that still shows its password. */
-const STILL_SHOWN = /(?<=:[^\s@"']+)@(?:tcp|unix)\(/
+/** The end of a database address that still shows its password. It looks back
+ *  only from there: from every letter, a long text would take half a minute. */
+const STILL_SHOWN = /@(?:tcp|unix)\((?<=:[^\s@"']+@(?:tcp|unix)\()/
 
 /** `text` as it may be kept, or nothing when its secrets can't be told. */
 export function maskedOrNothing(
