@@ -39,7 +39,8 @@ enum Expect {
 
 /// What the connection does before the fixture arrives.
 enum Setup {
-    /// Register these functions (bare ids, in the connection's namespace).
+    /// Register these functions (bare ids, in the connection's namespace),
+    /// which the engine acknowledges.
     Register(&'static [&'static str]),
     /// Receive this engine frame.
     Upstream(Value),
@@ -55,11 +56,15 @@ struct Case {
 fn unchanged(_: &mut Value) {}
 
 /// The register call as the engine gets it: the features the proxy enforces,
-/// and the name behind the proxy's `rbac-proxy:` prefix.
+/// the name behind the proxy's `rbac-proxy:` prefix, and a call that is
+/// answered, under an id of the proxy's own.
 fn registered_through_proxy(v: &mut Value, session: &ProxySession) {
     v["data"]["features"] = json!(["observe.v1", "observe.v2", "local-dispatch.v1"]);
     let name = v["data"]["name"].as_str().unwrap();
     v["data"]["name"] = json!(session.proxied_worker_name(name));
+    let frame = v.as_object_mut().unwrap();
+    frame.remove("action");
+    frame.remove("invocation_id");
 }
 
 /// A call routed to this connection: what a `caller` is checked against.
@@ -149,13 +154,21 @@ fn case(file: &str) -> Case {
             Setup::Register(&["database::execute", "database::on-row-changed"]),
             Setup::UpstreamFixture("invokefunction-caller.json"),
         ]),
-        // The host's answers to routed calls: `matched` and `delivered` pass
-        // through, and the engine evaluates the observers of the call.
+        // The host's answers to calls the engine routed here: `matched` and
+        // `delivered` pass through, and the engine evaluates the observers
+        // of the call.
         "invocationresult-routed.json"
         | "invocationresult-matched.json"
         | "invocationresult-matched-none.json"
         | "invocationresult-matched-error.json"
-        | "invocationresult-delivered.json" => forward_down(vec![]),
+        | "invocationresult-delivered.json" => {
+            let answer = fixture(file);
+            forward_down(vec![routed(
+                answer["invocation_id"].as_str().unwrap(),
+                answer["function_id"].as_str().unwrap(),
+                Value::Null,
+            )])
+        }
         "registerfunction.json"
         | "registerfunction-private.json"
         | "registerfunction-not-observable.json"
@@ -292,10 +305,14 @@ async fn run_setup(i: &Interceptor, file: &str, setup: Vec<Setup>) {
                 for id in ids {
                     let frame = json!({ "type": "registerfunction", "id": id });
                     let action = i.handle_downstream(&frame.to_string()).await;
-                    assert!(
-                        matches!(action, DownstreamAction::Forward(_)),
-                        "{file}: registering {id} in setup: {action:?}"
-                    );
+                    let DownstreamAction::Forward(sent) = action else {
+                        panic!("{file}: registering {id} in setup: {action:?}");
+                    };
+                    let sent: Value = serde_json::from_str(&sent).unwrap();
+                    let ack = json!({ "type": "functionregistered", "id": sent["id"],
+                        "namespace": "default", "revision": 1, "local_dispatch": false,
+                        "observers": [] });
+                    i.handle_upstream(&ack.to_string()).await;
                 }
             }
             Setup::Upstream(frame) => {
@@ -348,11 +365,12 @@ async fn every_observe_fixture_is_gated() {
                 };
                 let mut expected = fixture_value.clone();
                 rewrite(&mut expected, &i.session);
-                assert_eq!(
-                    serde_json::from_str::<Value>(&out).unwrap(),
-                    expected,
-                    "{file}"
-                );
+                let mut out: Value = serde_json::from_str(&out).unwrap();
+                if file == "invokefunction-workers-register.json" {
+                    let id = out.as_object_mut().unwrap().remove("invocation_id");
+                    assert!(id.is_some_and(|id| id != fixture_value["invocation_id"]));
+                }
+                assert_eq!(out, expected, "{file}");
             }
             Expect::ForwardedUpstream(rewrite) => {
                 let action = i.handle_upstream(&text).await;
@@ -373,7 +391,8 @@ async fn every_observe_fixture_is_gated() {
 
 /// Without the context that vouches for them, the host frames are dropped:
 /// acks, reports and stats of functions the connection did not register,
-/// and fire-and-forget calls through observers it does not host.
+/// answers to calls the engine did not route to it, and fire-and-forget
+/// calls through observers it does not host.
 #[tokio::test]
 async fn host_frames_without_their_context_are_dropped() {
     for name in [
@@ -382,6 +401,11 @@ async fn host_frames_without_their_context_are_dropped() {
         "invocationsobserved.json",
         "invocationsobserved-event-source.json",
         "localinvocationstats.json",
+        "invocationresult-routed.json",
+        "invocationresult-matched.json",
+        "invocationresult-matched-none.json",
+        "invocationresult-matched-error.json",
+        "invocationresult-delivered.json",
         "invokefunction-observer-call-void.json",
     ] {
         assert_eq!(

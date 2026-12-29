@@ -23,9 +23,8 @@ caller without a session dispose any observer).
 ## How the override works
 
 The override does not replace the engine's implementation — the engine still
-computes the answer. The proxy intercepts the **request** to record that this
-`invocation_id` is an overridable `engine::*` call, lets the engine compute the
-full result, then intercepts the **result** and filters it. Two kinds of rows
+computes the answer. The proxy lets the engine compute the full result, then
+intercepts the **result**, which names its function, and filters it. Two kinds of rows
 cannot be filtered from their own response alone — `engine::workers::list`
 carries a `function_count` but no per-function ids, and an observer row names
 its observed function and its target without their metadata — so the filter
@@ -38,9 +37,8 @@ sequenceDiagram
   participant P as rbac-proxy
   participant E as engine
   W->>P: InvokeFunction{ engine::workers::list, invocation_id }
-  P->>P: record pending-override[invocation_id] = "engine::workers::list"
   P->>E: forward unchanged
-  E-->>P: InvocationResult{ invocation_id, result: <full, unfiltered> }
+  E-->>P: InvocationResult{ invocation_id, function_id, result: <full, unfiltered> }
   P->>P: result := filter_for_session(fn, result, ProxySession)
   P-->>W: InvocationResult{ invocation_id, result: <filtered> }
 ```
