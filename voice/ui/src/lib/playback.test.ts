@@ -171,12 +171,18 @@ describe('browser-owned read aloud', () => {
     playback.resume()
     expect(playback.getState().phase).toBe('speaking')
     expect(audio.play).toHaveBeenCalledTimes(2)
+    // The event of the pause before comes only now, and it plays again.
+    audio.onpause?.()
+    expect(playback.getState().phase).toBe('speaking')
+    audio.paused = true
     audio.onpause?.()
     expect(playback.getState().phase).toBe('paused')
+    audio.paused = false
     audio.onplay?.()
     expect(playback.getState().phase).toBe('speaking')
     // The end of a clip is no pause.
     audio.ended = true
+    audio.paused = true
     audio.onpause?.()
     expect(playback.getState().phase).toBe('speaking')
   })
