@@ -66,10 +66,11 @@ shows on which days you worked. It's for the person: the page has it.
 
 ## What the numbers say
 
-- **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it. The
-  engine forgets its counts when it stops, and this worker reads them every five minutes and when it is stopped itself,
-  so a crash loses up to five minutes. When it was away over midnight, the calls of that time are on no day, because
-  nobody knows on which they belong. The day on which you install it is never complete.
+- **`complete: false` means "at least".** A day is complete when the engine and this worker were there for all of it.
+  The engine forgets its counts when it stops, and this worker reads them every five minutes and when it is stopped
+  itself, so a crash loses up to five minutes. The engine has no event for its counts, so there is none to wait for.
+  When it was away over midnight, the calls of that time are on no day, because nobody knows on which they belong. The
+  day on which you install it is never complete.
 - **Days are UTC,** as in the harness. A call within minutes of midnight may be on the day beside it.
 - **Every call counts,** also those workers make among themselves, and this worker's own. A call that a worker answers
   itself, without the engine, is told to the engine every ten seconds, so the last few are missing when a worker stops.

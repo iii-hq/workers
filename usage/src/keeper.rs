@@ -15,9 +15,11 @@ use crate::ledger::{Counts, Day, Open, Reading};
 use crate::names::counted;
 use crate::records::{Records, failed, read};
 
-/// Days kept, as the harness keeps its tokens and cost.
+/// Days kept, the open one with them.
 pub const KEPT_DAYS: usize = 400;
-/// Between two readings: the most that is lost when the engine stops.
+/// Between two readings: the most that is lost when the engine stops. The
+/// engine has no event for its counts, and an observer on every function would
+/// add a call to each call it counts.
 const EVERY_MS: i64 = 5 * 60_000;
 const RETRY: Duration = Duration::from_secs(10);
 /// Failures in a row that somebody should hear of.
@@ -124,8 +126,11 @@ impl Keeper {
                 rows.insert(day, row);
             }
         }
-        if (from..=to).contains(&open.day) {
-            rows.insert(open.day, open.so_far);
+        let open_day = (open.day, open.so_far);
+        for (day, row) in open.over.into_iter().chain([open_day]) {
+            if (from..=to).contains(&day) {
+                rows.insert(day, row);
+            }
         }
         Ok(rows)
     }
@@ -142,6 +147,7 @@ impl Keeper {
             self.records.set_closed(*day, None).await?;
         }
         open.closed.retain(|day| !days.contains(day));
+        open.over = None;
         let today = (from..=to).contains(&open.day);
         if today {
             open.so_far = Day::default();
@@ -152,33 +158,40 @@ impl Keeper {
 
     /// Reads the counts into the open day and closes it when it is over. Every
     /// step starts from what is stored, so it goes on wherever the one before
-    /// stopped, its answer lost or not.
+    /// stopped, its answer lost or not: also when State has forgotten what was
+    /// not on disk yet.
     async fn reading(&self, now: i64) -> Result<Open, Error> {
         let (open, stored) = self.records.open().await?;
         let reading = self.ask(now).await?;
         let mut next = match open {
             None => Open::begin(reading),
             Some(open) => {
+                if let Some((day, row)) = &open.over {
+                    // First on disk, then the row: State may only have it in
+                    // memory yet.
+                    self.records.set_open(&stored, &open).await?;
+                    self.records.set_closed(*day, Some(row)).await?;
+                }
                 let today = day_of(now);
                 let there = open.closed.contains(&today) && today != open.day;
                 let there = match there {
                     true => self.records.closed(today).await?,
                     false => None,
                 };
-                let (next, over) = open.read(reading, there);
-                if let Some((day, row)) = over {
-                    self.records.set_closed(day, Some(&row)).await?;
-                }
-                next
+                open.read(reading, there)
             }
         };
         // Counted, not measured from today: a clock that is wrong once takes
         // one day at most.
-        while next.closed.len() > KEPT_DAYS {
-            self.records.set_closed(next.closed[0], None).await?;
-            next.closed.remove(0);
+        while next.closed.len() >= KEPT_DAYS {
+            let oldest = next.closed.remove(0);
+            self.records.set_closed(oldest, None).await?;
+            next.over = next.over.filter(|(day, _)| *day != oldest);
         }
         self.records.set_open(&stored, &next).await?;
+        if let Some((day, row)) = &next.over {
+            self.records.set_closed(*day, Some(row)).await?;
+        }
         Ok(next)
     }
 

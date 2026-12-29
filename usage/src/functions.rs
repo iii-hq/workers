@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::engine::Engine;
 use crate::export::{self, ExportRequest};
 use crate::keeper::{Keeper, now_ms};
-use crate::report::{self, ReportRequest, bad_request, day};
+use crate::report::{self, Other, ReportRequest, bad_request, day, only};
 
 pub const REPORT_FN: &str = "usage::report";
 pub const FORGET_FN: &str = "usage::forget";
@@ -38,6 +38,9 @@ pub struct ForgetRequest {
     /// Every day there is.
     #[serde(default)]
     pub all: bool,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub other: Other,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -47,6 +50,7 @@ pub struct Forgotten {
 }
 
 pub async fn forget(keeper: &Keeper, asked: &ForgetRequest, now: i64) -> Result<Forgotten, Error> {
+    only("`from`, `to` and `all`", &asked.other)?;
     let (from, to) = match (&asked.from, &asked.to, asked.all) {
         (Some(from), Some(to), false) => (day("from", from)?, day("to", to)?),
         (None, None, true) => (0, i64::MAX),
