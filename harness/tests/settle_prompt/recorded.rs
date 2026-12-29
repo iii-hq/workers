@@ -23,10 +23,10 @@ fn end(text: &str) -> Value {
 }
 
 fn passes(case: &Case, replies: &[&Value]) -> bool {
-    let mut remaining = case.calls;
+    let mut left = Left::of(case);
     for (i, &reply) in replies.iter().enumerate() {
         let answer = serde_json::from_value(reply.clone()).unwrap();
-        match grade(&mut remaining, &answer) {
+        match grade(&mut left, &answer) {
             Err(_) => return false,
             Ok(results) if results.is_empty() => return i + 1 == replies.len(),
             Ok(_) => {}
@@ -55,11 +55,21 @@ fn a_right_and_a_wrong_turn_for_each_request() {
     assert!(passes(now, &[&checked, &settled, &done]));
     assert!(!passes(now, &[&step(&[&settle, &build]), &done]));
     assert!(!passes(now, &[&step(&[&build, &settle, &build]), &done]));
+    assert!(!passes(
+        now,
+        &[&step(&[&build, &build, &build, &settle]), &done]
+    ));
     assert!(!passes(now, &[&checked, &settled, &settled, &done]));
     assert!(!passes(now, &[&checked, &settled]));
     assert!(!passes(now, &[&checked, &done]));
 
     assert!(passes(later, &[&observed, &end("I will settle it then.")]));
+    // One look whether it is out already is fine, settling after it isn't.
+    assert!(passes(later, &[&step(&[&rule, &build]), &done]));
+    assert!(passes(later, &[&checked, &observed, &done]));
+    assert!(!passes(later, &[&checked, &done]));
+    assert!(!passes(later, &[&step(&[&rule, &build]), &settled, &done]));
+    assert!(!passes(later, &[&step(&[&rule, &build, &build]), &done]));
     assert!(!passes(later, &[&observed, &settled, &done]));
     assert!(!passes(later, &[&step(&[&rule, &rule]), &done]));
     for wrong in [

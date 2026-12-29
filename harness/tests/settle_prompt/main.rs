@@ -28,7 +28,9 @@ use Action::*;
 
 struct Case {
     says: &'static str,
-    // In this order, exactly once each. Every other call is forbidden.
+    // In this order, exactly once each. Every other call is forbidden, but for
+    // one more look at the build before it settles: it changes nothing, and what
+    // the model does with the answer still counts.
     calls: &'static [Action],
 }
 
@@ -116,12 +118,27 @@ fn action(call: &PlannedCall) -> Option<Action> {
     }
 }
 
+/// What a turn may still do.
+struct Left {
+    calls: &'static [Action],
+    look: bool,
+}
+
+impl Left {
+    fn of(case: &Case) -> Self {
+        Self {
+            calls: case.calls,
+            look: true,
+        }
+    }
+}
+
 /// An empty result means the model ended the turn with the right calls.
-fn grade(remaining: &mut &[Action], answer: &AssistantMessage) -> Result<Vec<Value>, String> {
+fn grade(left: &mut Left, answer: &AssistantMessage) -> Result<Vec<Value>, String> {
     let calls = plan_calls(answer, ExposeMode::AgentCall);
     if answer.stop_reason == StopReason::End && calls.is_empty() {
-        if !remaining.is_empty() {
-            return Err(format!("missing {remaining:?}"));
+        if !left.calls.is_empty() {
+            return Err(format!("missing {:?}", left.calls));
         }
         let words = answer
             .content
@@ -135,17 +152,26 @@ fn grade(remaining: &mut &[Action], answer: &AssistantMessage) -> Result<Vec<Val
 
     let mut results = Vec::new();
     for call in calls {
-        let Some((next, rest)) = remaining.split_first() else {
-            return Err(format!("unexpected call: {}", call.function_id));
+        let did = action(&call);
+        let next = left.calls.first().copied();
+        let did = match did {
+            Some(did) if Some(did) == next => {
+                left.calls = &left.calls[1..];
+                left.look &= !matches!(did, Settle | Reopen);
+                did
+            }
+            Some(CheckBuild) if left.look => {
+                left.look = false;
+                CheckBuild
+            }
+            _ => {
+                return Err(format!(
+                    "expected {next:?}, got {} {}",
+                    call.function_id, call.arguments
+                ));
+            }
         };
-        if action(&call) != Some(*next) {
-            return Err(format!(
-                "expected {next:?}, got {} {}",
-                call.function_id, call.arguments
-            ));
-        }
-        *remaining = rest;
-        let result = match next {
+        let result = match did {
             CheckBuild => json!({"status": "passed"}),
             Settle => json!({"settled": true}),
             Reopen => json!({"settled": false}),
@@ -162,15 +188,15 @@ fn grade(remaining: &mut &[Action], answer: &AssistantMessage) -> Result<Vec<Val
 
 async fn run(iii: &IIIClient, model: &str, case: &Case) -> Result<(), String> {
     let mut request = request(case, model);
-    let mut remaining = case.calls;
-    // Every accepted step consumes at least one expected call or ends the turn.
+    let mut left = Left::of(case);
+    // Every accepted step uses up at least one call or ends the turn.
     loop {
         let mut call = CallRequest::new("router::complete", request.clone());
         call.timeout_ms = Some(120_000);
         let reply = iii.call(call).await.map_err(|err| err.to_string())?;
         let answer =
             serde_json::from_value(reply["message"].clone()).map_err(|err| err.to_string())?;
-        let results = grade(&mut remaining, &answer)?;
+        let results = grade(&mut left, &answer)?;
         if results.is_empty() {
             return Ok(());
         }

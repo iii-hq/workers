@@ -20,8 +20,9 @@ use crate::error::HarnessError;
 pub const ID: &str = "harness::settle";
 
 pub const DESC: &str = "Say that this conversation is done: it moves under Settled in the person's \
-     list, nothing of it is touched, and the next message opens it again. Only when the person \
-     asked for it, never on your own initiative. Make it your last call. For \"once X happens, \
+     list, nothing of it is touched, and the next message opens it again. \"Settle this\" means \
+     this conversation, not a dispute. Only when the person asked for it, never on your own \
+     initiative. Make it your last call. For \"once X happens, \
      settle\", set `target.function_id` to `harness::settle` in harness::observe with `once: true`. \
      No turn starts for it. `settled: false` opens it again. Only the main conversation, never a \
      sub-agent's or a side chat's.";
