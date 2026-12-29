@@ -23,8 +23,9 @@ use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
-use super::git::{At, command};
+use super::git::{At, command, hooks_of};
 use super::index_stat::{Index, os_path};
+use super::list::listed;
 use crate::config::ShellConfig;
 
 /// Moving a clone over fewer files than this is cheaper than keeping, and
@@ -210,7 +211,17 @@ impl CheckoutCache {
 
     /// `None` for every setup this cannot reproduce.
     async fn target(&self, worktree: At<'_>) -> Option<Target> {
+        // The main checkout's hooks count, as when git does it: a relative
+        // `core.hooksPath` would lead into this worktree.
+        let all = listed(worktree).await.ok()?;
+        let main = At {
+            dir: &all.first()?.path,
+            ..worktree
+        };
+        let hooks = hooks_of(main).await.ok()?;
         let refs = [
+            "-c",
+            &hooks,
             "rev-parse",
             "--path-format=absolute",
             "--show-object-format",
