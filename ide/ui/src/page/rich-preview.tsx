@@ -13,6 +13,10 @@ export function isRichPreviewPath(path: string): boolean {
   )
 }
 
+export function isMarkdownPath(path: string): boolean {
+  return /\.(?:md|markdown)$/i.test(path)
+}
+
 export function isHtmlPath(path: string): boolean {
   const lower = path.toLowerCase()
   return lower.endsWith('.html') || lower.endsWith('.htm')

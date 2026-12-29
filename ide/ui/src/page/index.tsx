@@ -114,6 +114,7 @@ import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
+import { isMarkdownPath } from './rich-preview'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,
@@ -1019,7 +1020,8 @@ export function ShellExplorerPage({
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
         applyTreeChanges([{ rel, kind: 'created', dir: kind === 'folder' }])
         afterDiskChange()
-        if (kind === 'file') openFileTab(rel, { pin: true })
+        // At its first line: to be written, so in its source.
+        if (kind === 'file') openFileTab(rel, { pin: true, line: 1 })
       },
       rename: async (from, to, isDir) => {
         const currentRoot = rootRef.current
@@ -2945,6 +2947,7 @@ export function ShellExplorerPage({
                 cache={cacheRef.current}
                 cacheEpoch={fileBump}
                 createObjectUrl={objectUrlsRef.current.create}
+                richPreview={editorPrefs.renderMarkdown && isMarkdownPath(activeFilePath)}
                 wordWrap={diffOptions.wordWrap}
                 reveal={revealLineRequest?.path === activeFilePath ? revealLineRequest : null}
                 onRevealHandled={onRevealHandled}
