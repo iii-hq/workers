@@ -823,6 +823,9 @@ rules:
   - home::apply
   - home::undo
   - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -913,10 +916,12 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # tailscale::devices::* has no rule on purpose, reads included: with an admin
-  # API credential they read owners, hostnames and subnet routes across the
-  # credential's whole inventory, so they fall through to needs_approval
-  # unless an operator grants that inventory access.
+  # tailscale::devices::*, keys::*, dns::config::*, users::* and
+  # tailnet::settings::* have no rule on purpose, reads included: with an admin
+  # API credential they read every user's login, hostnames, subnet routes, what
+  # each auth key and OAuth client may do, internal domains and security
+  # settings across the credential's whole inventory, so they fall through to
+  # needs_approval unless an operator grants that access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -961,12 +966,14 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create/branch create/commit create) and
-  # the escape hatches
-  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
-  # including writes) stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search,
+  # and gist revisions/comments) are safe reads. Mutations (create/
+  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
+  # create/branch create/commit create, and every gist write) and the escape
+  # hatches (github::exec — arbitrary gh commands; github::api — any REST
+  # endpoint including writes) stay at the needs_approval default. So do
+  # github::gist::list, which returns the links of secret gists (they open
+  # without a login), and github::gist::view, which returns their contents.
   - github::info
   - github::pr::list
   - github::pr::view
@@ -991,6 +998,8 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind its native UI; that UI's writes (issue::reopen,
   # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
   # pr::viewed) keep needs_approval.
