@@ -22,7 +22,9 @@ export class SeveralFilesError extends Error {
     readonly files: string[],
     /** The chat's folder. */
     readonly root: string,
-    readonly more: boolean,
+    /** More than `files`: in the chat's folder, where the search finds them, or
+        only elsewhere. */
+    readonly more: false | 'here' | 'elsewhere',
     /** The path as the reply has it. */
     readonly path: string,
   ) {
@@ -124,6 +126,7 @@ export async function findChatFile(
   }
   let found: string[] = []
   let cut = false
+  let inFolder: Awaited<ReturnType<typeof search>>
   // Whatever isn't clear is for the IDE to say, about the path as written. The
   // worker answers alike for a file that isn't there and one it protects.
   try {
@@ -132,7 +135,7 @@ export async function findChatFile(
     const folders = (await worked?.().catch(() => [])) ?? []
     const looked = await Promise.all(folders.map(lookWhereItWorked))
     const hits = looked.flatMap(({ hit }) => hit ?? [])
-    const inFolder = await search(root)
+    inFolder = await search(root)
     if (inFolder.files.length === 0 && looked.some((at) => at.unclear))
       return written
     found = [...new Set([...hits, ...inFolder.files])]
@@ -168,6 +171,11 @@ export async function findChatFile(
   }
   if (found.length <= 1) return found[0] ?? written
   const shown = found.slice(0, SHOWN)
-  const more = cut || found.length > shown.length
+  const here = (files: string[]) =>
+    files.filter((file) => inFolder.files.includes(file)).length
+  const more =
+    inFolder.cut || here(found) > here(shown)
+      ? 'here'
+      : (cut || found.length > shown.length) && 'elsewhere'
   throw new SeveralFilesError(shown, root, more, path)
 }

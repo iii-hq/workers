@@ -11,7 +11,7 @@ import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
 import { agentFolders } from './agent-folders'
 import type { FileMentionRef } from './file-mention-token'
-import { findChatFile } from './find-chat-file'
+import { findChatFile, SeveralFilesError } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
 import { fetchCallArguments } from './sessions/api'
 import { getExtPage } from './ui-slots'
@@ -254,6 +254,15 @@ export function ChatFileNavigation({
         // Another link was clicked meanwhile: no menu of this one any more.
         if (sequence !== requestSeq.current || intent !== latestFileIntent)
           return null
+        // The search looks in the folder the chat has now.
+        if (
+          error instanceof SeveralFilesError &&
+          error.more &&
+          directory.path !== workingDir
+        ) {
+          const { files, root, path } = error
+          throw new SeveralFilesError(files, root, 'elsewhere', path)
+        }
         throw error
       })
       if (found === null) return

@@ -180,13 +180,22 @@ describe('findChatFile', () => {
     // As the disk has them: 1, 10, 11, 2.
     const onDisk = [...files].sort()
     const { files: named, more } = await find('x.ts', onDisk).catch((e) => e)
-    expect([named, more]).toEqual([files.slice(0, 8), true])
+    expect([named, more]).toEqual([files.slice(0, 8), 'here'])
     const few = findChatFile(
       'x.ts',
       '/repo',
       worker(files.slice(0, 2), { truncated: true }),
     )
-    await expect(few).rejects.toMatchObject({ more: true })
+    await expect(few).rejects.toMatchObject({ more: 'here' })
+  })
+
+  it('says when the others are only elsewhere', async () => {
+    const there = Array.from({ length: 9 }, (_, i) => `/new/${i}/x.ts`)
+    const files = ['/new/.git', ...there]
+    await expect(find('x.ts', files, '/new')).rejects.toMatchObject({
+      files: there.slice(0, 8),
+      more: 'elsewhere',
+    })
   })
 
   it('leaves the choice open when the search is cut off after one', async () => {
@@ -194,7 +203,7 @@ describe('findChatFile', () => {
     const found = findChatFile('a.ts', '/repo', disk, async () => ['/other'])
     await expect(found).rejects.toMatchObject({
       files: ['/other/a.ts', '/repo/src/a.ts'],
-      more: true,
+      more: 'here',
     })
   })
 

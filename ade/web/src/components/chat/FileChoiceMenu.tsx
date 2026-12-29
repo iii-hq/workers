@@ -1,4 +1,4 @@
-import { type RefObject, useRef } from 'react'
+import { type RefObject, useId, useRef } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,18 +21,26 @@ export function FileChoiceMenu({
   link: RefObject<HTMLButtonElement | null>
   onChoose: (path: string) => void
 }) {
+  const moreId = useId()
   const searches = useRef(false)
   return (
-    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(isOpen) => {
+        if (isOpen || !searches.current) return
+        searches.current = false
+        // Once the menu is gone: the search gives the keyboard back to what had
+        // it before.
+        link.current?.focus()
+        requestPaletteOpen({ query: `#${choice.path}` })
+      }}
+    >
       <DropdownMenuContent
         anchor={link}
-        // The search has the keyboard then.
-        finalFocus={() => {
-          const elsewhere = searches.current
-          searches.current = false
-          return elsewhere ? false : link.current
-        }}
+        finalFocus={link}
         aria-label="Files this link can mean"
+        aria-describedby={choice.more === 'elsewhere' ? moreId : undefined}
         className="max-w-[min(32rem,calc(100vw-20px))]"
       >
         {choice.files.map((path) => {
@@ -52,16 +60,20 @@ export function FileChoiceMenu({
             </DropdownMenuItem>
           )
         })}
-        {choice.more ? (
+        {choice.more === 'here' ? (
           <DropdownMenuItem
-            className="text-xs text-ink-faint"
+            className="text-xs text-ink-faint [overflow-wrap:anywhere]"
             onSelect={() => {
               searches.current = true
-              requestPaletteOpen({ query: `#${choice.path}` })
             }}
           >
-            More files fit: search them all
+            {`More files fit: search ${choice.root.slice(choice.root.lastIndexOf('/') + 1)}`}
           </DropdownMenuItem>
+        ) : null}
+        {choice.more === 'elsewhere' ? (
+          <p id={moreId} className="px-2 py-1 text-xs text-ink-faint">
+            More files fit
+          </p>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

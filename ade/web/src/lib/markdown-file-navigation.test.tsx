@@ -496,7 +496,7 @@ describe('chat file navigation', () => {
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ]
     /** Clicks the link and waits for the menu. */
-    async function ask(more = false) {
+    async function ask(more: SeveralFilesError['more'] = false) {
       findChatFile.mockRejectedValue(
         new SeveralFilesError(files, '/repo', more, 'x.ts'),
       )
@@ -506,7 +506,9 @@ describe('chat file navigation', () => {
         </ChatFileNavigation>,
       )
       await click()
-      await vi.waitFor(() => expect(rows()).toHaveLength(more ? 3 : 2))
+      await vi.waitFor(() =>
+        expect(rows()).toHaveLength(more === 'here' ? 3 : 2),
+      )
     }
 
     it('shows them in a menu, with their folders, and opens the chosen one', async () => {
@@ -527,15 +529,29 @@ describe('chat file navigation', () => {
     })
 
     it('leads to the search when there are more', async () => {
-      const searched = vi.fn()
+      // Where the search gives the keyboard back to when it closes.
+      let opener: Element | null = null
+      const searched = vi.fn(() => {
+        opener = document.activeElement
+      })
       const stop = onPaletteOpenRequest(searched)
-      await ask(true)
-      expect(rows()[2].textContent).toBe('More files fit: search them all')
+      await ask('here')
+      expect(rows()[2].textContent).toBe('More files fit: search repo')
       await act(async () => rows()[2].click())
-      expect(searched).toHaveBeenCalledWith({ query: '#x.ts' })
+      await vi.waitFor(() =>
+        expect(searched).toHaveBeenCalledExactlyOnceWith({ query: '#x.ts' }),
+      )
       expect(opened).not.toHaveBeenCalled()
       expect(rows()).toHaveLength(0)
+      expect(opener).toBe(container.querySelector('button'))
       stop()
+    })
+
+    it('only says so when the search does not find them', async () => {
+      await ask('elsewhere')
+      const menu = document.querySelector('[role="menu"]')
+      const said = menu?.getAttribute('aria-describedby') ?? ''
+      expect(document.getElementById(said)?.textContent).toBe('More files fit')
     })
 
     it('opens no menu under the hands of somebody who writes by now', async () => {
