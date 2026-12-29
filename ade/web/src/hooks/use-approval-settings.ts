@@ -36,6 +36,8 @@ interface UseApprovalSettingsResult {
  * are logged, and the user-facing fallback is the prompt still appearing
  * (Manual mode default). A refused mode also goes to `modeError`: the picker
  * goes back to the mode that still holds, and the person is told why.
+ * `approveAlways` rejects as well: the call it was given for keeps waiting, and
+ * its card says why.
  */
 export function useApprovalSettings(
   sessionId: string,
@@ -267,6 +269,7 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId && previous) {
           setSettings(previous)
         }
+        throw err
       }
     },
     [sessionId],
