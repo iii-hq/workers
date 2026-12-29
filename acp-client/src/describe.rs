@@ -327,7 +327,7 @@ mod tests {
     fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
         assert_eq!(
             describe(&codex_through_npx(), None)["description"],
-            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.13.0`, over ACP"
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/codex-acp@2.18.0`, over ACP"
         );
         // An entry of the person's shows its command alone: its args may hold a secret.
         let mine = AgentEntry {
@@ -345,7 +345,7 @@ mod tests {
         let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
         assert_eq!(
             describe(&codex_through_npx(), Some(&failed))["detail"],
-            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.13.0` from npm; \
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/codex-acp@2.18.0` from npm; \
              a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
              and the next recheck runs it. Turn it off with `\"agents\": {\"codex\": {\"disabled\": true}}`."
         );

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ExtOverlays } from '@/components/ExtOverlays'
+import { EngineHost } from '@/components/engine/EngineHost'
 import { Sheet } from '@/components/ui/Sheet'
 import {
   hashForSettingsLanding,
@@ -89,6 +90,7 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        <EngineHost />
         {settingsOpen ? (
           <ConfigurationOverlay
             theme={theme}

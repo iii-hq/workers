@@ -635,7 +635,10 @@ impl LocalService {
         Ok(url.into())
     }
 
-    fn emit(&self, event: ObjectEventNormalized) {
+    /// Under the commit lock of `directory`, so the changes of one key are
+    /// told in the order they were made.
+    fn emit(&self, directory: &Path, event: ObjectEventNormalized) {
+        self.dispatcher.committed(directory, &event);
         let dispatcher = self.dispatcher.clone();
         tokio::spawn(async move {
             if !dispatcher.dispatch(event).await {
@@ -907,7 +910,7 @@ impl LocalBackend {
     }
 
     fn emit_created(&self, metadata: &StoredMetadata) {
-        self.service.emit(ObjectEventNormalized {
+        let event = ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key: metadata.key.clone(),
             size: metadata.size,
@@ -916,12 +919,14 @@ impl LocalBackend {
             created_at: Some(metadata.last_modified),
             deleted_at: None,
             event_kind: EventKind::Created,
+            old_version: false,
             raw_event_id: random_event_id(),
-        });
+        };
+        self.service.emit(&self.store.bucket_root, event);
     }
 
     fn emit_deleted(&self, key: String) {
-        self.service.emit(ObjectEventNormalized {
+        let event = ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key,
             size: 0,
@@ -930,8 +935,10 @@ impl LocalBackend {
             created_at: None,
             deleted_at: Some(Utc::now()),
             event_kind: EventKind::Deleted,
+            old_version: false,
             raw_event_id: random_event_id(),
-        });
+        };
+        self.service.emit(&self.store.bucket_root, event);
     }
 
     async fn abort_upload(pending: PendingUpload) {
@@ -1183,6 +1190,7 @@ impl Backend for LocalBackend {
             etag: metadata.etag,
             last_modified: metadata.last_modified,
             size: metadata.size,
+            may_need_key: false,
         })
     }
 
@@ -1211,9 +1219,45 @@ impl Backend for LocalBackend {
         tokio::fs::remove_file(&metadata_path)
             .await
             .map_err(|error| provider_error(format!("delete object metadata: {error}")))?;
-        drop(_guard);
         self.emit_deleted(req.key);
         Ok(DeleteResp { deleted: true })
+    }
+
+    /// One pass over the bucket's metadata. Its pages would each read all of
+    /// it again.
+    async fn scan(
+        &self,
+        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<()> + Send),
+    ) -> Result<(), BackendError> {
+        let root = self.store.bucket_root.join(OBJECTS_DIR);
+        let (batches, mut next) = tokio::sync::mpsc::channel(1);
+        let walk = tokio::task::spawn_blocking(move || {
+            let mut batch = Vec::with_capacity(SCAN_BATCH);
+            let walked = each_metadata(&root, &mut |metadata| {
+                batch.push(metadata.into());
+                // Closed: nobody reads any more, whatever the bucket holds.
+                if batches.is_closed()
+                    || (batch.len() == SCAN_BATCH
+                        && batches.blocking_send(std::mem::take(&mut batch)).is_err())
+                {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            });
+            if !batch.is_empty() {
+                let _ = batches.blocking_send(batch);
+            }
+            walked
+        });
+        while let Some(batch) = next.recv().await {
+            if visit(batch).is_break() {
+                break;
+            }
+        }
+        drop(next);
+        walk.await
+            .map_err(|error| provider_error(format!("join local metadata scan: {error}")))?
+            .map_err(|error| provider_error(format!("read the local bucket: {error}")))
     }
 
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError> {
@@ -1259,13 +1303,7 @@ impl Backend for LocalBackend {
         for (_, entry) in selected {
             match entry {
                 ListEntry::Prefix(prefix) => common_prefixes.push(prefix),
-                ListEntry::Object(metadata) => objects.push(ObjectSummary {
-                    key: metadata.key,
-                    etag: metadata.etag,
-                    size: metadata.size,
-                    last_modified: metadata.last_modified,
-                    content_type: Some(metadata.content_type),
-                }),
+                ListEntry::Object(metadata) => objects.push(metadata.into()),
             }
         }
         Ok(ListResp {
@@ -1480,11 +1518,11 @@ impl Backend for LocalBackend {
                 provider_error(format!("remove the moved source's metadata: {error}")),
             ),
         };
-        drop(guard);
         self.emit_created(&stored);
         if source_removal.deleted {
             self.emit_deleted(req.source_key.clone());
         }
+        drop(guard);
         Ok(Some(MoveResp {
             etag: stored.etag,
             size: stored.size,
@@ -1508,12 +1546,20 @@ impl Backend for LocalBackend {
         }))
     }
 
+    fn directory(&self) -> Option<&Path> {
+        Some(&self.store.bucket_root)
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
 
     fn provider(&self) -> &'static str {
         "local"
+    }
+
+    fn source(&self) -> String {
+        super::source_name("local", None, &[&self.store.bucket_root.to_string_lossy()])
     }
 }
 
@@ -1891,40 +1937,78 @@ enum ListEntry {
     Object(StoredMetadata),
 }
 
+impl From<StoredMetadata> for ObjectSummary {
+    fn from(metadata: StoredMetadata) -> Self {
+        Self {
+            key: metadata.key,
+            etag: metadata.etag,
+            size: metadata.size,
+            last_modified: metadata.last_modified,
+            content_type: Some(metadata.content_type),
+        }
+    }
+}
+
 fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
     let mut out = Vec::new();
-    let Ok(shards) = std::fs::read_dir(root) else {
-        return Ok(out);
-    };
-    for shard in shards.flatten() {
-        let Ok(kind) = shard.file_type() else {
-            continue;
-        };
-        if !kind.is_dir() {
+    // What cannot be read is left out of a listing.
+    let _ = each_metadata(root, &mut |metadata| {
+        out.push(metadata);
+        ControlFlow::Continue(())
+    });
+    Ok(out)
+}
+
+/// Show `visit` the metadata of every object under `root`, until it answers
+/// `Break`. A folder that cannot be read leaves its objects out; the others
+/// are shown all the same, and the failure is the answer in the end.
+fn each_metadata(
+    root: &Path,
+    visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
+) -> std::io::Result<()> {
+    let mut whole = Ok(());
+    for shard in std::fs::read_dir(root)? {
+        match shard.and_then(|shard| each_in_shard(&shard, visit)) {
+            Ok(ControlFlow::Continue(())) => {}
+            Ok(ControlFlow::Break(())) => return Ok(()),
+            // Removed since the directory above it was read.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => whole = Err(error),
+        }
+    }
+    whole
+}
+
+fn each_in_shard(
+    shard: &std::fs::DirEntry,
+    visit: &mut dyn FnMut(StoredMetadata) -> ControlFlow<()>,
+) -> std::io::Result<ControlFlow<()>> {
+    if !shard.file_type()?.is_dir() {
+        return Ok(ControlFlow::Continue(()));
+    }
+    for file in std::fs::read_dir(shard.path())? {
+        let path = file?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(shard.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
-                continue;
-            }
-            match std::fs::read(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    serde_json::from_slice::<StoredMetadata>(&bytes)
-                        .map_err(|error| error.to_string())
-                }) {
-                Ok(metadata) => out.push(metadata),
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), error = %error, "skipping corrupt local object metadata")
+        match std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                serde_json::from_slice::<StoredMetadata>(&bytes).map_err(|error| error.to_string())
+            }) {
+            Ok(metadata) => {
+                if visit(metadata).is_break() {
+                    return Ok(ControlFlow::Break(()));
                 }
+            }
+            // Removed since the directory was read.
+            Err(_) if !path.exists() => {}
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "skipping corrupt local object metadata")
             }
         }
     }
-    Ok(out)
+    Ok(ControlFlow::Continue(()))
 }
 
 /// Remove the staging files (`*.upload`) older than [`STALE_UPLOAD_AGE`]
@@ -2102,6 +2186,67 @@ mod tests {
                     .await,
                 Err(BackendError::PresignUnsupported(_))
             ));
+        }
+    }
+
+    /// A reading for the newest files says it could not see them all; a
+    /// listing still answers what it can.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_read_fails_the_scan() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, backend, prepared) = backend(false).await;
+        for n in 0..20 {
+            backend
+                .put(PutReq {
+                    key: format!("{n}.txt"),
+                    body: b"x".to_vec(),
+                    content_type: "text/plain".into(),
+                    cache_control: None,
+                    metadata: HashMap::new(),
+                    if_none_match: false,
+                })
+                .await
+                .unwrap();
+        }
+        let scan = async || {
+            let mut seen = 0;
+            let mut visit = |objects: Vec<ObjectSummary>| {
+                seen += objects.len();
+                ControlFlow::Continue(())
+            };
+            let done = backend.scan(&mut visit).await;
+            (done, seen)
+        };
+        assert!(matches!(scan().await, (Ok(()), 20)));
+        let objects = backend.directory().unwrap().join(OBJECTS_DIR);
+        let shards = std::fs::read_dir(objects).unwrap().flatten();
+        let shard = shards.map(|shard| shard.path()).find(|path| path.is_dir());
+        let shard = shard.unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        // Root reads it all the same.
+        let closed = std::fs::read_dir(&shard).is_err();
+        let (done, _) = scan().await;
+        let listed = backend
+            .list(ListReq {
+                limit: 100,
+                prefix: String::new(),
+                cursor: None,
+                delimiter: None,
+            })
+            .await;
+        mode(0o755);
+        drop(prepared);
+        if closed {
+            assert!(
+                matches!(done, Err(BackendError::Provider { .. })),
+                "{done:?}"
+            );
+            let listed = listed.unwrap().objects.len();
+            assert!((1..20).contains(&listed), "{listed}");
         }
     }
 
