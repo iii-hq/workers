@@ -176,9 +176,9 @@ pub fn is_staging_name(name: &str) -> bool {
         && pid.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Held by whatever in this worker reads a profile of the agents folder,
-/// decides, and writes the file: what it read is then still there when it
-/// writes. (An editor outside this worker takes no part in it.)
+/// Held by whatever in this worker reads a profile of the agents folder, or
+/// a kit's file, decides, and writes or deletes it: what it read is then
+/// still there when it does. (An editor outside this worker takes no part.)
 static AGENT_WRITES: Mutex<()> = Mutex::new(());
 
 pub(crate) fn lock_agent_writes() -> MutexGuard<'static, ()> {

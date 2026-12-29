@@ -284,6 +284,8 @@ struct MockCompose {
     /// Runs once when `compose::remove` is called: something that happens
     /// while the apply is busy with workers.
     on_remove: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The same for `compose::add`.
+    on_add: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockCompose {
@@ -296,6 +298,7 @@ impl MockCompose {
             present_at_add: Mutex::new(vec![]),
             ops: Mutex::new(BTreeMap::new()),
             on_remove: Mutex::new(None),
+            on_add: Mutex::new(None),
         }
     }
 }
@@ -316,6 +319,9 @@ impl ComposeControl for MockCompose {
         ));
         let present = self.watch.iter().any(|p| p.exists());
         self.present_at_add.lock().unwrap().push(present);
+        if let Some(hook) = self.on_add.lock().unwrap().take() {
+            hook();
+        }
         let status = if *self.fail_add.lock().unwrap() {
             "failed"
         } else {
@@ -1675,6 +1681,175 @@ async fn removal_deletes_intact_files_keeps_edited_and_drops_the_lock() {
     // Last kit removed: the lock file goes away.
     assert!(!p.env.lock_path.exists());
     assert!(!p.env.skills_folder.join("acme/team/legacy").exists());
+}
+
+const EDITED: &str = "---\nname: Reviewer\n---\nEdited while the workers installed.\n";
+
+/// Version 1.2.0 leaves out the reviewer and `legacy`, and adds a worker.
+fn publish_without_reviewer(p: &Project) {
+    p.registry.publish(
+        "1.2.0",
+        &[
+            ("agents/planner.md", PLANNER_V2),
+            ("skills/tickets/flow.md", FLOW_V1),
+        ],
+        &[("kanban", "^1.4", "1.6.1"), ("github", "^2.0", "2.0.3")],
+    );
+}
+
+/// What an apply that deletes `agents/reviewer.md` says when somebody edited
+/// it after the plan was made.
+fn assert_reviewer_kept(p: &Project, out: &super::service::KitPlanResponse, text: &str) {
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&p.env.agents_folder.join("reviewer.md")), text);
+    let report = out.report.as_ref().unwrap();
+    let path = "agents/reviewer.md".to_string();
+    assert!(report.files_kept.contains(&path), "{report:?}");
+    assert!(!report.files_removed.contains(&path), "{report:?}");
+    let old = "skills/acme/team/legacy/old.md".to_string();
+    assert!(report.files_removed.contains(&old), "{report:?}");
+    assert!(!p.env.skills_folder.join("acme/team/legacy").exists());
+    let warning = report
+        .warnings
+        .iter()
+        .find(|w| w.code == "edited_file_kept")
+        .unwrap_or_else(|| panic!("{:?}", report.warnings));
+    assert_eq!(warning.path.as_ref(), Some(&path));
+    assert!(out.message.contains(&warning.message), "{}", out.message);
+    let lock = KitsLock::read(&p.env.lock_path).unwrap();
+    let recorded = lock.kits.get(KIT).map(|k| k.files.contains_key(&path));
+    assert_ne!(recorded, Some(true), "the kit no longer has it");
+}
+
+/// The workers' step can take minutes: a file edited meanwhile is not
+/// deleted with what the plan saw.
+#[tokio::test]
+async fn an_update_keeps_a_dropped_file_edited_while_its_workers_install() {
+    let p = project();
+    installed_v1(&p).await;
+    publish_without_reviewer(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let reviewer = p.env.agents_folder.join("reviewer.md");
+    let file = plan.files.iter().find(|f| f.id == "reviewer").unwrap();
+    assert_eq!(file.default, Some(Decision::Remove));
+    *p.compose.on_add.lock().unwrap() =
+        Some(Box::new(move || std::fs::write(&reviewer, EDITED).unwrap()));
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_reviewer_kept(&p, &out, EDITED);
+    // It is the project's own from now on: the next update asks nothing.
+    let again = plan_download(&p, KIT).await;
+    assert_eq!(again.status, PlanStatus::UpToDate, "{}", again.message);
+}
+
+#[tokio::test]
+async fn a_removal_keeps_a_file_edited_while_its_workers_go() {
+    let p = project();
+    installed_v1(&p).await;
+    let out = service::plan_remove(&p.env, &p.compose, KIT).await.unwrap();
+    let plan = out.plan.unwrap();
+    let reviewer = p.env.agents_folder.join("reviewer.md");
+    let planner = p.env.agents_folder.join("planner.md");
+    let gone = planner.clone();
+    *p.compose.on_remove.lock().unwrap() = Some(Box::new(move || {
+        std::fs::write(&reviewer, EDITED).unwrap();
+        std::fs::remove_file(&gone).unwrap();
+    }));
+    let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+        .await
+        .unwrap();
+    assert_reviewer_kept(&p, &out, EDITED);
+    // One somebody deleted meanwhile is what was asked for.
+    let planner_path = "agents/planner.md".to_string();
+    assert!(out.report.unwrap().files_removed.contains(&planner_path));
+    assert!(!p.env.lock_path.exists());
+}
+
+/// An apply that stopped midway and is tried again deletes no more than the
+/// first try would: a file kept is kept again, one that changed once more
+/// makes a new plan, and one somebody wrote anew or put back as it was,
+/// where the first try had deleted it, is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_apply_deletes_only_what_the_plan_saw() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["kept", "changed again", "written anew", "put back"] {
+        let p = project();
+        installed_v1(&p).await;
+        let out = service::plan_remove(&p.env, &p.compose, KIT).await.unwrap();
+        let plan = out.plan.unwrap();
+        let reviewer = p.env.agents_folder.join("reviewer.md");
+        let edit = |at: &Path| {
+            let at = at.to_path_buf();
+            Some(Box::new(move || std::fs::write(&at, EDITED).unwrap()) as Box<dyn FnOnce() + Send>)
+        };
+        let deleted = matches!(case, "written anew" | "put back");
+        if !deleted {
+            *p.compose.on_remove.lock().unwrap() = edit(&reviewer);
+        }
+        // legacy/old.md, after the agents, cannot be deleted at first.
+        let legacy = p.env.skills_folder.join("acme/team/legacy");
+        let allow = |mode| {
+            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        allow(0o555);
+        if writable_anyway(&legacy) {
+            return;
+        }
+        let first = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new()).await;
+        allow(0o755);
+        let err = first.unwrap_err();
+        assert!(err.contains("old.md"), "{err}");
+        assert_eq!(reviewer.exists(), !deleted);
+
+        if case == "changed again" {
+            write(&reviewer, "---\nname: R\n---\nagain\n");
+            let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+                .await
+                .unwrap();
+            assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+            assert_eq!(read(&reviewer), "---\nname: R\n---\nagain\n");
+            continue;
+        }
+        let mut text = EDITED;
+        if case == "written anew" {
+            *p.compose.on_remove.lock().unwrap() = edit(&reviewer);
+        } else if case == "put back" {
+            text = REVIEWER;
+            write(&reviewer, text);
+        }
+        let out = apply_removing_kanban(&p, &plan.plan_id, BTreeMap::new())
+            .await
+            .unwrap();
+        assert_reviewer_kept(&p, &out, text);
+    }
+}
+
+/// A crash between a deletion and its line in the journal: the plan is no
+/// longer what is on disk, so the next try makes a new one.
+#[tokio::test]
+async fn a_deletion_the_journal_missed_plans_again() {
+    for update in [true, false] {
+        let p = project();
+        installed_v1(&p).await;
+        publish_without_reviewer(&p);
+        let plan = if update {
+            plan_download(&p, KIT).await.plan
+        } else {
+            let out = service::plan_remove(&p.env, &p.compose, KIT).await;
+            out.unwrap().plan
+        };
+        let reviewer = p.env.agents_folder.join("reviewer.md");
+        std::fs::remove_file(&reviewer).unwrap();
+        let out = apply(&p, &plan.unwrap().plan_id, BTreeMap::new()).await;
+        let out = out.unwrap();
+        assert_eq!(out.status, PlanStatus::Replanned, "{}", out.message);
+        let fresh = out.plan.unwrap();
+        let out = apply(&p, &fresh.plan_id, BTreeMap::new()).await.unwrap();
+        assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+        assert!(!reviewer.exists());
+        assert_eq!(p.env.agents_folder.join("planner.md").exists(), update);
+        assert_eq!(p.env.lock_path.exists(), update);
+    }
 }
 
 // ───────────────────────── updates and listing ───────────────────────
@@ -3438,6 +3613,46 @@ async fn claude_a_failed_deletion_resumes_with_the_same_plan() {
     assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
     assert_skill_removed(&root, "iii-storage");
     assert_skill_removed(&root, "iii-database");
+}
+
+/// What an interrupted apply had deleted and somebody put back is theirs,
+/// also with the bytes the plan saw.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_a_copy_put_back_after_a_failed_deletion_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = project();
+    publish_claude_v1(&p);
+    publish_claude_v2(&p);
+    assert_eq!(download(&p, KIT, true).await.status, PlanStatus::Applied);
+    let root = claude_root(&p);
+    let before = read(&root.join("iii-storage/SKILL.md"));
+    let plan = service::plan_remove(&p.env, &p.compose, KIT)
+        .await
+        .unwrap()
+        .plan
+        .unwrap();
+    // SKILL.md is deleted first; examples/upload.md cannot be.
+    let examples = root.join("iii-storage/examples");
+    std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(examples.join("probe"), "").is_ok() {
+        // Running as root: permissions cannot make the deletion fail.
+        std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let err = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    std::fs::set_permissions(&examples, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(err.contains("upload.md"), "{err}");
+    assert!(!root.join("iii-storage/SKILL.md").exists());
+    assert!(examples.join("upload.md").exists());
+    let skill = root.join("iii-storage/SKILL.md");
+    write(&skill, &before);
+    let out = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    assert_eq!(out.status, PlanStatus::Applied, "{}", out.message);
+    assert_eq!(read(&skill), before);
+    assert!(!examples.exists());
+    let kept = "claude-skills/iii-storage/SKILL.md".to_string();
+    assert!(out.report.unwrap().files_kept.contains(&kept));
 }
 
 /// [`apply`], with the caller also removing the `kanban` container.

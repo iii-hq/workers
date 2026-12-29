@@ -734,6 +734,7 @@ pub async fn apply_plan(
             .ok_or_else(|| ApplyError::Failed(format!("invalid install path {}", file.path)))?;
         let skill = SkillFolder::of(&file.path);
         let claude_root = skill.as_ref().and_then(|s| env.target_root(s.target));
+        let mut kept_after_all = false;
         if let Some(text) = &action.write {
             let journaled = progress.written.get(&file.path).map(String::as_str);
             let written = match claude_root {
@@ -787,24 +788,29 @@ pub async fn apply_plan(
                 file.ours.clone(),
             ));
         } else if action.delete {
-            if abs.exists() {
-                crate::sources::mark_self_write(&abs);
-                if let Err(e) = std::fs::remove_file(&abs) {
-                    let e = format!("delete {}: {e}", abs.display());
+            let seen = still_to_delete(&progress, &file.path, file.ours.as_ref());
+            match remove_project_file(&abs, &file.path, seen) {
+                Ok(None) => {
+                    prune_empty_dirs(&abs, &env.skills_folder);
+                    progress.written.insert(file.path.clone(), String::new());
+                    report.files_removed.push(file.path.clone());
+                }
+                Ok(Some(seen)) => {
+                    kept_after_all = true;
+                    keep_edited(&mut progress, &mut report, &file.path, seen, &plan.kit);
+                }
+                Err(e) => {
                     set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                     progress.error = Some(e.clone());
                     save_progress(env, &mut record, &progress, on_progress);
                     return Err(ApplyError::Failed(e));
                 }
-                prune_empty_dirs(&abs, &env.skills_folder);
             }
-            progress.written.insert(file.path.clone(), String::new());
-            report.files_removed.push(file.path.clone());
         } else {
             report.files_kept.push(file.path.clone());
         }
         let deferred = action.delete && claude_root.is_some();
-        if action.write.is_some() || (action.delete && !deferred) {
+        if action.write.is_some() || (action.delete && !deferred && !kept_after_all) {
             match (file.kind, skill) {
                 (_, Some(skill)) => {
                     claude_changed.insert(skill);
@@ -833,7 +839,10 @@ pub async fn apply_plan(
         };
         let reviewed: Vec<(std::path::PathBuf, Option<String>)> = files
             .iter()
-            .map(|(_, abs, ours)| (abs.clone(), ours.clone()))
+            .map(|(path, abs, ours)| {
+                let seen = still_to_delete(&progress, path, ours.as_ref());
+                (abs.clone(), seen.cloned())
+            })
             .collect();
         let no_use = claude::KnownUse::new();
         let known_use = claude_known_use.get(skill).unwrap_or(&no_use);
@@ -871,19 +880,13 @@ pub async fn apply_plan(
             let Some(path) = path_of(abs) else {
                 continue;
             };
-            // Journaled with the bytes it was kept with: a retry of this
-            // plan accepts them (and keeps the file again); a further
-            // change makes the plan stale.
-            progress.written.insert(path.clone(), seen.clone());
-            report.warnings.push(Issue {
-                code: "edited_file_kept".into(),
-                path: Some(path.clone()),
-                message: format!(
-                    "{path} changed after the plan was made, so it was kept; this project \
-                     no longer manages it."
-                ),
-            });
-            report.files_kept.push(path);
+            keep_edited(
+                &mut progress,
+                &mut report,
+                &path,
+                seen.clone(),
+                "this project",
+            );
         }
         let kept_why = match removed {
             Ok(None) => None,
@@ -1209,6 +1212,68 @@ fn write_project_file(
         return Ok(());
     }
     Err(left_alone(file))
+}
+
+/// The bytes (sha256) a file may be deleted with: those the plan saw. None
+/// once an earlier attempt of this plan has deleted it, or kept it: what is
+/// there now is what somebody wrote or put back since.
+fn still_to_delete<'a>(
+    progress: &ApplyProgress,
+    path: &str,
+    ours: Option<&'a String>,
+) -> Option<&'a String> {
+    ours.filter(|_| !progress.written.contains_key(path))
+}
+
+/// Delete a file of the project, only while it holds `seen`: the workers'
+/// step before this one can take minutes. `Some(sha256)`: it holds something
+/// else and was left as it is. (An edit an editor saves in the instant
+/// between the read and the deletion is still deleted.)
+fn remove_project_file(
+    abs: &std::path::Path,
+    path: &str,
+    seen: Option<&String>,
+) -> Result<Option<String>, String> {
+    let _writes = crate::sources::lock_agent_writes();
+    let now = match std::fs::read(abs) {
+        Ok(bytes) => sha256_hex(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "{path} cannot be read ({e}), so it was not deleted"
+            ));
+        }
+    };
+    if seen != Some(&now) {
+        return Ok(Some(now));
+    }
+    crate::sources::mark_self_write(abs);
+    std::fs::remove_file(abs)
+        .map(|()| None)
+        .map_err(|e| format!("delete {}: {e}", abs.display()))
+}
+
+/// A file this apply was to delete changed after the plan was made (`seen`
+/// is what it holds now) and stays. Journaled with those bytes: a retry of
+/// this plan accepts them and keeps the file again; a further change makes
+/// the plan stale.
+fn keep_edited(
+    progress: &mut ApplyProgress,
+    report: &mut ApplyReport,
+    path: &str,
+    seen: String,
+    manager: &str,
+) {
+    progress.written.insert(path.to_string(), seen);
+    report.files_kept.push(path.to_string());
+    report.warnings.push(Issue {
+        code: "edited_file_kept".into(),
+        path: Some(path.to_string()),
+        message: format!(
+            "{path} changed after the plan was made, so it was kept; {manager} no longer \
+             manages it."
+        ),
+    });
 }
 
 /// Write a coding agent's file for an apply nobody reviewed: what is not as

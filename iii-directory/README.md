@@ -831,6 +831,11 @@ a time:
    `compose::operation`. A failure stops here, before any file is written.
 4. **Files**, one atomic write or delete at a time, journaled in the plan so a
    retried apply recognises what it already wrote (the apply is idempotent).
+   Each file is read again right before it is deleted: one edited since the
+   plan was made, while the workers installed for example, stays as an
+   ordinary local file, in `files_kept` and with an `edited_file_kept` warning
+   in the report. So does one somebody put back after an attempt that stopped
+   midway had deleted it.
 5. **`kits.lock`**, last; then the plan is deleted and `on-change` fires.
 
 Workers added or moved get their own skills and profiles downloaded right after
