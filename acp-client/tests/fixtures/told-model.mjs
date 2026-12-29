@@ -8,6 +8,13 @@ const text = (content) => (typeof content === 'string' ? content : (content ?? [
 function reply({ messages, tools = [] }) {
   const at = messages.findLastIndex((message) => message.role === 'user')
   const said = text(messages[at]?.content)
+  if (said === 'remember the marker') return { role: 'assistant', content: 'Marker saved.' }
+  if (said === 'which marker?') {
+    const remembered = messages.some((m) => m.role === 'assistant' && text(m.content) === 'Marker saved.')
+    return { role: 'assistant', content: remembered ? 'Marker found.' : 'Forgot.' }
+  }
+  if (said === 'hold the stream') return { role: 'assistant', content: 'Still working.' }
+  if (said === 'change course') return { role: 'assistant', content: 'Changed course.' }
   const command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
   const done = messages.slice(at + 1).some((message) => message.role === 'tool')
   if (!command || done) return { role: 'assistant', content: 'Done.' }
@@ -37,8 +44,14 @@ function answer(response, asked) {
   const chunk = (choices, more) => `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices, ...more })}\n\n`
   response.writeHead(200, { 'content-type': 'text/event-stream' })
   response.write(chunk([{ index: 0, delta: message, finish_reason: null }]))
-  response.write(chunk([{ index: 0, delta: {}, finish_reason }]))
-  response.end(`${chunk([], { usage })}data: [DONE]\n\n`)
+  const finish = () => {
+    response.write(chunk([{ index: 0, delta: {}, finish_reason }]))
+    response.end(`${chunk([], { usage })}data: [DONE]\n\n`)
+  }
+  // Leave time for a steer or Stop after the first words reach the chat.
+  if (message.content !== 'Still working.') return finish()
+  const timer = setTimeout(finish, 4000)
+  response.once('close', () => clearTimeout(timer))
 }
 
 const server = createServer((request, response) => {

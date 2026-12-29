@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use support::pi_rpc;
 use support::{Started, ask_open_echo, boot_with_options, eventually};
 
 const OPEN: &str = "harness::ask::open";
@@ -24,6 +25,16 @@ struct Real {
 impl Real {
     async fn boot() -> Self {
         let agent = std::env::var("REAL_AGENT").expect("real-agents.sh names the program");
+        if agent == "pi-rpc" {
+            let mut options = acp_client::manager::ManagerOptions::default();
+            options.run.idle = Some(Duration::from_secs(2));
+            let placeholder = support::fake_agent::Scripted::new(json!({}));
+            let s = pi_rpc::start(placeholder,options).await;
+            let row = &s.manager.list().await.agents[0];
+            assert_eq!(row.state, "ready", "{row:?}");
+            ask_open_echo(&s.host);
+            return Self { s, agent, folders:tempfile::tempdir().unwrap() };
+        }
         let entry = match agent.as_str() {
             "pi" => json!({"command": "pi-acp", "args": [], "env": {"PI_SKIP_VERSION_CHECK": "1"}}),
             _ => {
@@ -35,6 +46,10 @@ impl Real {
         ask_open_echo(&s.host);
         let folders = tempfile::tempdir().unwrap();
         Self { s, agent, folders }
+    }
+
+    fn key(&self) -> &str {
+        if self.agent == "pi-rpc" { "pi" } else { "fake" }
     }
 
     fn is_opencode(&self) -> bool {
@@ -94,7 +109,7 @@ impl Real {
         let message = json!({"role": "user", "content": text, "timestamp": 0});
         let extra = json!({"cwd": folder, "message": message});
         let before = self.cards(session).len();
-        self.s.turn(session, turn, extra).await.unwrap();
+        self.s.turn_for(self.key(), session, turn, extra).await.unwrap();
         let mut asked = Vec::new();
         loop {
             let next = before + asked.len();
@@ -140,8 +155,8 @@ impl Real {
             "question_id": card["question_id"], "dismissed": false,
             "answers": [{"header": header, "choice": choice}],
             "answer_text": format!("{header}: {choice}"), "_caller_worker_id": "w"});
-        let id = "acp-fake::harness::answer";
-        self.s.host.invoke(id, answer).await.unwrap();
+        let id = format!("acp-{}::harness::answer",self.key());
+        self.s.host.invoke(&id, answer).await.unwrap();
         question["question"].as_str().unwrap().to_string()
     }
 }
@@ -231,4 +246,46 @@ async fn nothing_of_opencodes_own_gets_past_the_rules() {
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(!made(&folder), "{name} ran what nobody allowed");
     }
+}
+
+/// Only a real pi can tell us whether a running prompt accepts a steer,
+/// whether Stop interrupts it and whether the session file really resumes.
+#[tokio::test]
+#[ignore = "needs a real program: tests/real-agents.sh"]
+async fn pi_rpc_steers_stops_and_resumes_the_same_conversation() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("pi-rpc") {
+        return;
+    }
+    let real = Real::boot().await;
+    real.on("manual");
+    let s = &real.s;
+    let folder = real.folder("rpc",json!({}));
+    let shown = |session:&str| json!(s.host.transcript(session)).to_string();
+    real.say(("old","one"), &folder,"remember the marker",false).await;
+    assert!(shown("old").contains("Marker saved."), "{}",shown("old"));
+    let file = || s.host.state_value(acp_client::runtime::SESSION_SCOPE,"old").unwrap()["acp_session_id"].clone();
+    let saved = file();
+    assert!(Path::new(saved.as_str().unwrap()).is_file());
+    pi_rpc::idle(s).await;
+    real.say(("old","two"),&folder,"which marker?",false).await;
+    assert_eq!(file(),saved);
+    assert!(shown("old").contains("Marker found."), "{}",shown("old"));
+
+    for session in ["steer","stop"] {
+        let extra = json!({"cwd":folder,"message":pi_rpc::words("hold the stream")});
+        s.turn_for("pi",session,"live",extra).await.unwrap();
+        eventually("the model started answering",|| async {
+            shown(session).contains("Still working.") || real.end(session,"live").is_some()
+        }).await;
+        assert!(real.end(session,"live").is_none(),"{}",shown(session));
+        if session == "stop" {
+            pi_rpc::stop(s,session,"live").await;
+        } else {
+            pi_rpc::steer(s,session,"live","change course").await;
+            let report = s.completed(session,"live").await;
+            assert_eq!(report["status"],"completed","{report}");
+            assert!(shown(session).contains("Changed course."),"{}",shown(session));
+        }
+    }
+    s.manager.shutdown().await;
 }

@@ -7,6 +7,8 @@
 //! `cwd.jsonl` in the same folder, and appends every frame it receives, as one
 //! JSON line, to `FAKE_ACP_LOG`. Every key of the script is optional:
 //!
+//! - `pi`: a map of pi RPC commands to replies (or lists, as for `answers`).
+//!   Each reply has optional `data`, `error`, `before` and `after` events.
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
 //! - `extension` (default true): it writes the file `$III_PI_ASKS.loaded`, as
@@ -235,13 +237,20 @@ fn main() {
         joins: Mutex::new(HashMap::new()),
         held: Mutex::new(Vec::new()),
     });
+    if agent.script["pi"].is_object() {
+        agent.log(&json!({"args":args}));
+    }
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         agent.log(&frame);
-        agent.receive(frame);
+        if agent.script["pi"].is_object() {
+            agent.pi(frame);
+        } else {
+            agent.receive(frame);
+        }
     }
     if agent.script["eof_note"] == json!(true) {
         let cwd = std::env::current_dir().is_ok_and(|d| d.exists());
@@ -390,13 +399,8 @@ impl Agent {
         }
     }
 
-    fn request(&self, id: &Value, method: &str, params: &Value) {
-        self.updates(
-            &params["sessionId"],
-            &self.script["before"][method],
-            Duration::ZERO,
-        );
-        let scripted = match self.script["answers"].get(method) {
+    fn scripted(&self, table: &str, method: &str) -> Option<&Value> {
+        match self.script[table].get(method) {
             Some(Value::Array(list)) => {
                 let mut calls = self.calls.lock().unwrap();
                 let n = calls.entry(method.to_string()).or_default();
@@ -405,7 +409,32 @@ impl Agent {
                 entry
             }
             other => other,
+        }
+    }
+
+    fn pi(&self, frame: Value) {
+        let method = frame["type"].as_str().unwrap();
+        let reply = self.scripted("pi", method).unwrap_or(&Value::Null);
+        let emit = |key: &str| {
+            for event in reply[key].as_array().into_iter().flatten() {
+                self.send(event.clone());
+            }
         };
+        emit("before");
+        if method != "extension_ui_response" && reply["hang"] != true {
+            self.send(json!({"id":frame["id"],"type":"response","command":method,
+                "success":reply["error"].is_null(),"data":reply["data"],"error":reply["error"]}));
+        }
+        emit("after");
+    }
+
+    fn request(&self, id: &Value, method: &str, params: &Value) {
+        self.updates(
+            &params["sessionId"],
+            &self.script["before"][method],
+            Duration::ZERO,
+        );
+        let scripted = self.scripted("answers", method);
         let answer = match scripted {
             Some(scripted) if scripted["hang"] == json!(true) => return,
             Some(scripted) if scripted.get("exit").is_some() => {

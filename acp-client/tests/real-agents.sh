@@ -10,11 +10,13 @@ pinned=(
   "opencode-1.15|opencode|1|opencode-ai@1.15.0"
   "opencode-1.19|opencode|1|opencode-ai@1.19.6"
   "opencode-2.6|opencode|2|@opencode/cli@2.6.7"
+  "pi-rpc-1.12|pi-rpc||@earendil-works/pi-coding-agent@1.12.0"
   "pi-1.12|pi||@earendil-works/pi-coding-agent@1.12.0 pi-acp@0.0.36"
 )
 latest=(
   "opencode-1-latest|opencode|1|opencode-ai@latest"
   "opencode-2-latest|opencode|2|@opencode/cli@latest"
+  "pi-rpc-latest|pi-rpc||@earendil-works/pi-coding-agent@latest"
   "pi-latest|pi||@earendil-works/pi-coding-agent@latest pi-acp@latest"
 )
 case "${1:-pinned}" in
@@ -26,7 +28,7 @@ esac
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export TOLD_MODEL_PORT="${TOLD_MODEL_PORT:-18080}"
 # No engine is needed, so none is reached.
-export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9
+export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9 III_ENGINE_URL=ws://127.0.0.1:9
 
 work=$(mktemp -d)
 node tests/fixtures/told-model.mjs &
@@ -43,6 +45,7 @@ cargo test --locked --all-features --test real_agents --no-run
 failed=()
 for row in "${agents[@]}"; do
   IFS='|' read -r name agent generation packages <<< "$row"
+  if [[ -n "${2:-}" && "$agent" != "$2" ]]; then continue; fi
   echo "::group::$name"
   home="$work/$name"
   mkdir -p "$home/tmp" "$home/.pi/agent"

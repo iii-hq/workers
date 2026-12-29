@@ -10,6 +10,8 @@ use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
 pub mod replays;
+#[cfg(all(feature = "test-fixtures", unix))]
+pub mod pi_rpc;
 
 /// How long a test waits for something: 5 s, or what `ACP_TEST_PATIENCE_S`
 /// says, as a real agent takes longer than the made-up one.
