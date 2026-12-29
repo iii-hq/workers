@@ -5,6 +5,10 @@
 //! a picture that took too long, leaves nothing running behind the count.
 
 pub mod cache;
+#[cfg(test)]
+mod crafted;
+mod headers;
+mod held;
 pub mod picture;
 mod threads;
 
@@ -202,18 +206,19 @@ impl Thumbnails {
         of: &Of,
         place: OwnedSemaphorePermit,
     ) -> Outcome {
-        let bytes = read(&*backend, of).await?;
-        let needed = picture::memory(&bytes).map_err(|reason| of.unsupported(reason))?;
+        let bytes = Arc::new(read(&*backend, of).await?);
+        let edge = of.edge;
+        let looked = bytes.clone();
+        let needed = self.threads.run(move || picture::memory(&looked, edge));
+        let needed = needed
+            .await
+            .unwrap_or_else(|_| Err(UNREADABLE.to_string()))
+            .map_err(|reason| of.unsupported(reason))?;
         let needed = needed.div_ceil(MIB).min(u64::from(MEMORY_MIB)) as u32;
         // Never two waiting for each other: whoever has some has all it
         // needs, and gives it back.
         let memory = self.memory.clone().acquire_many_owned(needed).await;
-        let (cache, name, etag, edge) = (
-            self.cache.clone(),
-            of.name.clone(),
-            of.etag.clone(),
-            of.edge,
-        );
+        let (cache, name, etag) = (self.cache.clone(), of.name.clone(), of.etag.clone());
         let made = self.threads.run(move || {
             // Held here, on the thread that does the work: a timeout ends the
             // wait for it, not the work.

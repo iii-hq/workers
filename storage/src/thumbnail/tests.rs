@@ -1,5 +1,6 @@
 //! The function's own handler, over buckets in memory.
 
+use super::held::peak;
 use super::picture::tests::jpeg;
 use super::*;
 use crate::backend::mock::{Hold, Memory, MemoryBackend};
@@ -111,6 +112,28 @@ async fn what_is_no_picture_is_said_after_the_first_bytes() {
         assert_eq!(code(&error), "THUMBNAIL_UNSUPPORTED");
         assert!(error.contains(reason), "{error}");
         assert_eq!(shelf.objects.gets(), gets, "{key}");
+    }
+}
+
+/// What is counted here is this thread's: nothing of a picture is opened on
+/// one that serves other calls.
+#[test]
+fn a_file_that_opens_to_much_is_refused_and_opened_on_the_picture_threads_only() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (what, bytes) in super::crafted::hostile() {
+        let size = bytes.len() as u64;
+        let (most, error) = peak::of(|| {
+            runtime.block_on(async {
+                let shelf = shelf();
+                shelf.objects.add_bytes("small", bytes);
+                get(&shelf, "small").await.unwrap_err()
+            })
+        });
+        assert_eq!(code(&error), "THUMBNAIL_UNSUPPORTED", "{what}: {error}");
+        assert!(most < 4 * size + 1024 * 1024, "{what}: {most} of {size}");
     }
 }
 

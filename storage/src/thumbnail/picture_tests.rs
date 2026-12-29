@@ -1,4 +1,6 @@
 use super::*;
+use crate::thumbnail::crafted;
+use crate::thumbnail::held::peak;
 use image::{Frame, GrayAlphaImage, GrayImage, ImageBuffer, Luma, Rgb, RgbImage, Rgba, RgbaImage};
 
 /// Red grows to the right, green downwards.
@@ -220,24 +222,13 @@ fn an_animation_gives_its_first_frame() {
         .unwrap();
     drop(encoder);
 
-    let chunk = |name: &[u8], body: &[u8]| {
-        let mut chunk = name.to_vec();
-        chunk.extend((body.len() as u32).to_le_bytes());
-        chunk.extend(body);
-        chunk.resize(chunk.len().next_multiple_of(2), 0);
-        chunk
-    };
-    let size = |side: u32| (side - 1).to_le_bytes()[..3].to_vec();
-    let sides = [size(400), size(200)].concat();
-    let mut webp = b"WEBP".to_vec();
-    webp.extend(chunk(b"VP8X", &[&[0b10, 0, 0, 0], &sides[..]].concat()));
-    webp.extend(chunk(b"ANIM", &[0; 6]));
-    for picture in [red, blue] {
-        let still = encode(picture, ImageFormat::WebP);
-        let body = [&[0; 6], &sides[..], &[100, 0, 0, 0], &still[12..]].concat();
-        webp.extend(chunk(b"ANMF", &body));
-    }
-    let webp = chunk(b"RIFF", &webp);
+    let still = |picture| encode(picture, ImageFormat::WebP)[12..].to_vec();
+    let webp = crafted::webp(&[
+        crafted::webp_canvas(crafted::WEBP_ANIMATION, 400, 200),
+        crafted::webp_chunk(b"ANIM", &[0; 6]),
+        crafted::webp_frame(400, 200, &[still(red)]),
+        crafted::webp_frame(400, 200, &[still(blue)]),
+    ]);
 
     for bytes in [gif, webp] {
         let small = shrink(&bytes, 320).unwrap();
@@ -245,42 +236,22 @@ fn an_animation_gives_its_first_frame() {
     }
 }
 
-/// A PNG that says it is `width` x `height` and has nearly nothing in it.
-fn claims(width: u32, height: u32) -> Vec<u8> {
-    let mut bytes = encode(RgbImage::new(8, 8), ImageFormat::Png);
-    bytes[16..20].copy_from_slice(&width.to_be_bytes());
-    bytes[20..24].copy_from_slice(&height.to_be_bytes());
-    let mut check = u32::MAX;
-    for byte in &bytes[12..29] {
-        check ^= u32::from(*byte);
-        for _ in 0..8 {
-            check = (check >> 1) ^ (0xedb8_8320 & (check & 1).wrapping_neg());
-        }
-    }
-    bytes[29..33].copy_from_slice(&(!check).to_be_bytes());
-    bytes
-}
-
 #[test]
 fn a_bomb_is_refused_by_its_header() {
-    let (pixels, memory_needed) = ("over 64 megapixels", "too much memory");
-    for (width, height, expected) in [
-        (60_000, 60_000, pixels),
-        (8_001, 8_000, pixels),
-        // One row alone is over the memory: the decoder itself says so.
-        (2_000_000_000, 1, memory_needed),
-    ] {
-        let bytes = claims(width, height);
+    for (width, height) in [(60_000, 60_000), (8_001, 8_000), (2_000_000_000, 1)] {
+        let bytes = crafted::png_that_claims(width, height);
         let began = std::time::Instant::now();
         for reason in [
-            memory(&bytes).unwrap_err(),
+            memory(&bytes, 320).unwrap_err(),
             shrink(&bytes, 320).unwrap_err(),
         ] {
-            assert!(reason.contains(expected), "{width} x {height}: {reason}");
+            assert!(
+                reason.contains("over 64 megapixels"),
+                "{width} x {height}: {reason}"
+            );
         }
         assert!(began.elapsed().as_secs() < 1);
     }
-    assert!(memory(&claims(8_000, 8_000)).unwrap() <= MAX_MEMORY);
     // The same in a JPEG: its size is in the frame's header.
     let mut bytes = jpeg(64, 64);
     let frame = bytes
@@ -288,15 +259,24 @@ fn a_bomb_is_refused_by_its_header() {
         .position(|pair| pair == [0xff, 0xc0])
         .unwrap();
     bytes[frame + 5..frame + 9].copy_from_slice(&[0xff, 0xdc, 0xff, 0xdc]);
-    assert!(memory(&bytes).unwrap_err().contains("over 64 megapixels"));
+    assert!(
+        memory(&bytes, 320)
+            .unwrap_err()
+            .contains("over 64 megapixels")
+    );
 }
 
 #[test]
-fn sixteen_bits_a_channel_count_twice() {
-    let deep: ImageBuffer<Rgba<u16>, Vec<u16>> = ImageBuffer::new(100, 100);
-    let bytes = encode(deep, ImageFormat::Png);
-    let needed = memory(&bytes).unwrap();
-    assert_eq!(needed, 100 * 100 * (8 + 4) + bytes.len() as u64);
+fn the_largest_pictures_of_each_kind_fit() {
+    let lossy = crafted::webp(&[crafted::webp_chunk(b"VP8 ", &crafted::vp8(8_000, 8_000))]);
+    for bytes in [
+        crafted::png_that_claims(8_000, 8_000),
+        crafted::progressive_jpeg(8_000, 8_000, 3, 2),
+        crafted::gif((8_000, 8_000), (8_000, 8_000)),
+        lossy,
+    ] {
+        assert!(memory(&bytes, 1280).unwrap() <= MAX_MEMORY);
+    }
 }
 
 #[test]
@@ -330,17 +310,145 @@ fn broken_bytes_are_refused_with_a_reason() {
 }
 
 /// A photo whose last bytes are missing still shows what is there, as
-/// browsers do; whatever it answers, it does not panic.
+/// browsers do; whatever it answers, it does not panic, and takes no more than
+/// was said.
 #[test]
 fn any_cut_or_flipped_byte_is_an_answer() {
     use ImageFormat::{Gif, Jpeg, Png, WebP};
-    for format in [Png, Jpeg, Gif, WebP] {
-        let whole = encode(gradient(48, 32), format);
+    let profile = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let mut wholes = [Png, Jpeg, Gif, WebP].map(|format| encode(gradient(48, 32), format));
+    wholes[1] = crafted::jpeg_with_profile(&wholes[1], &profile);
+    for whole in wholes {
+        let answer = |bytes: &[u8]| {
+            let said = memory(bytes, 320);
+            let (most, answer) = peak::of(|| shrink(bytes, 320).map(drop));
+            match said {
+                Ok(said) => assert!(most <= said, "{most} of {said}: {:?}", headers(bytes)),
+                Err(reason) => assert_eq!(answer.unwrap_err(), reason),
+            }
+        };
         for at in 0..whole.len() {
-            let _ = shrink(&whole[..at], 320);
-            let mut flipped = whole.clone();
-            flipped[at] ^= 0xff;
-            let _ = shrink(&flipped, 320);
+            answer(&whole[..at]);
+            for flip in [0x01, 0x80, 0xff] {
+                let mut flipped = whole.clone();
+                flipped[at] ^= flip;
+                answer(&flipped);
+            }
         }
     }
+}
+
+/// Every kind and shape, with how much of what was said it took.
+#[test]
+fn opening_a_picture_takes_no_more_than_was_said() {
+    use ImageFormat::{Gif, Jpeg, Png, WebP};
+    use crafted::{WEBP_ALPHA, WEBP_ANIMATION, vp8, webp, webp_canvas, webp_chunk, webp_frame};
+    let mut pictures = Vec::new();
+    for (width, height) in [(640, 480), (20_000, 5), (5, 20_000), (9, 9)] {
+        let shape = |what: &str| format!("{what} of {width} x {height}");
+        let plain = gradient(width, height);
+        let clear = RgbaImage::from_fn(width, height, |x, y| Rgba([x as u8, y as u8, 0, x as u8]));
+        let deep = |alpha| ImageBuffer::from_pixel(width, height, Rgba([90_u16, 0, 0, alpha]));
+        let grey = GrayImage::from_pixel(width, height, Luma([90]));
+        let grey_and_alpha = GrayAlphaImage::from_pixel(width, height, image::LumaA([90, 9]));
+        for (what, picture) in [
+            ("RGB", DynamicImage::from(plain)),
+            ("RGBA", clear.into()),
+            ("deep", deep(7).into()),
+            ("grey", grey.into()),
+            ("grey and alpha", grey_and_alpha.into()),
+        ] {
+            pictures.push((shape(&format!("{what} PNG")), encode(picture.clone(), Png)));
+            if what == "RGB" || what == "RGBA" {
+                pictures.push((shape(&format!("{what} GIF")), encode(picture.clone(), Gif)));
+                if width.max(height) <= 16_383 {
+                    let webp = encode(picture.clone(), WebP);
+                    pictures.push((shape(&format!("{what} WebP")), webp));
+                }
+            }
+            if what == "RGB" || what == "grey" {
+                pictures.push((shape(&format!("{what} JPEG")), encode(picture, Jpeg)));
+            }
+        }
+        for components in [1, 3, 4] {
+            let jpeg = crafted::progressive_jpeg(width as u16, height as u16, components, 5);
+            pictures.push((shape(&format!("{components} progressive JPEG")), jpeg));
+        }
+    }
+    let (width, height) = (640, 480);
+    let lossy = webp_chunk(b"VP8 ", &vp8(640, 480));
+    let alpha = webp_chunk(b"ALPH", &vec![0; 640 * 480 + 1]);
+    let lossless = encode(RgbaImage::new(width, height), WebP)[12..].to_vec();
+    let anim = webp_chunk(b"ANIM", &[0; 6]);
+    let moving = webp_canvas(WEBP_ANIMATION, width, height);
+    let moving_clear = webp_canvas(WEBP_ANIMATION | WEBP_ALPHA, width, height);
+    let clear = webp_canvas(WEBP_ALPHA, width, height);
+    let frame = |chunks: &[Vec<u8>]| webp_frame(width, height, chunks);
+    for (what, chunks) in [
+        ("lossy", vec![lossy.clone()]),
+        (
+            "lossy with alpha",
+            vec![clear, alpha.clone(), lossy.clone()],
+        ),
+        (
+            "moving",
+            vec![moving, anim.clone(), frame(std::slice::from_ref(&lossy))],
+        ),
+        (
+            "moving, lossless",
+            vec![moving_clear.clone(), anim.clone(), frame(&[lossless])],
+        ),
+        (
+            "moving with alpha",
+            vec![moving_clear, anim, frame(&[alpha, lossy])],
+        ),
+    ] {
+        pictures.push((format!("{what} WebP"), webp(&chunks)));
+    }
+    pictures.push((
+        "JPEG with a large profile".into(),
+        crafted::jpeg_with_profile(&jpeg(300, 200), &vec![0; 16_000_000]),
+    ));
+    // A photo with its film behind it.
+    let mut moving = jpeg(300, 200);
+    moving.resize(5_000_000, 0);
+    pictures.push(("JPEG with a film".into(), moving));
+    pictures.push((
+        "PNG with a large profile".into(),
+        crafted::png_with_profile(vec![7; MAX_PROFILE]),
+    ));
+
+    let mut over = Vec::new();
+    for (what, bytes) in pictures {
+        for edge in [320, 1280] {
+            let said = memory(&bytes, edge).unwrap() - bytes.len() as u64;
+            let (most, small) = peak::of(|| shrink(&bytes, edge));
+            small.unwrap_or_else(|reason| panic!("{what}: {reason}"));
+            let line = format!("{what}, {edge}: {most} of {said}");
+            println!("{line}");
+            if most > said {
+                over.push(line);
+            }
+        }
+    }
+    assert!(over.is_empty(), "over what was said: {over:#?}");
+}
+
+#[test]
+fn a_small_file_that_opens_to_much_is_refused_and_takes_little() {
+    let mut wrong = Vec::new();
+    for (what, bytes) in crafted::hostile() {
+        let size = bytes.len();
+        let (looking, said) = peak::of(|| memory(&bytes, 320));
+        let (opening, answer) = peak::of(|| shrink(&bytes, 320));
+        let line = format!(
+            "{what}, {size} bytes: said {said:?}, then {:?}; {looking} to look, {opening} to open",
+            answer.as_ref().map(|small| small.width)
+        );
+        println!("{line}");
+        if looking > 1024 || opening > 100 * 1024 * 1024 || answer.is_ok() {
+            wrong.push(line);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
