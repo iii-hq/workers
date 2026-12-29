@@ -873,6 +873,10 @@ fn spawn_process(
     for (key, value) in env {
         command.env(key, value);
     }
+    let set = |key: &str| command.get_env(key).is_some_and(|value| !value.is_empty());
+    if let Some(locale) = missing_character_locale(set, Path::exists) {
+        command.env("LC_CTYPE", locale);
+    }
 
     let child = pair.slave.spawn_command(command)?;
     let reader = pair.master.try_clone_reader()?;
@@ -885,6 +889,28 @@ fn spawn_process(
         writer,
         child,
     })
+}
+
+/// What `LC_CTYPE` becomes for a program that would start without a language, as
+/// under a service or in a container: in the C locale a shell takes `ü` for two
+/// characters and draws its line wrong. Only how characters are read, not the
+/// language of messages. On Linux only a locale that is installed: `perl` and
+/// `man` warn at each start about one that isn't.
+fn missing_character_locale(
+    is_set: impl Fn(&str) -> bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<&'static str> {
+    if ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(is_set) {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        return Some("en_US.UTF-8");
+    }
+    // Debian up to 11 writes the folder as the locale is called.
+    let installed = ["C.utf8", "C.UTF-8"]
+        .into_iter()
+        .any(|name| exists(&Path::new("/usr/lib/locale").join(name).join("LC_CTYPE")));
+    (cfg!(target_os = "linux") && installed).then_some("C.UTF-8")
 }
 
 fn validate_size(cols: u16, rows: u16) -> Result<(), String> {
@@ -2663,6 +2689,62 @@ mod tests {
         harness
             .wait_for_output(&opened.session_id, "iii-env-marker")
             .await;
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[test]
+    fn a_character_locale_is_given_only_where_none_is_set() {
+        let installed = |_: &Path| true;
+        for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            assert_eq!(missing_character_locale(|k| k == key, installed), None);
+        }
+        let given = missing_character_locale(|_| false, installed);
+        #[cfg(target_os = "macos")]
+        assert_eq!(given, Some("en_US.UTF-8"));
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(given, Some("C.UTF-8"));
+            assert_eq!(missing_character_locale(|_| false, |_| false), None);
+            let older = |path: &Path| path == Path::new("/usr/lib/locale/C.UTF-8/LC_CTYPE");
+            assert_eq!(missing_character_locale(|_| false, older), Some("C.UTF-8"));
+        }
+    }
+
+    /// An empty value is none, for the C library too.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_program_without_a_language_reads_utf8() {
+        if missing_character_locale(|_| false, Path::exists).is_none() {
+            eprintln!("[skip] no UTF-8 locale is installed here");
+            return;
+        }
+        let harness = PtyTestHarness::unpinned().await;
+        let charmap = |env: &[(&str, &str)]| {
+            let env = [("LC_ALL", ""), ("LC_CTYPE", ""), ("LANG", "")]
+                .iter()
+                .chain(env)
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            harness.open_request(
+                Some("/bin/sh"),
+                Some(vec![
+                    "-c".to_string(),
+                    "echo \"[$(locale charmap)]\"; sleep 30".to_string(),
+                ]),
+                Some(env),
+            )
+        };
+        let opened = charmap(&[]).await.expect("session opens");
+        harness.wait_for_output(&opened.session_id, "[UTF-8]").await;
+        // Whoever asks for the C locale gets it.
+        let opened = charmap(&[("LANG", "C")]).await.expect("session opens");
+        // Linux calls ASCII by the number of its standard.
+        let ascii = if cfg!(target_os = "macos") {
+            "[US-ASCII]"
+        } else {
+            "[ANSI_X3.4-1968]"
+        };
+        harness.wait_for_output(&opened.session_id, ascii).await;
         let _ = harness.manager.close_all().await;
     }
 

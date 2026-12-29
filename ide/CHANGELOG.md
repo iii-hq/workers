@@ -286,6 +286,10 @@
   passed on as well; their messages name the container and, for the second,
   the reserved name. A file that names an `env_file` gets no notice for a
   reserved name: the validator reads that file on the daemon's disk.
+- **Umlauts and accents in a terminal where the worker has no language setting.** Under a service or
+  in a container without `LANG` or `LC_*`, a shell took `ü` for two characters and its line got
+  garbled. A terminal now starts with a UTF-8 `LC_CTYPE` there: `en_US.UTF-8` on a Mac, `C.UTF-8` on
+  Linux where it is installed.
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
