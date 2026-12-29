@@ -665,7 +665,7 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
 async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
     let stack = agent().await;
     hit(&stack).await;
-    let wakes = async |over: Value, by: &str| {
+    let looks = async |over: Value, by: &str, op: &str| {
         let due = AgentMessage::now_ms() + HOUR;
         store::update(&stack.deps, "s1", |wait| {
             let mut wait = serde_json::to_value(wait.cloned().unwrap()).unwrap();
@@ -678,10 +678,16 @@ async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
         })
         .await
         .unwrap();
-        sign_in_changed(&stack.deps, by).await;
+        sign_in_changed(&stack.deps, by, op).await;
         stored(&stack, "s1").await.unwrap().shown.due_at_ms.unwrap() < due
     };
+    let wakes = async |over: Value, by: &str| looks(over, by, "register").await;
     let named = json!({ "provider": "openai", "model": "gpt" });
+    // A look for its models says so only when it worked.
+    for (outcome, looked) in [("authentication", false), ("success", true)] {
+        stack.data.lock().unwrap().discovery = Some(outcome);
+        assert_eq!(looks(named.clone(), "openai", "discovery").await, looked);
+    }
     assert!(wakes(named.clone(), "openai").await);
     assert!(!wakes(named, "anthropic").await);
     let in_one = json!({ "model": "openai::gpt" });

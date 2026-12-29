@@ -356,9 +356,10 @@ async fn runs_on(deps: &Deps, shown: &LimitWait, provider: &str) -> bool {
     }
 }
 
-/// llm-router says that `provider` was registered, found or is there again. The
-/// chats that wait for a sign-in there look again now.
-pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
+/// llm-router says that `provider` was registered or is there again, or looked for its
+/// models (`op`). The chats that wait for a sign-in there look again now. A look that
+/// failed is no sign-in: some providers look every few minutes.
+pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str, op: &str) {
     if !deps.limit_waits.any() {
         return;
     }
@@ -369,10 +370,16 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
             return;
         }
     };
+    let signed_out = |wait: &Wait| wait.shown.reason == NotReady::SignedOut;
+    if !waits.iter().any(signed_out)
+        || op == "discovery" && !deps.router().await.discovery_worked(provider).await
+    {
+        return;
+    }
     let now = AgentMessage::now_ms();
-    for wait in waits {
+    for wait in waits.iter().filter(|wait| signed_out(wait)) {
         let shown = &wait.shown;
-        if shown.reason != NotReady::SignedOut || !runs_on(deps, shown, provider).await {
+        if !runs_on(deps, shown, provider).await {
             continue;
         }
         let looked = store::update(deps, &shown.session_id, |wait| {

@@ -3810,7 +3810,10 @@ async fn drain_queued_best_effort(
     .await;
     // What the turn answered already asked nothing of the one these start.
     let unanswered = failure.is_some() || record.continues;
-    record.options.carry_on &= rows.is_empty() || unanswered;
+    // Nor did a stopped one, whose message is not carried on. What came after the stop
+    // says so itself.
+    let stopped = record.stopped_at.is_some() && !record.status.is_terminal();
+    record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
     note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -3866,11 +3869,7 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        crate::types::turn::TurnOptions {
-            // Not what a Stop has ended.
-            carry_on: record.options.carry_on && record.stopped_at.is_none(),
-            ..record.options.clone()
-        },
+        record.options.clone(),
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,

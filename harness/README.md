@@ -2295,8 +2295,8 @@ setting says, and not only at a usage limit:
 The same wait goes from one to the other as the tries meet them; `since_ms` stays.
 Without a time from the provider it tries after 2, 5, 15 and 30 minutes and then every
 hour, for 24 hours at most. Then the turn's failure stands. A chat that waits for a
-sign-in looks again at once when llm-router says that its provider was registered, found
-or is there again. A new sign-in is a person's to do, so tell them at the first
+sign-in looks again at once when llm-router says that its provider was registered, is
+there again or could read its models. A new sign-in is a person's to do, so tell them at the first
 `signed_out`, not at the last.
 
 Each try is `harness::retry`: no second message. At a usage limit the chat goes on from

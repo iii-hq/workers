@@ -985,7 +985,7 @@ pub async fn on_router_changed(
     if let (Some(provider), Some(op)) = (&provider, &change.op)
         && op != "unavailable"
     {
-        crate::limit_wait::sign_in_changed(deps, provider).await;
+        crate::limit_wait::sign_in_changed(deps, provider, op).await;
     }
     let event = ModelsChangedEvent {
         harness: III.into(),
