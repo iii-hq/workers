@@ -2686,7 +2686,12 @@ These internal functions serve the owning worker:
   result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
-  is what `harness::status` answers as the turn's `failure`; `undelivered:
+  is what `harness::status` answers as the turn's `failure`. After the code
+  `llm.context_overflow` (the conversation fills the model's window and the
+  agent refuses every message) the harness sends `/compact` before the next
+  message, which waits behind it, to a harness with `capabilities.compact`; not
+  before a `/compact` or a message on another model, and not in a sub-agent's
+  conversation or one with limits. The refused message is not sent again. `undelivered:
   true` says the worker failed before it handed the message to its agent, so
   `harness::retry` hands it over again.
   A turn that is not the session's running one answers

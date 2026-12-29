@@ -33,6 +33,8 @@ use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
 
+mod full;
+
 pub const SCOPE: &str = "harness_ext_turn";
 
 /// How long `<namespace>::harness::turn` may take to accept a turn. The
@@ -844,7 +846,8 @@ pub async fn send(
     if let Some(record) = last.as_mut().filter(|record| holds_queue(record)) {
         keep_now(deps, record, &mut opts).await?;
     }
-    let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    let work = (&message, opts.model.as_deref());
+    let behind = wait_behind(deps, &target, &session_id, work, &mut last).await?;
     // The conversation gets its first limits with this message: the turn that
     // runs began without them, so the message waits for one that has them.
     let mut limits_begin = false;
@@ -1045,7 +1048,9 @@ pub(crate) async fn inject(
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
     }
     let mut previous = previous;
-    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
+    if let Some(live_turn_id) =
+        wait_behind(deps, &target, session_id, (&message, None), &mut previous).await?
+    {
         queue_notification(deps, session_id, message, entry_id, origin).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
@@ -1129,7 +1134,15 @@ pub(crate) async fn delegate(
             ));
         }
     }
-    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
+    if let Some(live_turn_id) = wait_behind(
+        deps,
+        target,
+        session_id,
+        (&task, opts.model.as_deref()),
+        &mut last,
+    )
+    .await?
+    {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
             id: ids::new_queued_id(),
@@ -1881,7 +1894,8 @@ pub async fn ask_open(
 }
 
 /// End `turn_id` once, then start the next queued message, one per turn
-/// (none while a refused turn holds the queue, see [`holds_queue`]).
+/// (none while a refused turn holds the queue, see [`holds_queue`]; after a
+/// `/compact` when the conversation is full, see [`full`]).
 /// `false` when the turn is not the session's running one. The caller holds
 /// the session lock.
 pub(crate) async fn finalize_locked(
@@ -1893,6 +1907,7 @@ pub(crate) async fn finalize_locked(
     let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
+    queued = Box::pin(full::compact_before_queue(deps, &finished, queued)).await;
     let target = finished.target();
     let timeout = deps.cfg().await.session_timeout_ms;
     // A loop, not a recursion through `start_turn_locked`: a start that
@@ -2079,8 +2094,9 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && record.undelivered_entry_id.is_some()
 }
 
-/// The turn new work queues behind, under the session lock: the running
-/// one, or one that holds the queue ([`holds_queue`]). That one is handed
+/// The turn new work (`message`, on `model`) queues behind, under the session lock: the
+/// running one, a `/compact` started now because the conversation is full
+/// ([`full`]), or one that holds the queue ([`holds_queue`]). That one is handed
 /// its refused message again first, as `harness::retry` does, so the new
 /// work cannot take its record or run before it; refused again, it holds
 /// the queue once more and the new work stays queued behind it. Started
@@ -2093,6 +2109,7 @@ async fn wait_behind(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
+    (message, model): (&AgentMessage, Option<&str>),
     last: &mut Option<ExtTurnRecord>,
 ) -> Result<Option<String>, HarnessError> {
     let Some(record) = last.clone() else {
@@ -2101,13 +2118,19 @@ async fn wait_behind(
     if record.status == TurnStatus::Running {
         return Ok(Some(record.turn_id));
     }
-    if !holds_queue(&record) || from_own_worker(target) {
+    if from_own_worker(target) {
         return Ok(None);
     }
-    let Some(message) = undelivered_message(deps, session_id, &record).await? else {
+    if holds_queue(&record) {
+        let Some(refused) = undelivered_message(deps, session_id, &record).await? else {
+            return Ok(None);
+        };
+        relaunch_locked(deps, target, session_id, &record, Some(&refused)).await?;
+    } else if full::is_compact(message)
+        || !Box::pin(full::compact_before_next(deps, target, &record, model)).await
+    {
         return Ok(None);
-    };
-    relaunch_locked(deps, target, session_id, &record, Some(&message)).await?;
+    }
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()

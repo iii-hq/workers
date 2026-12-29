@@ -1410,7 +1410,15 @@ gets the same; the agent retries it, once its account is signed in, with a
 Any other API error fails the turn with the kind Claude Code's transcript names:
 `llm.transient` when Anthropic is down, overloaded or cut the answer off,
 `llm.rate_limited` for too many requests, `llm.auth_expired` for a refused
-sign-in, else `llm.generation_failed` (a prompt that is too long, say).
+sign-in, else `llm.generation_failed`.
+
+A conversation that fills the model's window ("Prompt is too long") fails with
+`llm.context_overflow`, not retryable: Claude Code refuses every message until it
+is compacted, so the harness sends `/compact` before the next one. With its own
+compaction switched on (the default) Claude Code tries that itself with every
+message, and its error names why it failed. A 429 or a limit there fails the turn with
+`llm.rate_limited`, a provider that is down with `llm.transient`: `/compact` would
+meet the same, and a later message compacts.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the

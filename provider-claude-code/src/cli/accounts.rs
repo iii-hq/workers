@@ -91,6 +91,13 @@ pub const API_ERROR_CODE: &str = "llm.generation_failed";
 /// the account is signed in: the same may work later.
 pub const PROVIDER_DOWN_CODE: &str = "llm.transient";
 pub const RATE_LIMITED_CODE: &str = "llm.rate_limited";
+/// The conversation fills the model's window and Claude Code doesn't compact it by
+/// itself: it refuses every message until `/compact`, which the harness then sends
+/// before the next one.
+pub const WINDOW_FULL_CODE: &str = "llm.context_overflow";
+/// How Claude Code begins that error, and what follows when it tried to compact.
+const WINDOW_FULL: &str = "prompt is too long";
+const NOT_COMPACTED: &str = "automatic compaction failed";
 /// Somebody has to sign in.
 pub const SIGN_IN_CODE: &str = "llm.auth_expired";
 
@@ -100,6 +107,7 @@ pub const SIGN_IN_CODE: &str = "llm.auth_expired";
 pub fn api_error_code(kind: Option<&str>, message: &str) -> &'static str {
     match kind {
         _ if sign_in_error(message).is_some() => SIGN_IN_CODE,
+        _ if message_is_window_full(message) => window_full_code(message),
         Some("authentication_failed") => SIGN_IN_CODE,
         Some("server_error" | "overloaded") => PROVIDER_DOWN_CODE,
         // Also a plan's limit the proxy didn't see ([`Failure::Limit`]), which lasts longer.
@@ -218,10 +226,11 @@ impl Failure {
 
     /// Whether a later send may succeed as it is.
     pub fn retryable(&self) -> bool {
-        matches!(
-            self,
-            Failure::Api { .. } | Failure::Written { .. } | Failure::Account { unknown: false, .. }
-        )
+        match self {
+            Failure::Api { code, .. } | Failure::Written { code, .. } => *code != WINDOW_FULL_CODE,
+            Failure::Account { unknown, .. } => !unknown,
+            Failure::Limit { .. } => false,
+        }
     }
 
     /// What the code alone does not say: the limit's window, reset and
@@ -284,13 +293,57 @@ impl Failure {
         }
         match self {
             Failure::Account { .. } => data["phase"] = json!("pre_turn"),
-            Failure::Api { message, .. } | Failure::Written { message, .. } => {
-                data["detail"] = json!(message)
+            Failure::Api { message, code } | Failure::Written { message, code } => {
+                data["detail"] = json!(message);
+                // The Chat's card goes by the kind before it goes by the words,
+                // which name the full window first here.
+                if message_is_window_full(message) {
+                    data["class"] = json!(code);
+                }
             }
             Failure::Limit { .. } => {}
         }
         json!({ "custom_type": "error", "data": data })
     }
+}
+
+/// Claude Code tries to compact a full conversation with every message, unless that is
+/// switched off, and names what went wrong ("Prompt is too long · automatic compaction
+/// failed: API Error: Request rejected (429) · …"). A busy or broken provider is the
+/// failure then: `/compact` would meet it as well, and a later message compacts.
+fn window_full_code(message: &str) -> &'static str {
+    let message = message.to_lowercase();
+    let Some((_, why)) = message.split_once(NOT_COMPACTED) else {
+        return WINDOW_FULL_CODE;
+    };
+    let status = why
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|number| number.len() == 3);
+    match status {
+        Some("429") => RATE_LIMITED_CODE,
+        Some(status) if status.starts_with('5') => PROVIDER_DOWN_CODE,
+        _ if says(why, &["hit your limit", "usage limit", "rate limit"]) => RATE_LIMITED_CODE,
+        _ if says(why, &PROVIDER_DOWN) => PROVIDER_DOWN_CODE,
+        _ => WINDOW_FULL_CODE,
+    }
+}
+
+const PROVIDER_DOWN: [&str; 6] = [
+    "overloaded",
+    "server error",
+    "connection error",
+    "unable to connect",
+    "econn",
+    "timed out",
+];
+
+fn says(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|words| text.contains(words))
+}
+
+fn message_is_window_full(message: &str) -> bool {
+    let head = message.trim_start().get(..WINDOW_FULL.len());
+    head.is_some_and(|head| head.eq_ignore_ascii_case(WINDOW_FULL))
 }
 
 /// Claude Code's sign-in errors. Claude Code tells the person to run
@@ -1130,6 +1183,32 @@ mod tests {
             (
                 Some("invalid_request"),
                 "Prompt is too long",
+                "llm.context_overflow",
+            ),
+            // As Claude Code 2.1.358 writes it, with its compaction switched on.
+            (
+                Some("invalid_request"),
+                "Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · All credentials are cooling down",
+                "llm.rate_limited",
+            ),
+            (
+                Some("invalid_request"),
+                "Prompt is too long · automatic compaction failed: API Error: 529 Overloaded",
+                "llm.transient",
+            ),
+            (
+                Some("invalid_request"),
+                "Prompt is too long · automatic compaction failed: Unable to connect to API (ECONNREFUSED)",
+                "llm.transient",
+            ),
+            (
+                Some("invalid_request"),
+                "Prompt is too long · automatic compaction failed: not enough messages",
+                "llm.context_overflow",
+            ),
+            (
+                Some("invalid_request"),
+                "API Error: 400 messages: the prompt is too long for this tool",
                 "llm.generation_failed",
             ),
             (
@@ -1140,6 +1219,13 @@ mod tests {
             (None, "API Error: 500", "llm.generation_failed"),
         ] {
             assert_eq!(api_error_code(kind, message), code, "{message}");
+            let failure = Failure::Api {
+                message: message.into(),
+                code,
+            };
+            assert_eq!(failure.retryable(), code != WINDOW_FULL_CODE, "{message}");
+            let class = message_is_window_full(message).then_some(code);
+            assert_eq!(failure.row(None)["data"]["class"].as_str(), class);
         }
     }
 

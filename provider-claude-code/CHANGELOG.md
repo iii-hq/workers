@@ -29,6 +29,11 @@
   `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
   `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
   Anything else stays `llm.generation_failed`, as all of them were.
+- **A full conversation says so.** "Prompt is too long" fails the turn with
+  `llm.context_overflow`, and the harness sends `/compact` before the next message.
+  When Claude Code had tried to compact by itself and met a limit or a provider that is
+  down, the turn fails with that (`llm.rate_limited`, `llm.transient`), since a later
+  message compacts then.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
