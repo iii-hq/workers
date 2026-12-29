@@ -546,7 +546,7 @@ impl Turn {
             ));
         }
         let command = may_read_as_slash(&prompt_blocks(&self.req.message, false));
-        (self.req.limited && !self.req.person && command).then(|| {
+        (self.req.limited && self.req.person != Some(true) && command).then(|| {
             format!("A message no person wrote cannot start with \"/\": {name} would read it as a command.")
         })
     }
@@ -1446,7 +1446,6 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
-        prompt.extend(said_block(self.req.said.as_deref()));
         let known = self.manager.cache(&self.entry.key).await;
         let live = slot.as_mut().expect("the turn's process is up");
         // The session's own list may still be on its way.
@@ -1459,6 +1458,18 @@ impl Turn {
             Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
             None => json!({"type": "text", "text": text}),
         };
+        // A message no person wrote only quotes a command, unless it starts
+        // with one: that is what it was sent for.
+        if let Some(quoted) = &quoted
+            && self.req.person == Some(false)
+            && !slash
+        {
+            for block in prompt.iter_mut().filter(|block| block["type"] == "text") {
+                let text = quoted.quiet(block["text"].as_str().unwrap_or_default());
+                block["text"] = json!(text);
+            }
+        }
+        prompt.extend(self.req.said.clone().map(from_iii));
         if let Some(r) = &earlier {
             prompt.insert(0, from_iii(r.text.clone()));
         }

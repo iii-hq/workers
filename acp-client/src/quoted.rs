@@ -1,4 +1,5 @@
-//! Commands quoted in what iii puts before the person's message.
+//! Commands quoted in what no person wrote as one: the earlier messages, iii's
+//! note, what was said aloud, and a message from another chat.
 //!
 //! An agent reads a prompt that starts with `/` as a command. Antigravity
 //! (`agy`) runs one it knows wherever it stands in the prompt, as T3 Code found

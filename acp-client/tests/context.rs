@@ -198,6 +198,37 @@ async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
     }
 }
 
+/// What another chat or a notification quotes, and what a microphone heard.
+/// An older harness doesn't say who wrote a message: that one goes as it is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_no_person_wrote_only_quotes_a_command_to_antigravity() {
+    const QUOTED: &str = "They said /\u{2060}goal";
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agy");
+    std::os::unix::fs::symlink(support::fake_agent::BIN, &program).unwrap();
+    let s = boot(says("ok"), json!({"command": program}), fast_run()).await;
+    s.host.answer(RENDER, Value::Null);
+    for (n, text, person, sent) in [
+        (1, "They said /goal", json!(false), QUOTED),
+        (2, "They said /goal", json!(true), "They said /goal"),
+        (3, "They said /goal", Value::Null, "They said /goal"),
+        (4, "/goal then /plan", json!(false), "/goal then /plan"),
+    ] {
+        let turn = format!("t{n}");
+        let mut extra = says_text(text);
+        extra["person"] = person;
+        extra["said"] = json!("[Said aloud] /goal");
+        s.turn("s1", &turn, extra).await.unwrap();
+        assert_eq!(s.completed("s1", &turn).await["status"], "completed");
+        assert_eq!(
+            prompts(&s).last().unwrap(),
+            &json!([ctx(sent), ctx("[Said aloud] /\u{2060}goal")]),
+            "{n}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     let path = path_folder(true);
