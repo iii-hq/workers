@@ -76,7 +76,7 @@ pub struct CreateResponse {
 }
 
 /// `cwd`'s subfolder below the checkout it is in, looked up in `worktree`.
-fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
+fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path, cfg: &ShellConfig) -> String {
     let below = checkouts
         .iter()
         .filter_map(|wt| cwd.strip_prefix(&wt.path).ok())
@@ -85,6 +85,7 @@ fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
         .map(|below| worktree.join(below))
         .and_then(|folder| folder.canonicalize().ok())
         .filter(|folder| folder.is_dir() && folder.starts_with(worktree))
+        .filter(|folder| allowed(folder, cfg).is_ok())
         .unwrap_or_else(|| worktree.to_path_buf());
     folder.to_string_lossy().into_owned()
 }
@@ -166,7 +167,7 @@ pub async fn create(
             Some((now, false)) if now == there => {
                 mark::touch(at(&there)).await;
                 return Ok(CreateResponse {
-                    folder: same_subfolder(&worktrees, &cwd, &there),
+                    folder: same_subfolder(&worktrees, &cwd, &there, &cfg),
                     path,
                     branch,
                     created: false,
@@ -245,7 +246,7 @@ pub async fn create(
     notes.extend(hook_note);
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
-        folder: same_subfolder(&worktrees, &cwd, &folder),
+        folder: same_subfolder(&worktrees, &cwd, &folder, &cfg),
         branch,
         created: true,
         base,
@@ -276,6 +277,27 @@ async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, Fs
     ];
     let hook = git(folder, &args, CHECKOUT_LIMIT).await?;
     Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
+}
+
+/// Whether the worktree at `folder` has another branch than `branch`: then
+/// somebody else made it, in another worker perhaps. `a/b` and `a-b` want the
+/// same folder.
+fn is_anothers(all: &[Listed], folder: &Path, branch: &str) -> bool {
+    let there = all.iter().find(|wt| wt.path == folder);
+    there.is_some_and(|wt| wt.branch.as_deref().is_some_and(|b| b != branch))
+}
+
+/// The commit the new `branch` was made at, when nothing has moved it since: the
+/// only one in its reflog. `None` also where git keeps no reflogs.
+async fn made_at(repo: At<'_>, branch: &str) -> Result<Option<String>, FsError> {
+    let full = format!("refs/heads/{branch}");
+    let args = ["rev-list", "--walk-reflogs", &full, "--"];
+    let out = git(repo, &args, QUICK).await?;
+    let mut commits = out.stdout.lines().filter(|_| out.ok());
+    Ok(match (commits.next(), commits.next()) {
+        (Some(only), None) => Some(only.to_string()),
+        _ => None,
+    })
 }
 
 #[derive(Debug)]
@@ -340,9 +362,11 @@ async fn add(
         return Ok(ordinary(None));
     }
     // Somebody else made the branch or the folder in this very moment: theirs
-    // stays. A hook can print anything, and end with git's own exit code: only
-    // these very names are git's word.
-    let by_git = matches!(out.code, Some(128 | 255));
+    // stays. A hook can print the same, and end with git's own exit code. But it
+    // runs only when every file is there, which git says first, and on its own
+    // stdout: a hook's goes to stderr.
+    let whole = out.stdout.lines().any(|l| l.starts_with("HEAD is now at "));
+    let by_git = !whole && matches!(out.code, Some(128 | 255));
     let taken = |what: &str| {
         let said = format!("fatal: {what} already exists");
         by_git && out.stderr.lines().any(|line| line == said)
@@ -351,8 +375,13 @@ async fn add(
     let folder_taken = taken(&format!("'{path}'"));
     if out.code.is_none() {
         // Stopped half-way, so git could not take its own folder back.
-        let args = ["worktree", "remove", "--force", "--force", "--", &path];
-        let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+        if listed(repo)
+            .await
+            .is_ok_and(|all| !is_anothers(&all, folder, branch))
+        {
+            let args = ["worktree", "remove", "--force", "--force", "--", &path];
+            let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+        }
     } else if !branch_taken && !folder_taken {
         match holder(repo, branch).await {
             // Git takes a worktree back itself when its checkout fails. One it
@@ -383,7 +412,10 @@ async fn add(
         // A start given by name can have moved on until git read it.
         let moved = match start.rev == start.commit {
             true => None,
-            false => base::commit_of(repo, &start.rev).await?,
+            false => match made_at(repo, branch).await? {
+                Some(commit) => Some(commit),
+                None => base::commit_of(repo, &start.rev).await?,
+            },
         };
         if !drop_branch(repo, branch, &start.commit).await?
             && let Some(moved) = moved
