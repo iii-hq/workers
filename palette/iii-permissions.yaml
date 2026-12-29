@@ -1,0 +1,8 @@
+# Agent permissions for the palette worker.
+version: 1
+
+rules:
+  # What the person chose in a palette is theirs to say.
+  - '!palette::picked'
+  # palette::search has no rule, so it asks: it shows the titles of the chats
+  # and lines of them, as session::list and session::search do.

@@ -41,6 +41,24 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 0,
+      },
+    ])
+  })
+
+  it('takes a call that was allowed already as running', () => {
+    expect(
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ approved: true }),
+      }),
+    ).toEqual([
+      {
+        kind: 'fcall-approval-cleared',
+        functionCallId: 'fc-1',
+        sessionId: 'sess-a',
+        running: true,
       },
     ])
   })
@@ -70,6 +88,8 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 0,
       },
     ])
   })
@@ -95,6 +115,8 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 0,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
           attemptedPath: '/abs/existing/dir/secret.txt',
@@ -172,6 +194,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: true,
       },
     ])
@@ -194,6 +217,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: false,
       },
     ])

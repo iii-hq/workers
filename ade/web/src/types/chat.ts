@@ -292,6 +292,8 @@ export interface FunctionCallMessage extends BaseMessage {
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** The turn a held call belongs to, as the gate names it. Only on rows the page made for the gate. */
+  turnId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
   /**

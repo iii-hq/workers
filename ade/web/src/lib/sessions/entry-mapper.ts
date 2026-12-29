@@ -1338,6 +1338,51 @@ export function isCallSettled(row: FunctionCallMessage): boolean {
 }
 
 /**
+ * A call id is unique within a turn only: some models use the same ones again
+ * in the next. So an id is looked up among the rows of one session, and a row
+ * made by another transcript entry (`<entry>:<block>`) is another call.
+ */
+function rowsOfCallId(
+  messages: Message[],
+  functionCallId: string,
+  sessionId: string | undefined,
+): FunctionCallMessage[] {
+  return messages.filter(
+    (m): m is FunctionCallMessage =>
+      m.role === 'function-call' &&
+      m.functionCallId === functionCallId &&
+      (!sessionId || !m.sessionId || m.sessionId === sessionId),
+  )
+}
+
+export const isEntryRow = (m: Message) => m.id.includes(':')
+
+/** Finished, and somebody wrote since: a call of an earlier turn. */
+const isFromBefore = (messages: Message[], row: FunctionCallMessage) =>
+  isCallSettled(row) &&
+  messages.slice(messages.indexOf(row)).some((m) => m.role === 'user')
+
+/**
+ * The rows a result belongs to: the one that has it already, or the last call
+ * with its id and what the page made for that call. A call of an earlier turn
+ * is not it; then the result came ahead of its own call.
+ */
+function rowsOfResult(
+  messages: Message[],
+  functionCallId: string,
+  resultEntryId: string,
+  sessionId: string | undefined,
+): Set<Message> {
+  const rows = rowsOfCallId(messages, functionCallId, sessionId)
+  const known = rows.filter((row) => row.resultEntryId === resultEntryId)
+  if (known.length > 0) return new Set(known)
+  const last = rows.filter(isEntryRow).at(-1)
+  const own = rows.filter((row) => !isEntryRow(row) && !isCallSettled(row))
+  if (!last || isFromBefore(messages, last)) return new Set(own)
+  return new Set([last, ...own])
+}
+
+/**
  * Patch the function-call row matching `functionCallId`. Returns the same
  * array when no row matched (caller may then append a fallback row).
  */
@@ -1345,11 +1390,13 @@ export function applyFcallPatch(
   messages: Message[],
   functionCallId: string,
   patch: FcallPatch | ((row: FunctionCallMessage) => FcallPatch),
+  only: ReadonlySet<Message> | null = null,
 ): { messages: Message[]; found: boolean } {
   let found = false
   const next = messages.map((m) => {
     if (m.role !== 'function-call' || m.functionCallId !== functionCallId)
       return m
+    if (only && !only.has(m)) return m
     found = true
     return {
       ...m,
@@ -1438,12 +1485,19 @@ export function applyEntryUpsert(
     // still a placeholder (the output rides along until the call lands).
     const elided = item.elided === true
     const result = item.message
+    const rows = rowsOfResult(
+      messages,
+      result.function_call_id,
+      item.entry_id,
+      opts?.sessionId,
+    )
     // A hidden call's result has no row to fill and gets none of its own.
     if (isHiddenFunctionId(result.function_id)) {
       const kept = messages.filter(
         (m) =>
-          m.role !== 'function-call' ||
-          m.functionCallId !== result.function_call_id,
+          !rows.has(m) ||
+          // A call of its own, cut off with the same id.
+          (m.role === 'function-call' && isEntryRow(m) && !m.unresolvedTarget),
       )
       return kept.length === messages.length ? messages : kept
     }
@@ -1477,6 +1531,7 @@ export function applyEntryUpsert(
       messages,
       result.function_call_id,
       patch,
+      rows,
     )
     if (found) return patched
     // Fallback (assistant snapshot lost): standalone row carrying the result.
@@ -1505,11 +1560,12 @@ export function applyEntryUpsert(
   segments = segments.map((segment) => {
     if (segment.role !== 'function-call' || !segment.functionCallId)
       return segment
-    const existing = messages.find(
-      (m): m is FunctionCallMessage =>
-        m.role === 'function-call' &&
-        m.functionCallId === segment.functionCallId,
-    )
+    const rows = rowsOfCallId(messages, segment.functionCallId, opts?.sessionId)
+    const existing =
+      rows.find((row) => belongsToEntry(row.id, item.entry_id)) ??
+      rows
+        .filter((row) => !isEntryRow(row) && !isFromBefore(messages, row))
+        .at(-1)
     if (!existing) return segment
     if (!belongsToEntry(existing.id, item.entry_id))
       absorbedLocalIds.add(existing.id)
