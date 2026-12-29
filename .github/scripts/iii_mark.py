@@ -16,6 +16,9 @@ the same without the rounding, for an apple-touch icon: iOS rounds it itself and
 fills a clear pixel with black. The maskable icon puts the mark on a square of
 16 x 16, 4 from every edge, inside the safe circle a launcher may crop to.
 
+An SVG favicon in the config may name a `stage`: the icon of a build that is no
+stable release, the mark in white on `iii_mark_stages/<stage>.svg`.
+
     python3 .github/scripts/iii_mark.py check      # CI: every drawing and favicon
     python3 .github/scripts/iii_mark.py generate   # write the favicons the config lists
 """
@@ -58,6 +61,10 @@ TOLERANCE = 0.01  # relative: the designer's file rounds to 0.01 of 1075.74
 # (canvas side, margin, corner radius) in grid units.
 LAYOUTS = {"favicon": (14, 3, 3), "tile": (14, 3, 0), "maskable": (16, 4, 0)}
 
+# What is behind the mark for a build that is no stable release: 128 x 128 each.
+STAGE_ART = Path(__file__).parent / "iii_mark_stages"
+STAGE_SIDE = 128
+
 # The iii.dev favicon that drifted: stems 3 columns tall, bounds 933.61 x 1050.31.
 LEGACY = re.compile(r"933\.61|1050\.31|1190\.31|\b700\.21\b")
 
@@ -92,16 +99,23 @@ def grid_rects(margin: int = 0):
         yield (margin + x, margin + DOT + DOT_GAP, COLUMN, STEM)
 
 
-def favicon_svg(layout: str = "favicon") -> str:
+def favicon_svg(layout: str = "favicon", stage: str | None = None) -> str:
     side, margin, radius = LAYOUTS[layout]
+    mark = ' fill="#fff"' if stage else ""
     rects = "".join(
-        f'\n  <rect x="{x}" y="{y}" width="{w}" height="{h}"/>' for x, y, w, h in grid_rects(margin)
+        f'\n  <rect x="{x}" y="{y}" width="{w}" height="{h}"{mark}/>' for x, y, w, h in grid_rects(margin)
     )
     corners = f' rx="{radius}"' if radius else ""
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">\n'
-        f'  <rect width="{side}" height="{side}"{corners} fill="#fff"/>{rects}\n</svg>\n'
-    )
+    square = f'<rect width="{side}" height="{side}"{corners}'
+    if not stage:
+        behind = f'{square} fill="#fff"/>'
+    else:
+        art = re.search(r"<svg[^>]*>(.*)</svg>", (STAGE_ART / f"{stage}.svg").read_text(), re.S).group(1)
+        behind = (
+            f'<clipPath id="square">{square}/></clipPath>\n'
+            f'  <g clip-path="url(#square)"><g transform="scale({side / STAGE_SIDE})" fill="none">{art}</g></g>'
+        )
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side} {side}">\n  {behind}{rects}\n</svg>\n'
 
 
 def _corner_cut(a: float, b: float, c: float, d: float, r: float) -> float:
@@ -358,7 +372,7 @@ def check(root: Path) -> list[str]:
     favicons = config.get("favicons", {})
     for asset in favicons.get("svg", []):
         file = root / asset["path"]
-        if not file.exists() or file.read_text() != favicon_svg(asset.get("layout", "favicon")):
+        if not file.exists() or file.read_text() != favicon_svg(asset.get("layout", "favicon"), asset.get("stage")):
             problems.append(f"{asset['path']}: not the favicon iii_mark.py generates")
     for asset in favicons.get("png", []):
         file = root / asset["path"]
@@ -378,7 +392,7 @@ def generate(root: Path) -> list[str]:
     favicons = load_config(root).get("favicons", {})
     written = []
     for asset in favicons.get("svg", []):
-        (root / asset["path"]).write_text(favicon_svg(asset.get("layout", "favicon")))
+        (root / asset["path"]).write_text(favicon_svg(asset.get("layout", "favicon"), asset.get("stage")))
         written.append(asset["path"])
     for asset in favicons.get("png", []):
         (root / asset["path"]).write_bytes(encode_png(favicon_pixels(asset["size"], asset.get("layout", "favicon"))))

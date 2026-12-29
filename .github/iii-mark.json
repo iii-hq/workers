@@ -16,6 +16,18 @@
       },
       {
         "path": "ade/web/.storybook/public/favicon.svg"
+      },
+      {
+        "path": "ade/web/public/icons/icon-blueprint.svg",
+        "stage": "blueprint"
+      },
+      {
+        "path": "ade/web/public/icons/icon-night.svg",
+        "stage": "night"
+      },
+      {
+        "path": "ade/web/public/icons/icon-sunrise.svg",
+        "stage": "sunrise"
       }
     ],
     "png": [

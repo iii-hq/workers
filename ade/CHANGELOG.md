@@ -58,6 +58,11 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Which build runs, at a glance.** An ADE built from source, or a pre-release of the ADE or its
+  engine, says so at the top left: "Dev", "Alpha", "Beta" or "RC", with the corner in that build's
+  colours and the tab's icon to match. Hovering it names both versions. A stable release looks as
+  before. `GET /runtime` carries the ADE's `version`, with `+dev` behind it for a debug build; the
+  engine's comes from `engine::health::check`. The artwork is T3 Code's.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

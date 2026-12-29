@@ -16,6 +16,7 @@ import {
   useEngineSwitch,
 } from '@/lib/engine-switch'
 import { HOME_ENGINE_ID, removeSavedEngine, takeArriving } from '@/lib/engines'
+import { fetchHomeRuntime } from '@/lib/home-runtime'
 import { getIiiClient } from '@/lib/iii-client'
 import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, useEngineChoices } from './EngineList'
@@ -28,38 +29,14 @@ const arrivingName = typeof window === 'undefined' ? null : takeArriving()
 /** The longest "Connecting to …" covers a page that can't connect. */
 const ARRIVING_MAX_MS = 10_000
 
-let homeAddress: Promise<string | undefined> | null = null
-
-/**
- * The home engine's address, as the ADE worker reports it on `/runtime`
- * (fetched again only after a failure).
- */
-function fetchHomeAddress(): Promise<string | undefined> {
-  if (!homeAddress) {
-    homeAddress = fetch(new URL('./runtime', window.location.href), {
-      cache: 'no-store',
-    })
-      .then((r) => (r.ok ? r.json() : {}))
-      .then((v: { engine_url?: unknown }) =>
-        typeof v.engine_url === 'string' && v.engine_url
-          ? v.engine_url
-          : undefined,
-      )
-      .catch(() => {
-        homeAddress = null
-        return undefined
-      })
-  }
-  return homeAddress
-}
-
+/** The home engine's address, as the ADE worker reports it on `/runtime`. */
 export function useHomeAddress(enabled = true): string | undefined {
   const [address, setAddress] = useState<string>()
   useEffect(() => {
     if (!enabled) return
     let live = true
-    void fetchHomeAddress().then((a) => {
-      if (live) setAddress(a)
+    void fetchHomeRuntime().then(({ engineUrl }) => {
+      if (live) setAddress(engineUrl)
     })
     return () => {
       live = false
