@@ -287,6 +287,23 @@ it('a message waits for the starting model, and only while one comes', async () 
   })
 })
 
+it('a message does not wait forever for a list that never comes', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    mocks.staleHarness = 'codex'
+    await open(switched)
+    await act(async () => vi.advanceTimersByTimeAsync(14_000))
+    expect(mocks.composer).toMatchObject({ submitBlocked: true })
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
+    expect(mocks.composer).toMatchObject({
+      submitBlocked: false,
+      holdSubmit: false,
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('does not pick a starting model before the transcript is read', async () => {
   await open({ ...switched, hydrated: false, messages: [] })
   expect(mocks.setHarness).not.toHaveBeenCalled()

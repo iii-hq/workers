@@ -260,3 +260,28 @@ it('remembers what was picked in each of several drafts', async () => {
   expect(loadDraftPick(first)).toMatchObject({ model: 'here::two' })
   expect(loadDraftPick(second)).toBeUndefined()
 })
+
+it('seats a new chat that only holds a notice, as nobody has said anything there', async () => {
+  // The harness has not answered yet.
+  call.mockResolvedValue(null)
+  await show()
+  act(() =>
+    api.appendMessage(draft().id, {
+      id: 'n-1',
+      role: 'system',
+      content: 'your message was not sent.',
+      createdAt: 1,
+    }),
+  )
+  act(() =>
+    api.seatNewChat(
+      draft().id,
+      {
+        source: 'global',
+        selection: DEFAULT,
+      } as never,
+      false,
+    ),
+  )
+  expect(draft()).toMatchObject({ model: OPUS, seatedBy: 'default' })
+})

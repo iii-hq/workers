@@ -95,7 +95,10 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
-import type { ComposerSubmitPayload } from './composer/host'
+import {
+  type ComposerSubmitPayload,
+  MODELS_LOAD_WITHIN_MS,
+} from './composer/host'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -149,8 +152,6 @@ const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
 /** How long after the list of models a chat may still get its own. */
 const NO_MODEL_AFTER_MS = 1_000
-/** How long an Enter waits for a list of models that does not load. */
-const MODELS_LOAD_WITHIN_MS = 15_000
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
@@ -238,6 +239,8 @@ interface PendingSubmit {
   own: boolean
   /** How many texts of pages waited already: they go first. */
   behind?: number
+  /** When it began to wait. */
+  since?: number
 }
 
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
@@ -954,12 +957,17 @@ export function Composer({
         (browseId !== null || textRef.current.trim() || attachments.length > 0)
       ) {
         // Not `textRef`: a restored draft can be spelled otherwise.
+        const text =
+          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+          textRef.current
+        // Pressed again on the same words, it waits no longer for that.
+        const before = pendingSubmitRef.current
+        if (before?.own && before.text === text) return
         const pending: PendingSubmit = {
-          text:
-            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-            textRef.current,
+          text,
           own: true,
           behind: heldSendsRef.current.length,
+          since: Date.now(),
         }
         setPending(pending)
         if (wait) setWaitsForModel(pending)
@@ -1369,22 +1377,16 @@ export function Composer({
         handleSubmitRef.current()
         giveUpOnModelRef.current = false
       },
-      catalogLoading ? MODELS_LOAD_WITHIN_MS : NO_MODEL_AFTER_MS,
+      catalogLoading
+        ? Math.max(
+            NO_MODEL_AFTER_MS,
+            MODELS_LOAD_WITHIN_MS -
+              (Date.now() - (waitsForModel.since ?? Date.now())),
+          )
+        : NO_MODEL_AFTER_MS,
     )
     return () => clearTimeout(timer)
   }, [waitsForModel, submitDisabled, model, catalogLoading])
-  // Another harness has other models: the person looks at them first. Not when
-  // the chat only learns which one it has, a moment after the page opened.
-  const knownHarnessRef = useRef(harness)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a change of harness ends the wait.
-  useEffect(() => {
-    if (!harness) return
-    const known = knownHarnessRef.current
-    knownHarnessRef.current = harness
-    if (!known || known === harness) return
-    if (pendingSubmitRef.current === waitsForModel) setPending(null)
-    setWaitsForModel(null)
-  }, [harness])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.

@@ -55,6 +55,9 @@ import type { WorktreePickerOptions } from '../DirectoryPicker'
 import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
 
+/** A list of models that has not come by then is not waited for any longer. */
+export const MODELS_LOAD_WITHIN_MS = 15_000
+
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
  * `offset` measured in that text on every send, never carried over.
@@ -191,8 +194,9 @@ export interface ComposerSendHost {
   submitBlocked: boolean
   /**
    * The person's own send that `submitBlocked` stops waits, its text left in
-   * the editor, and goes once the composer can send and has a model, unless
-   * the draft was changed since: then it is theirs to send again.
+   * the editor, and goes once the composer can send, unless the draft was
+   * changed since: then it is theirs to send again. While the models are still
+   * being read it waits for those too.
    */
   holdSubmit: boolean
   /**

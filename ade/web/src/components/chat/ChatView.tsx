@@ -311,7 +311,11 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import {
+  type ComposerHost,
+  type ComposerSubmitPayload,
+  MODELS_LOAD_WITHIN_MS,
+} from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
@@ -759,10 +763,19 @@ export function ChatView({
         !effectiveModel))
   // It comes by itself once the harness's list is read, right after a switch
   // above all: until then a message waits instead of asking for a model.
+  const readingList = needsStartingModel && ownModelList && catalogLoading
+  // A list that never comes is not waited for forever.
+  const [listIsLate, setListIsLate] = useState(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another harness's list gets its own time.
+  useEffect(() => {
+    setListIsLate(false)
+    if (!readingList) return
+    const timer = setTimeout(() => setListIsLate(true), MODELS_LOAD_WITHIN_MS)
+    return () => clearTimeout(timer)
+  }, [readingList, harnessId])
   const startingModelComing =
-    needsStartingModel &&
-    ownModelList &&
-    (catalogLoading || ownStartingModel !== null)
+    (readingList && !listIsLate) ||
+    (needsStartingModel && ownModelList && ownStartingModel !== null)
   useEffect(() => {
     if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
@@ -2407,7 +2420,7 @@ export function ChatView({
       conversationsCtx &&
       conversation.draft &&
       !side &&
-      conversation.messages.length === 0 &&
+      hasOnlyNotices(conversation) &&
       conversation.seatedBy !== 'picked' &&
       !conversation.agentProfile?.model
         ? {

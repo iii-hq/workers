@@ -435,6 +435,16 @@ describe('an Enter while the chat cannot send yet', () => {
       expect(onSubmit).toHaveBeenCalledOnce()
     })
 
+    it('does not wait longer because Enter was pressed again', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await pass(10_000)
+      await pressEnter()
+      await pass(5_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
     it('leaves alone what else waits for a model', async () => {
       const onSubmit = vi.fn()
       await render(onSubmit, noModelsYet)
@@ -454,14 +464,17 @@ describe('an Enter while the chat cannot send yet', () => {
     })
   })
 
-  it('is forgotten when the person picks another harness', async () => {
+  it('goes to the harness and the model the person picks meanwhile', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, noModelsYet)
     await pressEnter()
     await render(onSubmit, { ...noModelsYet, harness: 'codex' })
-    await render(onSubmit, { harness: 'codex' })
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain(PROMPT)
+    await render(onSubmit, { harness: 'codex' })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
   })
 
   it.each(['iii', 'codex'])(

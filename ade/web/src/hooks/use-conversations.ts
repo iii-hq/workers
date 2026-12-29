@@ -4609,7 +4609,7 @@ export function useConversations(
   const seatNewChat = useCallback(
     (id: string, start: NewChatStart | null, byPerson = false) => {
       const edit = (c: Conversation): Conversation => {
-        if (!c.draft || c.messages.length > 0) return c
+        if (!c.draft || !hasOnlyNotices(c)) return c
         if (!byPerson && (c.seatedBy === 'picked' || c.agentProfile?.model))
           return c
         // A profile's own effort counts for more than the default's, and what
