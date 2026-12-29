@@ -17,14 +17,17 @@ use crate::error::{StorageError, backend_error_to_storage};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cache::Cache;
+use futures_util::FutureExt;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use threads::Threads;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::Instant;
 
 /// The largest file a thumbnail is made of.
 pub const MAX_BYTES: u64 = 40 * 1000 * 1000;
@@ -58,6 +61,15 @@ pub struct Thumbnail {
 
 type Outcome = Result<Arc<Thumbnail>, StorageError>;
 
+/// How far one being made is.
+enum Progress {
+    /// It waits for its turn, or for the bucket. Both end by themselves.
+    Begun,
+    /// A thread has it since then, and nothing stops that.
+    Working(Instant),
+    Done(Outcome),
+}
+
 const UNREADABLE: &str = "it could not be read";
 
 /// The object a thumbnail is made of, as its HEAD told.
@@ -78,8 +90,8 @@ pub struct Thumbnails {
     threads: Threads,
     /// In MiB.
     memory: Arc<Semaphore>,
-    /// The ones being made, by name.
-    making: Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>,
+    /// The ones being made, by name, until the work itself ends.
+    making: Mutex<HashMap<String, watch::Receiver<Progress>>>,
     longest: Duration,
     longest_wait: Duration,
 }
@@ -156,72 +168,78 @@ impl Thumbnails {
 
     /// Make it, or wait for the one who is making it already.
     async fn make_once(self: &Arc<Self>, backend: Arc<dyn Backend>, of: Of) -> Outcome {
-        let mut outcome = {
+        let asked = Instant::now();
+        let mut progress = {
             let mut making = self.making.lock().expect("thumbnails poisoned");
             match making.get(&of.name) {
-                Some(outcome) => outcome.clone(),
+                Some(progress) => progress.clone(),
                 None => {
-                    let (tell, outcome) = watch::channel(None);
-                    making.insert(of.name.clone(), outcome.clone());
+                    let (tell, progress) = watch::channel(Progress::Begun);
+                    making.insert(of.name.clone(), progress.clone());
                     let (thumbnails, of) = (self.clone(), of.clone());
                     // Of its own, so it ends for the others when the first
-                    // caller is gone.
+                    // caller is gone or tired of waiting.
                     tokio::spawn(async move {
-                        let made = thumbnails.make(backend, &of).await;
+                        // A provider's client that panics must not leave it
+                        // "being made" for good.
+                        let made = AssertUnwindSafe(thumbnails.make(backend, &of, &tell))
+                            .catch_unwind()
+                            .await
+                            .unwrap_or_else(|_| Err(of.unsupported(UNREADABLE.into())));
                         let mut making = thumbnails.making.lock().expect("thumbnails poisoned");
                         making.remove(&of.name);
-                        let _ = tell.send(Some(made));
+                        let _ = tell.send(Progress::Done(made));
                     });
-                    outcome
+                    progress
                 }
             }
         };
-        match outcome.wait_for(Option::is_some).await {
-            Ok(made) => made.clone().expect("waited for it"),
-            // The task went without a word: it panicked.
-            Err(_) => Err(of.unsupported(UNREADABLE.into())),
+        loop {
+            let until = match &*progress.borrow_and_update() {
+                Progress::Done(made) => return made.clone(),
+                Progress::Begun => None,
+                // Who asks for one under way waits as long as the first did.
+                Progress::Working(since) => Some(asked.max(*since) + self.longest),
+            };
+            let news = progress.changed();
+            let news = match until {
+                None => news.await,
+                Some(until) => match tokio::time::timeout_at(until, news).await {
+                    Ok(news) => news,
+                    Err(_) => return Err(self.too_long(&of)),
+                },
+            };
+            if news.is_err() {
+                // The runtime is ending.
+                return Err(of.unsupported(UNREADABLE.into()));
+            }
         }
     }
 
-    async fn make(&self, backend: Arc<dyn Backend>, of: &Of) -> Outcome {
+    async fn make(
+        &self,
+        backend: Arc<dyn Backend>,
+        of: &Of,
+        tell: &watch::Sender<Progress>,
+    ) -> Outcome {
         let place = self.places.clone().acquire_owned();
         let Ok(Ok(place)) = tokio::time::timeout(self.longest_wait, place).await else {
             return Err(StorageError::ThumbnailBusy {
                 retry_after_seconds: 5,
             });
         };
-        match tokio::time::timeout(self.longest, self.read_and_shrink(backend, of, place)).await {
-            Ok(made) => made,
-            Err(_) => Err(StorageError::ThumbnailTimeout {
-                bucket: of.bucket.clone(),
-                key: of.key.clone(),
-                seconds: self.longest.as_secs(),
-            }),
-        }
-    }
-
-    async fn read_and_shrink(
-        &self,
-        backend: Arc<dyn Backend>,
-        of: &Of,
-        place: OwnedSemaphorePermit,
-    ) -> Outcome {
-        let bytes = Arc::new(read(&*backend, of).await?);
-        let edge = of.edge;
-        let looked = bytes.clone();
-        let needed = self.threads.run(move || picture::memory(&looked, edge));
-        let needed = needed
-            .await
-            .unwrap_or_else(|_| Err(UNREADABLE.to_string()))
-            .map_err(|reason| of.unsupported(reason))?;
-        let needed = needed.div_ceil(MIB).min(u64::from(MEMORY_MIB)) as u32;
-        // Never two waiting for each other: whoever has some has all it
-        // needs, and gives it back.
-        let memory = self.memory.clone().acquire_many_owned(needed).await;
-        let (cache, name, etag) = (self.cache.clone(), of.name.clone(), of.etag.clone());
+        let since = Instant::now();
+        let ready = tokio::time::timeout(self.longest, self.read(&*backend, of)).await;
+        let (bytes, memory) = ready.unwrap_or_else(|_| Err(self.too_long(of)))?;
+        let (cache, name, etag, edge) = (
+            self.cache.clone(),
+            of.name.clone(),
+            of.etag.clone(),
+            of.edge,
+        );
         let made = self.threads.run(move || {
-            // Held here, on the thread that does the work: a timeout ends the
-            // wait for it, not the work.
+            // Held here, on the thread that does the work: whoever waits may
+            // give up, and the work goes on.
             let _held = (place, memory);
             let small = picture::shrink(&bytes, edge)?;
             if let Err(error) = cache.put(&name, &small, &etag) {
@@ -237,10 +255,39 @@ impl Thumbnails {
                 etag,
             }))
         });
+        let _ = tell.send(Progress::Working(since));
         made.await
             // A decoder that panics met bytes it was not made for.
             .unwrap_or_else(|_| Err(UNREADABLE.to_string()))
             .map_err(|reason| of.unsupported(reason))
+    }
+
+    /// The picture's bytes, and the memory it takes to open them.
+    async fn read(
+        &self,
+        backend: &dyn Backend,
+        of: &Of,
+    ) -> Result<(Arc<Vec<u8>>, OwnedSemaphorePermit), StorageError> {
+        let bytes = Arc::new(read(backend, of).await?);
+        let (looked, edge) = (bytes.clone(), of.edge);
+        let needed = self.threads.run(move || picture::memory(&looked, edge));
+        let needed = needed
+            .await
+            .unwrap_or_else(|_| Err(UNREADABLE.to_string()))
+            .map_err(|reason| of.unsupported(reason))?;
+        let needed = needed.div_ceil(MIB).min(u64::from(MEMORY_MIB)) as u32;
+        // Never two waiting for each other: whoever has some has all it
+        // needs, and gives it back.
+        let memory = self.memory.clone().acquire_many_owned(needed).await;
+        Ok((bytes, memory.expect("never closed")))
+    }
+
+    fn too_long(&self, of: &Of) -> StorageError {
+        StorageError::ThumbnailTimeout {
+            bucket: of.bucket.clone(),
+            key: of.key.clone(),
+            seconds: self.longest.as_secs(),
+        }
     }
 }
 

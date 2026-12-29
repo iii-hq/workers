@@ -231,6 +231,19 @@ async fn the_same_picture_asked_for_at_once_is_made_once() {
 }
 
 #[tokio::test]
+async fn a_client_that_panics_leaves_nothing_being_made() {
+    let shelf = shelf();
+    shelf.objects.add_bytes("panic.jpg", jpeg(64, 64));
+    for gets in 1..=2 {
+        let error = get(&shelf, "panic.jpg").await.unwrap_err();
+        assert_eq!(code(&error), "THUMBNAIL_UNSUPPORTED");
+        assert_eq!(shelf.objects.gets(), gets, "asked for again");
+    }
+    let places = &shelf.state.thumbnails.places;
+    assert_eq!(places.available_permits(), AT_A_TIME);
+}
+
+#[tokio::test]
 async fn two_at_a_time_and_whoever_waits_too_long_hears_so() {
     let shelf = shelf_with(|thumbnails| thumbnails.longest_wait = Duration::from_millis(200));
     let hold = Hold::default();
@@ -283,8 +296,12 @@ async fn work_that_took_too_long_is_counted_until_it_ends() {
     assert_eq!(code(&error), "THUMBNAIL_TIMEOUT");
     let places = &shelf.state.thumbnails.places;
     assert_eq!(places.available_permits(), AT_A_TIME - 1);
-    let _all = places.acquire_many(AT_A_TIME as u32).await.unwrap();
+    // Asked for again, it is the same work.
     let gets = shelf.objects.gets();
+    let error = get(&shelf, "a.jpg").await.unwrap_err();
+    assert_eq!(code(&error), "THUMBNAIL_TIMEOUT");
+    assert_eq!(places.available_permits(), AT_A_TIME - 1);
+    let _all = places.acquire_many(AT_A_TIME as u32).await.unwrap();
     assert_eq!(get(&shelf, "a.jpg").await.unwrap().width, 320);
     assert_eq!(shelf.objects.gets(), gets);
 }

@@ -185,9 +185,10 @@ pub fn shrink(bytes: &[u8], edge: u32) -> Result<Small, String> {
     let (source_width, source_height) = (whole.width(), whole.height());
     let (width, height) = fit(source_width, source_height, edge);
 
+    let grey = !whole.color().has_color();
     let mut small = reduce(whole, width, height);
     if let Some(profile) = profile {
-        to_srgb(&mut small, &profile);
+        to_srgb(&mut small, &profile, grey);
     }
     small.apply_orientation(orientation);
 
@@ -315,28 +316,34 @@ fn unmultiply(pixels: &mut image::RgbaImage) {
 
 /// Turn the colours of `picture` from its own `profile` into sRGB, what a
 /// picture without a profile is taken for. One that cannot be used leaves
-/// them as they are.
-fn to_srgb(picture: &mut DynamicImage, profile: &[u8]) {
+/// them as they are. `grey` when the picture was: its three channels are one.
+fn to_srgb(picture: &mut DynamicImage, profile: &[u8], grey: bool) {
     use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
     let Ok(profile) = ColorProfile::new_from_slice(profile) else {
         return;
     };
-    if profile.color_space != DataColorSpace::Rgb {
-        return;
-    }
-    let (layout, pixels): (Layout, &mut [u8]) = match picture {
-        DynamicImage::ImageRgb8(pixels) => (Layout::Rgb, pixels),
-        DynamicImage::ImageRgba8(pixels) => (Layout::Rgba, pixels),
+    let (layout, one, pixels): (_, _, &mut [u8]) = match picture {
+        DynamicImage::ImageRgb8(pixels) => (Layout::Rgb, Layout::Gray, pixels),
+        DynamicImage::ImageRgba8(pixels) => (Layout::Rgba, Layout::GrayAlpha, pixels),
+        _ => return,
+    };
+    let (from, source) = match profile.color_space {
+        DataColorSpace::Rgb => (layout, pixels.to_vec()),
+        DataColorSpace::Gray if grey => {
+            // The first of the three, and the transparency.
+            let pixels = pixels.chunks_exact(layout.channels());
+            let kept = pixels.flat_map(|pixel| [pixel.first(), pixel.get(3)]);
+            (one, kept.flatten().copied().collect())
+        }
         _ => return,
     };
     let srgb = ColorProfile::new_srgb();
-    let Ok(transform) =
-        profile.create_transform_8bit(layout, &srgb, layout, TransformOptions::default())
-    else {
+    let options = TransformOptions::default();
+    let Ok(transform) = profile.create_transform_8bit(from, &srgb, layout, options) else {
         return;
     };
     let mut turned = vec![0; pixels.len()];
-    if transform.transform(pixels, &mut turned).is_ok() {
+    if transform.transform(&source, &mut turned).is_ok() {
         pixels.copy_from_slice(&turned);
     }
 }

@@ -212,6 +212,32 @@ fn colours_of_another_profile_become_srgb() {
 }
 
 #[test]
+fn greys_of_another_profile_become_srgb() {
+    // Half the light is 188 of 255 in sRGB.
+    let linear = moxcms::ColorProfile::new_gray_with_gamma(1.0);
+    let linear = linear.encode().unwrap();
+    let with = |color: ExtendedColorType, pixel: &[u8]| {
+        let mut bytes = Vec::new();
+        let mut encoder = PngEncoder::new(&mut bytes);
+        encoder.set_icc_profile(linear.clone()).unwrap();
+        encoder
+            .write_image(&pixel.repeat(700 * 700), 700, 700, color)
+            .unwrap();
+        decode(&shrink(&bytes, 320).unwrap()).into_rgba8()
+    };
+    let grey = with(ExtendedColorType::L8, &[128]).get_pixel(9, 9).0;
+    assert!(grey[..3].iter().all(|c| c.abs_diff(188) <= 2), "{grey:?}");
+    let clear = with(ExtendedColorType::La8, &[128, 100]).get_pixel(9, 9).0;
+    assert!(clear[..3].iter().all(|c| c.abs_diff(188) <= 3), "{clear:?}");
+    assert_eq!(clear[3], 100);
+    // It says nothing of a picture that has colours.
+    let [red, green, blue, _] = with(ExtendedColorType::Rgb8, &[200, 100, 50])
+        .get_pixel(9, 9)
+        .0;
+    near(&Rgb([red, green, blue]), [200, 100, 50]);
+}
+
+#[test]
 fn an_animation_gives_its_first_frame() {
     let frame = |color| RgbaImage::from_pixel(400, 200, Rgba(color));
     let (red, blue) = (frame([255, 0, 0, 255]), frame([0, 0, 255, 255]));
