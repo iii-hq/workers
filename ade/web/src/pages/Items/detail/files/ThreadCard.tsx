@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { Age, PersonLabel } from '../../list/presentation'
 import type { ItemAction, Talk, TalkReply } from '../../types'
-import { findAction } from '../allowed-actions'
+import { findAction, whyNotHere } from '../allowed-actions'
 import { clearDraft, useDraft } from '../drafts'
 import { InternalMark } from '../InternalMark'
 import { useItemActions } from '../item-actions'
@@ -99,7 +99,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
               submit="Answer"
               text={written}
               onText={setWritten}
-              why={reply.blocked?.why ?? waits}
+              why={whyNotHere(reply) ?? waits}
               onCancel={() => setWriting(false)}
               onSubmit={() => void answer(reply)}
             />
@@ -107,7 +107,7 @@ export function ThreadCard({ thread }: { thread: Talk }) {
             <ReasonButton
               size="xs"
               variant="ghost"
-              why={reply.blocked?.why}
+              why={whyNotHere(reply)}
               onClick={() => setWriting(true)}
             >
               {written ? 'Go on with your answer' : 'Answer'}

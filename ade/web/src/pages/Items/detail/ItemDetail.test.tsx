@@ -825,6 +825,104 @@ it('starts from the host where nothing is said of uploads', async () => {
   )
 })
 
+it('asks who reads a comment, and sends none before that', async () => {
+  const comment = act('comment', {
+    needs: [
+      { field: 'body', name: 'Comment', required: true },
+      {
+        field: 'internal',
+        name: 'Who reads it',
+        required: true,
+        of: 'boolean',
+        values: [
+          { id: true, name: 'Internal note' },
+          { id: false, name: 'Reply to the customer' },
+        ],
+      },
+    ],
+  })
+  await open(answerWith({ can: [comment] }))
+  await press('Comment or review')
+  const box = document.querySelector('textarea') as HTMLTextAreaElement
+  await settle(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set?.call(box, 'It works again.')
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const choices = () => [
+    ...document.querySelectorAll<HTMLElement>('[role=radio]'),
+  ]
+  expect(choices().map((one) => one.getAttribute('aria-checked'))).toEqual([
+    'false',
+    'false',
+  ])
+  const send = () =>
+    document.querySelector<HTMLButtonElement>('form button[type=submit]')
+  expect(send()?.disabled).toBe(true)
+  await settle(async () => choices()[1].click())
+  // The button says who will read it.
+  expect(send()?.textContent).toBe('Reply to the customer')
+  await settle(async () => send()?.click())
+  await wait()
+  expect(calls.runAction).toHaveBeenCalledWith(comment, {
+    body: 'It works again.',
+    internal: false,
+  })
+})
+
+it('takes no choice over to the next comment, and no answer without one', async () => {
+  const internal = {
+    field: 'internal',
+    name: 'Who reads it',
+    required: true,
+    of: 'boolean' as const,
+    values: [
+      { id: true, name: 'Internal note' },
+      { id: false, name: 'Reply to the customer' },
+    ],
+  }
+  const comment = act('comment', {
+    needs: [{ field: 'body', name: 'Comment', required: true }, internal],
+  })
+  const close = act('close', {
+    needs: [{ field: 'comment', name: 'Comment', required: false }],
+  })
+  await open(
+    answerWith({
+      can: [comment, close],
+      talk: [said('t1', { kind: 'thread', can: [comment] })],
+    }),
+  )
+  // In a thread there is no place to choose, so nothing goes out from there.
+  expect(button('Answer').getAttribute('aria-disabled')).toBe('true')
+  await press('Comment or review')
+  const type = (words: string) =>
+    settle(async () => {
+      const box = document.querySelector('textarea') as HTMLTextAreaElement
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(box, words)
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  await type('For the customer.')
+  expect(() => button('Close with comment…')).toThrow()
+  const chosen = () =>
+    [...document.querySelectorAll('[role=radio]')].filter(
+      (one) => one.getAttribute('aria-checked') === 'true',
+    )
+  await settle(async () =>
+    document.querySelectorAll<HTMLElement>('[role=radio]')[1].click(),
+  )
+  expect(chosen()).toHaveLength(1)
+  // Sent or cleared, here or in another window: the box is empty.
+  await type('')
+  await type('Only for us.')
+  expect(chosen()).toHaveLength(0)
+})
+
 it('marks a comment that not everybody can read, and doesn’t hide it', async () => {
   const internal = said('for us', { hidden: 'internal' })
   await open(answerWith({ talk: [internal, said('junk', { hidden: 'spam' })] }))

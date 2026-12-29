@@ -245,11 +245,18 @@ export interface ItemText {
   cut?: boolean | null
 }
 
+/** One answer to a question, in words. */
+export interface NamedValue {
+  id: string | boolean
+  name: string
+}
+
 export interface Need {
   field: string
   name: string
   required: boolean
-  values?: string[] | null
+  /** With names it is a question: nothing is taken for an answer. */
+  values?: (string | NamedValue)[] | null
   /** What it starts with. */
   value?: unknown
   /** What is named here is taken away, not added. */
