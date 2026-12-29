@@ -2230,8 +2230,8 @@ the same: that uses up a `step`, and after the last one the failure stands. The
 harness also looks again every minute, and starts nothing, while the chat is
 archived or a question, a permission or a held call is open, or approval-gate
 has not said since the harness started what it holds (without a gate, for the
-harness's first 30 seconds); a closed card or a worker that comes back usually
-wakes it sooner. A chat stops waiting when it would go on with another account
+harness's first 30 seconds); after a closed card or a worker that comes back it
+usually looks sooner. A chat stops waiting when it would go on with another account
 by then, picked for the chat, its project or as the default. Should that be
 picked between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.

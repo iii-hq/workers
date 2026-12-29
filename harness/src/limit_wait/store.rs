@@ -2,6 +2,7 @@
 //! write is a compare-and-set, tells the clients and wakes the loop.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,9 +80,14 @@ pub(super) async fn update(
         // As stored, not as parsed: a later harness's extra keys must not
         // make every swap fail.
         let expected = (!raw.is_null()).then_some(raw);
-        match crate::state::cas_value(&deps.iii, SCOPE, session_id, expected, value, timeout)
-            .await?
-        {
+        let swapped =
+            crate::state::cas_value(&deps.iii, SCOPE, session_id, expected, value, timeout).await;
+        if swapped.is_err() {
+            // It may be written all the same: the loop reads what is there.
+            deps.limit_waits.note(session_id, true);
+            deps.limit_waits.changed.notify_one();
+        }
+        match swapped? {
             None => {
                 written(deps, session_id, after.as_ref()).await;
                 return Ok(after);
@@ -92,6 +98,26 @@ pub(super) async fn update(
     Err(HarnessError::State(format!(
         "concurrent writes of {SCOPE}/{session_id}"
     )))
+}
+
+/// How long to wait before each new try of what a turn's end needs from the store.
+const AGAIN_AFTER_MS: [u64; 2] = [100, 1_000];
+
+/// `what`, tried again when the store is away for a moment: a turn's end comes once.
+pub(super) async fn persistently<T, F>(mut what: impl FnMut() -> F) -> Result<T, HarnessError>
+where
+    F: Future<Output = Result<T, HarnessError>>,
+{
+    for pause in AGAIN_AFTER_MS {
+        match what().await {
+            Ok(done) => return Ok(done),
+            Err(error) => {
+                tracing::warn!(%error, "a chat's wait for its usage limit; trying again");
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+            }
+        }
+    }
+    what().await
 }
 
 async fn written(deps: &Deps, session_id: &str, wait: Option<&Wait>) {
