@@ -164,8 +164,8 @@ pub fn render_entries(
     let mut total: usize = items[..head].iter().map(cost).sum();
     let mut kept_head = head;
     let mut tail = items.len();
-    // What the person asked for last comes before what is newest: a few long
-    // results after it would push it out.
+    // What the person asked for last comes before what is newest: several
+    // long results after it would push it out.
     let mut asked = None;
     if total > budget {
         kept_head = 0;
@@ -202,8 +202,8 @@ pub fn render_entries(
         });
     let line = omitted.as_ref().map(|o| {
         let between = match asked {
-            Some(_) => ", but the person's last message, which is above",
-            None => "",
+            Some(i) if i > kept_head => ", except the person's last message, which is above",
+            _ => "",
         };
         format!(
             "Items left out for size: {} (entries {} to {}{between}).",
