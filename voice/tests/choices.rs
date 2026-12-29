@@ -1440,7 +1440,7 @@ async fn a_running_dictation_ends_with_its_switch_and_not_with_another() {
         settings["parts"] = json!({ off: false });
         let settings = WorkerConfig::from_json(&settings).unwrap();
         *world.state.cfg.write().await = Arc::new(settings);
-        world.state.clone().end_what_is_off(Duration::ZERO).await;
+        world.state.end_what_is_off(|| std::future::ready(())).await;
         assert_eq!(running().await, left, "{off}");
     }
 }
@@ -1472,41 +1472,44 @@ async fn a_dictation_that_was_starting_while_it_was_switched_off_is_refused() {
 }
 
 #[tokio::test]
-async fn an_older_switch_off_ends_nothing_once_dictation_is_off_again() {
-    // Two reloads at once may only show the settings of the last: then nobody
-    // tells it that dictation was on.
-    for told_of_on in [false, true] {
-        // Both screens still speak: one since before, one since it was on again.
+async fn a_switch_off_that_waits_looks_again_when_the_settings_changed() {
+    for on_at_the_end in [false, true] {
         let world = World::said_yes().await;
         let speak = async || {
             let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
             let start = serde_json::from_value(start).unwrap();
             dictation::start(&world.state, start).await.unwrap();
         };
-        let ends = |after| {
-            let state = world.state.clone();
-            state.end_what_is_off(Duration::from_millis(after))
+        // It says when it waits for the last words, and waits until this is dropped.
+        let (waits, mut waiting) = mpsc::unbounded_channel();
+        let last_words = move || {
+            let (goes_on, over) = oneshot::channel::<()>();
+            waits.send(goes_on).unwrap();
+            async move {
+                let _ = over.await;
+            }
         };
         speak().await;
         dictation_is(&world, false).await;
-        let older = tokio::spawn(ends(1000));
-        // It has looked, and waits.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let state = world.state.clone();
+        let ends = tokio::spawn(async move { state.end_what_is_off(last_words).await });
+        let first = waiting.recv().await.unwrap();
+        // Whoever changed these has not told anybody yet. Both screens speak: one
+        // since before, one since it was on again.
         dictation_is(&world, true).await;
-        let on = told_of_on.then(|| ends(300));
         speak().await;
-        dictation_is(&world, false).await;
-        let newer = ends(300);
-        assert!(!older.is_finished(), "it ends after dictation is off again");
-        // The others only get their turn behind it.
-        older.await.unwrap();
-        assert_eq!(world.state.sessions.count().await, 2, "{told_of_on}");
-        if let Some(on) = on {
-            on.await;
-            assert_eq!(world.state.sessions.count().await, 2);
+        if !on_at_the_end {
+            dictation_is(&world, false).await;
         }
-        newer.await;
-        assert_eq!(world.state.sessions.count().await, 0, "{told_of_on}");
+        drop(first);
+        if !on_at_the_end {
+            let second = waiting.recv().await.unwrap();
+            assert_eq!(world.state.sessions.count().await, 2);
+            drop(second);
+        }
+        ends.await.unwrap();
+        let left = if on_at_the_end { 2 } else { 0 };
+        assert_eq!(world.state.sessions.count().await, left);
     }
 }
 

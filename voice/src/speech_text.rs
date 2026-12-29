@@ -40,7 +40,13 @@ pub struct Reads {
     pub tables: bool,
     /// The site of an address that is written out. A link's own words are always read.
     pub links: bool,
+    /// The most letters of a sentence that are read before its end is there: the
+    /// clips of the page (`speechChunks` in `voice/ui/src/lib/streaming-speech.ts`).
+    pub phrase: usize,
 }
+
+/// See [`Reads::phrase`].
+pub const PHRASE: usize = 240;
 
 impl Default for Reads {
     fn default() -> Self {
@@ -48,6 +54,7 @@ impl Default for Reads {
             code: false,
             tables: true,
             links: true,
+            phrase: PHRASE,
         }
     }
 }
@@ -225,6 +232,17 @@ fn said_before_table(text: &str, cell: &[Letter]) -> usize {
     (0..cell.len()).rev().find(ends).map_or(0, |last| last + 1)
 }
 
+/// Whether the sentence at the end of `output` is so long that a part of it may
+/// have been read already. What has no full stop goes on with what follows it.
+fn is_read_in_part(output: &[Letter], phrase: usize) -> bool {
+    let ends = |pair: &[Letter]| {
+        // As the page looks for them: `…` is none.
+        ends_sentence(pair[0].0) && pair[0].0 != '…' && pair[1].0.is_whitespace()
+    };
+    let begins = output.windows(2).rposition(ends).map_or(0, |at| at + 1);
+    output.len() - begins >= phrase
+}
+
 /// What follows the bracket that closes the one `after` stands behind.
 fn closed(after: &str, open: char, close: char) -> Option<&str> {
     let mut depth = 1;
@@ -379,7 +397,9 @@ fn letters(text: &str, reads: Reads, keeps: impl Fn(usize) -> bool) -> Vec<Lette
             }
             Event::End(TagEnd::TableCell) if first_cell.is_some() => {
                 let from = first_cell.take().unwrap_or_default();
-                output.truncate(from + said_before_table(text, &output[from..]));
+                if !is_read_in_part(&output, reads.phrase) {
+                    output.truncate(from + said_before_table(text, &output[from..]));
+                }
                 output.push((' ', range.end, false));
                 // Its row and the table are still open.
                 suppressed = 2;
@@ -478,6 +498,7 @@ mod tests {
             code: false,
             tables: false,
             links: false,
+            phrase: PHRASE,
         };
         for (reads, prose) in [
             (
@@ -522,6 +543,56 @@ mod tests {
         );
         let unread = "Hello.|Name\n--- | ---\n1 | Pear\n\nDone.";
         assert_eq!(streaming_text_of(unread, true, none), "Done.");
+    }
+
+    /// What the page has read of `text`: `speechChunks`, without its clips.
+    fn read_by_the_page(text: &str, phrase: usize) -> usize {
+        let text: Vec<char> = text.chars().collect();
+        let mut read = 0;
+        while read < text.len() {
+            let rest = &text[read..];
+            let sentence = (1..rest.len().min(phrase + 1))
+                .find(|at| ".!?。！？".contains(rest[at - 1]) && rest[*at] == ' ');
+            let part = || (1..=phrase).rev().find(|at| rest[*at].is_whitespace());
+            match sentence {
+                Some(at) => read += at,
+                None if rest.len() > phrase => read += part().unwrap_or(phrase),
+                None => break,
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn a_long_sentence_read_in_part_before_it_became_a_table_stays() {
+        let long = "one two three ".repeat(20);
+        for (phrase, before, cell) in [
+            (PHRASE, "", long.as_str()),
+            // What comes before has no full stop: the page reads on into the cell.
+            (PHRASE, &long[..230], "Name of the tree "),
+            (20, "", "Name of the tree and its place "),
+            (PHRASE, "Yes. ", "Name "),
+        ] {
+            let none = Reads {
+                tables: false,
+                phrase,
+                ..Reads::default()
+            };
+            let before = if before.is_empty() {
+                String::new()
+            } else {
+                format!("{before}\n\n")
+            };
+            let text = format!("{before}{cell}| Place\n--- | ---\nPear | Hill\n\nDone.");
+            let mut read = String::new();
+            for at in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let grown = streaming_text_of(&text[..at], at == text.len(), none);
+                assert!(grown.starts_with(&read), "{at}: {grown:?} after {read:?}");
+                let more: Vec<char> = grown.chars().skip(read.chars().count()).collect();
+                let more: String = more.into_iter().collect();
+                read.extend(more.chars().take(read_by_the_page(&more, phrase)));
+            }
+        }
     }
 
     #[test]

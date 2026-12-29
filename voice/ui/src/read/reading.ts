@@ -108,7 +108,13 @@ export class Reading {
   /** Somebody pressed Stop. */
   stop = (): void => {
     const session = this.reader.now()?.session
-    if (session) this.stops.set(session, this.stopsOf(session) + 1)
+    if (session) this.silence(session)
+    else this.reader.stop()
+  }
+
+  /** The voice chat of `session` is over, in every pane that shows it. */
+  silence(session: string): void {
+    this.stops.set(session, this.stopsOf(session) + 1)
     this.reader.stop()
   }
 

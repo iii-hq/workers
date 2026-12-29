@@ -307,6 +307,8 @@ export interface ComposerActionRegistration {
   id: string
   render: ComponentType<ComposerActionProps>
   command?: ComposerActionCommand
+  /** Whether it can be offered is not known yet: something else takes its place. */
+  pending?: boolean
 }
 
 /** `host.chat` on a console that ships the composer toolbar slot; feature-detect the method. */

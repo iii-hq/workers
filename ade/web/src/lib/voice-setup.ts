@@ -22,8 +22,6 @@ export type VoiceSetupState =
 
 /** How long the worker's mic may take to register after voice connects. */
 const ACTION_TIMEOUT_MS = 60_000
-/** Voice puts an action without a command there while dictation is off, or until it knows. */
-const OFF_FOR_SURE_MS = 5_000
 
 let state: VoiceSetupState = { phase: 'idle' }
 const listeners = new Set<() => void>()
@@ -56,32 +54,21 @@ function voiceAction(): RegisteredComposerAction | undefined {
 
 /**
  * Resolve with the worker's mic once its UI registered it: one that can start,
- * or, where dictation stays switched off, the one that says so.
+ * or, where dictation is switched off, one without a command. `pending` is
+ * neither: Voice does not know yet.
  */
 function waitForVoiceAction(): Promise<RegisteredComposerAction> {
   return new Promise((resolve, reject) => {
-    let offTimer: ReturnType<typeof setTimeout> | undefined
-    const end = () => {
-      clearTimeout(timer)
-      clearTimeout(offTimer)
-      unsubscribe()
-    }
     const timer = setTimeout(() => {
-      end()
+      unsubscribe()
       reject(new Error('voice is running but its microphone did not load'))
     }, ACTION_TIMEOUT_MS)
     const look = () => {
       const action = voiceAction()
-      clearTimeout(offTimer)
-      if (action?.command) {
-        end()
-        resolve(action)
-      } else if (action) {
-        offTimer = setTimeout(() => {
-          end()
-          resolve(action)
-        }, OFF_FOR_SURE_MS)
-      }
+      if (!action || action.pending) return
+      clearTimeout(timer)
+      unsubscribe()
+      resolve(action)
     }
     const unsubscribe = subscribeExtComposerActions(look)
     look()

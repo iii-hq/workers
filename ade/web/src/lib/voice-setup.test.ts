@@ -26,11 +26,12 @@ async function load() {
     })
     return run
   }
-  /** What Voice has there while dictation is off, or until it knows. */
-  const registerNoMic = () =>
+  /** What Voice has there while dictation is off; `pending` until it knows. */
+  const registerNoMic = (pending = false) =>
     slots.registerExtComposerAction({
       id: 'voice-dictate',
       render: () => null,
+      pending,
       scope: 'voice',
       path: '/ui/voice/page.js',
     })
@@ -85,9 +86,20 @@ describe('installVoice', () => {
 
   it('waits for the real microphone behind one that cannot start yet', async () => {
     const { setup, registerVoiceMic, registerNoMic } = await load()
-    const remove = registerNoMic()
-    const attempt = setup.installVoice()
-    await Promise.resolve()
+    const remove = registerNoMic(true)
+    let done = false
+    const attempt = setup.installVoice().then(() => {
+      done = true
+    })
+    await vi.waitFor(() =>
+      expect(setup.readVoiceSetup()).toEqual({
+        phase: 'installing',
+        note: 'Loading the microphone',
+      }),
+    )
+    // It has seen the one that is there, and waits.
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(done).toBe(false)
     remove()
     const run = registerVoiceMic()
     await attempt
@@ -95,12 +107,9 @@ describe('installVoice', () => {
   })
 
   it('ends without a dictation where dictation is switched off', async () => {
-    vi.useFakeTimers()
     const { setup, registerNoMic } = await load()
     registerNoMic()
-    const attempt = setup.installVoice()
-    await vi.advanceTimersByTimeAsync(5_000)
-    await attempt
+    await setup.installVoice()
     expect(setup.readVoiceSetup()).toEqual({ phase: 'idle' })
   })
 

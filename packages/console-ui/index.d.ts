@@ -654,6 +654,12 @@ export interface ComposerActionRegistration {
   render: React.ComponentType<ComposerActionProps>
   /** Optional palette row and shortcut for the same action. */
   command?: ComposerActionCommand
+  /**
+   * The worker does not know yet whether it can offer the action: it holds the
+   * place until something else is registered there or it is taken away. An
+   * action without `command` that is not pending is one nobody can start.
+   */
+  pending?: boolean
 }
 
 /**

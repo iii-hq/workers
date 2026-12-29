@@ -399,12 +399,16 @@ impl Talks {
     }
 
     /// End every talk: the worker is stopping, or voice chat was switched off.
-    pub async fn stop_all(&self, reason: TalkOver) {
-        let mut ends = JoinSet::new();
-        for talk in self.open_talks() {
-            ends.spawn(async move { talk.end(reason).await });
+    /// Those that are open now, not when the answer gets its turn.
+    pub fn stop_all(&self, reason: TalkOver) -> impl Future<Output = ()> + Send + use<> {
+        let open = self.open_talks();
+        async move {
+            let mut ends = JoinSet::new();
+            for talk in open {
+                ends.spawn(async move { talk.end(reason).await });
+            }
+            while ends.join_next().await.is_some() {}
         }
-        while ends.join_next().await.is_some() {}
     }
 
     /// One delivery of an observer of a talk.

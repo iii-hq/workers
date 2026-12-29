@@ -77,41 +77,53 @@ pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl AppState {
     /// The settings changed: ends what runs of a part that is off. Nothing said
-    /// is lost: a call keeps its talk so far, a dictation closes as by its own
-    /// stop. The call itself counts as the look, however late the rest gets its
-    /// turn: a switch-off from before begins to end nothing more.
-    pub fn end_what_is_off(
-        self,
-        last_words: std::time::Duration,
-    ) -> impl Future<Output = ()> + Send {
-        let look = self.sessions.look();
-        async move { self.end_after(look, last_words).await }
+    /// is lost: a call keeps its talk so far, and a dictation closes as by its own
+    /// stop, once `last_words` is over ([`LAST_WORDS`]).
+    pub async fn end_what_is_off<W>(&self, last_words: impl Fn() -> W)
+    where
+        W: Future<Output = ()>,
+    {
+        let ends = {
+            // Whoever switches it on waits for this look: what begins then is
+            // none of these.
+            let cfg = self.cfg.read().await;
+            (!cfg.parts.voice_chat).then(|| {
+                (
+                    self.calls.stop_all(EndReason::Stopped),
+                    self.talks.stop_all(TalkOver::Stopped),
+                )
+            })
+        };
+        if let Some((calls, talks)) = ends {
+            tokio::join!(calls, talks);
+        }
+        self.end_dictations(last_words).await;
+        if !self.cfg.read().await.parts.listens() {
+            self.engine.unload_idle(std::time::Duration::ZERO).await;
+        }
     }
 
-    async fn end_after(&self, look: u64, last_words: std::time::Duration) {
-        if !self.cfg.read().await.parts.voice_chat {
-            tokio::join!(
-                self.calls.stop_all(EndReason::Stopped),
-                self.talks.stop_all(TalkOver::Stopped)
-            );
-        }
-        if !self.cfg.read().await.parts.dictation {
-            // It may be on and off again meanwhile. Whoever looked last ends what
-            // runs, so the last words have their whole time from then on; and it
-            // ends only what runs now.
+    async fn end_dictations<W>(&self, last_words: impl Fn() -> W)
+    where
+        W: Future<Output = ()>,
+    {
+        'look: loop {
+            let now = self.cfg.read().await.clone();
+            if now.parts.dictation {
+                return;
+            }
             let running = self.sessions.ids().await;
-            tokio::time::sleep(last_words).await;
+            last_words().await;
             for id in running {
                 // Before each: the one before may have waited long for its text.
-                let is_on = self.cfg.read().await.parts.dictation;
-                if is_on || !self.sessions.is_last_look(look) {
-                    break;
+                // Dictation may have been on and off again since, and then the
+                // last words have their time from there.
+                if !Arc::ptr_eq(&now, &*self.cfg.read().await) {
+                    continue 'look;
                 }
                 let _ = self.sessions.stop(&id, false, "switched_off").await;
             }
-        }
-        if !self.cfg.read().await.parts.listens() {
-            self.engine.unload_idle(std::time::Duration::ZERO).await;
+            return;
         }
     }
 

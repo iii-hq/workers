@@ -330,6 +330,38 @@ describe('chat read-aloud controls use current availability on every attempt', (
     playback.state = { phase: 'speaking' }
     expect(all(view()).some((node) => isValidElement<any>(node) && (node.props as any)['aria-label'] === 'Stop reading aloud')).toBe(false)
   })
+  it('switched off in one pane, it is off in the other as well, and can be switched on again', async () => {
+    const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
+    const component = createVoiceTurnSummary({ iii: {} } as Host, reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
+    const toggle = () => all(view()).find((node) => isValidElement<any>(node) && 'aria-pressed' in (node.props as object)) as ReactElement<any>
+    view(); await settle()
+    toggle().props.onClick(); view()
+    expect(reading.stopsOf('chat')).toBe(0)
+    toggle().props.onClick(); view()
+    // What the other pane goes by.
+    expect(reading.stopsOf('chat')).toBe(1)
+    expect(toggle().props['aria-pressed']).toBe(false)
+    toggle().props.onClick(); view()
+    expect(toggle().props['aria-pressed']).toBe(true)
+  })
+  it('still says why it went off once the player is silent again', async () => {
+    const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
+    const component = createVoiceTurnSummary({ iii: {} } as Host, reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
+    const says = () => all(view()).filter((node) => node === 'No voice.').length
+    const toggle = () => all(view()).find((node) => isValidElement<any>(node) && 'aria-pressed' in (node.props as object)) as ReactElement<any>
+    view(); await settle()
+    toggle().props.onClick(); view()
+    reading.reader.grow({ id: 'two', session: 'chat', elements: () => [], asked: false }, 'Hello.', 600)
+    playback.state = { phase: 'error', message: 'No voice.' }
+    view()
+    expect(says()).toBe(1)
+    playback.state = { phase: 'idle' }
+    expect(says()).toBe(1)
+    toggle().props.onClick()
+    expect(says()).toBe(0)
+  })
   it('keeps the player while the voice waits for more of an answer, and only then', () => {
     const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
     const component = playerInChat(reading).render as (props: SessionTurnSummaryProps) => ReactNode

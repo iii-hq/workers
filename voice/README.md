@@ -64,8 +64,9 @@ voice chat is on. A call or a talk that runs ends, and a dictation closes with w
 said so far. Who listens and who reads stays chosen for when it is on again. The
 switches are about the microphone and the loudspeaker: `voice::transcribe` still writes
 down a file, with its model in memory for as long as that takes. A worker from before
-the switches refuses a configuration with `parts`, so turn everything on again before
-you go back to one.
+the switches refuses a configuration with `parts`: before you go back to one, turn
+everything on again, and take `parts` out of the configuration if it still stands there,
+as it does when somebody wrote it by hand.
 
 An app of your own, on a phone or a desktop, follows the same switches: ask
 `voice::doctor` for `parts` (`dictation`, `read_aloud`, `voice_chat`; a worker without

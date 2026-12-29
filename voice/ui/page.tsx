@@ -23,6 +23,7 @@ import { canDictate, canRead, dictationWasOff, maySpeak, rememberDictation, type
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
 import { PlayerElsewhere, playerInChat } from './src/read/player'
+import { quietForDictation } from './src/read/quiet'
 import { Reading } from './src/read/reading'
 import { readReply } from './src/read/reply-button'
 import { createVoiceTurnSummary } from './src/turn-summary'
@@ -61,7 +62,10 @@ export default function setup(host: Host) {
   }
   const withdraw = whileOn(host, [
     { when: canDictate, put: dictation },
-    ...(chat?.registerComposerAction ? [{ when: (now: Standing) => !canDictate(now), meanwhile: dictationWasOff(), put: () => chat.registerComposerAction!(NO_MIC) }] : []),
+    ...(chat?.registerComposerAction ? [
+      { when: () => false, meanwhile: dictationWasOff(), put: () => chat.registerComposerAction!({ ...NO_MIC, pending: true }) },
+      { when: (now: Standing) => !canDictate(now), put: () => chat.registerComposerAction!(NO_MIC) },
+    ] : []),
     ...(chat?.registerReplyAction ? [{ when: canRead, put: () => chat.registerReplyAction!(readReply(reading)) }] : []),
     ...(chat?.registerTurnSummary ? [
       { when: maySpeak, put: () => {
@@ -108,14 +112,7 @@ export default function setup(host: Host) {
     },
   ])
 
-  // The microphone would hear the voice. An answer that is only now read waits too; what somebody asks for while
-  // they dictate does not.
-  const offDictation = [
-    controller.subscribe(() => { if (controller.listening) reading.playback.pause() }),
-    reading.playback.subscribe(() => {
-      if (controller.listening && reading.playback.getState().phase === 'loading' && !reading.reader.now()?.asked) reading.playback.pause()
-    }),
-  ]
+  const offDictation = quietForDictation(controller, reading)
   host.overlays?.register({
     id: 'voice-dictation',
     render: () => (
@@ -130,7 +127,7 @@ export default function setup(host: Host) {
 
   return () => {
     withdraw()
-    for (const off of offDictation) off()
+    offDictation()
     reading.dispose()
     asSaid.end()
     void controller.cancel()
