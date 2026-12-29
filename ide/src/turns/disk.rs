@@ -1,7 +1,7 @@
 //! A file that an undo puts back: all at once, as what it was. A link comes back as a
 //! link, a script that ran runs again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::code::functions::create_file::content_revision;
 
@@ -99,6 +99,27 @@ fn link_body(to: &Path) -> Vec<u8> {
     #[cfg(not(unix))]
     {
         to.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
+/// Where a link at `path` leads that git keeps as `body` ([`link_body`]).
+pub fn led_to(path: &Path, body: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    let to = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(body)).to_path_buf()
+    };
+    #[cfg(not(unix))]
+    let to = PathBuf::from(String::from_utf8_lossy(body).into_owned());
+    path.parent().unwrap_or(path).join(to)
+}
+
+/// What a reader finds at `to` once what is at `path` lies there: a link leads somewhere
+/// else from another folder.
+pub fn read_as_if_at(to: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
+    match std::fs::read_link(path) {
+        Ok(link) => std::fs::read(to.parent().unwrap_or(to).join(link)),
+        Err(_) => std::fs::read(path),
     }
 }
 

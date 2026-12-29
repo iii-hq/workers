@@ -234,7 +234,11 @@ impl Turn {
     async fn undo(&self, rel: &str) -> String {
         self.log.on_post_turn(self.hook(None)).await;
         self.log.on_turn_completed("s", "t").await.unwrap();
-        let out = self.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let out = self
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         let path = self.path(rel);
         let result = out.results.iter().find(|result| result.path == path);
         let result = result.unwrap_or_else(|| panic!("nothing about {rel}: {:?}", out.results));
@@ -388,7 +392,11 @@ async fn while_the_snapshot_cant_be_read_nothing_is_undone() {
     turn.log.on_post_turn(turn.hook(None)).await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
     let undo = async || {
-        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let out = turn
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert_eq!(out.results.len(), 1, "{:?}", out.results);
         out.results[0].action.clone()
     };
@@ -476,7 +484,11 @@ async fn in_a_turn_from_an_older_version_what_cant_be_told_stays() {
     let snapshot = record["turns"][0]["snapshot"].as_object_mut().unwrap();
     assert!(snapshot.remove("before_left_out").is_some());
     std::fs::write(&file, record.to_string()).unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!(turn.read("new.md").as_deref(), Some("new\n"));
     let why = out.results[0].error.as_deref().unwrap();
     assert!(why.contains("isn't known"), "{why}");
@@ -555,7 +567,9 @@ async fn a_file_that_a_command_renamed_is_back_and_its_new_name_stays() {
     turn.seen("notes.md", "deleted").await;
     turn.seen("renamed.md", "modified").await;
     let new_only = vec![turn.path("renamed.md")];
-    let undo = turn.log.revert("s", "t", Some(&new_only), &|_| Ok(()));
+    let undo = turn
+        .log
+        .revert("s", "t", Some(&new_only), &|_| Ok(()), None);
     assert_eq!(undo.await.unwrap().left, new_only, "the only one");
     assert_eq!(turn.undo("renamed.md").await, "left");
     for name in ["notes.md", "renamed.md"] {
@@ -718,7 +732,11 @@ async fn the_files_of_an_adopted_project_stay() {
         "modified",
     )];
     turn.log.fold_observed("s", "t", &root, seen).await;
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!(out.failed, 2, "{:?}", out.results);
     assert_eq!(std::fs::read(app.join("before.md")).unwrap(), b"old\n");
     assert_eq!(std::fs::read(app.join("config.yml")).unwrap(), b"new\n");
@@ -740,7 +758,11 @@ async fn in_a_turn_of_an_older_version_no_file_is_removed() {
     turn.tool("later.md", "new\n").await;
     turn.tool("notes.md", "new\n").await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
     for name in ["made.md", "later.md"] {
         assert_eq!(turn.read(name).as_deref(), Some("new\n"), "{name}");
@@ -766,7 +788,11 @@ async fn adopting_a_folder_forgets_nothing_a_file_function_knew() {
     turn.tool("app/notes.md", "new\n").await;
     turn.log.on_post_turn(turn.hook(None)).await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!(out.failed, 0, "{:?}", out.results);
     assert_eq!(turn.read("app/notes.md").as_deref(), Some("old\n"));
     assert_eq!(turn.read("app/made.md"), None);
@@ -825,7 +851,11 @@ async fn new_ignore_rules_dont_change_what_is_known_to_be_new() {
     turn.command("site/index.html", "created", "new\n").await;
     turn.command("secret.txt", "created", "new\n").await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!(turn.read(".gitignore").as_deref(), Some("secret.txt\n"));
     let mut left = out.left;
     left.sort();
@@ -873,7 +903,11 @@ async fn a_new_file_that_a_command_made_stays_and_is_named() {
     turn.command("over.md", "modified", "a command's\n").await;
     turn.log.on_post_turn(turn.hook(None)).await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
 
     // Such an undo is done: what it left is named, and is no failure.
     assert_eq!((out.reverted, out.failed), (2, 0), "{:?}", out.results);
@@ -1188,7 +1222,11 @@ async fn what_tools_made_and_moved_goes() {
             .await;
         turn.log.on_post_turn(turn.hook(None)).await;
         turn.log.on_turn_completed("s", "t").await.unwrap();
-        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let out = turn
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         let stays: Vec<_> = steps.iter().filter(|name| there(name)).collect();
         // What stays is named. Moved to and fro nothing proves whose it is.
         assert_eq!(stays.is_empty(), out.left.is_empty(), "{steps:?}: {out:?}");
@@ -1211,7 +1249,11 @@ async fn a_commands_file_that_came_back_is_left() {
     turn.seen("a.md", "deleted").await;
     turn.log.on_post_turn(turn.hook(None)).await;
     turn.log.on_turn_completed("s", "t").await.unwrap();
-    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    let out = turn
+        .log
+        .revert("s", "t", None, &|_| Ok(()), None)
+        .await
+        .unwrap();
     assert_eq!((out.reverted, out.failed), (1, 0), "{out:?}");
     assert_eq!(out.left, [turn.path("a.md")], "{out:?}");
 }
@@ -1232,7 +1274,11 @@ async fn a_backup_goes_back_to_its_place() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         turn.tool(".env", "a tool's\n").await;
         turn.log.on_turn_completed("s", "t").await.unwrap();
-        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let out = turn
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert_eq!(turn.read(".env").as_deref(), Some("old\n"), "{out:?}");
         assert_eq!(turn.read(".env.bak"), None, "{out:?}");
         assert_eq!((out.failed, out.left.len()), (0, 0), "{out:?}");
@@ -1254,7 +1300,11 @@ async fn a_file_with_two_spellings_is_named_once_or_not_at_all() {
         }
         turn.log.on_post_turn(turn.hook(None)).await;
         turn.log.on_turn_completed("s", "t").await.unwrap();
-        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let out = turn
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
         assert_eq!(out.failed, 0, "{out:?}");
         assert_eq!(turn.read("src/made.md").is_some(), is_changed, "{out:?}");
         assert_eq!(out.left.len(), usize::from(is_changed), "{out:?}");
