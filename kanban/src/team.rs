@@ -515,6 +515,11 @@ pub struct DoorCall {
     pub session_id: Option<String>,
 }
 
+/// What the function that was run answered: each has its own fields.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(transparent)]
+pub struct DoorAnswer(#[schemars(with = "serde_json::Map<String, Value>")] Value);
+
 fn acting(ctx: &Ctx, team: &Roster, connection: &str) -> Result<Acting, Error> {
     let machine = {
         let mut seats = ctx.team.seats();
@@ -529,12 +534,12 @@ fn acting(ctx: &Ctx, team: &Roster, connection: &str) -> Result<Acting, Error> {
     team.by_machine(&machine).ok_or_else(gone)
 }
 
-pub async fn call(ctx: Arc<Ctx>, input: DoorCall) -> Result<Value, Error> {
+pub async fn call(ctx: Arc<Ctx>, input: DoorCall) -> Result<DoorAnswer, Error> {
     let connection = connection()?;
     let team = ctx.members.roster();
     shared(&ctx, &team)?;
     let member = acting(&ctx, &team, &connection)?;
-    serve(ctx, &team, member, input).await
+    serve(ctx, &team, member, input).await.map(DoorAnswer)
 }
 
 /// Run a board function for a member, in their names both ways.

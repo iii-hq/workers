@@ -13,9 +13,11 @@ use std::sync::{Arc, RwLock};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, RegisterFunction, Source};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::dispatch::Ack;
 use crate::functions::Ctx;
 use crate::store::Refused;
 
@@ -240,6 +242,16 @@ impl Members {
     }
 }
 
+/// What an observer delivers of `identity::on-change`. All of it is read again
+/// whatever changed, so any delivery will do.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct TeamChanged {
+    /// What `identity` said: who joined, was removed, …
+    #[serde(default)]
+    #[allow(dead_code)]
+    input: Option<Value>,
+}
+
 /// Keep the roster as `identity` has it. The observer waits for that worker
 /// when it is not here yet, and every hello of a machine reads the roster too
 /// ([`crate::team::hello`]), so an event that is lost is made up for.
@@ -247,12 +259,12 @@ pub fn follow(ctx: &Arc<Ctx>) {
     let handler = ctx.clone();
     ctx.iii.register_function(
         ON_TEAM_CHANGE,
-        RegisterFunction::new_async(move |_: Value| {
+        RegisterFunction::new_async(move |_: TeamChanged| {
             let ctx = handler.clone();
             async move {
                 ctx.members.refresh(&ctx.iii).await?;
                 crate::events::announce_reload(&ctx).await;
-                Ok::<_, Error>(json!({ "ok": true }))
+                Ok::<_, Error>(Ack { ok: true })
             }
         })
         .description("Internal: read the people of the team again after a change.")
