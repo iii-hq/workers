@@ -1611,6 +1611,13 @@ every running turn, of every message queued or on its way, and the projects' own
 A chat archived in the last 24 hours still counts as open. A chat that works in a
 folder above the worktrees (the home folder, say) keeps none of them.
 
+A worktree that nobody used for that long but that has to stay, for unsaved files
+say, gives back what a build makes again (`shell::worktree::free`): each
+`node_modules`, and each folder a build tool tagged as its cache. The same look
+at the chats comes first, and less than 50 MB is left alone. Whoever takes such a
+chat out of the archive installs the packages again; the project's script for new
+worktrees can be run by hand for that. An `ide` worker without that function leaves them as they are.
+
 When the sessions, the turns or the queue can't be read whole, nothing more is
 removed. One turn is enough that another version of the harness wrote and that
 names no folder, until its chat runs again or is deleted; the log names the chat.
