@@ -160,10 +160,8 @@ async fn an_unfinished_operation_keeps_it() {
     let bisecting = made(&r, "bisecting").await;
     sh(&bisecting, &["bisect", "start"]);
     let rebasing = made(&r, "rebasing").await;
-    let stopped = std::process::Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+    let stopped = git_in(&rebasing)
         .args(["rebase", "--exec", "false", "HEAD~1"])
-        .current_dir(&rebasing)
         .output()
         .unwrap();
     assert!(!stopped.status.success());
@@ -176,6 +174,27 @@ async fn an_unfinished_operation_keeps_it() {
         assert_eq!(sh(folder, &["status", "--porcelain"]), "");
         stays(folder, what).await;
     }
+}
+
+// Prevents: a new file that goes because git was told to look elsewhere.
+#[tokio::test]
+async fn one_whose_files_git_does_not_look_at_stays() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    sh(&r.repo, &["config", "extensions.worktreeConfig", "true"]);
+    let main = r.repo.to_string_lossy();
+    sh(&folder, &["config", "--worktree", "core.worktree", &main]);
+    write(&folder.join("new.txt"), "new");
+    assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+    stays(&folder, "it has a core.worktree setting").await;
+    assert!(folder.join("new.txt").exists());
+    sh(
+        &folder,
+        &["config", "--worktree", "--unset", "core.worktree"],
+    );
+    stays(&folder, "it has untracked files").await;
+    fs::remove_file(folder.join("new.txt")).unwrap();
+    goes(&folder).await;
 }
 
 #[tokio::test]

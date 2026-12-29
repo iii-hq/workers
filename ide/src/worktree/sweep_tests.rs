@@ -285,6 +285,41 @@ async fn one_in_use_through_a_link_stays_after_a_removal_that_broke_off() {
     assert!(folder.join("web/app.txt").exists());
 }
 
+/// The link is in another worktree, and that one is aside.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_in_use_through_a_worktree_that_is_aside_stays() {
+    let r = repos();
+    let (a, b) = (made(&r, "a").await, made(&r, "b").await);
+    let link = b.join("link");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let why = |answer: &SweepResponse| {
+        let kept = answer.kept.iter().find(|k| Path::new(&k.path) == a);
+        kept.unwrap().why.clone()
+    };
+
+    // It is being removed right now, so nobody brings it back.
+    let aside = super::super::aside::Aside::put(&b, &admin(&b)).unwrap();
+    for dry_run in [true, false] {
+        let answer = sweep_in(31, unused(&r.repo, &[&link], dry_run)).await;
+        let kept = why(&answer);
+        assert!(
+            kept.starts_with("a folder in use could lead here"),
+            "{kept}"
+        );
+    }
+    // It broke off: both come back into view first.
+    drop(aside);
+    assert!(!b.exists());
+    let answer = sweep_in(31, unused(&r.repo, &[&link], false)).await;
+    assert_eq!(why(&answer), "it is in use");
+    assert!(a.join("base.txt").exists() && b.join("base.txt").exists());
+    // A folder in use that is simply gone keeps none.
+    let gone = r.repo.with_file_name("gone");
+    let answer = sweep_in(31, unused(&r.repo, &[&gone], false)).await;
+    assert!(paths(&answer.removed).contains(&a.as_path()));
+}
+
 #[tokio::test]
 async fn nothing_outside_the_host_roots_goes() {
     let r = repos();
