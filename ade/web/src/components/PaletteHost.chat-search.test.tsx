@@ -157,5 +157,8 @@ it('reads nothing more for a search typed past', async () => {
     ],
   })
   expect(await search('older', AbortSignal.abort())).toEqual([])
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  // The palette reads the projects too; the search asked for no chat above.
+  const asked = mocks.call.mock.calls.map(([id]) => id)
+  expect(asked.filter((id) => id === 'session::search')).toHaveLength(1)
+  expect(asked).not.toContain('session::get')
 })
