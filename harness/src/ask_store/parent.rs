@@ -477,6 +477,7 @@ async fn try_reply(
             user: None,
         },
         turn_id: None,
+        secret: None,
     };
     crate::stack::boxed(|| answer_as_given(deps, answer)).await?;
     Ok(done(ReplyOutcome::Answered))
