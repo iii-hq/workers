@@ -39,7 +39,8 @@ pub const CHECK_ID: &str = "harness::chat-key::check";
 pub const ENDPOINT_ID: &str = "mcp-server::chat::endpoint";
 
 const REGISTER_DESC: &str = "Internal: the worker that runs a chat's agent registers the SHA-256 of the \
-chat's key. It replaces the chat's earlier key, which is refused from then on.";
+chat's key, for the turn it was started for. It replaces the chat's earlier key, which is refused from \
+then on.";
 const REVOKE_DESC: &str = "Internal: the worker that runs a chat's agent ends the chat's key.";
 const CHECK_DESC: &str = "Internal: the chat a key belongs to, by the key's SHA-256, for the auth function \
 of a listener. turn_id is null while no turn runs.";
@@ -49,6 +50,9 @@ pub struct RegisterRequest {
     pub session_id: String,
     /// SHA-256 of the whole key, 64 lowercase hex characters. Never the key.
     pub digest: String,
+    /// The turn the agent is started for, as `<namespace>::harness::turn` got
+    /// it. It must be the chat's running one.
+    pub turn_id: String,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -240,6 +244,14 @@ pub async fn register(
             json!({}),
         ));
     }
+    let turn = running_turn(deps, id, &harness).await?;
+    if turn.is_none_or(|turn| turn.turn_id != req.turn_id) {
+        return Err(HarnessError::rejected(
+            "chat_key.other_turn",
+            "This key names a turn that is not the chat's running one, so it was not taken.",
+            json!({}),
+        ));
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     // The pointer first: until the row follows, the earlier key still works
     // and this one is refused.
@@ -313,7 +325,8 @@ pub(crate) async fn end(deps: &Deps, session_id: &str) -> Result<LockGuard, Harn
 pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, HarnessError> {
     let fingerprint = fingerprint(&req.digest).ok_or_else(refused)?;
     let key = find(deps, &fingerprint).await?.ok_or_else(refused)?;
-    let turn_id = running_turn(deps, &key).await?.map(|turn| turn.turn_id);
+    let turn = running_turn(deps, &key.session_id, &key.harness).await?;
+    let turn_id = turn.map(|turn| turn.turn_id);
     Ok(CheckResponse {
         session_id: key.session_id,
         harness: key.harness,
@@ -321,9 +334,13 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
     })
 }
 
-async fn running_turn(deps: &Deps, key: &ChatKey) -> Result<Option<ExtTurnRecord>, HarnessError> {
-    let turn = ext_turn::get_record(deps, &key.session_id).await?;
-    Ok(turn.filter(|turn| turn.status == TurnStatus::Running && turn.harness == key.harness))
+async fn running_turn(
+    deps: &Deps,
+    session_id: &str,
+    harness: &str,
+) -> Result<Option<ExtTurnRecord>, HarnessError> {
+    let turn = ext_turn::get_record(deps, session_id).await?;
+    Ok(turn.filter(|turn| turn.status == TurnStatus::Running && turn.harness == harness))
 }
 
 /// A chat that a caller proved, with its running turn.
@@ -358,7 +375,7 @@ pub async fn prove(
         _ => None,
     };
     let key = key.ok_or_else(refused)?;
-    let turn = running_turn(deps, &key).await?;
+    let turn = running_turn(deps, &key.session_id, &key.harness).await?;
     Ok(Proven {
         turn: turn.filter(|turn| !turn.stopping).ok_or_else(no_turn)?,
         gated: key.gated,

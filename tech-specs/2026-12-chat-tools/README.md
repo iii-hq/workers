@@ -26,7 +26,8 @@ policy and the same approval gate as the calls of iii's own agent.
 - Made by the worker that starts the agent. It gives the key to the agent and
   its digest to the harness.
 - One per chat. Registering another replaces it, and the old one is refused at
-  once. A sub-agent's chat has a key of its own.
+  once. A registration names the turn its agent is started for, so that an agent
+  slow to start can't replace the key of a later turn. A sub-agent's chat has a key of its own.
 - It ends when it is replaced or revoked, when the chat is deleted, and when the
   chat moves to another harness.
 - It only works while a turn of its chat runs. Between turns, a valid key gets
@@ -44,7 +45,7 @@ lowercase hex.
 
 | Function | Input | Answer |
 |---|---|---|
-| `harness::chat-key::register` | `session_id`, `digest` | `{ ok, gated }`. `gated` says that the approval gate is bound; see below. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
+| `harness::chat-key::register` | `session_id`, `digest`, `turn_id` | `{ ok, gated }`. `turn_id` is the turn the agent is started for; one that is not the chat's running turn is refused (`chat_key.other_turn`). `gated` says that the approval gate is bound; see below. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
 | `harness::chat-key::revoke` | `session_id` | `{ ok }`. The same caller |
 | `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. An unknown, replaced or revoked digest is always the same `chat_key.refused` |
 | `harness::tools::search` | proof, `query`, `limit?` | `{ functions, servers? }`: ids and descriptions this chat may call. An empty `query` answers no functions but `servers`, the names of the MCP servers in `mcp-client` that this chat may use, for the endpoint's instructions |

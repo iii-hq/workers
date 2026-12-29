@@ -9,11 +9,16 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "turn_id": {
+        "description": "The turn the agent is started for, as `<namespace>::harness::turn` got it. It must be the chat's running one.",
+        "type": "string"
       }
     },
     "required": [
       "digest",
-      "session_id"
+      "session_id",
+      "turn_id"
     ],
     "title": "RegisterRequest",
     "type": "object"

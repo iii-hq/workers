@@ -71,9 +71,22 @@ async fn set_key(
     digest: &str,
     caller: RelayCaller,
 ) -> Result<RegisterResponse, HarnessError> {
+    let turn = ext_turn::get_record(&stack.deps, session_id).await.unwrap();
+    let turn_id = turn.map(|turn| turn.turn_id).unwrap_or_default();
+    set_key_for(stack, session_id, digest, &turn_id, caller).await
+}
+
+async fn set_key_for(
+    stack: &Stack,
+    session_id: &str,
+    digest: &str,
+    turn_id: &str,
+    caller: RelayCaller,
+) -> Result<RegisterResponse, HarnessError> {
     let req = RegisterRequest {
         session_id: session_id.into(),
         digest: digest.into(),
+        turn_id: turn_id.into(),
     };
     register(&stack.deps, req, caller).await
 }
@@ -110,6 +123,7 @@ async fn only_the_worker_that_runs_the_chat_sets_or_ends_its_key() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     connect_workers(&stack);
+    let turn = start(&stack, "hello").await;
     let activation = RelayCaller {
         activation: true,
         ..adapter()
@@ -133,7 +147,34 @@ async fn only_the_worker_that_runs_the_chat_sets_or_ends_its_key() {
         let ended = revoke(&stack.deps, RevokeRequest { session_id }, caller).await;
         assert_eq!(code(ended), "chat_key.not_owner");
     }
-    assert_eq!(check_key(&stack, &digest('a')).await.unwrap().turn_id, None);
+    let known = check_key(&stack, &digest('a')).await.unwrap();
+    assert_eq!(known.turn_id, Some(turn));
+}
+
+// Prevents: a key for a turn that is over, or for none, set by an agent that
+// was slow to start, in place of the running turn's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_names_the_running_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    let first = chat_with_key(&stack, &digest('a')).await;
+    end_turn(&stack, &first).await;
+    let late = set_key_for(&stack, "s1", &digest('b'), &first, adapter()).await;
+    assert_eq!(code(late), "chat_key.other_turn");
+
+    let second = start(&stack, "again").await;
+    set_key_for(&stack, "s1", &digest('c'), &second, adapter())
+        .await
+        .unwrap();
+    for turn_id in [first.as_str(), "", "t-unknown"] {
+        let late = set_key_for(&stack, "s1", &digest('b'), turn_id, adapter()).await;
+        assert_eq!(code(late), "chat_key.other_turn", "{turn_id:?}");
+    }
+    assert_eq!(
+        code(check_key(&stack, &digest('b')).await),
+        "chat_key.refused"
+    );
+    let proven = prove(&stack.deps, &mcp(), Some(&digest('c'))).await;
+    assert_eq!(proven.unwrap().turn.turn_id, second);
 }
 
 // Prevents: an agent that stops asking the person where no gate asks either.
@@ -169,6 +210,7 @@ async fn a_key_is_taken_while_a_turn_starts() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     connect_workers(&stack);
+    start(&stack, "hello").await;
     let _starting = stack.deps.locks.guard("s1").await;
     let digest = digest('a');
     let set = set_key(&stack, "s1", &digest, adapter());
@@ -393,6 +435,7 @@ async fn a_key_ends_with_its_chat_and_with_a_switch() {
     // The old harness's worker no longer sets keys for it, the new one does.
     let set = set_key(&stack, "s1", &digest('b'), adapter()).await;
     assert_eq!(code(set), "chat_key.not_owner");
+    start(&stack, "in the other one").await;
     set_key(&stack, "s1", &digest('b'), connection("w-two", "two"))
         .await
         .unwrap();

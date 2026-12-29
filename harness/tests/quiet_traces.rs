@@ -124,7 +124,7 @@ async fn the_functions_of_a_chats_key_leave_no_payload_in_a_span() {
         ),
         (
             "harness::chat-key::register",
-            json!({ "session_id": "s1", "digest": SECRET }),
+            json!({ "session_id": "s1", "digest": SECRET, "turn_id": "t1" }),
         ),
         ("harness::chat-key::revoke", json!({ "session_id": SECRET })),
         ("harness::status", json!({ "session_id": SECRET })),
