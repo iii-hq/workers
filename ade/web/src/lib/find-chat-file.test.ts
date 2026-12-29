@@ -192,6 +192,13 @@ describe('findChatFile', () => {
     })
   })
 
+  it('names the checkout it works in first, also outside the folder it is in', async () => {
+    const files = ['/wt/.git', '/wt/web/b.ts', '/wt/x.ts', '/repo/a/x.ts']
+    await expect(find('x.ts', files, '/wt/web')).rejects.toMatchObject({
+      files: ['/wt/x.ts', '/repo/a/x.ts'],
+    })
+  })
+
   it('names eight, and says that there are more', async () => {
     const files = Array.from({ length: 12 }, (_, i) => `/repo/${i}/x.ts`)
     // As the disk has them: 1, 10, 11, 2.

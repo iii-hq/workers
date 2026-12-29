@@ -177,9 +177,16 @@ export async function findChatFile(
     const unclear = !complete || cut || looked.some((at) => at.unclear)
     // One in the chat's folder is enough, unless even that isn't searched whole.
     doubt = inFolder.cut || (inFolder.files.length === 0 && unclear)
+    // Where it stood, then the rest of those checkouts, then the chat's folder.
+    const order = [
+      ...folders,
+      ...looked.flatMap(({ top }) =>
+        top === undefined || inside(root, top) ? [] : top,
+      ),
+    ]
     const place = (file: string) => {
-      const at = folders.findIndex((folder) => file.startsWith(`${folder}/`))
-      return at < 0 ? folders.length : at
+      const at = order.findIndex((folder) => inside(file, folder))
+      return at < 0 ? order.length : at
     }
     found.sort(
       (a, b) =>
