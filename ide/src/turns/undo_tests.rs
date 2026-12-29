@@ -186,6 +186,20 @@ impl Turn {
         std::fs::rename(self.root.join(from), self.root.join(to)).unwrap();
     }
 
+    /// A tool of this worker moves `from` to `to`.
+    async fn tool_moves(&self, from: &str, to: &str) {
+        let call = || {
+            self.hook(Some(HookCall {
+                id: "m".into(),
+                function_id: "shell::fs::mv".into(),
+                arguments: json!({ "src": self.path(from), "dst": self.path(to) }),
+            }))
+        };
+        self.log.on_pre_call(call()).await;
+        self.moves(from, to);
+        self.log.on_post_call(call()).await;
+    }
+
     /// A command writes something more into `rel`.
     fn adds(&self, rel: &str) {
         let file = std::fs::File::options()
@@ -1106,16 +1120,7 @@ async fn a_file_that_came_to_where_a_tool_had_moved_one_stays() {
     for is_added_to in [false, true] {
         let turn = beside(3_600_000).await;
         turn.saved("notes.md", 3_600_000).await;
-        let call = || {
-            turn.hook(Some(HookCall {
-                id: "m".into(),
-                function_id: "shell::fs::mv".into(),
-                arguments: json!({ "src": turn.path("notes.md"), "dst": turn.path("moved.md") }),
-            }))
-        };
-        turn.log.on_pre_call(call()).await;
-        turn.moves("notes.md", "moved.md");
-        turn.log.on_post_call(call()).await;
+        turn.tool_moves("notes.md", "moved.md").await;
         turn.seen("moved.md", "created").await;
         turn.moves(PRECIOUS, "moved.md");
         turn.seen("moved.md", "modified").await;
@@ -1126,6 +1131,72 @@ async fn a_file_that_came_to_where_a_tool_had_moved_one_stays() {
         }
         turn.leaves("moved.md", text, &format!("{is_added_to}"))
             .await;
+    }
+}
+
+// Prevents: a file that came right after a tool had written taken for what the tool left,
+// and the project's text written over it.
+#[tokio::test]
+async fn what_came_right_after_an_edit_stays() {
+    const UPDATE: &str = "coder::update-file";
+    let turn = beside(3_600_000).await;
+    turn.log.on_pre_call(turn.call(UPDATE, "notes.md")).await;
+    turn.replace("notes.md", "a tool's\n");
+    turn.moves(PRECIOUS, "notes.md");
+    turn.answers(UPDATE, "notes.md", b"old\n", "a tool's\n")
+        .await;
+    turn.seen("notes.md", "modified").await;
+    turn.leaves("notes.md", "precious\n", "").await;
+}
+
+// Prevents: a file that only tools moved and edited left at its new place.
+#[tokio::test]
+async fn what_tools_moved_and_then_edited_goes_back() {
+    let turn = beside(3_600_000).await;
+    turn.saved("notes.md", 3_600_000).await;
+    turn.tool_moves("notes.md", "moved.md").await;
+    turn.seen("notes.md", "deleted").await;
+    turn.seen("moved.md", "created").await;
+    turn.tool("moved.md", "a tool's\n").await;
+    assert_eq!(turn.undo("moved.md").await, "moved-back");
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old\n"));
+    assert_eq!(turn.read("moved.md"), None);
+}
+
+// Prevents: a file that a tool made and moved back at its first place without a word.
+#[tokio::test]
+async fn what_tools_made_and_moved_goes() {
+    for steps in [
+        &["a.md", "b.md"][..],
+        &["a.md", "b.md", "c.md"],
+        &["a.md", "b.md", "a.md"],
+    ] {
+        let turn = beside(3_600_000).await;
+        turn.tool(steps[0], "a tool's\n").await;
+        for step in steps.windows(2) {
+            turn.tool_moves(step[0], step[1]).await;
+        }
+        // The watch tells of all at once.
+        let there = |name: &str| turn.root.join(name).exists();
+        let seen = steps.iter().map(|name| {
+            let kind = if there(name) { "created" } else { "deleted" };
+            (turn.path(name), kind)
+        });
+        let root = turn.root.to_string_lossy();
+        turn.log
+            .fold_observed("s", "t", &root, seen.collect())
+            .await;
+        turn.log.on_post_turn(turn.hook(None)).await;
+        turn.log.on_turn_completed("s", "t").await.unwrap();
+        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        let stays: Vec<_> = steps.iter().filter(|name| there(name)).collect();
+        // What stays is named. Moved to and fro nothing proves whose it is.
+        assert_eq!(stays.is_empty(), out.left.is_empty(), "{steps:?}: {out:?}");
+        assert_eq!(
+            stays.is_empty(),
+            steps.last() != steps.first(),
+            "{steps:?}: {out:?}"
+        );
     }
 }
 

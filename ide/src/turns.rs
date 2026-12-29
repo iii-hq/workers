@@ -459,10 +459,10 @@ enum Wrote {
 }
 
 impl Wrote {
-    fn revision(self) -> Option<String> {
+    fn revision(&self) -> Option<String> {
         match self {
             Self::Something => None,
-            Self::All(revision) | Self::Over { revision, .. } => Some(revision),
+            Self::All(revision) | Self::Over { revision, .. } => Some(revision.clone()),
         }
     }
 }
@@ -2063,6 +2063,9 @@ impl TurnLog {
             };
             let after_revision = if touch.kind == "deleted" {
                 None
+            } else if let Some(revision) = wrote.revision() {
+                // Not what is there: something else can have come since.
+                Some(revision)
             } else {
                 read_revision(&path).await
             };
@@ -2114,6 +2117,13 @@ impl TurnLog {
                         change.older = found.clone();
                     }
                     let known = turn.files.iter_mut().find(|file| file.path == change.path);
+                    // What a tool had moved here keeps its time, and is no other one.
+                    let is_left = |known: &&mut FileRecord| {
+                        known.after_revision.is_some() && known.after_revision == found
+                    };
+                    if known.as_ref().is_some_and(is_left) {
+                        change.older = None;
+                    }
                     // The chain of what tools wrote has no gap: it starts where there was
                     // nothing, and each found what the last one had left.
                     let is_ours = match known.as_ref() {
@@ -2547,7 +2557,8 @@ pub fn register(
                  history: a file that a file function made is removed while it is exactly as \
                  that left it, modified and deleted files get their earlier body back, moved \
                  files return to their original path, anything else stays as it is. New files \
-                 that a command made always stay: `left` names them, and that is no failure. \
+                 that a command made, changed or moved there always stay, and so do those that \
+                 `shell::fs::sed` or a stream wrote: `left` names them, and that is no failure. \
                  Pass `paths` to revert a subset. Per-file results say what happened; bodies that were never \
                  stored are reported, not guessed.",
             ),
@@ -2604,8 +2615,8 @@ pub struct RevertOutput {
     pub reverted: usize,
     /// Files whose revert failed; their `error` says why. Without those in `left`.
     pub failed: usize,
-    /// The new files that stay, by path: commands made, changed or moved them, so they can
-    /// be the only copies. Whoever doesn't need them deletes them.
+    /// The new files that stay, by path: nothing proves that only file functions wrote
+    /// them, so they can be the only copies. Whoever doesn't need them deletes them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
     /// Why changes of the turn may still be there that `results` doesn't name: the
@@ -2654,6 +2665,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
         return RevertStep::Restore { revision };
     }
     match file.kind.as_str() {
+        // One that a tool made and then moved is here again once that is undone.
+        "deleted" if file.made.is_some() => RevertStep::Remove,
         "deleted" if missing_before => RevertStep::Skip,
         // A pre-image that doesn't say that there was no file: the watcher's
         // "created" may have been a truncating write (FSEvents), and removing
@@ -2684,8 +2697,8 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
 
 const LINK: u32 = 0o120000;
 
-const NEW_AND_STAYS: &str = "it is new here, but a command made it, changed it or moved it \
-                             here, so it can be the only copy and stays";
+const NEW_AND_STAYS: &str = "it is new here, and nothing proves that only file functions \
+                             wrote it, so it can be the only copy and stays";
 
 /// What an undo knows of the turn's files besides their old bodies.
 #[derive(Default)]
@@ -2864,6 +2877,26 @@ impl TurnLog {
         // was in it before goes back into it.
         // Where another file of the project came to stand comes last: by then that one is
         // back at its own place.
+        // What a tool moved away from a place comes before what else happened there.
+        let moved_to: HashMap<String, String> = turn
+            .files
+            .iter()
+            .filter_map(|file| Some((file.from.clone()?, file.path.clone())))
+            .collect();
+        let moves_before = |path: &str| {
+            let mut at = path;
+            let mut count = 0;
+            let next = |at: &str| {
+                let mut above = Path::new(at).ancestors();
+                above.find_map(|at| moved_to.get(at.to_string_lossy().as_ref()))
+            };
+            // Moved to and fro they lead to each other.
+            while let Some(to) = next(at).filter(|_| count <= moved_to.len()) {
+                at = to;
+                count += 1;
+            }
+            count
+        };
         let mut files = Vec::new();
         for file in turn.files {
             let turn = match file.from {
@@ -2873,19 +2906,20 @@ impl TurnLog {
             let is_last = before
                 .holds_another(&file, &revert_step(&file), start)
                 .await;
-            files.push((is_last, turn, file));
+            files.push((is_last, moves_before(&file.path), turn, file));
         }
         // Of one moment, what goes makes room for what comes back.
-        files.sort_by_cached_key(|(is_last, turn, file)| {
+        files.sort_by_cached_key(|(is_last, moves, turn, file)| {
             let comes_back = revert_step(file) != RevertStep::Remove;
             let last_seen = std::cmp::Reverse(file.last_seen);
-            (*is_last, *turn, last_seen, comes_back)
+            (*is_last, *moves, *turn, last_seen, comes_back)
         });
         // What is back, and whether as a link ([`disk::held`]).
         let mut back: HashSet<(bool, String)> = HashSet::new();
         let mut results: Vec<RevertFileResult> = Vec::new();
         let mut left: Vec<String> = Vec::new();
-        for (_, _, file) in files {
+        let mut undone: Vec<String> = Vec::new();
+        for (_, _, _, file) in files {
             if !is_wanted(&file.path) {
                 continue;
             }
@@ -2913,6 +2947,9 @@ impl TurnLog {
                 step = RevertStep::Unavailable(NEW_AND_STAYS);
             }
             let is_there = tokio::fs::symlink_metadata(&file.path).await.is_ok();
+            if step == RevertStep::Remove && file.kind == "deleted" && !is_there {
+                step = RevertStep::Skip;
+            }
             if step == RevertStep::Skip && is_there {
                 step = RevertStep::Unavailable(
                     "it was deleted, and something is there again, which stays",
@@ -2929,7 +2966,7 @@ impl TurnLog {
                 });
                 if !is_safe || matches!(step, RevertStep::MoveBack { .. }) {
                     step = RevertStep::Unavailable(
-                        "a file from before the turn is here now or may be, and this can be \
+                        "what is here now is from before the turn or may be, and this can be \
                          the only one, so it stays",
                     );
                 }
@@ -2970,6 +3007,11 @@ impl TurnLog {
             if let (RevertStep::Restore { .. }, Ok(())) = (&step, &outcome) {
                 back.extend(disk::held(&file.path).await);
             }
+            let was_new = before.new.contains(&file.path)
+                || file.before.as_ref().is_some_and(|before| before.missing);
+            if outcome.is_ok() && was_new {
+                undone.push(file.path.clone());
+            }
             let action = match &step {
                 RevertStep::Remove => "removed",
                 RevertStep::Restore { .. } => "restored",
@@ -2987,7 +3029,14 @@ impl TurnLog {
             });
         }
         let reverted = results.iter().filter(|r| r.success).count();
-        let failed = results.len() - reverted - left.len();
+        let is_failure = |r: &&RevertFileResult| !r.success && r.action != "left";
+        let failed = results.iter().filter(is_failure).count();
+        // Whatever came back to such a place, as one that was moved to and fro.
+        for path in undone {
+            if !left.contains(&path) && tokio::fs::symlink_metadata(&path).await.is_ok() {
+                left.push(path);
+            }
+        }
         Ok(RevertOutput {
             session_id: session_id.to_string(),
             turn_id: turn_id.to_string(),
