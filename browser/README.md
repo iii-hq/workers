@@ -151,7 +151,7 @@ visited pages, back/forward stack) and come back after a worker restart.
   is retried over `http://`, like an address bar does; public hosts never
   downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
 - **A dev server that isn't up yet.** A tab that is told to open an address on
-  localhost (`sessions::start`, `navigate`, `history`, or by waking up) where
+  localhost (`sessions::start`, `navigate`, `history`, or when a sleeping tab reopens) where
   nothing listens opens it by itself as soon as something does, for 5 minutes.
   Meanwhile `sessions::list` has `awaited: { url, trying, form_sent }` on it;
   `trying` is `false` once it gave up. The worker looks twice a second whether
