@@ -49,7 +49,7 @@
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
   off (`never`).
-- **A schedule compacts a long conversation that went cold.** When it wakes one
+- **A schedule compacts a long conversation that went cold.** When it sends to one
   over 200,000 tokens an hour or more after its last request, and the provider
   no longer has it cached, the turn compacts first. `compaction.idle: "never"`
   turns it off.

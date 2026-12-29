@@ -1988,7 +1988,7 @@ async fn a_message_runs_on_the_whole_conversation_otherwise() {
     assert!(assemble["options"].get("previous_summary").is_none());
 }
 
-/// A schedule that wakes a long conversation after its cache ended compacts
+/// A schedule that sends to a long conversation after its cache ended compacts
 /// it first: nobody is there to be asked. Any other notification, a short
 /// pause, a known cache and `never` leave it whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

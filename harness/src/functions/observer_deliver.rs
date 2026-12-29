@@ -624,7 +624,7 @@ pub(crate) fn inject_at(payload: Value, pointer: &str, value: Value) -> Value {
     root
 }
 
-/// The clock wakes the session: nobody is there.
+/// The clock notifies the session: nobody is there.
 fn is_schedule(binding: &Binding) -> bool {
     let source = binding.source.as_ref();
     source.is_some_and(|source| source.function_id == super::observe::CRON_ON_TICK_FN)
