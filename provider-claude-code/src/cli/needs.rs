@@ -135,11 +135,40 @@ impl Worker {
 
     /// The Claude Code that runs: the version its binary's link names
     /// (`~/.local/share/claude/versions/2.1.356`).
-    fn claude_version(&self) -> Option<String> {
+    pub(crate) fn claude_version(&self) -> Option<String> {
         let binary = std::fs::canonicalize(&self.config.claude_bin).ok()?;
         let name = binary.file_name()?.to_str()?;
         name.starts_with(|c: char| c.is_ascii_digit())
             .then(|| name.to_string())
+    }
+
+    /// [`Self::claude_version`], or what Claude Code said when asked
+    /// ([`Self::read_version`]).
+    pub(crate) fn version_known(&self) -> Option<String> {
+        let said = || {
+            let said = self.version_said.lock();
+            said.unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        self.claude_version().or_else(said)
+    }
+
+    /// Asks a Claude Code whose binary doesn't name its version (installed
+    /// by npm) for it.
+    pub(crate) async fn read_version(&self) {
+        if self.claude_version().is_some() {
+            return;
+        }
+        let said = crate::cli::bg::version(&self.config).await;
+        if let Err(error) = &said {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "Claude Code did not say its version"
+            );
+        }
+        *self
+            .version_said
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = said.ok();
     }
 
     /// Records that Claude Code waits on the person about `text`. With

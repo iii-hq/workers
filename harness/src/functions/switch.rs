@@ -250,9 +250,19 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
-    let running = super::ext_turn::get_record(deps, id)
-        .await?
-        .is_some_and(|record| record.status == TurnStatus::Running);
+    let record = super::ext_turn::get_record(deps, id).await?;
+    if record
+        .as_ref()
+        .is_some_and(|record| record.limits.is_some())
+    {
+        return Err(refuse(
+            "not_switchable",
+            format!(
+                "What this chat may do was set where it started, so its harness can't change here. Start a new chat in {to_name} instead."
+            ),
+        ));
+    }
+    let running = record.is_some_and(|record| record.status == TurnStatus::Running);
     if running || session.status(id).await?.as_deref() == Some("working") {
         return Err(refuse(
             "turn_running",
@@ -373,6 +383,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
         )));
     }
+    // What was said is in the transcript, which the next harness is given.
+    crate::said::told(deps, id).await;
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
         let detail = match &error {
