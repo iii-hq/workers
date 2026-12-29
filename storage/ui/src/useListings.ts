@@ -3,7 +3,7 @@ import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { stageLabel } from './configuration/bucket'
 import { bucketUnavailable, errorCode, errorText } from './lib/errors'
-import { bucketProviderLabel, parseBucketList } from './lib/objects'
+import { type BucketSummary, bucketProviderLabel, parseBucketList } from './lib/objects'
 
 const LIST_LIMIT = 250
 
@@ -16,31 +16,43 @@ interface Page extends Listing {
   next_cursor?: string | null
 }
 
+export function bucketRow(bucket: BucketSummary) {
+  return { name: bucket.name, label: bucketProviderLabel(bucket), display: bucket.display }
+}
+
+type BucketRow = ReturnType<typeof bucketRow>
+
 export function useBuckets(host: Host) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')
-  return useWorkerLive({
+  const details = useRef(new WeakMap<BucketRow[], Map<string, BucketSummary>>())
+  useEffect(() => {
+    return () => {
+      details.current = new WeakMap()
+    }
+  }, [])
+  const read = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::storage-ui::buckets::${id}`,
     sources: [],
     remember: ['storage::listBuckets'],
     fetch: async () => {
       try {
+        const visit = details.current
         const buckets = parseBucketList(await host.iii.call('storage::listBuckets', {}))
-        // The label needs to know if there is a custom endpoint. Keep no URL.
-        return buckets.map((bucket) => ({
-          name: bucket.name,
-          provider: bucket.provider,
-          label: bucketProviderLabel(bucket),
-          display: bucket.display,
-          direct_downloads: bucket.direct_downloads,
-          error: bucket.error,
-          error_stage: bucket.error_stage,
-        }))
+        const rows = buckets.map(bucketRow)
+        const current = new Map<string, BucketSummary>()
+        for (const { name, provider, direct_downloads, error, error_stage } of buckets) {
+          current.set(name, { name, provider, direct_downloads, error, error_stage })
+        }
+        visit.set(rows, current)
+        return rows
       } catch (error) {
         throw Object.assign(new Error(errorText(error)), { code: errorCode(error) })
       }
     },
   })
+  const current = read.fresh && read.data ? details.current.get(read.data) : undefined
+  return { ...read, current }
 }
 
 const UNAVAILABLE = 'Bucket unavailable\n'
@@ -131,12 +143,13 @@ export function useFolder(host: Host, bucket: string | null, prefix: string) {
     error: message?.startsWith(UNAVAILABLE)
       ? { headline: 'Bucket unavailable', detail: message.slice(UNAVAILABLE.length) }
       : message && { headline: undefined, detail: message },
-    fresh: first.fresh && Boolean(shown) && !restoring,
+    fresh: first.fresh && Boolean(shown) && !restoring && !current?.error,
+    canLoadMore: first.fresh && !loadingMore,
     refresh: first.refresh,
     hasMore: Boolean(cursor),
     loadMore: () => {
       if (!first.fresh || !cursor || loadingMore) return
-      setRange({ bucket, prefix, pages: pages + 1 })
+      setRange({ bucket, prefix, pages: Math.max(range.pages, pages + 1) })
       if (current?.error) setMore({ ...current, error: undefined })
     },
     loadingMore,

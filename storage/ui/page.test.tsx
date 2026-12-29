@@ -4,7 +4,12 @@ import type { Host } from '@iii-dev/console-ui'
 import { Activity, act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import setup from './page'
 import { StoragePage as Page } from './src/page'
+import { bucketRow } from './src/useListings'
+
+const confirmReplace = vi.hoisted(() => vi.fn())
+vi.mock('./src/configuration', () => ({ StorageConfigForm: () => null }))
 
 vi.mock('@iii-dev/console-ui', () => {
   const box = ({ children }: { children?: ReactNode }) => <div>{children}</div>
@@ -19,7 +24,9 @@ vi.mock('@iii-dev/console-ui', () => {
     Eyebrow: box,
     LiveBadge: () => null,
     Breadcrumb: () => null,
-    IconButton: 'button',
+    IconButton: ({ label, onClick }: { label: string; onClick: () => void }) => (
+      <button type="button" onClick={onClick}>{label}</button>
+    ),
     Toolbar: ({ children, end }: { children: ReactNode; end?: ReactNode }) => (
       <div>{children}{end}</div>
     ),
@@ -28,11 +35,11 @@ vi.mock('@iii-dev/console-ui', () => {
       <button type="button" onClick={onClick}>{label}</button>
     ),
     StatusBar: box,
-    useConfirm: () => ({ dialog: null }),
+    useConfirm: () => ({ dialog: null, confirm: confirmReplace }),
     Select: () => null,
     Skeleton: () => null,
     StatusDot: () => null,
-    StatusPanel: () => null,
+    StatusPanel: ({ action }: { action: ReactNode }) => <div>{action}</div>,
     uiClasses: {},
   }
 })
@@ -46,6 +53,8 @@ it('keeps the folder and selection, gating transfers until the lists return', as
   }
   const folder = { objects: [{ key: 'docs/note', size: 3, last_modified: '2026-01-01' }], common_prefixes: [] }
   const list = vi.fn().mockResolvedValue({ objects: [], common_prefixes: [], next_cursor: 'more' })
+  const more = vi.fn().mockResolvedValue(folder)
+  const head = vi.fn().mockResolvedValue({ content_type: 'text/plain', size: 3, last_modified: '2026-01-01', etag: 'a' })
   const host = {
     iii: {
       browserId: 'tab',
@@ -53,10 +62,12 @@ it('keeps the folder and selection, gating transfers until the lists return', as
       call: async (id: string, request: { prefix: string; cursor?: string }) => {
         if (id === 'storage::listBuckets') return { buckets: [{ name: 'photos', provider: 'local' }] }
         if (id === 'storage::listObjects') {
-          if (request.cursor === 'more') return folder
+          if (request.cursor === 'more') return more()
           return request.prefix ? list() : { objects: [], common_prefixes: ['docs/'] }
         }
-        return { content_type: 'text/plain', size: 3, last_modified: '2026-01-01', etag: 'a' }
+        if (id === 'storage::headObject') return head(request)
+        if (id === 'storage::presignPost') return { url: '/upload', fields: {} }
+        throw new Error(id)
       },
     },
   } as unknown as Host
@@ -77,6 +88,15 @@ it('keeps the folder and selection, gating transfers until the lists return', as
       [...container.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)!
     await act(async () => button('photos').click())
     await act(async () => button('docs').click())
+    const upload = () => {
+      const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['abc'], 'note')] })
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    confirmReplace.mockResolvedValueOnce(false)
+    await act(async () => upload())
+    expect(head).toHaveBeenCalledWith({ bucket: 'photos', key: 'docs/note' })
+    expect(confirmReplace).toHaveBeenCalledWith({ title: 'Replace note?', confirmLabel: 'Replace' })
     await act(async () => button('load more').click())
     await act(async () => button('note').click())
     expect(button('delete').disabled).toBe(false)
@@ -91,11 +111,44 @@ it('keeps the folder and selection, gating transfers until the lists return', as
     expect(button('note')).toBeTruthy()
     expect(button('upload').disabled).toBe(true)
     expect(button('delete').disabled).toBe(true)
+    more.mockRejectedValueOnce(new Error('Unavailable'))
     await act(async () => next.resolve({ objects: [], common_prefixes: [], next_cursor: 'more' }))
+    expect(button('upload').disabled).toBe(true)
+    expect(button('load more').disabled).toBe(false)
+    await act(async () => button('load more').click())
     expect(button('note')).toBeTruthy()
     expect(button('delete').disabled).toBe(false)
+
+    head.mockRejectedValueOnce(new Error('Unavailable'))
+    await act(async () => button('Refresh folder').click())
+    expect(button('download').disabled).toBe(true)
+    await act(async () => button('retry metadata').click())
+    expect(button('download').disabled).toBe(false)
+    confirmReplace.mockResolvedValueOnce(true)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
+    head.mockResolvedValueOnce({ content_type: 'text/plain', size: 5, last_modified: '2026-01-02', etag: 'updated' })
+    await act(async () => upload())
+    expect(container.querySelector('dd[title="updated"]')).toBeTruthy()
   } finally {
     act(() => root.unmount())
     vi.unstubAllGlobals()
   }
+})
+
+it('registers a resumable page', () => {
+  const register = vi.fn()
+  setup({
+    pages: { register },
+    configForms: { register: vi.fn() },
+  } as unknown as Host)
+  expect(register).toHaveBeenCalledWith(expect.objectContaining({ id: 'storage-manager', resumable: true }))
+})
+
+it('uses the bucket name, label and display fields for the list', () => {
+  const display = { icon: 'Box' }
+  expect(bucketRow({ name: 'photos', provider: 's3', direct_downloads: false, error: 'offline', display })).toEqual({
+    name: 'photos',
+    label: 'S3',
+    display,
+  })
 })

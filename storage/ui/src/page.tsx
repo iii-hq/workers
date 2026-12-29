@@ -25,10 +25,10 @@ import {
 import { copyText, formatBytes } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, ChevronRight, Database, Download, File, Folder, RefreshCw, Trash2, Upload } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { stageLabel } from './configuration/bucket'
 import { BucketIcon } from './lib/bucket-icons'
-import { bucketUnavailable, errorText } from './lib/errors'
+import { bucketUnavailable, errorText, innerError } from './lib/errors'
 import {
   attachmentDisposition,
   encodeBase64,
@@ -110,13 +110,25 @@ function StorageExplorer({
   narrow: boolean
 }) {
   const persisted = useMemo(() => readPersisted(tabId), [tabId])
-  const { data: buckets, error: bucketError, fresh: bucketsFresh, refresh: loadBuckets } = useBuckets(host)
+  const {
+    data: buckets,
+    current,
+    error: bucketError,
+    fresh: bucketsFresh,
+    refresh: loadBuckets,
+  } = useBuckets(host)
   const { confirm, dialog } = useConfirm()
   const [bucketName, setBucketName] = useState<string | null>(persisted.bucket ?? null)
   const [prefix, setPrefix] = useState(persisted.prefix ?? '')
   const [objectKey, setObjectKey] = useState<string | null>(persisted.objectKey ?? null)
-  const [head, setHead] = useState<{ bucket: string; key: string; data: ObjectMetadata } | null>(null)
-  const metadata = head && head.bucket === bucketName && head.key === objectKey ? head.data : null
+  const [head, setHead] = useState<{ bucket: string; key: string; data: ObjectMetadata; revision: number } | null>(null)
+  const [metadataRevision, setMetadataRevision] = useState(0)
+  const metadata =
+    head && head.bucket === bucketName && head.key === objectKey && head.revision === metadataRevision ? head.data : null
+  const refreshMetadata = useCallback(() => {
+    setHead(null)
+    setMetadataRevision((revision) => revision + 1)
+  }, [])
   const [metadataError, setMetadataError] = useState<CallError | null>(null)
   const [transfer, setTransfer] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -128,7 +140,8 @@ function StorageExplorer({
   prefixRef.current = prefix
   objectRef.current = objectKey
 
-  const selectedBucket = buckets?.find((bucket) => bucket.name === bucketName) ?? null
+  const selectedRow = buckets?.find((bucket) => bucket.name === bucketName)
+  const selectedBucket = bucketName ? current?.get(bucketName) : undefined
   // Listed but not built: its calls would only fail with BUCKET_UNAVAILABLE.
   const bucketBroken = Boolean(selectedBucket?.error)
   const {
@@ -137,20 +150,25 @@ function StorageExplorer({
     refresh: loadListing,
     fresh: folderFresh,
     hasMore,
+    canLoadMore,
     loadMore,
     loadingMore,
-  } = useFolder(host, selectedBucket && !bucketBroken ? bucketName : null, prefix)
-  const canUpload = bucketsFresh && folderFresh && !bucketBroken && transfer === null
+  } = useFolder(host, selectedRow && !bucketBroken ? bucketName : null, prefix)
+  const refreshFolder = useCallback(() => {
+    loadListing()
+    refreshMetadata()
+  }, [loadListing, refreshMetadata])
+  const canUpload = Boolean(selectedBucket) && bucketsFresh && folderFresh && !bucketBroken && transfer === null
   const canAct = canUpload && metadata !== null
   const updating = (buckets && !bucketsFresh) || (listing && !folderFresh)
 
   useEffect(() => {
-    if (bucketsFresh && bucketName && !selectedBucket) {
+    if (bucketsFresh && bucketName && !selectedRow) {
       setBucketName(null)
       setPrefix('')
       setObjectKey(null)
     }
-  }, [bucketsFresh, bucketName, selectedBucket])
+  }, [bucketsFresh, bucketName, selectedRow])
 
   useEffect(() => {
     if (!tabId) return
@@ -162,7 +180,7 @@ function StorageExplorer({
   }, [tabId, bucketName, prefix, objectKey])
 
   useEffect(() => {
-    if (!bucketName || !objectKey || bucketBroken || !bucketsFresh) {
+    if (!bucketName || !objectKey || bucketBroken || !bucketsFresh || !selectedBucket) {
       setHead(null)
       setMetadataError(null)
       return
@@ -179,7 +197,7 @@ function StorageExplorer({
       })
       .then((response) => {
         if (active) {
-          setHead({ bucket: currentBucket, key: currentObject, data: response })
+          setHead({ bucket: currentBucket, key: currentObject, data: response, revision: metadataRevision })
         }
       })
       .catch((error: unknown) => {
@@ -190,7 +208,7 @@ function StorageExplorer({
     return () => {
       active = false
     }
-  }, [host, bucketName, objectKey, bucketBroken, bucketsFresh])
+  }, [host, bucketName, objectKey, bucketBroken, bucketsFresh, selectedBucket, metadataRevision])
 
   // A context from the palette source (or another worker's "inspect this
   // object" affordance) selects a bucket/prefix/object once the bucket list
@@ -241,16 +259,21 @@ function StorageExplorer({
   const upload = async (file: File) => {
     if (!canUpload || !bucketName || !selectedBucket) return
     const key = `${prefix}${file.name}`
-    if (
-      listing?.objects.some((object) => object.key === key) &&
-      !(await confirm({ title: `Replace ${file.name}?`, confirmLabel: 'Replace' }))
-    ) {
-      return
-    }
     const contentType = file.type || 'application/octet-stream'
     setTransfer(`uploading ${file.name}`)
     setActionError(null)
     try {
+      let exists = listing?.objects.some((object) => object.key === key)
+      if (!exists && hasMore) {
+        try {
+          await host.iii.call('storage::headObject', { bucket: bucketName, key })
+          exists = true
+        } catch (error) {
+          if (innerError(error)?.code !== 'OBJECT_NOT_FOUND') throw error
+        }
+      }
+      if (exists && !(await confirm({ title: `Replace ${file.name}?`, confirmLabel: 'Replace' }))) return
+      if (bucketRef.current !== bucketName || prefixRef.current !== prefix) return
       if (selectedBucket.provider === 'local') {
         const signed = await host.iii.call<{
           url: string
@@ -295,7 +318,7 @@ function StorageExplorer({
         if (!response.ok) throw new Error(`upload failed with HTTP ${response.status}`)
       }
       if (bucketRef.current === bucketName && prefixRef.current === prefix) {
-        loadListing()
+        refreshFolder()
         setObjectKey(key)
       }
     } catch (error) {
@@ -412,11 +435,11 @@ function StorageExplorer({
           keywords: ['reload'],
           run: () => {
             loadBuckets()
-            if (bucketName) loadListing()
+            if (bucketName) refreshFolder()
           },
         },
       ]),
-    [commands, bucketName, canUpload, loadBuckets, loadListing],
+    [commands, bucketName, canUpload, loadBuckets, refreshFolder],
   )
 
   const showBuckets = !narrow || bucketName === null
@@ -486,10 +509,10 @@ function StorageExplorer({
                       aria-current={bucket.name === bucketName ? 'true' : undefined}
                       leading={<BucketIcon name={bucket.display?.icon} color={bucket.display?.color} />}
                       label={bucket.name}
-                      description={bucket.error ? `${bucket.label} · unavailable` : bucket.label}
-                      title={bucket.error}
+                      description={current?.get(bucket.name)?.error ? `${bucket.label} · unavailable` : bucket.label}
+                      title={current?.get(bucket.name)?.error}
                       trailing={
-                        bucket.error ? (
+                        current?.get(bucket.name)?.error ? (
                           <StatusDot tone="alert" aria-label="The worker could not build this bucket" />
                         ) : (
                           <ChevronRight className="iii-ui-icon" />
@@ -526,7 +549,7 @@ function StorageExplorer({
                   end={
                     <>
                       {listing ? <span className="storage-ui-count">{rowCount}</span> : null}
-                      <IconButton label="Refresh folder" onClick={() => loadListing()}>
+                      <IconButton label="Refresh folder" onClick={refreshFolder}>
                         <RefreshCw />
                       </IconButton>
                       <Button
@@ -605,7 +628,7 @@ function StorageExplorer({
                       detail={listingError.detail}
                       className="storage-ui-status"
                       action={
-                        <Button variant="ghost" size="sm" onClick={() => loadListing()}>
+                        <Button variant="ghost" size="sm" onClick={refreshFolder}>
                           retry
                         </Button>
                       }
@@ -660,7 +683,7 @@ function StorageExplorer({
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={loadingMore || !folderFresh}
+                        disabled={!canLoadMore}
                         onClick={() => void loadMore()}
                       >
                         {loadingMore ? 'loading…' : 'load more'}
@@ -737,6 +760,11 @@ function StorageExplorer({
                     variant="alert"
                     headline={metadataError.headline ?? 'Metadata unavailable'}
                     detail={metadataError.detail}
+                    action={
+                      <Button variant="ghost" size="sm" onClick={refreshMetadata}>
+                        retry metadata
+                      </Button>
+                    }
                     className="storage-ui-status"
                   />
                 ) : metadata === null ? (
@@ -766,11 +794,11 @@ function StorageExplorer({
                     </div>
                     <div>
                       <dt>Provider</dt>
-                      <dd>{selectedBucket ? selectedBucket.label : 'unknown'}</dd>
+                      <dd>{selectedRow?.label ?? 'unknown'}</dd>
                     </div>
                   </dl>
                 )}
-                {selectedBucket?.direct_downloads === false ? (
+                {!selectedBucket || bucketBroken ? null : selectedBucket.direct_downloads === false ? (
                   <StatusPanel
                     headline="Through the worker"
                     detail="This bucket cannot sign download links, so downloads are read through the worker in parts and saved from the browser."
