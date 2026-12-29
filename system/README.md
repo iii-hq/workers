@@ -60,7 +60,7 @@ Leave `series` out to get every series.
 | Key | Unit | What |
 |---|---|---|
 | `cpu` | % | all cores busy |
-| `ram`, `swap` | % | used of total |
+| `ram`, `swap` | % | used of total; what the file cache gives back counts as free (on macOS `ram` is Activity Monitor's "Memory Used") |
 | `load` | | 1-minute load average |
 | `cpu:<n>` | % | each logical CPU busy |
 | `temp` | °C | the CPU's sensor; `temp:<id>` for every sensor of the snapshot's `temps` (a GPU's own is `temp:gpu:<gpu id>`, `temp:gpu:card1`; its others `temp:gpu:card1.junction`) |
@@ -145,7 +145,7 @@ screen, and opens the System page.
 | Temperatures | M L XL | Every sensor, tinted by how close it is to its own limit |
 | Traffic | M L XL | Network or disk traffic mirrored, in above the line and out below, for all devices or the one you pick |
 | Volumes | M L | How full each volume is, the fullest first |
-| Health | S M | All normal, or what has stayed past its limit: the CPU at 85 % for 5 minutes, memory at 90 %, a volume 90 % full, a temperature near its limit |
+| Health | S M | All normal, or what has stayed past its limit: the CPU at 85 % for 5 minutes, memory at 90 % (on macOS only while the kernel reports memory pressure too), a volume 90 % full, a temperature near its limit |
 | Processes | M L XL | The processes using the most CPU or memory |
 | iii workers | M L XL | Each iii worker's CPU and memory, its whole process tree |
 | Load | S M | The 1, 5 and 15 minute load against the CPU threads |

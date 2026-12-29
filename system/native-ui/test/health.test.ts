@@ -69,6 +69,15 @@ describe('the health rules', () => {
     expect(checkHealth(input({ series: { ram: tail(3, 95) }, values: { ram: 95 } })).findings).toEqual([])
   })
 
+  it('a Mac with full memory is well until its kernel reports memory pressure', () => {
+    const at = (values: Record<string, number>) =>
+      checkHealth(input({ series: { ram: tail(12, 98) }, values: { ram: 98, ...values } })).findings.map((f) => f.key)
+    expect(at({ 'psi.mem': 0 })).toEqual([])
+    expect(at({ 'psi.mem': 50 })).toEqual(['ram'])
+    // Linux, where 0 only means that no task stalled just now.
+    expect(at({ 'psi.mem': 0, 'psi.cpu': 0 })).toEqual(['ram'])
+  })
+
   it('a volume warns from 90 % full and is critical from 98 %', () => {
     const r = checkHealth(
       input({
@@ -126,6 +135,8 @@ describe('the Health widget', () => {
     expect(s.histories[0].series).toEqual([
       'cpu',
       'ram',
+      'psi.cpu',
+      'psi.mem',
       'temp:cpu',
       'temp:nvme0',
       'temp:gpu:card1',
