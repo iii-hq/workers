@@ -3063,7 +3063,8 @@ while such an observer covers the chat, and the worker reports nothing otherwise
 so one bound during a turn hears from the next one on. A call that a hook refused
 isn't told, since it never ran; one that the person or the agent's own rules
 refused may come as failed. A call the harness couldn't be told of, because it was
-away, isn't told later.
+away, isn't told later. Calls that end close together are told side by side, so
+their order isn't fixed.
 
 What a hook can do differs by harness, and each says it in its description's
 `hooks`, which `harness::harnesses::list` passes on: `{ "pre_call": { "can":

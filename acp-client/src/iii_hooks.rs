@@ -17,7 +17,7 @@
 //! A call that ended is told to the hooks too, asked about or not, while the
 //! turn says that one hears of it (`reports`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,12 +55,19 @@ const TOLD_MS: u64 = 5_000;
 /// may name its call by the id alone, and the chat shows what came before.
 #[derive(Default)]
 pub(crate) struct Calls {
-    running: HashMap<(String, String), Value>,
+    running: VecDeque<(Key, Value)>,
     /// A hook hears of each call that ended, as the last turn said (`reports`).
     hears_ended: bool,
     /// The calls that are told, or that never ran since a hook refused them.
-    settled: HashSet<(String, String)>,
+    settled: VecDeque<Key>,
 }
+
+/// The agent's session and its id for the call.
+type Key = (String, String);
+
+/// The running and the settled calls kept, the newest: an agent may begin more
+/// than it ends.
+const CALLS_KEPT: usize = 2_000;
 
 impl Calls {
     /// What the hooks want to hear of the turn that starts (`reports`).
@@ -75,7 +82,12 @@ impl Calls {
     fn note(&mut self, session: Option<&str>, call: &Value) -> Option<Value> {
         let id = call["toolCallId"].as_str()?;
         let key = (session.unwrap_or_default().to_string(), id.to_string());
-        let known = (self.running.entry(key.clone())).or_insert_with(|| json!({}));
+        let at = self.running.iter().position(|(kept, _)| *kept == key);
+        let at = at.unwrap_or_else(|| {
+            keep(&mut self.running, (key.clone(), json!({})));
+            self.running.len() - 1
+        });
+        let known = &mut self.running[at].1;
         for part in ["title", "kind", "locations", "rawInput"] {
             if !call[part].is_null() {
                 known[part] = call[part].clone();
@@ -91,8 +103,8 @@ impl Calls {
         if !ends {
             return None;
         }
-        let ended = self.running.remove(&key);
-        ended.filter(|_| self.hears_ended && self.settled.insert(key))
+        let (_, ended) = self.running.remove(at)?;
+        (self.hears_ended && self.settle(key)).then_some(ended)
     }
 
     /// Notes `update` of the agent's `session` in the chat `session_id`, whose
@@ -128,8 +140,17 @@ impl Calls {
     pub(crate) fn refused(&mut self, params: &Value) {
         let session = params["sessionId"].as_str().unwrap_or_default();
         if let Some(id) = params["toolCall"]["toolCallId"].as_str() {
-            (self.settled).insert((session.to_string(), id.to_string()));
+            self.settle((session.to_string(), id.to_string()));
         }
+    }
+
+    /// Whether the call `key` was not settled before.
+    fn settle(&mut self, key: Key) -> bool {
+        let new = !self.settled.contains(&key);
+        if new {
+            keep(&mut self.settled, key);
+        }
+        new
     }
 
     /// What the harness is told of the request `params` in the chat
@@ -139,9 +160,18 @@ impl Calls {
         self.note(session, call);
         let id = call["toolCallId"].as_str().unwrap_or_default();
         let key = (session.unwrap_or_default().to_string(), id.to_string());
-        let known = self.running.get(&key).unwrap_or(call);
+        let known = self.running.iter().find(|(kept, _)| *kept == key);
+        let known = known.map_or(call, |(_, known)| known);
         told(session_id, "call_starting", named(id, known), session, own)
     }
+}
+
+/// Adds `item` to `kept`, which forgets its oldest past [`CALLS_KEPT`].
+fn keep<T>(kept: &mut VecDeque<T>, item: T) {
+    if kept.len() == CALLS_KEPT {
+        kept.pop_front();
+    }
+    kept.push_back(item);
 }
 
 /// The report of `call` at `moment` in the chat `session_id`, whose agent
@@ -432,6 +462,23 @@ mod tests {
         assert!(calls.note(Some("child"), &end).is_some(), "another one");
         calls.hear(&["another_moment".to_string()]);
         assert!(calls.note(Some("a2"), &end).is_none());
+    }
+
+    // Prevents: an agent that begins calls and ends none filling the memory.
+    #[test]
+    fn only_the_newest_calls_are_kept() {
+        let mut calls = Calls::default();
+        calls.hear(&[ENDED.to_string()]);
+        let call = |n: usize| json!({ "toolCallId": format!("t{n}"), "title": format!("Run {n}") });
+        for n in 0..=CALLS_KEPT {
+            assert!(calls.note(Some("a1"), &call(n)).is_none());
+            calls.refused(&json!({ "sessionId": "b", "toolCall": call(n) }));
+        }
+        assert_eq!(calls.running.len(), CALLS_KEPT);
+        assert_eq!(calls.settled.len(), CALLS_KEPT);
+        let newest = json!({ "toolCallId": format!("t{CALLS_KEPT}"), "status": "completed" });
+        let ended = calls.note(Some("a1"), &newest).unwrap();
+        assert_eq!(ended["title"], format!("Run {CALLS_KEPT}"));
     }
 
     #[test]
