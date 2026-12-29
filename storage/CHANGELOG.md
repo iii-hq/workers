@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+### Added
+
+- **The newest files.** `storage::latestObjects` `{ buckets?, limit?, per_bucket?, before?,
+  refresh? }` answers the newest files of every bucket together, newest first, with each
+  bucket's state, count and first-level folders. The worker reads a bucket when somebody asks,
+  keeps its newest files in memory, and adds its own writes and what a notifications source
+  reports. Long runs of files of one folder are folded into `rest: { prefix, files }`.
+  `latest_max_files` in the configuration (default 50,000 files a bucket) limits the reading;
+  `0` turns it off (`LATEST_OFF`).
+- **`storage::on-latest-changed`** `{ event_id, bucket }` is called, at most once a second for a
+  bucket, when what `latestObjects` answers for it changed.
+- **Thumbnails.** `storage::thumbnail` `{ bucket, key, edge? }` answers a light copy (320, 640 or
+  1280) of a PNG, JPEG, GIF or WebP picture of any bucket: upright, in sRGB, without metadata, a
+  PNG when it has transparency and else a JPEG. Kept on disk, up to 256 MB. New errors:
+  `THUMBNAIL_UNSUPPORTED`, `THUMBNAIL_BUSY`, `THUMBNAIL_TIMEOUT`.
+- Agents may call both without asking, like `listObjects` and `getObject`.
+
+### Changed
+
+- Listing a local bucket for the newest files goes through its folder once, not once a page.
+
+## 0.3.1
 
 ### Changed
 

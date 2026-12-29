@@ -21,9 +21,11 @@ rules:
   # Reads are safe to allow by default.
   - storage::listBuckets
   - storage::listObjects
+  - storage::latestObjects
   - storage::multipartCapabilities
   - storage::headObject
   - storage::getObject
+  - storage::thumbnail
   # Writes are deliberately left unmatched: an agent's write needs approval
   # (no match → needs_approval), the same rule for every function that puts,
   # replaces, moves or removes objects, or hands out a URL that does:

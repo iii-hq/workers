@@ -241,6 +241,9 @@ bucket is configured.
 
 ### Config shape
 
+`latest_max_files` (default 50,000) is how many files of a bucket
+[`storage::latestObjects`](#the-newest-files) reads; `0` turns it off.
+
 Each bucket pins a `provider` (`s3` | `gcs` | `r2` | `local` | `worker`) and
 the credentials for that provider (a `worker` bucket has none, see
 [Worker buckets](#worker-buckets)). Buckets without `notifications:` work fine for
@@ -585,6 +588,101 @@ engine's message limit.
 - `storage::saveBucket` refuses `create_bucket`; the serving worker creates
   what `bucket` names.
 
+## The newest files
+
+`storage::latestObjects` answers the newest files of every bucket, or of the
+ones named, newest first: what arrived last, or what an agent made last.
+`listObjects` goes by key and cannot answer that.
+
+```bash
+iii call storage::latestObjects limit=20
+iii call storage::latestObjects --json '{ "buckets": ["renders"], "refresh": true }'
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `buckets` | all of them | The buckets to answer for. |
+| `limit` | 60 | How many objects, 1 to 200. |
+| `per_bucket` | none | At most this many of each bucket, for one row a bucket. |
+| `before` | the newest | The `next_cursor` of the answer before. |
+| `refresh` | `false` | Read the buckets again now, whatever is known. |
+
+```json
+{
+  "objects": [
+    { "bucket": "renders", "key": "nightly/021.log", "size": 1840, "etag": "\"5d41…\"",
+      "last_modified": "2026-12-29T02:11:40Z", "content_type": "text/plain",
+      "uri": "iii://storage/renders/nightly/021.log",
+      "rest": { "prefix": "nightly/", "files": 18 } }
+  ],
+  "buckets": [
+    { "bucket": "renders", "state": "ready", "files": 1204, "all": true,
+      "read_at": "2026-12-29T02:10:02Z", "latest_at": "2026-12-29T02:11:40Z",
+      "folders": [{ "prefix": "nightly/", "files": 21, "latest_at": "2026-12-29T02:11:40Z" }] },
+    { "bucket": "archive", "state": "failed",
+      "error": { "code": "PROVIDER_AUTH_FAILED", "message": "…" } }
+  ],
+  "next_cursor": null
+}
+```
+
+**What it knows.** Providers list by key only, so the worker reads a bucket the
+first time somebody asks for it and keeps its newest files in memory: 40 of each
+folder, 5,000 of each bucket, and the count of all. An answer never waits for a
+reading more than a second and a half. Until a bucket's first reading ends its
+`state` is `reading` and the answer has what was found so far; while it is read
+again, what was known. A question reads a bucket again when the last reading is
+older than five minutes (or than ten times what it took), and `refresh` does so
+at once. Nothing is read while nobody asks.
+
+What this worker writes, copies, moves or deletes enters at once, and so does
+what a [notifications source](#wiring-notifications) reports. What somebody
+else sends straight to a cloud bucket without one, a signed upload included,
+shows at the next reading.
+
+**Runs.** More than 24 pictures and videos in a row from one folder, or more
+than 4 of anything else, become the first 23 (or 3) and one more whose `rest`
+counts the older ones behind it: list them with `listObjects` and
+`rest.prefix`. A page may end inside a run; the next one goes on with it.
+
+**Failures.** A bucket that cannot be read is an entry with `state: "failed"`
+and an `error`, never a failed call. What was known of it stays, unless the
+provider refused the credentials or the bucket is gone.
+
+**The limit.** `latest_max_files` at the top of the configuration is how many
+files of a bucket a reading goes through (default 50,000, at most 1,000,000).
+Past it, or after ten minutes, the reading ends and `all` is `false`: the
+provider's list goes by key, so the newest files may be among the ones not
+read. Each file costs about 16 bytes of memory while its bucket is known. `0`
+turns the function off for everybody, with `LATEST_OFF`: use it when listing
+costs money or a service limits it.
+
+`storage::on-latest-changed` tells an observer when to ask again (see
+[Object events](#object-events)).
+
+## Thumbnails
+
+`storage::thumbnail` `{ bucket, key, edge? }` answers a light copy of a picture,
+inline: `{ content_type, body_base64, width, height, source_width,
+source_height, etag }`. `edge` is the longest side at most: 320, 640 (default)
+or 1280, and never more than the picture's own.
+
+- It reads PNG, JPEG, GIF and WebP (the first frame of an animation), told
+  apart by their bytes and not by the key or the content type. It answers a
+  JPEG, or a PNG when the picture has transparency.
+- The copy is upright (the EXIF orientation is applied) and in sRGB, and has
+  none of the original's metadata: no position, no camera, no profile.
+- `THUMBNAIL_UNSUPPORTED {bucket, key, reason}` when there is none to make: not
+  such a picture, broken, over 40 MB or 64 megapixels. Asking again for the same
+  `etag` changes nothing.
+- Two are made at a time. A call that waited 8 seconds for its turn is
+  `THUMBNAIL_BUSY {retry_after_seconds}`; one that took over 20 seconds is
+  `THUMBNAIL_TIMEOUT`. The same picture asked for by many is made once.
+- They are kept in `data/storage/thumbnails` under the engine's directory, up to
+  256 MB, the ones used longest ago leaving first. Each belongs to one version of
+  the object, and the object is asked for (a HEAD) before a kept one is answered.
+  The folder can be deleted at any time.
+
 ## Object events
 
 | Function | Args | Called when | Event |
@@ -631,6 +729,24 @@ iii.observe(
     Source::function("storage::on-object-deleted").args(json!({ "bucket": "uploads" })),
     "uploads::on-deleted",
 );
+```
+
+A third function says that what [`storage::latestObjects`](#the-newest-files)
+answers for a bucket changed:
+
+| Function | Args | Called when | Event |
+|---|---|---|---|
+| `storage::on-latest-changed` | none | A file of the bucket was written or deleted by this worker or by its notifications source, a reading ended or found the first files, or the bucket's configuration changed. | `{ event_id, bucket }` |
+
+It works for every bucket, with or without a notifications source. It is called
+at most once a second for each bucket, the last change always included, and
+waits for no answer: observe first, then ask `latestObjects` once, and again
+after each call. Filter by `input.bucket` to follow one bucket. It reads
+nothing: files that somebody else sent straight to a cloud bucket are only told
+by a reading, which a question begins.
+
+```typescript
+iii.observe('storage::on-latest-changed', 'gallery::on-latest-changed')
 ```
 
 Filters narrow an observer further, by the event's fields:
@@ -1167,8 +1283,12 @@ fake-gcs-server) and as the providers document it (AWS S3, R2, GCS):
 | `UPLOAD_OFFSET_MISMATCH` | `upload_id`, `offset`, `received` | A chunk that does not start at `received` (and is not the last chunk again). |
 | `UPLOAD_INCOMPLETE` | `upload_id`, `received`, `size` | A finish before `size` bytes arrived. |
 | `UPLOAD_ABORTED` | `upload_id`, `reason` | The session's bucket was removed or reconfigured, or the worker is stopping. |
+| `LATEST_OFF` | | `latestObjects` with `latest_max_files: 0` in the configuration. |
+| `THUMBNAIL_UNSUPPORTED` | `bucket`, `key`, `reason` | No thumbnail can be made of this version of the object. |
+| `THUMBNAIL_BUSY` | `retry_after_seconds` | Other thumbnails are being made; retry. |
+| `THUMBNAIL_TIMEOUT` | `bucket`, `key`, `seconds` | Reading the object and making its thumbnail took too long. |
 | `CHECKSUM_MISMATCH` | `upload_id`, `expected`, `actual` | The body's SHA-256 is not the one stated. |
-| `SOURCE_CHANGED` | `bucket`, `key` (the source) | A `copyObject` or `moveObject` source was replaced while it was being copied: nothing was written; retry. In a move's `source_error`, the source was replaced after the copy and was left in place. |
+| `SOURCE_CHANGED` | `bucket`, `key` (the source) | A `copyObject`, `moveObject` or `thumbnail` source was replaced while it was being read: nothing was written; retry. In a move's `source_error`, the source was replaced after the copy and was left in place. |
 | `TOO_MANY_UPLOADS` | `limit`, `retry_after_seconds` | The worker's relay sessions are all open. |
 | `UPLOAD_BUSY` | `budget_bytes`, `needed_bytes`, `retry_after_seconds` | The relay sessions' memory budget is held. |
 
@@ -1188,7 +1308,7 @@ when a file happens to fit below that cap—prefer direct transfer endpoints:
 
 ### `iii://storage/<bucket>/<key>` — the object reference
 
-`listObjects` (each object), `putObject`, `headObject` and `getObject` answer
+`listObjects` and `latestObjects` (each object), `putObject`, `headObject` and `getObject` answer
 `uri: "iii://storage/<bucket>/<key>"`, the engine-wide reference to an object:
 the iii apps and the ADE open it in their own viewer, and it carries no token
 and never expires. Show the person the `uri`; presign only for a browser or a
