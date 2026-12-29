@@ -183,6 +183,12 @@ pub(crate) fn told<'a>(
             return Ok(());
         }
         let mut rows = rows(deps, session_id).await?;
+        // The agent never got it, so nothing is open about what waits in the queue.
+        let noted = rows.len();
+        rows.retain(|row| row.given.is_none() || !lost.contains(&row.entry_id));
+        if rows.len() < noted {
+            store(deps, session_id, &rows).await?;
+        }
         let mut changed = None;
         for row in &mut rows {
             let was = (row.read, row.lost);

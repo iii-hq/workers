@@ -427,6 +427,8 @@ export function useQueuedEdits({
             if (holdsRef.current.get(id) === claim) letGo(id)
           } else {
             // It stays paused when nobody can tell: the edit may be in it.
+            // One the harness does not change in place still waits there.
+            if (there === false && holdsRef.current.get(id) === claim) letGo(id)
             keepAsDraft(
               conversationId,
               payload,

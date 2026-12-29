@@ -2288,8 +2288,7 @@ async fn confirmed(
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     for (entry_id, given) in crate::steered::given(deps, session_id, read).await? {
-        // Written first: cut off in between, the worker says it again, and the queue drops
-        // what the chat has.
+        // Written first: cut off in between, the worker says it again.
         let origin = given.origin.as_ref();
         append_user(deps, session_id, &given.message, &entry_id, origin).await?;
         // Moved just now, it is looked at again, or the move would bring it back.

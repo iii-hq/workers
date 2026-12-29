@@ -603,6 +603,17 @@ describe('with a harness that holds a message while it is edited', () => {
     expect(t.send).toHaveBeenCalledExactlyOnceWith(edited, 'edit', 'q1')
   })
 
+  it('lets one go on that is not changed in place, with the edit in the draft', async () => {
+    const t = held({ editPaused: async () => false })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.keepAsDraft).toHaveBeenCalledExactlyOnceWith('c1', edited, 'edit')
+    expect(t.holdQueued).toHaveBeenLastCalledWith('c1', 'q1', false)
+    expect(t.send).not.toHaveBeenCalled()
+  })
+
   it('leaves it paused, with the edit in the draft, when nobody can tell', async () => {
     const t = held({ editPaused: () => Promise.reject(new Error('away')) })
     act(() => void t.edits().reserve('q1'))
