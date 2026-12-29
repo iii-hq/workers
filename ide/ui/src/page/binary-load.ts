@@ -14,6 +14,9 @@ const isControl = (byte: number) => byte < 32 && byte !== 27 && !(byte >= 9 && b
 
 const SAMPLE_BYTES = 64 * 1024
 
+/** A JPEG can begin with a long comment that has no such byte. */
+const isJpeg = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+
 class PlainText extends Error {}
 
 /** The bytes of a file, or null for one of plain text, which the editor shows
@@ -26,7 +29,7 @@ export async function readBinaryFile(
 ): Promise<FileBytes | null> {
   const inspect = (first: Uint8Array, size: number) => {
     if (size === 0) throw new FileRefused('It is empty.')
-    if (!first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new PlainText()
+    if (!isJpeg(first) && !first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new PlainText()
     // Players go by a file's content, not its name: a playlist called
     // `film.mp4` would make them fetch whatever it lists.
     if ((file.kind === 'audio' || file.kind === 'video') && new TextDecoder().decode(first.subarray(0, 1024)).includes('#EXTM3U')) {
