@@ -2583,6 +2583,8 @@ export function useConversations(
       store their files one at a time and the list is saved once, after. */
   const draftUploadChainRef = useRef(new Map<string, Promise<void>>())
   const lastSavedDraftRef = useRef(new Map<string, SavedDraft>())
+  /** Changes when a chat's saves begin anew after a break. */
+  const draftSaveRunRef = useRef(new Map<string, symbol>())
   /** Saves since the last confirmed one: without their answer nobody knows
       whether they arrived. */
   const draftAttemptsRef = useRef(new Map<string, DraftContent[]>())
@@ -4277,6 +4279,7 @@ export function useConversations(
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         draftAttemptsRef.current.delete(deletedId)
+        draftSaveRunRef.current.delete(deletedId)
         loadedDraftFilesRef.current.delete(deletedId)
         if (pendingDraftRef.current?.id === deletedId)
           pendingDraftRef.current = null
@@ -4811,8 +4814,13 @@ export function useConversations(
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     if (isRedundant()) return
     const chain = draftSaveChainRef.current
+    const runs = draftSaveRunRef.current
+    const run = runs.get(pending.id)
+    /** What a break left behind says and saves nothing any more. */
+    const isOver = () => runs.get(pending.id) !== run
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
+        if (isOver()) return
         // Re-check under the chain: an earlier link may have saved this very
         // value already. The saved-marker moves only AFTER the RPC resolves —
         // a failed save stays eligible for retry on the next flush.
@@ -4831,6 +4839,7 @@ export function useConversations(
           pending.text || null,
           pending.attachmentIds,
         )
+        if (isOver()) return
         attempts.delete(pending.id)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
@@ -5057,8 +5066,10 @@ export function useConversations(
       return { items, hasMore: page.hasMore }
     },
     settle: (id, draft, confirmed, { isOwn, showsAnother }) => {
-      // An old save that never ends must not hold up the next one.
+      // An old save that never ends must not hold up the next one, and what
+      // waits behind it must not go out over it.
       draftSaveChainRef.current.delete(id)
+      draftSaveRunRef.current.set(id, Symbol(id))
       draftAttemptsRef.current.delete(id)
       if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
       const texts = draftTextsRef.current

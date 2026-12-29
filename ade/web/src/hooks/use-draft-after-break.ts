@@ -52,13 +52,15 @@ interface NewMessages {
 }
 
 interface Break {
-  /** The entries an open chat had when the connection went. A closed one hears
-   *  of no new ones, so it can't tell them from old ones. */
-  known: ReadonlySet<string> | undefined
+  /** The entries the chat had when the connection went. A closed one hears of
+   *  no new ones, so some that it doesn't know can be older, too. */
+  known: ReadonlySet<string>
   /** What its composer showed then: reading the list again changes the chat's
    *  own copy, not the composer. */
   shown: HeldDraft
   confirmed: DraftContent
+  /** A save was on its way whose answer may still come. */
+  isSaving: boolean
   /** The settling that counts: a second break begins another. */
   run?: symbol
 }
@@ -159,7 +161,8 @@ export function useDraftAfterBreak(drafts: {
     // Nothing of a closed chat could be wrong or lost: the list brings it.
     if (how === 'closed' && isBlank && shown.attachments.length === 0) return
     breaks.current.set(id, {
-      known: how === 'open' ? new Set(entries(id)) : undefined,
+      known: new Set(entries(id)),
+      isSaving: attempts(id).length > 0,
       shown,
       confirmed,
     })
@@ -176,9 +179,9 @@ export function useDraftAfterBreak(drafts: {
           limit,
           timeoutMs: READ_MS,
         })
-        const isAll = !hasMore || items.some(({ entry_id: e }) => known?.has(e))
+        const isAll = !hasMore || items.some(({ entry_id: e }) => known.has(e))
         if (isAll || limit === TAIL_LIMITS.at(-1)) {
-          const news = items.filter(({ entry_id: e }) => !known?.has(e))
+          const news = items.filter(({ entry_id: e }) => !known.has(e))
           return { messages: transcriptToMessages([...news, ...queued]), isAll }
         }
       }
@@ -195,6 +198,11 @@ export function useDraftAfterBreak(drafts: {
       failures: number,
     ) => {
       await Promise.race([latest.current.idle(id), wait(OLD_SAVE_MS)])
+      // Its answer has come after all: that is what the session held.
+      if (since.isSaving && latest.current.attempts(id).length === 0) {
+        since.isSaving = false
+        since.confirmed = latest.current.confirmed(id)
+      }
       let meta = await getSession(id)
       let news: (NewMessages & { asked: DraftContent }) | undefined
       let hasLookedAgain = false

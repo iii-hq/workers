@@ -539,6 +539,56 @@ it('shows no change of a chat that nobody can save', async () => {
   })
   expect(title()).toBe('Garden')
   setConnectionGone(false)
+it('keeps a draft of a closed chat that only repeats an old message', async () => {
+  messages.push({ id: 'older', text: 'continue' })
+  await start()
+  await type('continue')
+  await act(async () => close())
+  await goes()
+  draft = ''
+  await comes()
+  expect(text()).toBe('continue')
+})
+
+it('knows its own save again whose answer comes while it looks', async () => {
+  await start()
+  await type('water the beds')
+  let answer = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(async (_id, words) => {
+    draft = words ?? ''
+    await new Promise<void>((resolve) => (answer = resolve))
+    return { draft: null } as never
+  })
+  await type('water the beds now')
+  await goes()
+  // Another device goes on from what was saved.
+  draft = 'buy seeds'
+  await act(async () => connect('connected'))
+  await act(async () => answer())
+  await wait(4_000)
+  expect(text()).toBe('buy seeds')
+  expect(draft).toBe('buy seeds')
+})
+
+it('lets no save from before the break go out over a later one', async () => {
+  await start()
+  let giveUp = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        giveUp = () => reject(new Error('lost'))
+      }),
+  )
+  await type('water')
+  // It waits behind the first one.
+  await type('water the beds')
+  await goes()
+  await type('water the beds now')
+  await comes()
+  expect(draft).toBe('water the beds now')
+  await act(async () => giveUp())
+  await wait(1_000)
+  expect(draft).toBe('water the beds now')
 })
 
 it('keeps a file that is not stored yet', async () => {
