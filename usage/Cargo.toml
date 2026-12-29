@@ -30,6 +30,7 @@ schemars = "0.8"
 
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
+jsonschema = { version = "0.18", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs

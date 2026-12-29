@@ -31,6 +31,8 @@ struct World {
     /// The writes until one is done and its answer lost.
     lost_write: Option<usize>,
     no_metrics: bool,
+    /// The engine names none of its own workers.
+    no_start: bool,
 }
 
 fn refused(code: &str) -> Error {
@@ -53,6 +55,9 @@ impl World {
             "engine::metrics::list" => Ok(json!({ "engine_metrics": { "invocations": {
                 "total": 1, "by_function": self.calls,
             } }, "sdk_metrics": [] })),
+            "engine::workers::list" if self.no_start => Ok(json!({ "workers": [
+                { "name": "state", "runtime": "rust", "connected_at_ms": 1 },
+            ] })),
             "engine::workers::list" => Ok(json!({ "workers": [
                 { "name": "state", "runtime": "rust", "connected_at_ms": 1 },
                 { "name": "b", "runtime": "engine", "connected_at_ms": self.started + 5 },
@@ -98,6 +103,19 @@ impl Engine for Wire {
         let answer = self.0.lock().unwrap().answer(function_id, &payload);
         Box::pin(async move { answer })
     }
+}
+
+/// `answer`, if the harness could give it: its golden schema is made of the type
+/// it answers with, and its own tests hold the two together.
+fn from_the_harness(answer: Value) -> Value {
+    let golden = include_str!("../../harness/tests/golden/schemas/harness.metrics.usage.json");
+    let golden: Value = serde_json::from_str(golden).unwrap();
+    let schema = jsonschema::JSONSchema::compile(&golden["response_schema"]).unwrap();
+    if let Err(errors) = schema.validate(&answer) {
+        let errors: Vec<_> = errors.map(|e| format!("{} {e}", e.instance_path)).collect();
+        panic!("the harness answers something else: {errors:#?}");
+    }
+    answer
 }
 
 /// A worker, and the world it is in.
@@ -273,6 +291,23 @@ async fn a_restart_of_the_engine_is_said() {
     assert_eq!(usage.days(NOON + 2 * MIN).await, ["12-27 0+", "12-28 6+"]);
 }
 
+/// Prevents: a restart that goes unnoticed, and a day that says it is complete.
+#[tokio::test]
+async fn without_the_engines_start_nothing_is_counted_as_complete() {
+    let usage = Usage::new();
+    usage.read(NIGHT - MIN).await;
+    usage.read(NIGHT + MIN).await;
+    usage.world(|world| world.no_start = true);
+    usage.called("a::b", 3);
+    assert_eq!(
+        code(usage.keeper.read(NIGHT + 2 * MIN).await),
+        "USAGE_FAILED"
+    );
+    assert_eq!(usage.days(NIGHT + 2 * MIN).await, ["12-28 0+", "12-29 0+"]);
+    usage.world(|world| world.no_start = false);
+    assert_eq!(usage.days(NIGHT + 3 * MIN).await, ["12-28 0+", "12-29 3"]);
+}
+
 #[tokio::test]
 async fn a_day_that_is_not_read_says_at_least() {
     let usage = Usage::new();
@@ -356,21 +391,29 @@ async fn the_models_come_from_the_harness_without_its_chats() {
         json!({ "turns": 1, "input_tokens": 2, "output_tokens": 3, "cache_read_tokens": 4,
             "cache_write_tokens": 5, "cost_usd": cost })
     };
-    let model = |name: &str, cost: f64| {
+    let with = |cost: f64, more: Value| {
         let mut row = used(cost);
-        row["model"] = json!(name);
+        row.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         row
     };
-    usage.world(|world| {
-        world.harness = Some(json!({
-            "from_ms": 0, "to_ms": 1, "complete": false, "totals": used(3.0),
-            "providers": [
-                { "provider": "a", "models": [model("a::/home/Ana/x.gguf", 1.0)] },
-                { "provider": "b", "models": [model("b::y", 2.0)] },
-            ],
-            "conversations": [{ "session_id": "s_1", "title": "Ana's plans" }],
-        }))
-    });
+    let model = |name: &str, cost: f64| with(cost, json!({ "model": name }));
+    let answer = from_the_harness(json!({
+        "from_ms": 0, "to_ms": 1, "complete": false, "totals": used(3.0),
+        "providers": [
+            with(1.0, json!({ "provider": "a", "models": [model("a::/home/Ana/x.gguf", 1.0)] })),
+            with(2.0, json!({ "provider": "b", "models": [model("b::y", 2.0)] })),
+        ],
+        "conversations": [with(3.0, json!({
+            "session_id": "s_1", "title": "Ana's plans", "project_id": "prj_1",
+            "subagents": { "count": 0, "cost_usd": 0.0 },
+        }))],
+        "conversations_truncated": 0,
+        "side_chats": { "count": 0, "cost_usd": 0.0 },
+        "projects": [{ "project_id": "prj_1", "name": "Ana's", "conversations": 1, "cost_usd": 3.0 }],
+    }));
+    usage.world(|world| world.harness = Some(answer));
     let said = json!(usage.report(NOON).await);
     assert_eq!(said["models"]["cost_usd"], 3.0);
     assert_eq!(said["models"]["complete"], false);
@@ -378,6 +421,7 @@ async fn the_models_come_from_the_harness_without_its_chats() {
     assert_eq!(said["models"]["by_model"], shown);
     assert!(!said.to_string().contains("Ana"));
     assert!(!said.to_string().contains("s_1"));
+    assert!(!said.to_string().contains("prj_1"));
 }
 
 #[tokio::test]

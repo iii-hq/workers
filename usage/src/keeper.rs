@@ -13,7 +13,7 @@ use crate::days::{DAY_MS, day_of};
 use crate::engine::Engine;
 use crate::ledger::{Counts, Day, Open, Reading};
 use crate::names::counted;
-use crate::records::{Records, read};
+use crate::records::{Records, failed, read};
 
 /// Days kept, as the harness keeps its tokens and cost.
 pub const KEPT_DAYS: usize = 400;
@@ -194,10 +194,12 @@ impl Keeper {
         let own = workers.workers.iter();
         let own = own.filter(|worker| worker.runtime.as_deref() == Some(BUILT_IN));
         let started = own.map(|worker| worker.connected_at_ms).min();
+        // Without it a new engine could pass for the one before.
+        let started = started.ok_or_else(|| failed("the engine doesn't say when it started"))?;
         Ok(Reading {
             counts,
             at: now,
-            started: started.unwrap_or(0),
+            started,
         })
     }
 }
