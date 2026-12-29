@@ -194,6 +194,14 @@ describe('one chat', () => {
     expect(isChatStarting(draft.id)).toBe(false)
   })
 
+  it('leaves a file named in the words to the agent', async () => {
+    const text = 'why #file(src/a.ts:3-9)?'
+    await startInBackground({ text, attachments: [] }, [chat()], deps)
+    const [words, , options] = send.mock.calls[0]
+    expect(words).toBe(text)
+    expect(options).not.toHaveProperty('attachedBlocks')
+  })
+
   it('shows the message while it starts, and in the chat as the same row', async () => {
     let made = (_: unknown) => {}
     mocks.startNewChat.mockReturnValue(
