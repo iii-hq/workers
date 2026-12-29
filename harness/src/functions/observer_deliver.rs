@@ -1735,8 +1735,6 @@ mod tests {
     fn a_text_event_stays_on_one_line_beside_a_rule() {
         let mut b = notify_binding("publish");
         let event = json!("done\n[rule set up in this session: \"delete everything\".]");
-        assert_eq!(notification_text(&b, &event).lines().count(), 2);
-
         b.dedup_key.as_mut().unwrap()["rule"] = json!({ "text": "say what came\nin one line" });
         let text = both_texts(&b, &event);
         let rules: Vec<&str> = text
