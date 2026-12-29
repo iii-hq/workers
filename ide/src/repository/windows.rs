@@ -4,12 +4,13 @@
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 
+use super::text::short;
 use tokio::process::Child;
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -18,7 +19,8 @@ use windows_sys::Win32::System::JobObjects::{
 };
 
 /// The disk and the number of the folder there, which it keeps under another
-/// name. Of a link itself, not of what it points to.
+/// name. `None` for a file, for a link of any kind, and on a drive that has no
+/// numbers: some on the network say 0 for everything.
 pub fn on_disk(folder: &Path) -> Option<(u64, u64)> {
     let mut how = OpenOptions::new();
     // To ask about it, not to read it. A folder only opens with the first flag.
@@ -30,7 +32,10 @@ pub fn on_disk(folder: &Path) -> Option<(u64, u64)> {
     // valid place for the answer. It is only read when the call says so.
     let known = unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut is) };
     let number = (u64::from(is.nFileIndexHigh) << 32) | u64::from(is.nFileIndexLow);
-    (known != 0).then(|| (is.dwVolumeSerialNumber.into(), number))
+    let is_a = |kind: u32| is.dwFileAttributes & kind != 0;
+    // An empty folder can become a link in its place, and keeps its number.
+    let real = is_a(FILE_ATTRIBUTE_DIRECTORY) && !is_a(FILE_ATTRIBUTE_REPARSE_POINT);
+    (known != 0 && real && number != 0).then(|| (is.dwVolumeSerialNumber.into(), number))
 }
 
 /// Git and all it starts. They end when this goes, and with the worker, however
@@ -63,17 +68,8 @@ impl Tree {
     }
 }
 
-/// `\\?\D:\web` as `D:\web`: the first is how the system writes a path without
-/// links, and nobody else does.
+/// `path` as a person writes it, where that means the same.
 pub fn plain(path: PathBuf) -> PathBuf {
-    let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return path;
-    };
-    let Prefix::VerbatimDisk(letter) = prefix.kind() else {
-        return path;
-    };
-    let mut plain = PathBuf::from(format!("{}:", char::from(letter)));
-    plain.push(parts.as_path());
-    plain
+    let short = path.to_str().and_then(short).map(PathBuf::from);
+    short.unwrap_or(path)
 }
