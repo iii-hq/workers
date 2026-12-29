@@ -72,12 +72,25 @@ pub async fn checkout_bytes(at: At<'_>) -> Option<u64> {
 
 /// S227 when `need` more bytes in `beside` would leave less free than
 /// `worktrees.keep_free_mb`. A disk that does not say what is free is no
-/// reason to refuse, and on Windows it is not asked.
-pub fn check(beside: &Path, need: Option<u64>, cfg: &ShellConfig) -> Result<(), FsError> {
+/// reason to refuse, but the person is told: the answer is a note for them.
+pub fn check(
+    beside: &Path,
+    need: Option<u64>,
+    cfg: &ShellConfig,
+) -> Result<Option<String>, FsError> {
     let keep = cfg.worktrees.keep_free_mb.saturating_mul(MB);
-    match free_bytes(beside).and_then(|free| no_room(free, need, keep)) {
+    room(free_bytes(beside), need, keep)
+}
+
+fn room(free: Option<u64>, need: Option<u64>, keep: u64) -> Result<Option<String>, FsError> {
+    let Some(free) = free else {
+        let unasked = "The disk does not say how much space is free, so \
+                       worktrees.keep_free_mb was not looked at.";
+        return Ok((keep > 0).then(|| unasked.into()));
+    };
+    match no_room(free, need, keep) {
         Some(why) => Err(FsError::new("S227", why)),
-        None => Ok(()),
+        None => Ok(None),
     }
 }
 
@@ -121,7 +134,22 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    // A network share needs the separator that joining nothing puts at the end.
+    let path = path.join("");
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: `path` ends in a zero, `free` is a valid place for the call to
+    // write, and the two numbers nobody asks for may be null.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
