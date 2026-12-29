@@ -52,7 +52,7 @@ pub async fn usage(req: UsageRequest, cfg: Arc<ShellConfig>) -> Result<UsageResp
         .map_err(|e| FsError::new("S216", format!("measuring the worktree failed: {e}")))
 }
 
-fn measure(root: &Path, limit: Duration) -> UsageResponse {
+pub(super) fn measure(root: &Path, limit: Duration) -> UsageResponse {
     let began = Instant::now();
     let mut usage = UsageResponse {
         at_most: shares_space(root),
