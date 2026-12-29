@@ -13,6 +13,7 @@ use super::disk::{self, DiskUse};
 use super::elsewhere;
 use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{At, QUICK, git, hold, hooks_of};
+use super::kept;
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
 use super::mark::{self, Mark};
 use super::named::{Named, named};
@@ -23,7 +24,7 @@ use crate::functions::workspace::is_denylisted;
 pub const CREATE_FN_ID: &str = "shell::worktree::create";
 
 /// Writing the files of a very large repository, and its `post-checkout` hook.
-const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
+pub(super) const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
 
 // Like every request type here, NOT `deny_unknown_fields`: the engine injects
 // `_caller_worker_id` into every call's payload.
@@ -92,7 +93,7 @@ fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path, cfg: &Shell
 
 /// `<repo>.<branch>` beside the main checkout, with `/` in the branch as `-`.
 /// A bare `<repo>.git` stands for `<repo>`.
-fn folder_for(main: &Path, branch: &str) -> PathBuf {
+pub(super) fn folder_for(main: &Path, branch: &str) -> PathBuf {
     let main = main.to_string_lossy();
     let repo = main.strip_suffix(".git").unwrap_or(&main);
     PathBuf::from(format!("{repo}.{}", branch.replace(['/', '\\'], "-")))
@@ -223,6 +224,11 @@ pub async fn create(
     let remotes = elsewhere::digests(repo).await.unwrap_or_default();
     let made = Mark::new(branch.clone(), made_at, remotes);
     mark::write(at(&folder), &made).await;
+    // What was there before is not what would come back from now on.
+    if let Err(error) = kept::forget(repo, &folder).await {
+        let error = error.message;
+        tracing::warn!(%error, "the note of an older worktree is still there");
+    }
     let bytes = match shared {
         Some(own) => Some(own),
         None => disk::checkout_bytes(at(&folder)).await,
@@ -272,7 +278,7 @@ const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
 
 /// `git worktree add --no-checkout` skips the hook a plain one runs. `hooks` as
 /// [`hooks_of`] has it.
-async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, FsError> {
+pub(super) async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, FsError> {
     let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
     let none = "0".repeat(40);
     let args = [
@@ -355,7 +361,7 @@ async fn room_for_all(cwd: At<'_>, folder: &Path) -> Result<(), FsError> {
 /// `git worktree add`. On failure nothing is left behind: no folder, no entry
 /// in git's list, no new branch. A `post-checkout` hook that failed is not a
 /// failure, since every file is there by then; it comes back as a note.
-async fn add(
+pub(super) async fn add(
     cwd: At<'_>,
     repo: At<'_>,
     folder: &Path,
@@ -383,7 +389,11 @@ async fn add(
                 };
                 return Ok(Added {
                     shared: Some(own),
-                    hook_note: post_checkout(worktree, &hooks).await?,
+                    // Every file is there: a hook that can't even be started
+                    // is one that failed.
+                    hook_note: post_checkout(worktree, &hooks)
+                        .await
+                        .unwrap_or_else(|_| Some(HOOK_FAILED.into())),
                 });
             }
             // The branch stays, so the plain checkout below only opens it.

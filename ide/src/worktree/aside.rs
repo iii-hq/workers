@@ -144,16 +144,11 @@ impl Aside {
             let why = format!("cannot be moved aside, as there is a {place}");
             return Err(Failed::new(why));
         }
-        let lock = match locked_with_note(admin) {
-            Ok(file) => Arc::new(file),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(Failed::new("is locked")),
-            Err(e) => return Err(Failed::of("cannot be locked", &e)),
-        };
         let aside = Self {
             folder: folder.to_path_buf(),
             admin: admin.to_path_buf(),
             place,
-            lock,
+            lock: Arc::new(take(admin)?),
         };
         if let Err(why) = aside.start() {
             let _ = aside.unlock();
@@ -199,6 +194,42 @@ impl Aside {
                 let folder = self.folder.display();
                 FsError::new("S216", format!("not all of {folder} could be deleted: {e}"))
             })
+    }
+}
+
+/// Git's lock on a worktree, for this worker. The error is the rest of a
+/// sentence that starts with "it".
+fn take(admin: &Path) -> Result<fs::File, Failed> {
+    locked_with_note(admin).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => Failed::new("is locked"),
+        _ => Failed::of("cannot be locked", &e),
+    })
+}
+
+/// The same lock while a worktree's folder is made again: another worker that
+/// is removing it can't take what is new for the old one. One that was left by
+/// a worker that died goes with the next [`bring_back`].
+pub struct Filling {
+    folder: PathBuf,
+    admin: PathBuf,
+    _lock: fs::File,
+}
+
+impl Filling {
+    pub fn begin(folder: &Path, admin: &Path) -> Result<Self, String> {
+        Ok(Self {
+            _lock: take(admin).map_err(|failed| failed.why)?,
+            folder: folder.to_path_buf(),
+            admin: admin.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        if let Err(error) = unlock(&self.folder, &self.admin) {
+            tracing::warn!(%error, "git's lock on a worktree could not be taken off");
+        }
     }
 }
 

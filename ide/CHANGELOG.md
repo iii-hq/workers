@@ -16,6 +16,12 @@
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
   made in a repository and when each was last used, `shell::worktree::usage`
   what removing one would free.
+- **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
+  It makes the worktree again in the same place and on the branch it was on,
+  also when that branch went with it: `remove` and `sweep` now leave a ref
+  under `refs/iii/worktrees` at its last commit. A folder that was deleted by
+  hand is filled again with what was staged. `dry_run` only says whether it
+  can.
 - **The worker removes worktrees it made: `shell::worktree::remove` and
   `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
   and only a worktree with this worker's own mark is ever removed, with its

@@ -177,19 +177,29 @@ impl Marks {
         Self(served.collect())
     }
 
-    /// The mark of the worktree at `folder` (as [`real`] gives it), also when
-    /// that folder is gone. `None` without a readable one, for one of another
-    /// worker's, and when git has two entries for the folder.
-    pub fn of(&self, folder: &Path) -> Option<Marked> {
+    /// Git's own folder for the worktree at `folder` (as [`real`] gives it), also
+    /// when that folder is gone. `None` when git has two entries for it.
+    fn admin_of(&self, folder: &Path) -> Option<&PathBuf> {
         let mut admins = self.0.iter().filter(|(served, _)| served == folder);
-        let (Some((_, admin)), None) = (admins.next(), admins.next()) else {
-            return None;
-        };
+        match (admins.next(), admins.next()) {
+            (Some((_, admin)), None) => Some(admin),
+            _ => None,
+        }
+    }
+
+    /// The mark of the worktree at `folder`, which [`Self::admin_of`] finds.
+    /// `None` without a readable one, and for one of another worker's.
+    pub fn of(&self, folder: &Path) -> Option<Marked> {
+        let admin = self.admin_of(folder)?.clone();
         let text = fs::read(admin.join(FILE)).ok()?;
         let mark: Mark = serde_json::from_slice(&text).ok()?;
-        let admin = admin.clone();
         (mark.owner.as_deref() == Some(owner())).then_some(Marked { admin, mark })
     }
+}
+
+/// [`Marks::admin_of`] for one worktree, read now.
+pub fn admin_of(common: &Path, folder: &Path) -> Option<PathBuf> {
+    Marks::read(common).admin_of(folder).cloned()
 }
 
 /// [`Marks::of`] for one worktree, read now.

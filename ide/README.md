@@ -219,6 +219,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::worktree::usage` | *(console only)* What removing one of them would free: `{ path }` → `{ frees_bytes, linked_bytes, at_most, complete }`. See [Disk space](#disk-space-of-worktrees). |
 | `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
 | `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::restore` | *(console only)* Make a worktree again whose folder is gone, on its branch: `{ path, dry_run? }` → the answer of `create`. See [Bringing one back](#bringing-one-back). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -447,6 +448,18 @@ The answer is `{ path, branch? }`. `branch` is the one that went too: the branch
 It answers `{ removed: [{ path, branch? }], kept: [{ path, why }] }`. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
 
 With `dry_run: true` both give the same answer and change nothing. A removal that broke off before is only named then, and set right by the next call without it.
+
+### Bringing one back
+
+`shell::worktree::restore` takes the folder of a worktree that is gone, or a folder that was inside it, and makes the worktree again in the same place, so that a chat can go on where it was. It looks for the repository beside that folder and takes the first of these:
+
+1. **Git still lists the worktree:** only its folder was deleted, by hand. It is filled again from git's index, so what was staged is there. Edits that were not staged are gone. After an unfinished merge the files with conflicts are missing, and `note` says how to get them.
+2. **`remove` or `sweep` took it.** Before they drop the branch they leave a ref, `refs/iii/worktrees/<folder>/<branch>`, at its last commit; without one the branch stays. The worktree comes back on the branch it was on, at that branch's newest commit. A branch that went too is made again at the kept commit, and belongs to the worker as before. A worktree on no branch leaves no ref.
+3. **Exactly one branch fits the folder's name,** after a `git worktree remove` by hand.
+
+The ref goes when the worktree is back and has that commit, or when `create` makes another one in the same place. There is one for each place: the next removal there takes it over. It keeps the commit from git's own clean-up, for as long as it is there. No branch list shows it, and a plain push or fetch leaves it alone, but `git push --mirror` takes it along, and `git fetch --prune` in a mirror clone deletes it. To drop all of them: `git for-each-ref --format='delete %(refname)' refs/iii/worktrees | git update-ref --stdin`.
+
+`S223` means nothing is known of a worktree there. `S210` means it can't come back right now: its branch is checked out somewhere else, it was on no branch, it is locked, or its folder is there. Ignored files such as `node_modules` don't come back. With `dry_run: true` nothing is made.
 
 ## Two surfaces, one contract
 

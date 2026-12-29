@@ -721,6 +721,7 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
     let st = state.clone();
     let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
     let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
+    let for_restore = cache.clone();
     iii.register_function(
         worktree::CREATE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::CreateRequest| {
@@ -797,6 +798,30 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              With `dry_run` it only says what would go, and less than `at_least_bytes` is left \
              alone. Returns { path, folders, freed_bytes }. S224: something runs in it, or it is \
              locked.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::RESTORE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RestoreRequest| {
+            let (st, cache) = (st.clone(), for_restore.clone());
+            telemetry::record_call(worktree::RESTORE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::restore(req, cfg, cache)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make the git worktree whose folder `path` (or a folder inside it) is \
+             gone again, in the same place and on the branch it was on: one that \
+             shell::worktree::remove or sweep took, or whose folder was deleted by hand. A branch \
+             that went with it is back at its last commit. `dry_run: true` gives the same answer \
+             and makes nothing. Answers as shell::worktree::create does. S223: nothing is known \
+             of a worktree there. S210: it can't come back right now, such as when its branch is \
+             checked out elsewhere.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

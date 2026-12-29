@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::{Aside, UNDER_WAY, bring_back, is_under_way};
 use super::base::default_branch;
+use super::beside::repositories_beside;
 use super::create::allowed;
 use super::elsewhere::{Known, Remotes};
 use super::git::{At, QUICK, git, hold};
+use super::kept;
 use super::list::{Listed, Repository, drop_branch, gone, real, refuse};
 use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
@@ -72,7 +74,11 @@ pub async fn remove(
     let _one_at_a_time = hold(&folder).await;
     let found = match named(&req.path, &cfg).await {
         Ok(found) => found,
-        Err(e) => named_beside(&folder, &cfg).await.ok_or(e)?,
+        Err(e) => {
+            let beside = repositories_beside(&folder, &cfg).await;
+            let lists_it = |found: &Named| found.all.iter().any(|wt| real(&wt.path) == folder);
+            beside.into_iter().find(lists_it).ok_or(e)?
+        }
     };
     let repository = Repository::of(found, &cfg).await?;
     allowed(&folder, &cfg)?;
@@ -125,29 +131,6 @@ pub(super) fn marked_at<'a>(
     Ok((wt, marked))
 }
 
-/// The repository of a worktree whose folder is gone: `<repo>` or `<repo>.git`
-/// beside `<repo>.<branch>`, when it still lists that folder.
-async fn named_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<Named> {
-    if !folder.is_absolute() || !gone(folder) {
-        return None;
-    }
-    let name = folder.file_name()?.to_str()?;
-    // A name that starts with a dot has no `<repo>` before it.
-    let dots = name.match_indices('.').map(|(dot, _)| dot);
-    let dots: Vec<usize> = dots.filter(|dot| *dot > 0).collect();
-    for dot in dots {
-        for end in ["", ".git"] {
-            let dir = folder.with_file_name(format!("{}{end}", &name[..dot]));
-            if let Ok(found) = named(&dir.to_string_lossy(), cfg).await
-                && found.all.iter().any(|wt| real(&wt.path) == folder)
-            {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
 /// A worker that died while it removed this one left it aside.
 pub(super) fn set_right(folder: &Path, marked: &Marked) -> Result<(), FsError> {
     match bring_back(folder, &marked.admin) {
@@ -197,9 +180,20 @@ pub(super) async fn take_away(
                 format!("the folder of {path} is deleted, but git still lists it: {detail}"),
             ));
         }
+        // Before the branch goes: without the note nothing could bring it back.
+        let noted = match (&wt.branch, &wt.head) {
+            (Some(name), Some(tip)) => kept::keep(repo, &folder, name, tip).await,
+            _ => kept::forget(repo, &folder).await,
+        };
+        if let Err(error) = &noted {
+            let error = &error.message;
+            tracing::warn!(%error, "a removed worktree could not be noted; its branch stays");
+        }
         let dropped = match (&branch, &wt.head) {
             // A commit made since then keeps the branch.
-            (Some(name), Some(tip)) => drop_branch(repo, name, tip).await.unwrap_or(false),
+            (Some(name), Some(tip)) if noted.is_ok() => {
+                drop_branch(repo, name, tip).await.unwrap_or(false)
+            }
             _ => false,
         };
         if !dropped {
