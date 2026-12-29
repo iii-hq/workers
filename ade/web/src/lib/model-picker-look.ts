@@ -23,8 +23,12 @@ export const PICKER_LOOKS: ReadonlyArray<{
 const DEFAULT_LOOK: PickerLookId = 'iii'
 const COPY_KEY = 'iii-model-picker-look'
 
+/** As the entry has it: the console's own looks are `ade:NAME`. */
+export const pickerLookChoice = (look: PickerLookId) => `ade:${look}`
+
+/** One of the console's own; anything else, a worker's too, is no choice. */
 export const parsePickerLook = (value: unknown): PickerLookId | null =>
-  PICKER_LOOKS.find(({ id }) => id === value)?.id ?? null
+  PICKER_LOOKS.find(({ id }) => pickerLookChoice(id) === value)?.id ?? null
 
 const listeners = new Set<() => void>()
 /** Undefined until it is read; null while the person chose none. */
@@ -48,7 +52,7 @@ const read = () => rememberedPickerLook() ?? DEFAULT_LOOK
 export function rememberPickerLook(look: PickerLookId | null): void {
   chosen = look
   try {
-    if (look) localStorage.setItem(COPY_KEY, look)
+    if (look) localStorage.setItem(COPY_KEY, pickerLookChoice(look))
     else localStorage.removeItem(COPY_KEY)
   } catch {
     // Without storage it holds until the page is closed.

@@ -67,7 +67,7 @@ export function DockedModelPicker({
   ...picker
 }: DockedModelPickerProps) {
   const look = usePickerLook()
-  const { classes, Line } = LOOKS[look]
+  const { classes, LastLine, Line } = LOOKS[look]
   const rootRef = useRef<HTMLDivElement>(null)
   /** The model just picked, until the chat has it: it may check it first. */
   const picked = useRef<ModelPick | null>(null)
@@ -164,10 +164,10 @@ export function DockedModelPicker({
             {footer}
           </fieldset>
         ) : null}
-        <div className="flex shrink-0 items-center in-data-[picker-look=t3]:border-t in-data-[picker-look=t3]:border-edge">
+        <LastLine>
           {details}
           <LookChoice />
-        </div>
+        </LastLine>
       </div>
     </DockedPickerContext>
   )

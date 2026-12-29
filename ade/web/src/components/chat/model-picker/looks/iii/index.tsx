@@ -32,5 +32,8 @@ export const III_LOOK: PickerLook = {
   LevelRow,
   controlsOf: allControls,
   Options,
+  LastLine: ({ children }) => (
+    <div className="flex shrink-0 items-center">{children}</div>
+  ),
   Footer: null,
 }

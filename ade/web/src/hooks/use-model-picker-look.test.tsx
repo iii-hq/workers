@@ -13,7 +13,7 @@ vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/observe-events', () => ({ subscribeObserved: vi.fn() }))
 
 const id = 'console-model-picker'
-let remote: { value: string; metadata: unknown; away: boolean }
+let remote: { value: string | null; metadata: unknown; away: boolean }
 const writes = vi.fn()
 /** What the engine calls when the entry changed. */
 let changed = () => {}
@@ -50,8 +50,8 @@ beforeEach(() => {
   localStorage.clear()
   rememberPickerLook(null)
   remote = {
-    value: 'default',
-    metadata: { iii_console: 'model-picker' },
+    value: null,
+    metadata: { iii_console: 'part' },
     away: false,
   }
   vi.mocked(subscribeObserved).mockImplementation(async (_, __, onEvent) => {
@@ -82,14 +82,14 @@ it('starts with iii’s own look, and keeps the one that is chosen on the engine
   expect(shown()).toBe('t3')
   await settle()
   expect(writes).toHaveBeenCalledWith(
-    expect.objectContaining({ id, value: 't3' }),
+    expect.objectContaining({ id, value: 'ade:t3' }),
   )
   await close()
 })
 
 it('follows a choice made in another browser', async () => {
   const close = await open()
-  remote.value = 't3'
+  remote.value = 'ade:t3'
   act(() => changed())
   await settle()
   expect(shown()).toBe('t3')
@@ -115,13 +115,13 @@ it('stays as it was last here while the engine is away, and says when it could n
   act(() => changed())
   await settle()
   expect(shown()).toBe('t3')
-  expect(remote.value).toBe('t3')
+  expect(remote.value).toBe('ade:t3')
   await close()
 })
 
 it('leaves the entry of a worker that has the same name alone', async () => {
   remote.metadata = null
-  remote.value = 't3'
+  remote.value = 'ade:t3'
   const close = await open()
   expect(shown()).toBe('iii')
   await act(async () =>
@@ -131,3 +131,22 @@ it('leaves the entry of a worker that has the same name alone', async () => {
   expect(writes).not.toHaveBeenCalled()
   await close()
 })
+
+it.each(['my-looks/t3', 'ade:unknown'])(
+  'draws its own look for "%s", and leaves that choice alone',
+  async (value) => {
+    rememberPickerLook('t3')
+    remote.value = value
+    const close = await open()
+    expect(shown()).toBe('iii')
+    expect(remote.value).toBe(value)
+    await close()
+    // Nor out of what this browser kept.
+    localStorage.setItem('iii-model-picker-look', value)
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    remote.away = true
+    const again = await open()
+    expect(shown()).toBe('iii')
+    await again()
+  },
+)

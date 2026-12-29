@@ -2,25 +2,18 @@ import { useEffect, useState } from 'react'
 import {
   type PickerLookId,
   parsePickerLook,
+  pickerLookChoice,
   rememberedPickerLook,
   rememberPickerLook,
 } from '@/lib/model-picker-look'
-import {
-  isPickerLookConfiguration,
-  PICKER_LOOK_ENTRY,
-} from '@/lib/model-picker-look-entry'
 import { subscribeObserved } from '@/lib/observe-events'
 import {
-  getConfiguration,
-  getConfigurationSchema,
-  setConfiguration,
-} from '@/pages/Configuration/tabs/WorkersTab/api'
+  loadPartChoice,
+  partEntries,
+  storePartChoice,
+} from '@/lib/part-entries'
 
-async function checkEntry() {
-  const entry = await getConfigurationSchema(PICKER_LOOK_ENTRY)
-  if (!isPickerLookConfiguration(entry))
-    throw new Error('The entry belongs to another worker.')
-}
+const ENTRY = partEntries.modelPicker
 
 /** Saves under way: what the engine had before them is no news. */
 let saving = 0
@@ -30,8 +23,7 @@ export async function choosePickerLook(look: PickerLookId): Promise<void> {
   rememberPickerLook(look)
   saving += 1
   try {
-    await checkEntry()
-    await setConfiguration({ id: PICKER_LOOK_ENTRY, value: look })
+    await storePartChoice(ENTRY, pickerLookChoice(look))
   } finally {
     saving -= 1
   }
@@ -53,10 +45,10 @@ export function ModelPickerLookSync() {
     let over = false
     let dispose: (() => void) | undefined
     const refresh = async () => {
-      await checkEntry()
-      const theirs = parsePickerLook(await getConfiguration(PICKER_LOOK_ENTRY))
+      const theirs = await loadPartChoice(ENTRY)
       if (over || saving > 0) return
-      if (theirs) return rememberPickerLook(theirs)
+      // A look this console doesn't have draws its own, and stays chosen there.
+      if (theirs) return rememberPickerLook(parsePickerLook(theirs))
       // Nobody's choice there: one made here while it was away goes to it.
       const own = rememberedPickerLook()
       if (own) await choosePickerLook(own)
@@ -68,7 +60,7 @@ export function ModelPickerLookSync() {
       'configuration::on-updated',
       {
         filters: {
-          'input.id': { $in: [PICKER_LOOK_ENTRY] },
+          'input.id': { $in: [ENTRY] },
           'input.event_type': {
             $in: ['configuration:registered', 'configuration:updated'],
           },

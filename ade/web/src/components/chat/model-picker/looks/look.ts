@@ -1,4 +1,4 @@
-import type { ComponentType, RefObject } from 'react'
+import type { ComponentType, ReactNode, RefObject } from 'react'
 import type {
   BooleanDescriptor,
   ColumnControl,
@@ -62,6 +62,8 @@ export interface PickerLook {
     tabStop: boolean
     underLevels: boolean
   }>
+  /** Under everything: who serves the model and how it is paid, and the choice of a look. */
+  LastLine: ComponentType<{ children: ReactNode }>
   /** A strip under all columns. */
   Footer: ComponentType<{ traits: TraitsSelectionInput }> | null
 }
