@@ -122,7 +122,7 @@ async fn agent_calls(fixture: &Fixture, function_id: &str, arguments: Value) -> 
     let policy = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
         allow: vec!["*".into()],
         deny: vec![],
-        expose: Default::default(),
+        ..Default::default()
     }));
     let engine = fixture.deps.engine().await;
     let (deps, call) = (&fixture.deps, crate::functions::observe::invoke);

@@ -112,7 +112,8 @@ implementation):
 8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
-   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
+   or allow where the person left the asking to the session's own limits (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -251,6 +252,21 @@ deployment that relies on `always_ask`. A pending record does not say why a
 call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
+
+`approval::let-through { session_id, limits: true }` is how the person says
+once that a conversation's own limits (the harness's `functions.ask`, which
+say what runs by itself and what waits for a yes) do the asking in it: a
+client calls it for such a conversation, so that a deployment in the default
+mode does not ask first, on a card that can't keep the answer. It is no
+grant: it answers only the hold of step 8, of a call that `never`,
+`always_ask`, the mode and the `rules` all left undecided, with no `policy`
+configured and a `rules` list valid as a whole, and only while the harness
+says with the call that the session has limits (`limited: true` in the hook's
+input and in `approval::evaluate`): it judges the call by them right after the
+gate. In such a session the mode is what the limits stand in for, so `manual`
+asks about nothing they don't. `limits: false`, or clearing the session's
+settings, takes it back. A sub-agent's session is its own: the gate asks
+there as before. Human-only, as the rest of `approval::*`.
 
 | Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
