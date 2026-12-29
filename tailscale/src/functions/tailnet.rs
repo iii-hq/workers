@@ -452,7 +452,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
 
 pub fn register(iii: &IIIClient, api: &Arc<Api>) {
     register_api_fn!(iii, api, DNS_GET_ID, DNS_GET_DESC, EmptyInput, dns_get);
-    register_api_fn!(iii, api, DNS_SET_ID, DNS_SET_DESC, DnsSetInput, dns_set);
+    register_api_fn!(
+        iii,
+        api,
+        DNS_SET_ID,
+        DNS_SET_DESC,
+        DnsSetInput,
+        dns_set,
+        needs_human: true
+    );
     register_api_fn!(
         iii,
         api,
@@ -468,7 +476,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_APPROVE_ID,
         USERS_APPROVE_DESC,
         UserInput,
-        users_approve
+        users_approve,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -476,7 +485,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_SUSPEND_ID,
         USERS_SUSPEND_DESC,
         UserInput,
-        users_suspend
+        users_suspend,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -484,7 +494,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_RESTORE_ID,
         USERS_RESTORE_DESC,
         UserInput,
-        users_restore
+        users_restore,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -492,7 +503,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_DELETE_ID,
         USERS_DELETE_DESC,
         UserInput,
-        users_delete
+        users_delete,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -500,7 +512,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_ROLE_SET_ID,
         USERS_ROLE_SET_DESC,
         RoleInput,
-        users_role_set
+        users_role_set,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -516,7 +529,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         SETTINGS_SET_ID,
         SETTINGS_SET_DESC,
         SettingsSetInput,
-        settings_set
+        settings_set,
+        needs_human: true
     );
 }
 

@@ -6,6 +6,7 @@ mod fake_engine;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iii_sdk::{CallRequest, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ const NEEDS_HUMAN: &[&str] = &[
     "tailscale::devices::routes::set",
     "tailscale::devices::tags::set",
     "tailscale::disconnect",
+    "tailscale::dns::config::set",
     "tailscale::drive::share",
     "tailscale::exit-node::set",
     "tailscale::file::send",
@@ -34,6 +36,12 @@ const NEEDS_HUMAN: &[&str] = &[
     "tailscale::prefs::set",
     "tailscale::serve::add",
     "tailscale::share",
+    "tailscale::tailnet::settings::set",
+    "tailscale::users::approve",
+    "tailscale::users::delete",
+    "tailscale::users::restore",
+    "tailscale::users::role::set",
+    "tailscale::users::suspend",
 ];
 
 const NEEDS_NO_HUMAN: &[&str] = &[
@@ -56,6 +64,7 @@ const NOT_MARKED: &[&str] = &[
     "tailscale::devices::get",
     "tailscale::devices::list",
     "tailscale::devices::routes::list",
+    "tailscale::dns::config::get",
     "tailscale::dns::query",
     "tailscale::drive::unshare",
     "tailscale::exit-node::list",
@@ -69,7 +78,10 @@ const NOT_MARKED: &[&str] = &[
     "tailscale::serve::remove",
     "tailscale::serve::reset",
     "tailscale::share::stop",
+    "tailscale::tailnet::settings::get",
     "tailscale::update",
+    "tailscale::users::get",
+    "tailscale::users::list",
     "tailscale::whois",
 ];
 
@@ -114,6 +126,20 @@ async fn every_function_carries_exactly_its_mark() {
     .into_iter()
     .flat_map(|(ids, mark)| ids.iter().map(move |id| (id.to_string(), mark.clone())))
     .collect();
+    // The SDK registers some functions only once the engine said what it supports:
+    // done when all are there and no other came for a while.
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut before = 0;
+        loop {
+            let now = registered.lock().unwrap().len();
+            if now >= expected.len() && now == before {
+                break;
+            }
+            before = now;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await;
     assert_eq!(*registered.lock().unwrap(), expected);
     iii.shutdown_async().await;
 }
