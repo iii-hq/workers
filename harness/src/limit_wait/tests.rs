@@ -720,3 +720,25 @@ async fn a_wait_whose_write_failed_is_not_lost() {
         told.expect("the loop looks again");
     }
 }
+
+// Prevents: a run that whoever follows it waits for in vain, because the answer to the
+// write that ended its wait got lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_write_got_no_answer_is_told_all_the_same() {
+    let stack = agent().await;
+    let turn = hit(&stack).await;
+    stack.data.lock().unwrap().limit_swap_errors = vec![true];
+    crate::functions::stop::handle(&stack.deps, stop_req(None))
+        .await
+        .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    let over = |end: &Value| end["turn_id"] == turn && end["terminal"] == true;
+    let told = async {
+        let ends = || stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        while !ends().iter().any(over) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    told.expect("the end is told");
+}

@@ -515,11 +515,16 @@ pub(crate) fn session_observing(resp: &Value) -> bool {
     observing_flag(resp).unwrap_or(false)
 }
 
-/// The node's turn failed. The harness may have waited to start it again
-/// (`observing`), whatever its last try failed with; a stop ends that and leaves the
-/// turn `failed`, not `cancelled`. Pure.
-fn turn_failed(resp: &Value) -> bool {
+/// The node's turn failed with something the harness waits for (`observing`): its
+/// provider's usage limit, or what the last try met instead, a provider that was away or
+/// a sign-in that ran out. A stop ends that wait and leaves the turn `failed`, not
+/// `cancelled`. Pure.
+fn may_have_waited(resp: &Value) -> bool {
+    let failure = &resp["failure"];
     resp["status"] == "failed"
+        && (failure["code"] == "llm.usage_limit"
+            || failure["retryable"] == true
+            || failure["details"]["signed_out"] == true)
 }
 
 /// The outcome a node's `harness::status` reply gives it on a run stopped or not
@@ -614,8 +619,8 @@ fn pollable(record: &WorkflowRunRecord) -> Vec<(String, String, bool)> {
 /// confirming poll `SETTLE_CONFIRM_MS` later (`settle_outcomes`). An attempt that
 /// submitted its result settles despite an active observer; a node settled that way
 /// has the run written, then its session stopped so the observer never fires. A
-/// tolerant node cancelled by a stop of the caller's turn, or whose turn failed and
-/// may have waited for its usage limit until that stop, aborts the run
+/// tolerant node cancelled by a stop of the caller's turn, or that failed and may
+/// have waited for its usage limit until that stop, aborts the run
 /// (`caller_to_check`); a failed caller poll defers that cancel to the next pass.
 /// A read-only node whose turn failed transiently waits for its continue
 /// (`transient_outcome`) and is not polled (`pollable`) until `send_due_retries`
@@ -636,8 +641,8 @@ pub async fn reconcile_run(
     // the rest of the run (which previously bubbled up, failed the whole tick, and
     // dead-lettered). Log and move on — the node stays Running and is re-polled
     // next tick; the timeout sweep is the backstop.
-    let failed_nodes = std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let failed_at = &failed_nodes;
+    let waited = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let waited_at = &waited;
     let poll = move |uid: &str, session_id: &str| {
         let (uid, session_id) = (uid.to_string(), session_id.to_string());
         async move {
@@ -659,8 +664,8 @@ pub async fn reconcile_run(
                     )
                 })
                 .inspect(|resp| {
-                    if turn_failed(resp) {
-                        failed_at.lock().unwrap().insert(uid.clone());
+                    if may_have_waited(resp) {
+                        waited_at.lock().unwrap().insert(uid.clone());
                     }
                 })
                 .ok()
@@ -671,6 +676,7 @@ pub async fn reconcile_run(
     // Read after the confirm, so node durations include it.
     let now = deps.now_ms();
     let mut cancelled = Vec::new();
+    let mut failed = Vec::new();
     // Sessions of nodes settled while still observing.
     let mut leftover = Vec::new();
 
@@ -733,10 +739,10 @@ pub async fn reconcile_run(
                         .pending_at
                         .map(|p| (now - p).max(0) as f64)
                         .unwrap_or(0.0);
-                    crate::telemetry::record_node_terminal(false, dur);
+                    failed.push((uid.clone(), dur));
                 }
                 // It may have waited for its limit until the caller was stopped.
-                if failed_nodes.lock().unwrap().contains(&uid) {
+                if waited.lock().unwrap().contains(&uid) {
                     cancelled.push(uid);
                 }
             }
@@ -765,6 +771,12 @@ pub async fn reconcile_run(
                 defer_tolerant_cancels(def, record, &cancelled);
                 caller_unread = true;
             }
+        }
+    }
+    for (uid, dur) in failed {
+        // Not one that is asked again in the next pass.
+        if record.nodes.get(&uid).map(|cp| cp.state) == Some(NodeState::Failed) {
+            crate::telemetry::record_node_terminal(false, dur);
         }
     }
 
@@ -1429,7 +1441,9 @@ mod tests {
     fn a_node_that_waits_for_its_usage_limit_is_still_running() {
         let mut limited = json!({"status": "failed", "result_error": "usage limit reached",
             "failure": {"code": "llm.usage_limit", "retryable": false}, "observing": true});
-        assert!(turn_failed(&limited) && turn_failed(&transient()));
+        assert!(may_have_waited(&limited) && may_have_waited(&transient()));
+        let its_own = json!({"status": "failed", "failure": {"code": "x", "retryable": false}});
+        assert!(!may_have_waited(&its_own));
         assert_eq!(
             status_outcome(&limited, false, false),
             NodeOutcome::StillRunning
