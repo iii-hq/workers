@@ -51,6 +51,7 @@ export function CodeToolbar({
   onWrap,
   hideWhitespace,
   onHideWhitespace,
+  onHideViewed,
 }: {
   tree: TreeProps
   /** All that were read, also those the tree leaves out. */
@@ -62,7 +63,11 @@ export function CodeToolbar({
   total: number | null
   size: { additions: number; deletions: number } | null
   /** `null` where the service has no ticks. */
-  viewed: number | null
+  viewed: {
+    count: number
+    /** `null`: of all files. */
+    of: number | null
+  } | null
   narrow: boolean
   treeOpen: boolean
   onTreeOpen: (open: boolean) => void
@@ -72,8 +77,10 @@ export function CodeToolbar({
   onWrap: (wrap: boolean) => void
   hideWhitespace: boolean
   onHideWhitespace: (hide: boolean) => void
+  onHideViewed: (hide: boolean) => void
 }) {
-  const [{ diffLayout, diffHideTestFiles }, setPrefs] = useDiffPrefs()
+  const [{ diffLayout, diffHideTestFiles, diffHideViewedFiles }, setPrefs] =
+    useDiffPrefs()
   const hidden = files.length - tree.files.length
   return (
     <div className="flex min-h-10 shrink-0 items-center gap-1 border-b border-border px-3 text-xs text-ink-faint">
@@ -96,10 +103,10 @@ export function CodeToolbar({
         ) : null}
         {viewed === null ? null : (
           <span className="truncate tabular-nums">
-            {viewed} /{' '}
-            {hidden > 0
-              ? `${tree.files.length}${files.length === total ? '' : '+'}`
-              : (total ?? files.length)}{' '}
+            {viewed.count} /{' '}
+            {viewed.of === null
+              ? (total ?? files.length)
+              : `${viewed.of}${files.length === total ? '' : '+'}`}{' '}
             viewed
           </span>
         )}
@@ -138,6 +145,14 @@ export function CodeToolbar({
               Hide test files
             </DropdownMenuCheckboxItem>
           ) : null}
+          {viewed === null ? null : (
+            <DropdownMenuCheckboxItem
+              checked={diffHideViewedFiles}
+              onCheckedChange={onHideViewed}
+            >
+              Hide viewed files
+            </DropdownMenuCheckboxItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <IconButton

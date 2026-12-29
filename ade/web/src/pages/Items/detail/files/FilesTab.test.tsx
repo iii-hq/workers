@@ -358,6 +358,61 @@ it('leaves tests out where somebody wants that, but none that is talked about', 
   expect(shown()).toContain('own.test.ts')
 })
 
+it('leaves out what was viewed, but nothing that is ticked right now', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffHideViewedFiles":true}')
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    on: { path: 'said.ts', new_line: 2, head_sha: 'aaa' },
+  }
+  calls.callWorker.mockResolvedValue(
+    part(
+      [
+        file('a.ts'),
+        file('old.ts', { viewed: true }),
+        // Somebody pushed after the tick: it is new again.
+        file('again.ts', { viewed: true, changed_since: true }),
+        file('said.ts', { viewed: true }),
+      ],
+      { threads: [talk] },
+    ),
+  )
+  await show(answerAt('aaa'))
+  expect(shown().sort()).toEqual(['a.ts', 'again.ts', 'said.ts'])
+  expect(place.textContent).toContain('1 hidden')
+  // What is hidden was viewed all the same.
+  expect(place.textContent).toContain('2 / 4 viewed')
+  await act(async () =>
+    place
+      .querySelector<HTMLElement>('[data-file="a.ts"] [role=checkbox]')
+      ?.click(),
+  )
+  await settle()
+  // Folded by its tick, and still there.
+  expect(shown()).toContain('a.ts')
+  // The next look, and the switch itself, take it out.
+  await reload()
+  calls.callWorker.mockResolvedValue(part([file('a.ts', { viewed: true })]))
+  await show(answerAt('aaa'))
+  expect(shown()).toEqual([])
+  expect(place.textContent).toContain('Nothing is left to view')
+  await press('Show viewed files')
+  expect(shown()).toEqual(['a.ts'])
+  expect(place.textContent).not.toContain('hidden')
+})
+
+it('shows viewed tests again with the switch that hid them', async () => {
+  localStorage.setItem('iii::diff-prefs', '{"diffHideViewedFiles":true}')
+  calls.callWorker.mockResolvedValue(
+    part([file('a.test.ts', { viewed: true })]),
+  )
+  await show(answerAt('aaa'))
+  expect(shown()).toEqual([])
+  await press('Show viewed files')
+  expect(shown()).toEqual(['a.test.ts'])
+})
+
 it('says it where only tests have changed, and shows them again', async () => {
   localStorage.setItem('iii::diff-prefs', '{"diffHideTestFiles":true}')
   calls.callWorker.mockResolvedValue(part([file('a.test.ts')]))

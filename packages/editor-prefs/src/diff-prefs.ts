@@ -19,6 +19,8 @@ export interface DiffPrefs {
   diffFilesCollapsed: boolean
   /** Leaves tests, and what they need, out of the files of a change. */
   diffHideTestFiles: boolean
+  /** Leaves out the files that somebody has ticked as viewed. */
+  diffHideViewedFiles: boolean
 }
 
 export const DEFAULT_DIFF_PREFS: DiffPrefs = {
@@ -27,6 +29,7 @@ export const DEFAULT_DIFF_PREFS: DiffPrefs = {
   diffIgnoreWhitespace: false,
   diffFilesCollapsed: false,
   diffHideTestFiles: false,
+  diffHideViewedFiles: false,
 }
 
 const store = createPrefStore<DiffPrefs>({
@@ -41,6 +44,7 @@ const store = createPrefStore<DiffPrefs>({
     diffIgnoreWhitespace: value.diffIgnoreWhitespace === true,
     diffFilesCollapsed: value.diffFilesCollapsed === true,
     diffHideTestFiles: value.diffHideTestFiles === true,
+    diffHideViewedFiles: value.diffHideViewedFiles === true,
   }),
 })
 

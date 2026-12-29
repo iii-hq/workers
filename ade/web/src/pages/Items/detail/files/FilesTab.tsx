@@ -115,9 +115,21 @@ export function FilesTab({
       ),
     [files],
   )
-  const isShown = ({ path }: ChangedFile) =>
-    !prefs.diffHideTestFiles || !tests.has(path) || stay.has(path)
-  const shown = files.filter(isShown)
+  // One that is ticked here stays where it is until the item is opened again: it would
+  // pull the code away from under somebody's eyes.
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set())
+  const isHiddenTest = ({ path }: ChangedFile) =>
+    prefs.diffHideTestFiles && tests.has(path) && !stay.has(path)
+  // One commit alone has no ticks.
+  const isHiddenViewed = (file: ChangedFile) =>
+    prefs.diffHideViewedFiles &&
+    !commit &&
+    isViewed(file) &&
+    !ticked.has(file.path) &&
+    !stay.has(file.path)
+  // The count of viewed files goes by all but the hidden tests.
+  const counted = files.filter((file) => !isHiddenTest(file))
+  const shown = counted.filter((file) => !isHiddenViewed(file))
 
   const commitMenu = (
     <CommitMenu
@@ -197,6 +209,7 @@ export function FilesTab({
           ? { ...now, own }
           : withFold(now, file.path, viewed)
       })
+      setTicked((now) => new Set(now).add(file.path))
       tick(file, viewed)
     },
     load,
@@ -258,7 +271,8 @@ export function FilesTab({
   // Not when only the next part failed: that is said at the end.
   const isOldCode = problem !== null && !query.isFetchNextPageError
   const hasTicks = files.some((file) => findAction(file.can, 'view_file'))
-  const shownItems = items.filter(({ file }) => isShown(file))
+  const listed = new Set(shown.map(({ path }) => path))
+  const shownItems = items.filter(({ id }) => listed.has(id))
   const allFolded =
     shownItems.length > 0 && shownItems.every(({ collapsed }) => collapsed)
   return (
@@ -270,7 +284,14 @@ export function FilesTab({
           commits={commitMenu}
           total={knownTotal(query.data?.pages ?? [], files.length)}
           size={(commit ? null : item.size) ?? sizeOf(files)}
-          viewed={hasTicks ? shown.filter(isViewed).length : null}
+          viewed={
+            hasTicks
+              ? {
+                  count: counted.filter(isViewed).length,
+                  of: counted.length < files.length ? counted.length : null,
+                }
+              : null
+          }
           narrow={narrow}
           treeOpen={treeOpen}
           onTreeOpen={setTreeOpen}
@@ -280,6 +301,11 @@ export function FilesTab({
           onWrap={setWrap}
           hideWhitespace={hideWhitespace}
           onHideWhitespace={setWhitespace}
+          onHideViewed={(hide) => {
+            // Asked for now, so those ticked before go as well.
+            setTicked(new Set())
+            setPrefs({ diffHideViewedFiles: hide })
+          }}
         />
         <Troubles
           texts={[
@@ -314,14 +340,31 @@ export function FilesTab({
         <LostThreads threads={lost} missing={said.missing} />
         <div className="flex min-h-0 flex-1">
           {shown.length === 0 && files.length > 0 && !query.hasNextPage ? (
-            <EmptyState
-              title="Only test files have changed"
-              description="They are hidden."
-              action={{
-                label: 'Show test files',
-                onClick: () => setPrefs({ diffHideTestFiles: false }),
-              }}
-            />
+            files.some(
+              (file) => isHiddenViewed(file) && !isHiddenTest(file),
+            ) ? (
+              <EmptyState
+                title="Nothing is left to view"
+                description={
+                  files.some(isHiddenTest)
+                    ? 'Viewed files and test files are hidden.'
+                    : 'Viewed files are hidden.'
+                }
+                action={{
+                  label: 'Show viewed files',
+                  onClick: () => setPrefs({ diffHideViewedFiles: false }),
+                }}
+              />
+            ) : (
+              <EmptyState
+                title="Only test files have changed"
+                description="They are hidden."
+                action={{
+                  label: 'Show test files',
+                  onClick: () => setPrefs({ diffHideTestFiles: false }),
+                }}
+              />
+            )
           ) : (
             <DiffView
               ref={view}

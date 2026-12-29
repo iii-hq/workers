@@ -101,6 +101,8 @@
 - **The code of a pull request without its tests.** "Hide test files" in the Code tab leaves out
   tests, mocks and fixtures and says how many; one with an open conversation stays. The files come in
   the order of a review: source, then tests, then lock files and what else is generated.
+- **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
+  out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
