@@ -29,6 +29,11 @@ describe('foldersOfCall', () => {
     [{ command: '(cd /b) && cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
+    [
+      { command: 'timeout 60 git -C /repo diff; sudo -u me sh -c "cd /b"' },
+      ['/repo', '/b'],
+    ],
+    [{ command: "env -i A=1 bash -c 'cd /repo'" }, ['/repo']],
     // Words that are only words.
     [{ command: 'ssh host "cd /srv && ls"' }, []],
     [{ command: 'cd /b && docker run x sh -c "cd /srv"' }, ['/b']],
@@ -51,6 +56,8 @@ describe('foldersOfCall', () => {
     [{ command: 'cd ~/repo' }, []],
     [{ command: 'cd' }, []],
     [{ command: 'git -C "$WT" log', cwd: '/a' }, ['/a']],
+    [{ command: 'echo "at $(git -C /b show HEAD)"', cwd: '/a' }, ['/a']],
+    [{ command: 'D="$(cd /b && pwd)"' }, []],
     // A symlink on the way leads up to somewhere else.
     [{ command: 'cd ../other', cwd: '/repo/link' }, ['/repo/link']],
     [{ command: 'cat > "$F"<<\'EOF\'\ncd /y\nEOF\ncd /b', cwd: '/a' }, ['/a']],

@@ -201,6 +201,22 @@ describe('findChatFile', () => {
     },
   )
 
+  it.each([
+    ['a subfolder of another checkout', '/wt', '/wt/web'],
+    ['a worktree in the chat’s folder', '/m/web/.wt/1', '/m/web/.wt/1/web'],
+    ['another part of the chat’s checkout', '/m', '/m/ide'],
+  ])('counts what is in %s', async (_, top, folder) => {
+    const disk = worker([`${top}/.git/HEAD`, `${folder}/x/a.ts`])
+    const call: typeof disk = vi.fn(async (id, payload) =>
+      // The chat's own search passes over what Git ignores.
+      (payload.fs_scope as { root?: string })?.root === '/m/web'
+        ? { path_matches: [{ path: '/m/web/src/a.ts', kind: 'file' }] }
+        : disk(id, payload),
+    )
+    const found = findChatFile('a.ts', '/m/web', call, all(folder))
+    await expect(found).rejects.toThrow('Several files fit')
+  })
+
   it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {
     const chat = (files: string[]) =>
       findChatFile('a.ts', '/repo/web', worker(files), all('/repo'))
