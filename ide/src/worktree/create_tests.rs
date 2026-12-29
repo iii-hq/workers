@@ -827,7 +827,8 @@ async fn a_failed_checkout_leaves_no_branch_when_its_base_moves_twice() {
         cfg: &config,
     };
     let folder = folder_for(&r.repo, "a");
-    assert!(add(at, &folder, "a", Some(&start), None).await.is_err());
+    let made = add(at, at, &folder, "a", Some(&start), None).await;
+    assert!(made.is_err());
     assert_eq!(sh(&r.repo, &["rev-parse", "main"]), third);
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
 }
@@ -860,7 +861,8 @@ async fn a_failed_checkout_leaves_a_branch_with_a_commit_of_its_own() {
         cfg: &config,
     };
     let folder = folder_for(&r.repo, "a");
-    assert!(add(at, &folder, "a", Some(&start), None).await.is_err());
+    let made = add(at, at, &folder, "a", Some(&start), None).await;
+    assert!(made.is_err());
     assert_eq!(sh(&r.repo, &["rev-parse", "a"]), theirs);
 }
 
