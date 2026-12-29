@@ -397,6 +397,10 @@ interface ComposerProps {
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
+  /** The only block is a message before this one that is still on its way. A
+   *  text a page asks to send waits beside the draft then, not in the editor,
+   *  where typing would call it off. */
+  insertsWait?: boolean
   /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
@@ -658,6 +662,7 @@ export function Composer({
   blocked,
   submitBlocked,
   holdSubmit,
+  insertsWait,
   dropHeld,
   onHeldDropped,
   heldSends,
@@ -793,14 +798,25 @@ export function Composer({
   )
 
   // The browsed message already went to the agent: the copy here would only
-  // be sent a second time, so the editor goes back to a blank draft.
+  // be sent a second time, so the editor goes back to a blank draft. An edit
+  // whose Enter waits is the host's to keep, as if it had gone right away.
   const dropBrowsed = useCallback(() => {
+    const id = browseIdRef.current
+    if (id !== null && pendingSubmitRef.current?.own) {
+      const text = textRef.current.trim()
+      const files = attachmentsRef.current
+      const placed = chipsPlacedIn(lexicalEditorRef.current, files, text)
+      onEditQueued?.(
+        id,
+        text || files.length > 0 ? { text, attachments: placed } : null,
+      )
+    }
     textRef.current = ''
     setHasText(false)
     setAttachments([])
     setBrowse(null)
     setClearToken((t) => t + 1)
-  }, [setAttachments, setBrowse])
+  }, [setAttachments, setBrowse, onEditQueued])
 
   // The message being browsed left the queue without this composer sending
   // it: it drained into the chat. The host keeps a browsed message's row
@@ -1306,8 +1322,11 @@ export function Composer({
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
   // editor, where the person sees it, or beside the draft they are writing.
+  // Behind a message that is on its way it always waits beside the draft.
   const ownHeldSendsRef = useRef<string[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
+  const insertsWaitRef = useRef(insertsWait)
+  insertsWaitRef.current = insertsWait
   const sendNowRef = useRef<((text: string) => void) | null>(null)
   sendNowRef.current =
     submitDisabled || !model
@@ -1330,7 +1349,7 @@ export function Composer({
             $exportComposerMarkdown().trim() !== '' ||
             $attachmentIdsInDraft().size > 0,
         )
-      if (!editor || drafting) {
+      if (!editor || drafting || insertsWaitRef.current) {
         heldSendsRef.current.push(text)
         return
       }

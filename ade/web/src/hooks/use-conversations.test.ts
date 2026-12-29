@@ -2628,6 +2628,17 @@ describe('unsentDraft', () => {
     expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
   })
 
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      ...typed,
+      id: 'told',
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(unsentDraft([real, told, older], 'real')?.id).toBe('told')
+  })
+
   it('never hands back a real session or a draft mid-send', () => {
     expect(unsentDraft([sent, real], 'real')).toBeUndefined()
   })

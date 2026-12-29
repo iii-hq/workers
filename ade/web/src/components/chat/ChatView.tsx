@@ -36,7 +36,11 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { harnessStartingModel, uid } from '@/hooks/use-conversations'
+import {
+  harnessStartingModel,
+  hasOnlyNotices,
+  uid,
+} from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
@@ -1959,8 +1963,8 @@ export function ChatView({
   // Sends that are not with the harness yet: their folder is checked, their
   // files go up. The next one waits, or it could overtake them.
   const [preparing, setPreparing] = useState(0)
-  const composerBlocked =
-    submitBlocked || switching || startingModelComing || preparing > 0
+  const cannotSend = submitBlocked || switching || startingModelComing
+  const composerBlocked = cannotSend || preparing > 0
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -4671,14 +4675,14 @@ export function ChatView({
       catalogLoading ||
       !harnessControls.model)
   // The profile, and a draft's harness, are fixed once the conversation has a
-  // message (D5); a started chat's harness moves only through harness::switch.
+  // message (D5), which a notice is not; a started chat's harness moves only through harness::switch.
   const selectionLocked =
     streamingIndicator ||
     harnessBlocked ||
     (!importedAwaitingSetup &&
       (sessionHydrating ||
         conversation.started === true ||
-        conversation.messages.length > 0))
+        !hasOnlyNotices(conversation)))
   const draftHarness = conversation.draft === true
   const harnessPicker =
     harnessUi && conversationsCtx ? (
@@ -5484,6 +5488,7 @@ export function ChatView({
                   startingModelComing ||
                   preparing > 0
                 }
+                insertsWait={!cannotSend && preparing > 0}
                 dropHeld={failedSwitches}
                 onHeldDropped={tellNotSent}
                 heldSends={heldSendsRef}

@@ -32,10 +32,12 @@ async function render(
     ComponentProps<typeof Composer>,
     | 'submitBlocked'
     | 'holdSubmit'
+    | 'insertsWait'
     | 'dropHeld'
     | 'onHeldDropped'
     | 'queuedForEdit'
     | 'onEditQueued'
+    | 'onReserveQueued'
   > = {},
 ) {
   await act(async () =>
@@ -148,6 +150,49 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('an edit is kept when its message turns out to be with the agent', async () => {
+    const onSubmit = vi.fn()
+    const onEditQueued = vi.fn()
+    let answer = (_reserved: boolean) => {}
+    const queue = {
+      onEditQueued,
+      onReserveQueued: () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve
+        }),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await edit('the queued one, changed')
+    await render(onSubmit, { ...queue, ...loading })
+    await press('Enter')
+    expect(onEditQueued).not.toHaveBeenCalled()
+    await act(async () => answer(false))
+    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', {
+      text: 'the queued one, changed',
+      attachments: [],
+    })
+    await render(onSubmit, queue)
+    expect(onEditQueued).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('without an Enter, an edit of a message that went is not sent', async () => {
+    const onEditQueued = vi.fn()
+    const queue = {
+      onEditQueued,
+      onReserveQueued: async () => false,
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(vi.fn(), queue)
+    await edit('')
+    await press('ArrowUp')
+    expect(onEditQueued).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('the queued one')
+  })
+
   it('an edit stays an edit when what it waited for failed', async () => {
     const onSubmit = vi.fn()
     const onEditQueued = vi.fn()
@@ -242,6 +287,25 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit)
     await edit('W')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('an insert behind a message on its way is not called off by typing', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, insertsWait: true })
+    await edit('')
+    await act(async () => {
+      insertIntoComposer('Tree: Pear', { submit: true })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(document.body.textContent).not.toContain('Tree: Pear')
+    await edit('W')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Tree: Pear',
+      attachments: [],
+    })
+    expect(document.body.textContent).toContain('W')
   })
 
   it('an insert that sends itself goes when the chat has loaded', async () => {

@@ -411,3 +411,36 @@ it('a second message does not overtake one whose file still goes up', async () =
     queueMessage.mock.invocationCallOrder[0],
   )
 })
+
+it('nor does a text a page sends, and typing does not call it off', async () => {
+  mocks.draft.attachments = [plan]
+  const queueMessage = vi.fn(async (_text: string) => {})
+  const turn = vi.fn(async function* () {
+    await new Promise(() => {})
+  })
+  await show(done, {
+    queueMessage,
+    stream: turn as unknown as ChatBackend['stream'],
+  })
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  await act(async () => insertIntoComposer('first', { focus: false }))
+  await pressEnter()
+  await act(async () => insertIntoComposer('next step', { submit: true }))
+  await act(async () => insertIntoComposer('mine', { focus: false }))
+  expect(turn).not.toHaveBeenCalled()
+  await act(async () => stored())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(queueMessage).toHaveBeenCalled()
+  })
+  expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(['next step'])
+  expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
+    queueMessage.mock.invocationCallOrder[0],
+  )
+  expect(editor().textContent).toBe('mine')
+})
