@@ -56,6 +56,6 @@ await Promise.all([
   copyFile(join(root, 'skills', 'SKILL.md'), join(root, 'dist', 'SKILL.md')),
 ])
 
-for (const file of ['page.js', 'styles.css']) {
+for (const file of ['page.js', 'page-body.js', 'styles.css']) {
   await copyFile(join(root, 'ui', 'dist', file), join(bundleDir, file))
 }

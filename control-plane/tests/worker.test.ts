@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IIIClient } from 'iii-sdk'
 import { defaultConfig } from '../src/config.js'
@@ -157,6 +159,28 @@ function question(
 }
 
 describe('worker functions without an engine', () => {
+  it('serves the page body as a module', async () => {
+    const dir = await mkdtemp(join(process.cwd(), '.ui-test-'))
+    try {
+      await writeFile(join(dir, 'page.js'), 'export default () => {}')
+      const content = 'export default () => null'
+      await writeFile(join(dir, 'page-body.js'), content)
+      const f = fake()
+      controlPlanes.push(await registerControlPlane(f.iii, [dir]))
+      const path = 'control-plane/page-body.js'
+      expect(f.observers).toContainEqual({
+        source: { function_id: 'ade::ui::asset', args: { path, kind: 'module' } },
+        target: 'control-plane::ui-content',
+      })
+      expect(await f.invoke('control-plane::ui-content', { path })).toEqual({
+        content,
+        content_type: 'text/javascript',
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('registers all read contracts, the configuration, source events, and tolerates missing UI/optional workers', async () => {
     vi.stubEnv('III_CONFIG_NAME', undefined)
     const f = fake()

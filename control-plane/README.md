@@ -89,7 +89,8 @@ pnpm build:bundle
 The worker uses the lockfile in this directory. The UI uses the root pnpm
 workspace and its `@iii-dev/console-ui` package. `build:bundle` installs those UI
 dependencies from the frozen root lockfile, runs the strict design lint and
-build, and copies `page.js` and `styles.css` into `dist/bundle/` beside the worker.
+build, and copies `page.js`, `page-body.js` and `styles.css` into `dist/bundle/`
+beside the worker. The console loads the page body when the page opens.
 The release lists all bundled files explicitly. Build from the monorepo
 source or start the published artifact.
 

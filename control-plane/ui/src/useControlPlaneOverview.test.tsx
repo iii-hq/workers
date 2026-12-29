@@ -1,7 +1,9 @@
-import { act } from 'react'
+import { Activity, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ControlPlane } from '.'
+vi.mock('@iii-dev/console-ui', async () => (await import('./test-ui')).mockUi)
 import { controlPlaneFixture } from '../../src/fixtures'
 import type { ControlPlaneData, ControlPlaneQuestion } from '../../src/types'
 import { useControlPlaneOverview, type ControlPlaneOverviewData } from './useControlPlaneOverview'
@@ -99,6 +101,7 @@ function fake() {
   }
   return {
     data,
+    host,
     call,
     observe,
     handlers,
@@ -116,6 +119,31 @@ async function flush() {
 }
 
 describe('useControlPlaneOverview console boundary and live parts', () => {
+  it('resumes the chosen view with one watch and one observer', async () => {
+    const f = fake()
+    const show = (mode: 'visible' | 'hidden') =>
+      act(() => root.render(
+        <Activity mode={mode}><ControlPlane host={f.host} tabId="tab" panelSide="left" /></Activity>,
+      ))
+    await show('visible')
+    const needs = [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('Needs you'))
+    await act(() => needs!.click())
+    const search = () => container.querySelector<HTMLInputElement>('input[aria-label="Filter Needs you"]')!
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'build')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await show('hidden')
+    expect(f.handlers.size).toBe(0)
+    await show('visible')
+    expect(search().value).toBe('build')
+    expect(f.observe).toHaveBeenCalledTimes(2)
+    expect(f.handlers.size).toBe(2)
+    f.call.mockClear()
+    await act(() => vi.advanceTimersByTime(60_000))
+    expect(f.call.mock.calls.map(([id]) => id)).toEqual(['control-plane::watch'])
+  })
+
   it('loads worker facts without direct source reads', async () => {
     const f = fake()
     await act(() => root.render(<f.Probe />))
@@ -130,7 +158,7 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
     const f = fake()
     await act(() => root.render(<f.Probe />))
     f.call.mockClear()
-    const changed = [...f.handlers.values()][0]
+    const changed = [...f.handlers].find(([id]) => id.startsWith('control-plane-ui-'))![1]
     await act(() => changed({ scope: 'other', parts: ['prs'] }))
     expect(f.call).not.toHaveBeenCalled()
     await act(() => changed({ scope: 'all', parts: ['prs'] }))
@@ -145,7 +173,7 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
     await act(() => vi.advanceTimersByTime(60_000))
     expect(f.call.mock.calls.map(([id]) => id)).toEqual(['control-plane::watch'])
     await act(() => root.unmount())
-    expect(f.disposed).toHaveBeenCalledTimes(3)
+    expect(f.disposed).toHaveBeenCalledTimes(5)
     root = createRoot(container)
     f.call.mockClear()
     await act(() => vi.advanceTimersByTime(120_000))
@@ -169,7 +197,7 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
           finish = resolve
         }),
     )
-    const changed = [...f.handlers.values()][0]
+    const changed = [...f.handlers].find(([id]) => id.startsWith('control-plane-ui-'))![1]
     await act(() => changed({ scope: 'all', parts: ['prs'] }))
     await act(() => changed({ scope: 'all', parts: ['prs'] }))
     await act(() => finish({ prs: [], error: null }))
@@ -200,7 +228,7 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
     )
     await act(() => f.result().refresh())
     f.data.prs = []
-    const changed = [...f.handlers.values()][0]
+    const changed = [...f.handlers].find(([id]) => id.startsWith('control-plane-ui-'))![1]
     await act(() => changed({ scope: 'all', parts: ['prs'] }))
     expect(f.result().prs).toEqual([])
     await act(() => finish(earlier))
@@ -211,11 +239,13 @@ describe('useControlPlaneOverview console boundary and live parts', () => {
     await act(() => root.render(<f.Probe />))
     f.call.mockClear()
     await act(() => {
-      f.connections[0]('disconnected')
-      f.connections[0]('connecting')
+      for (const listener of f.connections) {
+        listener('disconnected')
+        listener('connecting')
+      }
     })
     expect(f.call).not.toHaveBeenCalled()
-    await act(() => f.connections[0]('connected'))
+    await act(() => { for (const listener of f.connections) listener('connected') })
     expect(f.call).toHaveBeenCalledWith('control-plane::overview', { scope: 'all' })
     f.call.mockResolvedValueOnce({
       result: null,

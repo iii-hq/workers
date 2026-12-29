@@ -1,5 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ALL_PROJECTS } from '../../src/model'
 import { summaryIsFresh } from '../../src/summary'
@@ -14,6 +15,9 @@ export interface SummaryState extends WriterSnapshot {
   now: number
 }
 export interface ControlPlaneOverviewData extends ControlPlaneData {
+  fresh: boolean
+  updating: boolean
+  assumptionsFresh: boolean
   scope: string
   refresh(): void
   summary: SummaryState
@@ -62,6 +66,23 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
   const iii = host.iii
   const id = useId().replace(/[^a-z0-9]/gi, '')
   const refetchAll = useRef<() => void>(() => {})
+  const [checked, setChecked] = useState<Set<Part>>(new Set())
+  const loadedScope = useRef(scope)
+  // One observer routes changes to the named parts. Only PRs contain no chat or answer text.
+  const prs = useWorkerLive({
+    iii,
+    handlerId: `control-plane-prs-${id}`,
+    sources: [],
+    remember: ['control-plane::prs::list', { scope }],
+    fetch: async () => {
+      const result = await iii.call<Pick<ControlPlaneData, 'prs'> & { error: string | null }>(
+        'control-plane::prs::list', { scope },
+      )
+      if (result.error) throw new Error(result.error)
+      return result.prs
+    },
+  })
+  const refreshPrs = prs.refresh
   const [snapshot, setSnapshot] = useState<{
     scope: string
     data: ControlPlaneData
@@ -87,7 +108,8 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
   useEffect(() => {
     let active = true
     const sequence: Partial<Record<Part, number>> = {}
-    setSnapshot({
+    setChecked(new Set())
+    setSnapshot((previous) => previous.scope === scope ? previous : {
       scope,
       data: emptyData(),
       summary: idleSummary,
@@ -95,15 +117,22 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
       interval: 5,
     })
     setSourceErrors({})
-    setAssumptions([])
-    setDecided([])
-    setDecidedCursor(undefined)
+    if (loadedScope.current !== scope) {
+      loadedScope.current = scope
+      setAssumptions([])
+      setDecided([])
+      setDecidedCursor(undefined)
+    }
     const update = (patch: Partial<ControlPlaneData>) =>
       setSnapshot((previous) => ({ ...previous, data: { ...previous.data, ...patch } }))
     const fetchPart = async (part: Part, cursor?: string) => {
       const mine = (sequence[part] = (sequence[part] ?? 0) + 1)
       const current = () => active && mine === sequence[part]
       try {
+        if (part === 'prs') {
+          refreshPrs()
+          return
+        }
         if (part === 'overview') {
           const versions = { ...sequence }
           const next = await iii.call<Overview>('control-plane::overview', { scope })
@@ -114,7 +143,6 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
               ...next,
               ...(sequence.needs !== versions.needs ? { items: previous.data.items } : {}),
               ...(sequence.runs !== versions.runs ? { runs: previous.data.runs } : {}),
-              ...(sequence.prs !== versions.prs ? { prs: previous.data.prs } : {}),
               ...(sequence.decided !== versions.decided
                 ? { median_decision_wait_ms: previous.data.median_decision_wait_ms }
                 : {}),
@@ -122,7 +150,6 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
                 ...next.errors,
                 ...(sequence.needs !== versions.needs ? { needsYou: previous.data.errors.needsYou } : {}),
                 ...(sequence.runs !== versions.runs ? { sessions: previous.data.errors.sessions } : {}),
-                ...(sequence.prs !== versions.prs ? { prs: previous.data.errors.prs } : {}),
               },
             },
             summary: next.summary,
@@ -141,8 +168,8 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
                 errors: { ...previous.data.errors, needsYou: null },
               },
             }))
-        } else if (part === 'runs' || part === 'prs') {
-          const next = await iii.call<{ runs: ControlPlaneData['runs']; prs: ControlPlaneData['prs']; error: string | null }>(
+        } else if (part === 'runs') {
+          const next = await iii.call<{ runs: ControlPlaneData['runs']; error: string | null }>(
             `control-plane::${part}::list`,
             { scope },
           )
@@ -152,8 +179,8 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
               data: {
                 ...previous.data,
                 [part]: next[part],
-                loading: { ...previous.data.loading, [part === 'runs' ? 'sessions' : 'prs']: false },
-                errors: { ...previous.data.errors, [part === 'runs' ? 'sessions' : 'prs']: next.error },
+                loading: { ...previous.data.loading, sessions: false },
+                errors: { ...previous.data.errors, sessions: next.error },
               },
             }))
         } else if (part === 'decided') {
@@ -176,14 +203,15 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
           if (!current()) return
           setAssumptions(all.questions)
         }
-        if (current()) setSourceErrors((previous) => ({ ...previous, [part]: null }))
+        if (current()) {
+          setChecked((previous) => new Set(previous).add(part))
+          setSourceErrors((previous) => ({ ...previous, [part]: null }))
+        }
       } catch (error) {
         if (!current()) return
         setSourceErrors((previous) => ({ ...previous, [part]: errorMessage(error) }))
         const field =
-          part === 'prs'
-            ? 'prs'
-            : part === 'runs'
+          part === 'runs'
               ? 'sessions'
               : part === 'decided' || part === 'assumptions'
                 ? 'questions'
@@ -210,7 +238,10 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
         if (part === 'items') changed.add('needs')
         else if (part === 'runs') changed.add('runs')
         else if (part === 'prs') changed.add('prs')
-        else if (part === 'questions') {
+        else if (part === 'errors') {
+          changed.add('overview')
+          changed.add('prs')
+        } else if (part === 'questions') {
           changed.add('overview')
           changed.add('decided')
           changed.add('assumptions')
@@ -225,22 +256,23 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
     }
     const reconnect = iii.addConnectionStateListener((state) => {
       if (state !== 'connected') return
-      refetch(PARTS)
+      refetch(PARTS.filter((part) => part !== 'prs'))
       watch()
     })
     refetchAll.current = () => refetch(PARTS)
-    refetch(PARTS)
+    refetch(PARTS.filter((part) => part !== 'prs'))
     watch()
     const timer = setInterval(watch, 60_000)
     return () => {
       active = false
+      setChecked(new Set())
       refetchAll.current = () => {}
       clearInterval(timer)
       reconnect()
       unobserve()
       off()
     }
-  }, [iii, scope, id])
+  }, [iii, scope, id, refreshPrs])
 
   const refreshSummary = useCallback(() => {
     setRefreshing(true)
@@ -278,12 +310,17 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
     )
     return {
       ...data,
+      fresh: checked.has('overview') && checked.has('needs') && checked.has('runs'),
+      assumptionsFresh: checked.has('assumptions') && checked.has('overview'),
+      updating: (!prs.fresh && prs.loading) || PARTS.some((part) => part !== 'prs' && !checked.has(part) && !sourceErrors[part]),
+      prs: prs.data ?? [],
+      loading: { ...data.loading, prs: !prs.data && prs.loading },
       errors: {
         board: sourceErrors.overview ?? data.errors.board,
         sessions: sourceErrors.runs ?? data.errors.sessions,
         needsYou: sourceErrors.needs ?? data.errors.needsYou,
         questions: sourceErrors.decided ?? sourceErrors.assumptions ?? data.errors.questions,
-        prs: sourceErrors.prs ?? data.errors.prs,
+        prs: prs.error,
       },
       scope,
       questions: [...questions.values()].sort((a, b) => b.askedAt - a.askedAt),
@@ -297,11 +334,16 @@ export function useControlPlaneOverview(host: Host, scope = ALL_PROJECTS): Contr
       },
       availability: snapshot.availability,
       prs_interval_min: snapshot.interval,
-      decidedCursor,
+      decidedCursor: checked.has('decided') ? decidedCursor : undefined,
       loadMoreDecided: loadNext,
     }
   }, [
     snapshot,
+    checked,
+    prs.data,
+    prs.error,
+    prs.fresh,
+    prs.loading,
     scope,
     sourceErrors,
     assumptions,

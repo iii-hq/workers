@@ -2,6 +2,7 @@
   "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json",
   "include": [
     "page.tsx",
+    "page-body.tsx",
     "src"
   ],
   "compilerOptions": {
