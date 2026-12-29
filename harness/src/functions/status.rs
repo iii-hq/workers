@@ -277,7 +277,6 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
     )))
 }
 
-/// `null` for unknown sessions.
 /// `harness::status`: [`handle`], and what the session still waits for.
 pub async fn answer(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
     let session_id = req.session_id.clone();
@@ -288,6 +287,7 @@ pub async fn answer(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
     Ok(Some(report))
 }
 
+/// `null` for unknown sessions.
 pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the read below would
     // answer null and start the repair.

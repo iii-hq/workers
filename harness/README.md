@@ -3139,8 +3139,9 @@ with `already: true`, so there is nothing to read first. `outcome` is
 text, `cut` past 6000 characters. A standing observer gets every later end too:
 in a chat somebody writes in, that is nearly every turn's, but for one whose
 next message came before the harness looked. A failure another harness tries
-again is told only once the retry ended. Two sessions cannot wait for each
-other's end, and a session id nobody has is refused.
+again is told only once the retry ended. An agent needs the right to read the
+other session (`harness::status`). Two sessions cannot observe each other's end,
+also not through a third, and a session id nobody has is refused.
 It has no default deadline, because the event comes for certain; give it one if
 the wait should end. A call from a turn omits `session_id`:
 

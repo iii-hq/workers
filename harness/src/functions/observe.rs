@@ -1187,6 +1187,16 @@ async fn handle(
     }
     reject_forbidden_source(&req.function_id)?;
     reject_own_end(&req, session_id)?;
+    if let Some(other) = finished_session(&req) {
+        // Before the look whether it exists: that is for those who may read it.
+        may_read(deps, session_id, policy, other)
+            .await
+            .map_err(|why| {
+                HarnessError::InvalidRequest(format!(
+                    "waiting for another session's end needs the right to read it: {why}"
+                ))
+            })?;
+    }
     reject_unknown_session(deps, &req).await?;
     // An observer reads the calls of its source that other workers make, and
     // its own session's and descendants': what no agent may call (credential
@@ -1270,7 +1280,7 @@ async fn handle(
             note,
         });
     }
-    if let Some(other) = finished_session(&req).filter(|_| once) {
+    if let Some(other) = finished_session(&req) {
         crate::finished::reject_circle(&store.list().await?, session_id, other)?;
     }
     let mut binding = Binding {
@@ -2165,6 +2175,35 @@ pub(crate) async fn approval_allows_unattended(
                 "could not check whether `{target}` needs approval ({problem}); refusing to \
                  bind a reaction that would run unattended"
             ))
+        }
+    }
+}
+
+/// Whether `session_id` may read the session `other` with nobody asked, as
+/// `harness::status` would show it: by `policy`, by what the session may call
+/// now, and by the approval gate.
+pub(crate) async fn may_read(
+    deps: &Deps,
+    session_id: &str,
+    policy: &CompiledPolicy,
+    other: &str,
+) -> Result<(), String> {
+    let read = crate::functions::STATUS_ID;
+    let now = crate::limits::check::functions_now(deps, session_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = now.map(|now| CompiledPolicy::from(now.as_ref()));
+    if !policy.allows(read) || now.as_ref().is_some_and(|now| !now.allows(read)) {
+        return Err(format!(
+            "`{read}` is not permitted by this session's dispatch policy"
+        ));
+    }
+    let limited = policy.asks() || now.is_some_and(|now| now.asks());
+    let arguments = json!({ "session_id": other, "verbose": true });
+    match approval_verdict(deps, read, session_id, &arguments, limited).await? {
+        Verdict::Allow => Ok(()),
+        Verdict::Withheld { verdict, reason } => {
+            Err(format!("`{read}` is `{verdict}` for it: {reason}"))
         }
     }
 }

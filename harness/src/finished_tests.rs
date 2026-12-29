@@ -128,3 +128,145 @@ async fn the_end_of_a_silent_sub_agent_ends_the_wait() {
     crate::child_report::on_foreign_completed(&stack.deps, &over, true);
     told_at_once(&stack, &turn).await;
 }
+
+const OTHER: &str = "s_other";
+
+/// The iii session `me` with its last turn over, which could call `functions`.
+async fn may_call(stack: &Stack, functions: &[&str]) {
+    let mut turn = crate::types::turn::tests::record();
+    turn.session_id = "me".into();
+    turn.status = TurnStatus::Completed;
+    turn.options.functions = Some(serde_json::from_value(json!({ "allow": functions })).unwrap());
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+}
+
+fn gate_says(stack: &Stack, verdict: &'static str) {
+    let gate = [("harness::status".to_string(), verdict)].into();
+    stack.data.lock().unwrap().gate = Some(gate);
+}
+
+async fn observe_end(stack: &Stack, me: &str, other: &str, once: bool) -> Result<String, String> {
+    let request = json!({ "session_id": me, "function_id": ON_SESSION_FINISHED_FN,
+        "namespace": "default", "args": { "session_id": other }, "once": once,
+        "target": { "function_id": "notes::add" } });
+    let request = serde_json::from_value(request).unwrap();
+    let observed = crate::functions::observe::direct_observe(&stack.deps, request).await;
+    observed.map(|o| o.observer_id).map_err(|e| e.to_string())
+}
+
+/// Prevents: an agent that may not read another session getting its last
+/// answer by waiting for its end, or learning which sessions there are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_a_session_needs_the_right_to_read_it() {
+    let stack = Stack::new().await;
+    let all = ["*"];
+    for (functions, gate, why) in [
+        (
+            &["harness::on-*", "notes::*"][..],
+            "allow",
+            "dispatch policy",
+        ),
+        (&all[..], "needs_approval", "`needs_approval`"),
+        (&all[..], "deny", "`deny`"),
+        (&all[..], "down", "timed out"),
+    ] {
+        may_call(&stack, functions).await;
+        gate_says(&stack, gate);
+        stack.data.lock().unwrap().calls.clear();
+        let refused = observe_end(&stack, "me", OTHER, true).await.unwrap_err();
+        assert!(refused.contains("the right to read it"), "{refused}");
+        assert!(refused.contains(why), "{refused}");
+        let looked = stack.calls("session::get");
+        assert!(
+            looked.iter().all(|c| c["session_id"] != OTHER),
+            "{looked:?}"
+        );
+    }
+    gate_says(&stack, "allow");
+    observe_end(&stack, "me", OTHER, true).await.unwrap();
+    let asked = stack.calls("approval::evaluate");
+    let read = json!({ "session_id": OTHER, "verbose": true });
+    assert!(asked.iter().any(|p| p["arguments"] == read), "{asked:?}");
+}
+
+/// Prevents: an answer that reaches a session whose right to read it was taken
+/// away while it waited, or a session that then waits for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_comes_without_its_words_once_the_right_is_gone() {
+    let end = json!({ "session_id": OTHER, "turn_id": "t", "title": "Plan", "outcome": "finished",
+        "result": "a word", "finished_at": 3, "already": false });
+    let bare =
+        json!({ "session_id": OTHER, "outcome": "finished", "finished_at": 3, "already": false });
+    for (functions, gate, told) in [
+        (["*"], "allow", &end),
+        (["notes::*"], "allow", &bare),
+        (["*"], "needs_approval", &bare),
+        (["*"], "down", &bare),
+    ] {
+        let stack = Stack::new().await;
+        gate_says(&stack, "allow");
+        may_call(&stack, &["*"]).await;
+        let id = observe_end(&stack, "me", OTHER, false).await.unwrap();
+        may_call(&stack, &functions).await;
+        gate_says(&stack, gate);
+        deliver(&stack, &id, &end).await;
+        let calls = stack.calls("notes::add");
+        assert_eq!(calls.len(), 1, "{functions:?}, {gate}");
+        assert_eq!(calls[0]["event"], *told, "{functions:?}, {gate}");
+    }
+}
+
+/// The same for one that is notified: here a session another harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_leaves_the_words_out_once_the_right_is_gone() {
+    for (gate, says) in [("allow", true), ("needs_approval", false)] {
+        let ids = ["acp-fake::harness::turn", "approval::evaluate"];
+        let stack = Stack::new().await.with_registry(&ids).await;
+        foreign_session(&stack);
+        gate_says(&stack, gate);
+        let mut binding = tests::binding(true, 0);
+        binding.capability = crate::config::WorkerConfig::default().default_functions;
+        binding.source = Some(crate::bindings::SourceSpec {
+            function_id: ON_SESSION_FINISHED_FN.into(),
+            namespace: None,
+            args: Some(json!({ "session_id": OTHER })),
+            filters: None,
+        });
+        store(&stack, &binding).await;
+        let end = json!({ "session_id": OTHER, "outcome": "finished", "result": "a word",
+            "title": "Plan", "finished_at": 3, "already": false });
+        deliver(&stack, &binding.id, &end).await;
+        let told = json!(stack.appended("s1")).to_string();
+        assert!(told.contains("finished"), "{told}");
+        assert_eq!(told.contains("a word"), says, "{gate}: {told}");
+        assert_eq!(told.contains("Plan"), says, "{gate}: {told}");
+    }
+}
+
+async fn deliver(stack: &Stack, binding: &str, event: &Value) {
+    let metadata = Some(json!({ "__binding": binding }));
+    crate::functions::observer_deliver::handle(&stack.deps, event.clone(), metadata, None)
+        .await
+        .unwrap();
+}
+
+/// Prevents: two sessions that wake each other after every turn, for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_standing_observers_cannot_wake_each_other() {
+    let stack = Stack::new().await;
+    may_call(&stack, &["*"]).await;
+    let mut back = tests::binding(false, 0);
+    back.owner.session_id = OTHER.into();
+    back.source = Some(crate::bindings::SourceSpec {
+        function_id: ON_SESSION_FINISHED_FN.into(),
+        namespace: None,
+        args: Some(json!({ "session_id": "me" })),
+        filters: None,
+    });
+    store(&stack, &back).await;
+    let refused = observe_end(&stack, "me", OTHER, false).await.unwrap_err();
+    assert!(refused.contains("without end"), "{refused}");
+    observe_end(&stack, "me", "s_third", false).await.unwrap();
+}

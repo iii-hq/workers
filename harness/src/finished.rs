@@ -436,8 +436,51 @@ async fn runs_silently(
     Ok(turn.is_some_and(|turn| !turn.ended_for_good()))
 }
 
-/// Refuse that `me` waits for the end of `other` while `other` waits for the
-/// end of `me`, itself or through others: none of them would ever finish.
+/// `event` as the owner of `binding` may read it now. Its right to read the
+/// other session was asked when it observed, and may be gone since: then it is
+/// told the end all the same, or it would wait for good, but not the words.
+/// Of collected events, each.
+pub(crate) async fn readable(
+    deps: &Deps,
+    binding: &crate::bindings::Binding,
+    event: Value,
+) -> Value {
+    let Some(other) = named_session(binding) else {
+        return event;
+    };
+    let policy = crate::policy::CompiledPolicy::from(binding.capability.as_ref());
+    let me = &binding.owner.session_id;
+    match crate::functions::observe::may_read(deps, me, &policy, other).await {
+        Ok(()) => event,
+        Err(why) => {
+            tracing::info!(binding = %binding.id, %why, "a session's end is told without its words");
+            without_words(event)
+        }
+    }
+}
+
+fn without_words(event: Value) -> Value {
+    let Value::Object(mut event) = event else {
+        return Value::Null;
+    };
+    if let Some(Value::Array(events)) = event.remove("events") {
+        let events: Vec<Value> = events.into_iter().map(without_words).collect();
+        event.retain(|key, _| matches!(key.as_str(), "collected" | "left_out"));
+        event.insert("events".into(), events.into());
+        return event.into();
+    }
+    event.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "session_id" | "outcome" | "finished_at" | "already"
+        )
+    });
+    event.into()
+}
+
+/// Refuse that `me` observes the end of `other` while `other` observes the end
+/// of `me`, itself or through others. Observed once, none of them would ever
+/// finish; observed every time, they would wake each other without end.
 pub(crate) fn reject_circle(
     bindings: &[crate::bindings::Binding],
     me: &str,
@@ -450,12 +493,13 @@ pub(crate) fn reject_circle(
         let waits_for = bindings
             .iter()
             .filter(|b| b.owner.session_id == session)
-            .filter_map(awaited_session);
+            .filter_map(observed_session);
         for awaited in waits_for {
             if awaited == me {
                 return Err(HarnessError::InvalidRequest(format!(
-                    "`{other}` waits for the end of this session already, so neither would ever \
-                     finish. Let one of the two send the other a message with `harness::send`."
+                    "`{other}` observes the end of this session already, itself or through others: \
+                     they would wait for each other, or wake each other without end. Let one of \
+                     the two send the other a message with `harness::send`."
                 )));
             }
             if !seen.contains(&awaited) {
@@ -466,15 +510,20 @@ pub(crate) fn reject_circle(
     Ok(())
 }
 
-/// The session whose end `binding` keeps its owner waiting for: one it
-/// observes once, or its sub-agent.
-fn awaited_session(binding: &crate::bindings::Binding) -> Option<&str> {
-    if !binding.lifecycle.once || binding.is_spent() {
+/// The session whose end `binding` still tells its owner: one it observes, or
+/// its sub-agent.
+fn observed_session(binding: &crate::bindings::Binding) -> Option<&str> {
+    if binding.is_spent() {
         return None;
     }
     if crate::child_report::mode(binding).is_some() {
         return crate::child_report::child_of(binding);
     }
+    named_session(binding)
+}
+
+/// The session `binding` observes the end of with this event.
+fn named_session(binding: &crate::bindings::Binding) -> Option<&str> {
     let source = binding.source.as_ref()?;
     if source.function_id != ON_SESSION_FINISHED_FN {
         return None;
@@ -575,7 +624,7 @@ mod tests {
     }
 
     /// Prevents: two chats told to go on "once the other is done", both
-    /// waiting for good.
+    /// waiting for good, or "every time the other is done", both paid for good.
     #[test]
     fn sessions_do_not_wait_for_each_other() {
         use crate::child_report::Mode;
@@ -583,15 +632,32 @@ mod tests {
         let line = [waits("b", "c", true), waits("c", "a", true)];
         assert!(reject_circle(&line, "a", "b").is_err());
         assert!(reject_circle(&line, "d", "b").is_ok());
-        // A standing one keeps nobody waiting.
         let standing = [waits("b", "a", false)];
-        assert!(reject_circle(&standing, "a", "b").is_ok());
+        assert!(reject_circle(&standing, "a", "b").is_err());
+        let third = [waits("b", "c", false), waits("c", "a", false)];
+        assert!(reject_circle(&third, "a", "b").is_err());
+        // One that fired as often as it may tells nobody anything any more.
+        let mut spent = waits("b", "a", true);
+        spent.fires = 1;
+        assert!(reject_circle(&[spent], "a", "b").is_ok());
         // A sub-agent that waits for the session waiting for it.
         let parent = [report_binding("cr_1", "p", "c", Mode::All)];
         assert!(reject_circle(&parent, "c", "p").is_err());
         // A circle among others does not hang the look.
         let others = [waits("b", "c", true), waits("c", "b", true)];
         assert!(reject_circle(&others, "a", "b").is_ok());
+    }
+
+    #[test]
+    fn without_its_words_an_end_is_an_id_an_outcome_and_a_time() {
+        let end = json!({ "session_id": "s", "turn_id": "t", "title": "Plan", "outcome": "failed",
+            "reason": "no money", "result": "a word", "cut": true, "finished_at": 3, "already": false });
+        let bare =
+            json!({ "session_id": "s", "outcome": "failed", "finished_at": 3, "already": false });
+        assert_eq!(without_words(end.clone()), bare);
+        let two = json!({ "collected": 3, "events": [end, "s"], "left_out": 1 });
+        let told = json!({ "collected": 3, "events": [bare, null], "left_out": 1 });
+        assert_eq!(without_words(two), told);
     }
 
     #[test]

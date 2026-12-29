@@ -449,6 +449,7 @@ pub async fn handle(
         Ok(event) => event,
         Err(stopped) => return Ok(stopped),
     };
+    let event = Box::pin(crate::finished::readable(deps, &binding, event)).await;
     let of_child = crate::child_report::mark(deps, &binding, ended.as_deref()).await;
     let held = Held::To(AtMost::stricter(binding.limits_to(), of_child));
 
@@ -912,7 +913,10 @@ async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error
     };
     // Marked for the whole delivery, as [`claim_and_dispatch`] marks its own.
     let _in_flight = deps.deliveries.enter(binding_id);
-    let error = Box::pin(deliver_batch(deps, &binding, &batch)).await.err();
+    let event = Box::pin(crate::finished::readable(deps, &binding, batch.event())).await;
+    let error = Box::pin(deliver_batch(deps, &binding, &batch, &event))
+        .await
+        .err();
     if let Some(error) = &error {
         tracing::warn!(binding = %binding_id, %error, attempt = batch.attempts, "collected events not delivered");
         if !batch.was_last_attempt() {
@@ -935,7 +939,6 @@ async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error
     } else {
         (binding, false)
     };
-    let event = batch.event();
     let fire = Fire {
         ordinal: batch.ordinal(),
         fires: binding.fires,
@@ -955,12 +958,13 @@ async fn deliver_batch(
     deps: &Deps,
     binding: &Binding,
     batch: &crate::bindings::brake::Batch,
+    event: &Value,
 ) -> Result<(), String> {
     if batch.attempts > 1 && has_arrived(deps, binding, batch.ordinal()).await? {
         return Ok(());
     }
     let held = Held::To(binding.limits_to());
-    notify_target(deps, binding, &batch.event(), batch.ordinal(), held).await
+    notify_target(deps, binding, event, batch.ordinal(), held).await
 }
 
 /// Whether an earlier attempt arrived and only its answer was lost: another
