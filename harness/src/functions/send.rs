@@ -1640,10 +1640,6 @@ async fn claim_parked(
     Ok(Some((row, guard)))
 }
 
-/// How long [`unqueue`] waits for a turn that is starting: well below what its
-/// callers wait for the answer.
-const UNQUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// Remove a still-parked message from a session's mid-turn queue so a client
 /// can pull it back (the console's "press ↑ to edit"). Best-effort: a row that
 /// already drained into the turn is simply `removed: false`. The queue is
@@ -1651,30 +1647,35 @@ const UNQUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    // A turn in another harness ends and starts the next message under the
-    // session's lock: one that is about to start is left to start. Not for
-    // iii's own, whose turn keeps that lock through a step.
-    let foreign = super::ext_turn::get_record(deps, &req.session_id).await?;
-    let _session = match foreign {
-        // Answered before the caller stops waiting: a message removed after
-        // that is lost to it.
-        Some(_) => Some(
-            tokio::time::timeout(UNQUEUE_WAIT, deps.locks.guard(&req.session_id))
-                .await
-                .map_err(|_| {
-                    HarnessError::State(format!(
-                        "session {} is starting a turn: ask again",
-                        req.session_id
-                    ))
-                })?,
-        ),
-        None => None,
-    };
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
-    else {
+    let claimed = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?;
+    take_out(deps, claimed, timeout).await
+}
+
+/// [`unqueue`] for a caller that holds a lock which whoever has the message's
+/// claim may wait for: it gives up after `wait`, with the message left where
+/// it is. Only the claim is waited for so: a removed message is always told.
+pub(crate) async fn unqueue_within(
+    deps: &Deps,
+    req: UnqueueRequest,
+    wait: std::time::Duration,
+) -> Result<UnqueueResponse, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let claiming = claim_parked(deps, &req.session_id, &req.entry_id, timeout);
+    let claimed = tokio::time::timeout(wait, claiming)
+        .await
+        .map_err(|_| HarnessError::State(format!("message {} is in use", req.entry_id)))??;
+    take_out(deps, claimed, timeout).await
+}
+
+async fn take_out(
+    deps: &Deps,
+    claimed: Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>,
+    timeout_ms: u64,
+) -> Result<UnqueueResponse, HarnessError> {
+    let Some((row, _guard)) = claimed else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout_ms).await?;
     Ok(UnqueueResponse { removed: true })
 }
 
