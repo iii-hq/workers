@@ -51,7 +51,7 @@ impl Failure {
     pub fn locked() -> Self {
         Self::new(
             codes::ACCOUNT_LOCKED,
-            "Jira wants a CAPTCHA after several failed sign-ins: the person signs in to Jira once in a browser and then stores the API token again",
+            "Jira wants a CAPTCHA after several failed sign-ins: the person signs in to Jira once in a browser. The API token isn't tried again for up to half an hour",
         )
     }
 

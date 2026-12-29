@@ -5,7 +5,7 @@ use atlassian::connection::{Door, Get};
 use atlassian::error::{Res, codes};
 use serde_json::{Value, json};
 use support::{
-    AT_GATEWAY, AT_SITE, CLOUD_ID, EMAIL, MARK, TENANT, World, answer, basic, no, person,
+    AT_GATEWAY, AT_SITE, CLOUD_ID, EMAIL, LOCKED, MARK, TENANT, World, answer, basic, no, person,
 };
 use wiremock::ResponseTemplate;
 
@@ -144,18 +144,55 @@ async fn a5_a_token_that_ends_later_rests_too() {
 }
 
 #[tokio::test]
-async fn a5_a_locked_account_is_left_alone() {
-    let world = World::new().await;
-    let locked = ResponseTemplate::new(403).insert_header(
-        "x-authentication-denied-reason",
-        "CAPTCHA_CHALLENGE; login-url=https://evil.example",
-    );
-    world.at(AT_SITE, locked).await;
-    world.tenant().await;
-    for _ in 0..3 {
+async fn a5_a_locked_account_is_left_alone_for_a_while() {
+    let captcha = "CAPTCHA_CHALLENGE; login-url=https://evil.example";
+    for locked in [
+        ResponseTemplate::new(403).insert_header("x-authentication-denied-reason", captcha),
+        answer(200, json!([])).insert_header("x-seraph-loginreason", "AUTHENTICATION_DENIED"),
+    ] {
+        let world = World::new().await;
+        world.at(AT_SITE, locked).await;
+        world.tenant().await;
+        for _ in 0..3 {
+            assert_eq!(check(&world).await, Err(codes::ACCOUNT_LOCKED));
+        }
+        assert_eq!(world.asked().await, [AT_SITE]);
+        // The person solved it, and the token is the same.
+        tokio::time::sleep(LOCKED).await;
         assert_eq!(check(&world).await, Err(codes::ACCOUNT_LOCKED));
+        assert_eq!(check(&world).await, Err(codes::ACCOUNT_LOCKED));
+        assert_eq!(world.asked().await, [AT_SITE, AT_SITE], "one try");
+        tokio::time::sleep(LOCKED).await;
+        world.at(AT_SITE, person()).await;
+        assert_eq!(check(&world).await, Ok(Door::Site));
     }
-    assert_eq!(world.asked().await, [AT_SITE]);
+}
+
+#[tokio::test]
+async fn a5_an_empty_list_for_a_bad_token_is_a_refusal() {
+    let world = World::new().await;
+    world.at(AT_SITE, person()).await;
+    assert_eq!(check(&world).await, Ok(Door::Site));
+    let nobody = answer(200, json!({ "issues": [], "isLast": true }))
+        .insert_header("x-seraph-loginreason", "AUTHENTICATED_FAILED");
+    world.at(ISSUE, nobody).await;
+    let before = world.asked().await.len();
+    for _ in 0..3 {
+        let refused = issue(&world).await.unwrap_err();
+        assert_eq!(refused.code, codes::TOKEN_REFUSED);
+    }
+    assert_eq!(world.asked().await.len(), before + 1, "and it rests");
+}
+
+#[tokio::test]
+async fn a4_a_sites_words_about_scopes_do_not_end_the_search() {
+    let world = World::new().await;
+    let words = json!({ "message": "Unauthorized; scope does not match" });
+    world.at(AT_SITE, answer(401, words)).await;
+    world.tenant().await;
+    world.at(AT_GATEWAY, person()).await;
+    let found = check(&world).await;
+    assert_eq!(found, Ok(Door::Gateway(CLOUD_ID.into())));
 }
 
 #[tokio::test]

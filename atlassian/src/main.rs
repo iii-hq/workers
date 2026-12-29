@@ -8,9 +8,9 @@ use iii_sdk::{InitOptions, register_worker};
 use tracing_subscriber::EnvFilter;
 
 use atlassian::config::Live;
-use atlassian::connection::{Atlassian, Places, REQUEST_TIMEOUT};
+use atlassian::connection::{Atlassian, Places, Timing};
 use atlassian::functions::Ctx;
-use atlassian::{configuration, functions};
+use atlassian::{configuration, functions, log_directives};
 
 #[derive(Parser)]
 #[command(
@@ -27,17 +27,9 @@ fn main() -> anyhow::Result<()> {
     // SAFETY: the first thing in a synchronous main, before the runtime or any thread exists.
     unsafe { atlassian::disable_trace_payloads() };
     let cli = Cli::parse();
-    // Below INFO the WebSocket crates print whole messages, issues and tokens among them, and the HTTP crates
-    // whole headers.
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"))
-        .add_directive("tungstenite=info".parse()?)
-        .add_directive("tokio_tungstenite=info".parse()?)
-        .add_directive("hyper=info".parse()?)
-        .add_directive("hyper_util=info".parse()?)
-        .add_directive("h2=info".parse()?)
-        .add_directive("reqwest=info".parse()?)
-        .add_directive("rustls=info".parse()?);
+    let directives = log_directives(std::env::var("RUST_LOG").ok().as_deref());
+    let filter =
+        EnvFilter::try_new(directives).unwrap_or_else(|_| EnvFilter::new(log_directives(None)));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -69,7 +61,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let ctx = Arc::new(Ctx {
         live: live.clone(),
-        atlassian: Atlassian::new(iii.clone(), Places::atlassian(), REQUEST_TIMEOUT),
+        atlassian: Atlassian::new(iii.clone(), Places::atlassian(), Timing::default()),
     });
     functions::register(&iii, &ctx);
     configuration::follow(&iii, live).run().await;

@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use atlassian::config::Live;
 use atlassian::configuration;
-use atlassian::connection::{Atlassian, Places, REQUEST_TIMEOUT};
+use atlassian::connection::{Atlassian, Places, Timing};
 use atlassian::functions::{self, Ctx};
 
 #[tokio::test]
 async fn every_public_function_has_a_title() {
     let functions = iii_function_titles::registered(async |iii| {
         let live = Arc::new(Live::default());
-        let atlassian = Atlassian::new(iii.clone(), Places::atlassian(), REQUEST_TIMEOUT);
+        let atlassian = Atlassian::new(iii.clone(), Places::atlassian(), Timing::default());
         let ctx = Ctx {
             live: live.clone(),
             atlassian,

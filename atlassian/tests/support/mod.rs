@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atlassian::config::Live;
-use atlassian::connection::{Atlassian, Places};
+use atlassian::connection::{Atlassian, Places, Timing};
 use atlassian::error::{Failure, Res, codes};
 use atlassian::secret::Secret;
 use atlassian::vault::Vault;
@@ -17,6 +17,8 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 pub const EMAIL: &str = "ana@example.com";
 pub const HOST: &str = "example.atlassian.net";
 pub const CLOUD_ID: &str = "11223344-a1b2-3b33-c444-def123456789";
+/// How long a locked account rests here.
+pub const LOCKED: Duration = Duration::from_millis(900);
 /// Part of every token here, to look for where none may be.
 pub const MARK: &str = "made-up";
 
@@ -78,8 +80,12 @@ impl World {
         let live = Arc::new(Live::default());
         live.apply(&settings());
         assert_eq!(live.problem(), None);
+        let timing = Timing {
+            request: Duration::from_millis(700),
+            locked: LOCKED,
+        };
         let places = Places::standing_in(server.uri().parse().unwrap());
-        let atlassian = Atlassian::new(vault.clone(), places, Duration::from_millis(700));
+        let atlassian = Atlassian::new(vault.clone(), places, timing);
         Self {
             server,
             vault,

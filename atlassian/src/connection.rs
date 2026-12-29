@@ -15,6 +15,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as Turn;
+use tokio::time::Instant;
 use url::Url;
 
 use crate::config::Site;
@@ -23,7 +24,10 @@ use crate::secret::Secret;
 use crate::vault::Vault;
 
 const GATEWAY: &str = "https://api.atlassian.com";
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// What the gateway says to a token with scopes that lacks the one for a request. Atlassian doesn't document it; it is
+/// quoted in <https://community.developer.atlassian.com/t/how-to-solve-unauthorized-scope-does-not-match/81389> and
+/// <https://jira.atlassian.com/browse/JRACLOUD-94547>.
+const SCOPE_WORDS: &str = "scope does not match";
 /// The largest answer that is read.
 const MOST_BYTES: usize = 16 * 1024 * 1024;
 /// Who the token belongs to. Every token without scopes may ask.
@@ -81,13 +85,34 @@ pub enum Door {
     Gateway(String),
 }
 
-/// What is known of a site's token.
+/// How long things take.
+#[derive(Clone, Copy)]
+pub struct Timing {
+    /// For one request.
+    pub request: Duration,
+    /// How long a token rests after Jira asked for a CAPTCHA. The person solves it in a browser, and nobody tells this
+    /// worker.
+    pub locked: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            request: Duration::from_secs(20),
+            locked: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+/// What is known of a site's token. In memory only: after a restart the next call tries it again, and nothing else ever
+/// does.
 #[derive(Clone)]
 struct Known {
     /// Stands for the site, the account and the token.
     of: [u8; 32],
-    /// The refusal stands until `of` is another.
+    /// A refusal stands until `of` is another, or until `until`.
     door: Result<Door, Failure>,
+    until: Option<Instant>,
 }
 
 /// A read. `path` is made here part by part, never taken from an answer.
@@ -100,21 +125,23 @@ pub struct Atlassian {
     http: reqwest::Client,
     places: Places,
     vault: Arc<dyn Vault>,
+    timing: Timing,
     /// One turn for each site: whoever comes while its token is tried waits for the result.
     known: Mutex<HashMap<String, Arc<Turn<Option<Known>>>>>,
 }
 
 impl Atlassian {
-    pub fn new(vault: Arc<dyn Vault>, places: Places, timeout: Duration) -> Self {
+    pub fn new(vault: Arc<dyn Vault>, places: Places, timing: Timing) -> Self {
         Self {
             http: reqwest::Client::builder()
                 // A redirect would take the token along.
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(timeout)
+                .timeout(timing.request)
                 .build()
                 .expect("the HTTP client builds"),
             places,
             vault,
+            timing,
             known: Mutex::default(),
         }
     }
@@ -166,7 +193,10 @@ impl Atlassian {
         let turn = self.turn(site);
         let mut known = turn.lock().await;
         let of = digest(site, token);
-        if let Some(known) = known.as_ref().filter(|known| known.of == of) {
+        let still_holds = |known: &&Known| {
+            known.of == of && known.until.is_none_or(|until| Instant::now() < until)
+        };
+        if let Some(known) = known.as_ref().filter(still_holds) {
             return known.door.clone();
         }
         let door = self.find(site, token).await;
@@ -175,13 +205,17 @@ impl Atlassian {
             Err(failure) => is_final(failure),
         };
         // No answer says nothing about the token, so the next call tries again.
-        if is_settled {
-            *known = Some(Known {
-                of,
-                door: door.clone(),
-            });
-        }
+        *known = is_settled.then(|| self.settled(of, door.clone()));
         door
+    }
+
+    fn settled(&self, of: [u8; 32], door: Result<Door, Failure>) -> Known {
+        let is_locked = matches!(&door, Err(failure) if failure.code == codes::ACCOUNT_LOCKED);
+        Known {
+            of,
+            door,
+            until: is_locked.then(|| Instant::now() + self.timing.locked),
+        }
     }
 
     /// Tries the site, and the gateway only after a clear no.
@@ -222,13 +256,10 @@ impl Atlassian {
             .ok_or_else(|| Failure::unreadable("there is no Atlassian site at this address"))
     }
 
-    /// From now on this token isn't tried any more.
+    /// From now on this token isn't tried any more, or not for a while.
     async fn rest(&self, site: &Site, token: &Secret, refusal: &Failure) {
         let turn = self.turn(site);
-        *turn.lock().await = Some(Known {
-            of: digest(site, token),
-            door: Err(refusal.clone()),
-        });
+        *turn.lock().await = Some(self.settled(digest(site, token), Err(refusal.clone())));
     }
 
     /// The only place a token leaves this worker.
@@ -239,6 +270,7 @@ impl Atlassian {
         mut url: Url,
         query: &[(&str, &str)],
     ) -> Res<Answer> {
+        let at_gateway = url.as_str().starts_with(self.places.gateway().as_str());
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
@@ -267,6 +299,7 @@ impl Atlassian {
             status,
             headers,
             body,
+            at_gateway,
         })
     }
 }
@@ -298,27 +331,42 @@ struct Answer {
     status: StatusCode,
     headers: HeaderMap,
     body: Vec<u8>,
+    at_gateway: bool,
 }
 
 impl Answer {
-    /// A no to the token itself, and not to what was asked.
+    /// A no to the token itself, and not to what was asked. Whatever the status is: with a bad token Jira Cloud answers
+    /// some reads as if nobody were signed in, a search with 200 and an empty list, and says so in a header alone
+    /// (<https://jira.atlassian.com/browse/JRACLOUD-82932>).
     fn refuses_the_token(&self) -> Option<Failure> {
-        let denied = self.headers.get("x-authentication-denied-reason");
-        let denied = denied.and_then(|why| why.to_str().ok()).unwrap_or_default();
-        if denied.contains("CAPTCHA") {
+        // "AUTHENTICATION_DENIED": rejected without a look at the token, as after a CAPTCHA was asked for
+        // (<https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/>).
+        let reason = self.header("x-seraph-loginreason");
+        if self
+            .header("x-authentication-denied-reason")
+            .contains("CAPTCHA")
+            || reason.contains("AUTHENTICATION_DENIED")
+        {
             return Some(Failure::locked());
         }
         let is_no = self.status == StatusCode::UNAUTHORIZED && !self.lacks_a_scope();
-        is_no.then(Failure::token_refused)
+        (is_no || reason.contains("AUTHENTICATED_FAILED")).then(Failure::token_refused)
     }
 
-    /// The gateway says so with a 401 of its own.
+    fn header(&self, name: &str) -> &str {
+        let value = self.headers.get(name);
+        value
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    /// Only the gateway knows scopes. The same words from a site are a no like any other.
     fn lacks_a_scope(&self) -> bool {
         let is_no = matches!(
             self.status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         );
-        is_no && String::from_utf8_lossy(&self.body).contains("scope does not match")
+        self.at_gateway && is_no && String::from_utf8_lossy(&self.body).contains(SCOPE_WORDS)
     }
 
     fn is_json(&self) -> bool {
