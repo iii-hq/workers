@@ -8,7 +8,9 @@
 //! exact `fp::pipe` calls that convert it to markdown or save a copy in a
 //! temporary folder outside the working folder on this engine, so its bytes
 //! move worker to worker and never through the model; a recipe whose function
-//! the engine lacks names the worker to install instead. Read-only and
+//! the engine lacks names the worker to install instead. A file larger than
+//! one message carries is read a piece at a time as text, and otherwise saved
+//! in parts. Read-only and
 //! agent-callable (an explicit allow in `iii-permissions.yaml`).
 
 use std::sync::Arc;
@@ -23,8 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Deps;
+use super::get_attachment::MAX_LENGTH;
 use crate::error::SessionError;
-use crate::reading::{self, AttachmentKind, RecipeFunctions};
+use crate::reading::{self, AttachmentKind, RecipeFunctions, TextWindow, WindowScan};
 use crate::service::SessionService;
 use crate::types::AttachmentMeta;
 
@@ -164,23 +167,51 @@ pub async fn read(
         return Ok(None);
     };
     let kind = AttachmentKind::of(&meta.name, &meta.mime);
-    if matches!(kind, AttachmentKind::Text | AttachmentKind::Document) {
-        // Only these need the bytes here (and only text is checked for UTF-8).
-        let Some((meta, bytes)) = service
-            .find_attachment(&req.attachment_id, Some(&meta.session_id))
-            .await?
-        else {
+    match kind {
+        AttachmentKind::Text => text(service, bus, meta, &req).await,
+        AttachmentKind::Document if reading::fits_a_message(&meta) => {
+            let bytes = service.attachment_bytes(&meta, 0, meta.size).await?;
+            let Some(bytes) = bytes else {
+                return Ok(None);
+            };
+            Ok(Some(document(meta, bytes, bus, &req).await))
+        }
+        AttachmentKind::Document => {
+            let functions = recipe_functions(bus).await;
+            let why = reading::too_large(&meta);
+            let how_to_read = reading::unconverted(&meta, Some(&why), &functions);
+            Ok(Some(textless(kind, meta, Some(how_to_read))))
+        }
+        _ => Ok(Some(recipe(kind, meta, bus).await)),
+    }
+}
+
+/// A text file's window. The file goes by a piece at a time, whatever its
+/// size; one that is not UTF-8 is a binary.
+async fn text(
+    service: &SessionService,
+    bus: &dyn Bus,
+    meta: AttachmentMeta,
+    req: &ReadAttachmentRequest,
+) -> Result<Option<ReadAttachmentResponse>, SessionError> {
+    let mut scan = WindowScan::new(req.offset, req.max_chars);
+    let mut at = 0;
+    let mut utf8 = true;
+    while utf8 && at < meta.size {
+        let Some(piece) = service.attachment_bytes(&meta, at, MAX_LENGTH).await? else {
             return Ok(None);
         };
-        if kind == AttachmentKind::Document {
-            return Ok(Some(document(meta, bytes, bus, &req).await));
+        if piece.is_empty() {
+            break;
         }
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            return Ok(Some(window(kind, meta, text, &req, None)));
-        }
-        return Ok(Some(recipe(AttachmentKind::Binary, meta, bus).await));
+        at += piece.len() as u64;
+        utf8 = scan.push(&piece);
     }
-    Ok(Some(recipe(kind, meta, bus).await))
+    crate::memory::release_free_memory();
+    Ok(Some(match scan.finish().filter(|_| utf8) {
+        Some(window) => windowed(AttachmentKind::Text, meta, window, None),
+        None => recipe(AttachmentKind::Binary, meta, bus).await,
+    }))
 }
 
 /// An office document as the markdown `document::to-markdown` makes of it.
@@ -209,7 +240,8 @@ async fn document(
                     let save = reading::save_sentence(&meta, reading::SAVE_LEAD, &functions);
                     return textless(kind, meta, note.map(|note| format!("{note} {save}")));
                 }
-                return window(kind, meta, text, req, note);
+                let window = reading::text_window(text, req.offset, req.max_chars);
+                return windowed(kind, meta, window, note);
             }
             None => "its answer has no body.text",
         },
@@ -233,14 +265,12 @@ async fn recipe(
     textless(kind, meta, how_to_read)
 }
 
-fn window(
+fn windowed(
     kind: AttachmentKind,
     meta: AttachmentMeta,
-    text: &str,
-    req: &ReadAttachmentRequest,
+    window: TextWindow,
     how_to_read: Option<String>,
 ) -> ReadAttachmentResponse {
-    let window = reading::text_window(text, req.offset, req.max_chars);
     ReadAttachmentResponse {
         attachment: meta,
         kind,
@@ -275,6 +305,7 @@ mod tests {
     use super::*;
     use crate::config::WorkerConfig;
     use crate::functions::create::CreateRequest;
+    use crate::functions::get_attachment::MAX_WHOLE_BYTES;
     use crate::functions::put_attachment::PutAttachmentRequest;
     use crate::store::FsStore;
 
@@ -431,6 +462,97 @@ mod tests {
             (rest.offset, rest.next_offset, rest.truncated),
             (8, None, false)
         );
+    }
+
+    /// A text file is read in pieces of 8 MiB; a character on their edge is
+    /// one character, and the windows keep counting in characters.
+    #[tokio::test]
+    async fn a_window_across_the_edge_of_a_piece_keeps_its_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, session_id) = service_with_session(&dir).await;
+        let before = "x".repeat(MAX_LENGTH as usize - 1);
+        let text = format!("{before}é and the rest");
+        let id = put(&service, &session_id, "big.log", "", text.as_bytes()).await;
+
+        let edge = before.len() as u64;
+        let window = read(&service, &EVERYTHING, request(&id, Some(edge - 1), Some(4)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(window.kind, AttachmentKind::Text);
+        assert_eq!(window.text.as_deref(), Some("xé a"));
+        assert_eq!(window.next_offset, Some(edge + 3));
+        assert_eq!(window.total_chars, Some(edge + 14));
+
+        // The same file cut inside that character is not text.
+        let cut = &text.as_bytes()[..MAX_LENGTH as usize];
+        let id = put(&service, &session_id, "cut.log", "", cut).await;
+        let window = read(&service, &EVERYTHING, request(&id, None, None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(window.kind, AttachmentKind::Binary);
+    }
+
+    /// Files over what one message carries: text still reads, and the
+    /// others are offered nothing that would need them whole.
+    #[tokio::test]
+    async fn a_file_over_one_message_reads_as_text_or_is_saved_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, session_id) = service_with_session(&dir).await;
+        let folder = dir.path().join("attachments").join(&session_id);
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["big.log", "big.xlsx", "big.pdf", "big.zip"] {
+            let meta = AttachmentMeta {
+                attachment_id: format!("a_{name}"),
+                session_id: session_id.clone(),
+                name: name.into(),
+                mime: String::new(),
+                size: MAX_WHOLE_BYTES + 5,
+                sha256: "00".into(),
+                created_at: 0,
+            };
+            // A hole reads as zeros: characters like any other.
+            let id = &meta.attachment_id;
+            let encoded = crate::store::encode_session_id(id);
+            let bin = std::fs::File::create(folder.join(format!("{encoded}.bin"))).unwrap();
+            bin.set_len(meta.size).unwrap();
+            let json = serde_json::to_vec(&meta).unwrap();
+            std::fs::write(folder.join(format!("{encoded}.json")), json).unwrap();
+        }
+
+        let log = read(
+            &service,
+            &EVERYTHING,
+            request("a_big.log", Some(MAX_WHOLE_BYTES), None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(log.text.as_deref(), Some("\0\0\0\0\0"));
+        assert_eq!(log.total_chars, Some(MAX_WHOLE_BYTES + 5));
+
+        for (id, kind) in [
+            // Never sent to the converter: this stub's panics.
+            ("a_big.xlsx", AttachmentKind::Document),
+            ("a_big.pdf", AttachmentKind::Pdf),
+            ("a_big.zip", AttachmentKind::Binary),
+        ] {
+            let read = read(&service, &EVERYTHING, request(id, None, None))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((read.kind, read.text), (kind, None), "{id}");
+            let how = read.how_to_read.unwrap();
+            assert!(
+                !how.contains(&reading::save_call(&read.attachment)),
+                "{how}"
+            );
+            assert!(
+                how.contains(r#""offset":8388608,"length":8388608"#),
+                "{how}"
+            );
+        }
     }
 
     #[tokio::test]
