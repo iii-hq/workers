@@ -62,7 +62,9 @@ export function OnlyIf({
           id={id}
           aria-label="Only if"
           checked={enabled}
-          onChange={(event) => onChange(event.target.checked ? { functionId: '', namespace: '', input: '' } : undefined)}
+          onChange={(event) =>
+            onChange(event.target.checked ? { functionId: '', namespace: '', input: '' } : undefined)
+          }
         />
       </Field>
       {value ? (
