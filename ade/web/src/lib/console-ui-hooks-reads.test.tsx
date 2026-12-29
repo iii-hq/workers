@@ -291,6 +291,29 @@ describe('reading again', () => {
     expect(page.now).toMatchObject({ data: 'orders again', fresh: true })
   })
 
+  it('counts a refusal by when its read began, in both orders', async () => {
+    const page = await open()
+    await page.reads[0].answer('orders')
+    await page.event()
+    await pass(2_100)
+    await page.event()
+    expect(page.reads).toHaveLength(3)
+    // The later one is refused first: the earlier answer lifts nothing.
+    await page.reads[2].fail(REFUSED)
+    await page.reads[1].answer('old orders')
+    expect(page.now).toMatchObject({ data: 'orders', fresh: false })
+
+    const other = await open()
+    await other.reads[0].answer('orders')
+    await other.event()
+    await pass(2_100)
+    await other.event()
+    // The earlier one is refused while the later one is on its way.
+    await other.reads[1].fail(REFUSED)
+    await other.reads[2].fail(GONE)
+    expect(other.now).toMatchObject({ data: 'orders', fresh: false })
+  })
+
   it('waits in the background, and is not fresh until it was read again', async () => {
     const page = await open()
     await page.reads[0].answer('one')
