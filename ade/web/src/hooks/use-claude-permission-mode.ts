@@ -4,14 +4,25 @@ import { getIiiClient } from '@/lib/iii-client'
 import { useWorkersChanged } from './use-workers-changed'
 
 const PERMISSIONS_LIST_FN = 'claude-code::permissions::list'
+const LIMITS_GET_FN = 'harness::limits::get'
 /** Several things happen at once when a card is answered: one read for all. */
 const SETTLES_MS = 300
+
+export interface ClaudePermissions {
+  /** `null` until its worker knows the conversation. */
+  mode: string | null
+  /** The conversation was started to ask the person (`functions.ask`): its
+   *  worker runs it so, and the skip setting doesn't count. */
+  limited: boolean
+}
+
+const UNKNOWN: ClaudePermissions = { mode: null, limited: false }
 
 /**
  * The permission mode Claude Code runs a conversation in, as its worker works
  * it out from the rules, its start and the settings (`bypassPermissions` when
- * it was started to skip its prompts). `null` until the worker knows the
- * conversation.
+ * it was started to skip its prompts), and whether the harness holds it to
+ * asking.
  *
  * Read when the chat opens and whenever the mode may be another one: `moment`
  * changes (a turn starts or ends, a message or a tool call is there), a card
@@ -23,29 +34,38 @@ export function useClaudePermissionMode(
   sessionId: string | null,
   moment: string,
   onAskChanged: ChatBackend['onAskChanged'],
-): string | null {
-  const [read, setRead] = useState<{ sessionId: string; mode: string } | null>(
-    null,
-  )
+): ClaudePermissions {
+  const [read, setRead] = useState<
+    (ClaudePermissions & { sessionId: string }) | null
+  >(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const newest = useRef(0)
   const load = useCallback(async () => {
     if (sessionId === null) return
     newest.current += 1
     const mine = newest.current
-    try {
-      const client = await getIiiClient()
-      const answer = await client.call<{ mode?: unknown }>(
-        PERMISSIONS_LIST_FN,
-        { session_id: sessionId },
-      )
-      const mode = answer?.mode
-      if (mine === newest.current && typeof mode === 'string') {
-        setRead({ sessionId, mode })
+    // Each counts as it comes, so that neither waits for the other.
+    const ask = async (id: string) => {
+      try {
+        const client = await getIiiClient()
+        const answer = await client.call<{ mode?: unknown; limited?: unknown }>(
+          id,
+          { session_id: sessionId },
+        )
+        if (mine !== newest.current) return
+        const { mode, limited } = answer ?? {}
+        setRead((last) => ({
+          ...(last?.sessionId === sessionId ? last : UNKNOWN),
+          sessionId,
+          ...(typeof mode === 'string' ? { mode } : {}),
+          ...(typeof limited === 'boolean' ? { limited } : {}),
+        }))
+      } catch {
+        // What was read last stays: a chat its worker does not know, or a
+        // worker or a harness from before it could say.
       }
-    } catch {
-      // A chat its worker does not know, or an older one: the last mode stays.
     }
+    await Promise.all([ask(PERMISSIONS_LIST_FN), ask(LIMITS_GET_FN)])
   }, [sessionId])
   const loadSoon = useCallback(() => {
     clearTimeout(timer.current)
@@ -92,5 +112,5 @@ export function useClaudePermissionMode(
       off?.()
     }
   }, [sessionId, loadSoon])
-  return read !== null && read.sessionId === sessionId ? read.mode : null
+  return read !== null && read.sessionId === sessionId ? read : UNKNOWN
 }

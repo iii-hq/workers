@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
+import { resetChatSettingsForTests } from '@/hooks/use-chat-settings'
 import type { ChatBackend } from '@/lib/backend'
 import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -18,6 +19,7 @@ import type { Conversation } from '@/types/chat'
 const engine = vi.hoisted(() => ({
   mode: 'auto' as string | null,
   skip: false,
+  limited: false,
   asked: [] as unknown[],
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -29,6 +31,8 @@ vi.mock('@/lib/iii-client', () => ({
         if (engine.mode === null) throw new Error('unknown conversation')
         return { groups: [], mode: engine.mode, directories: [] }
       }
+      if (id === 'harness::limits::get')
+        return { limited: engine.limited, always: [] }
       if (id === 'harness::chat-settings::get')
         return { claude_code: { skip_permissions: engine.skip } }
       return {}
@@ -137,7 +141,12 @@ async function open(conversation: Conversation) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  Object.assign(engine, { mode: 'auto', skip: false, asked: [] })
+  Object.assign(engine, {
+    mode: 'auto',
+    skip: false,
+    limited: false,
+    asked: [],
+  })
   ctx.value = { approvalGateAvailable: true, approvalGateMissing: false }
   ctx.conversations = []
   composer.props = null
@@ -163,6 +172,7 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
   setChatCapabilitiesForTests(null)
+  resetChatSettingsForTests()
   setHarnessCatalogForTests(null)
   seedChatProjectsForTests(null)
   vi.unstubAllGlobals()
@@ -212,6 +222,47 @@ it('leads to the project that decides, not to a switch without effect', async ()
   expect(composer.props?.permissionNote?.opens).toEqual({ project: 'p_skip' })
   await open({ ...chat, projectId: 'p_plain' })
   expect(composer.props?.permissionNote?.opens).toHaveProperty('settings')
+})
+
+// Prevents: "Skips prompts" where a card comes for each command.
+it('says that a chat held to asking asks, whatever the setting', async () => {
+  Object.assign(engine, { mode: 'default', limited: true })
+  expect(await open({ ...chat, projectId: 'p_skip' })).toBe('Claude Code asks')
+})
+
+it("doesn't go by the general setting while a project can't be read", async () => {
+  setChatCapabilitiesForTests({
+    harnesses: true,
+    projects: true,
+    chatSettings: true,
+  })
+  Object.assign(engine, { mode: null, skip: true })
+  // The general setting is known: a chat without a project goes by it.
+  expect(await open(chat)).toBe('Skips prompts')
+  seedChatProjectsForTests([], 1, 'unavailable')
+  expect(await open({ ...chat, projectId: 'p_later' })).toBe(
+    'Claude Code decides',
+  )
+  // Read, and gone: the general setting decides, as in the harness.
+  seedChatProjectsForTests([], 2)
+  expect(await open({ ...chat, projectId: 'p_later' })).toBe('Skips prompts')
+})
+
+it('says that a side chat goes by its chat, with no approval worker', async () => {
+  ctx.value = { approvalGateAvailable: false, approvalGateMissing: true }
+  const side = {
+    ...chat,
+    id: 's_side',
+    harness: 'iii',
+    sessionMetadata: { side_chat_of: 's_main' },
+  }
+  expect(await open(side)).toBe('No prompts')
+  const consults = { harness: 'claude-code', name: 'Claude Code' }
+  const sessionMetadata = {
+    ...side.sessionMetadata,
+    side_chat_consults: consults,
+  }
+  expect(await open({ ...side, sessionMetadata })).toBe('Same as its chat')
 })
 
 it("follows its conversation's project of today in a side chat", async () => {

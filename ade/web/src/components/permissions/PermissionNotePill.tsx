@@ -6,7 +6,10 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { ComposerPill } from '@/components/ui/ComposerPill'
-import type { PermissionNote } from '@/lib/chat-permissions'
+import {
+  type PermissionNote,
+  permissionNoteLeadsTo,
+} from '@/lib/chat-permissions'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 
@@ -34,16 +37,18 @@ export function PermissionNoteIcon({
 
 /**
  * In the place of the permission mode picker, in a chat iii's mode does not
- * decide: what holds there, with its reason in the tooltip.
+ * decide: what holds there, with its reason in the tooltip. The pickers beside
+ * it open a menu; this one leaves the chat, and says so.
  */
 export function PermissionNotePill({ note }: { note: PermissionNote }) {
+  const more = `${note.description} ${permissionNoteLeadsTo(note)}`
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <ComposerPill
             onClick={() => openPermissionNote(note)}
-            aria-label={`Permissions: ${note.label}. ${note.description}`}
+            aria-label={`Permissions: ${note.label}. ${more}`}
           >
             <PermissionNoteIcon note={note} className="size-4 shrink-0" />
             <span className="composer-fold-label truncate">{note.label}</span>
@@ -51,7 +56,7 @@ export function PermissionNotePill({ note }: { note: PermissionNote }) {
         }
       />
       <TooltipContent side="top" className="max-w-72">
-        {note.description}
+        {more}
       </TooltipContent>
     </Tooltip>
   )
