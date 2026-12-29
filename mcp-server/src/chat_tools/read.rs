@@ -34,6 +34,19 @@ const NOTIFICATION_IDS: [&str; 9] = [
     "e_trigexpired_",
     "e_trigstale_",
 ];
+/// How the origin of a message says that the harness wrote it itself: something
+/// happened, the skills changed, an answer had the wrong form, a turn goes on.
+const OWN_MARKS: [&str; 6] = [
+    "notification",
+    "observer_fired",
+    "trigger_fired",
+    "skill_update",
+    "validation",
+    "resume",
+];
+/// How it says who else spoke to the agent: whoever gave a sub-agent its task, or
+/// a person aloud. A message without an origin is shown as it is.
+const SENDER_MARKS: [&str; 2] = ["spawn", "spoken"];
 /// Longest label of a call and name of a file.
 const MAX_LABEL: usize = 200;
 
@@ -244,8 +257,13 @@ fn rows(items: &[Value]) -> Vec<Row> {
             still_writing: message["streaming"] == true,
             ..Row::default()
         };
-        if is_notification(item) {
-            row.role = "notification".into();
+        let unsaid = match role {
+            "user" if is_notification(item) => Some("notification"),
+            "user" if !has_known_sender(item) => Some("iii"),
+            _ => None,
+        };
+        if let Some(role) = unsaid {
+            row.role = role.into();
             rows.push(row);
             continue;
         }
@@ -289,10 +307,17 @@ fn rows(items: &[Value]) -> Vec<Row> {
 /// session-manager's pagination knows, older transcripts' included.
 pub(super) fn is_notification(item: &Value) -> bool {
     let id = item["entry_id"].as_str().unwrap_or_default();
-    ["notification", "observer_fired", "trigger_fired"]
-        .iter()
-        .any(|flag| item["origin"][*flag] == true)
+    OWN_MARKS.iter().any(|flag| item["origin"][*flag] == true)
         || NOTIFICATION_IDS.iter().any(|prefix| id.starts_with(prefix))
+}
+
+/// Whether it is known who wrote this message to the agent. The words of any
+/// other are not shown as a person's.
+fn has_known_sender(item: &Value) -> bool {
+    match &item["origin"] {
+        Value::Null => true,
+        origin => SENDER_MARKS.iter().any(|mark| !origin[*mark].is_null()),
+    }
 }
 
 /// A call's name, the agent's own label for it, and whether it worked; never
