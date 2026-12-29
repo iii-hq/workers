@@ -41,7 +41,11 @@ impl SessionService {
                 "{session_id} is archived; an archived conversation can't be snoozed"
             )));
         }
-        let snooze = serde_json::json!(Snooze { at: now, until });
+        let snooze = serde_json::json!(Snooze {
+            at: now,
+            until,
+            woke_at: None,
+        });
         meta.metadata
             .get_or_insert_with(Default::default)
             .insert(SNOOZED_KEY.to_string(), snooze);
@@ -74,6 +78,46 @@ impl SessionService {
         self.store.put_meta(&meta).await?;
         let event = meta_updated(&meta, now);
         Ok(((meta, true), vec![event]))
+    }
+
+    /// The snoozes nobody was told of yet: the conversations whose time has
+    /// come, and when the next one wakes.
+    pub(crate) async fn snoozes(&self) -> Result<(Vec<String>, Option<i64>), SessionError> {
+        let now = self.clock.now_ms();
+        let (mut over, mut next) = (Vec::new(), None);
+        for meta in self.store.list_metas().await? {
+            match snooze_of(&meta).and_then(|snooze| snooze.wakes_at(now)) {
+                Some(until) if until <= now => over.push(meta.session_id),
+                Some(until) => next = Some(next.map_or(until, |next: i64| next.min(until))),
+                None => {}
+            }
+        }
+        Ok((over, next))
+    }
+
+    /// Note that a snooze is over, for the event that tells of it. Nothing
+    /// when it was ended, renewed or told of since it was read.
+    pub(crate) async fn woke(&self, session_id: &str) -> ServiceResult<()> {
+        let _guard = self.lock_session(session_id).await;
+        let now = self.clock.now_ms();
+        let ended = |meta: &mut SessionMeta| {
+            let Some(snooze) = snooze_of(meta) else {
+                return false;
+            };
+            if snooze.wakes_at(now).is_none_or(|until| until > now) {
+                return false;
+            }
+            let told = serde_json::json!(Snooze {
+                woke_at: Some(now),
+                ..snooze
+            });
+            let metadata = meta.metadata.get_or_insert_with(Default::default);
+            metadata.insert(SNOOZED_KEY.to_string(), told);
+            true
+        };
+        let written = self.store.change_meta(session_id, &ended).await?;
+        let events = written.iter().map(|meta| meta_updated(meta, now)).collect();
+        Ok(((), events))
     }
 
     /// `session::groups::list`: every group with its members.

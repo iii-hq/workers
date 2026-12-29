@@ -244,11 +244,31 @@ async fn add_by_listing<S: SessionStore + ?Sized>(
     Ok(meta.name)
 }
 
+/// A change of a stored meta; `false`: leave it as it is.
+pub type MetaChange<'a> = dyn Fn(&mut SessionMeta) -> bool + Sync + 'a;
+
 /// Persistence interface for sessions.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError>;
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError>;
+    /// Write what `change` makes of the stored meta, unless it answers no.
+    /// `None`: nothing was written. The storage owner lets no other write in
+    /// between, a bridged instance's neither.
+    async fn change_meta(
+        &self,
+        session_id: &str,
+        change: &MetaChange<'_>,
+    ) -> Result<Option<SessionMeta>, StoreError> {
+        let Some(mut meta) = self.get_meta(session_id).await? else {
+            return Ok(None);
+        };
+        if !change(&mut meta) {
+            return Ok(None);
+        }
+        self.put_meta(&meta).await?;
+        Ok(Some(meta))
+    }
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError>;
     /// All session metas (metas carry `session_id` inline).
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError>;
