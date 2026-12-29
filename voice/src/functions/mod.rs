@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 32);
+        assert_eq!(ids.len(), 33);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }
