@@ -308,17 +308,27 @@ What the Chat gets:
 - **What came before.** A Claude Code session that starts without a transcript
   in a chat with earlier messages gets them in front of its first message, from
   `harness::handoff::render`; behind the line of a fresh session that is only
-  what still runs. A command (`/name`, `!` or `&`) goes alone, and
-  the next one brings them. They stay owed until Claude Code's transcript shows
-  the message, over a restart too. If the harness can't render them within 10
-  seconds, the chat says so, the turn goes on, and the next message tries again.
-  A harness that doesn't offer them, too old or just starting again, is asked
-  again at the next message, without a word in the chat.
-- **Stop** presses Escape. A `!` command it stops is put back in the prompt by
-  Claude Code, still for the shell: the worker erases it there, so the next
-  message is not run behind it. Slash commands Claude Code runs from a prompt work
-  from the Chat; a command that only opens a screen (such as `/status`) comes
-  back as that screen's text.
+  what still runs. A command (`/name`, `!` or `&`) goes alone, and the next one
+  brings them. They stay owed until Claude Code goes on from the message, over a
+  restart too: one stopped before that is taken out of the conversation with
+  them, and the next one that starts a turn brings them again. If the harness
+  can't render them within 10 seconds, the chat says so, the turn goes on, and
+  the next message tries again. A harness that doesn't offer them, too old or
+  just starting again, is asked again at the next message, without a word in the
+  chat.
+- **Stop** presses Escape. A message stopped before Claude answered anything
+  is put back in the prompt by Claude Code, and so is a `!` command that was not
+  over. The Chat keeps it as sent, so the worker erases it there, and the next
+  message goes alone; the turn ends as it does. It goes only when it is all that
+  stands in the prompt: with the person's words beside it, or once they moved the
+  cursor in it, it stays, and the next message is typed behind it, as behind any
+  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
+  from a paste of theirs by its number. An Escape pressed in the terminal leaves
+  the message for whoever pressed it, until the Chat sends another; one taller
+  than the prompt, which shows only its end, stays then too. A message typed in
+  the terminal is never erased.
+- **Slash commands** Claude Code runs from a prompt work from the Chat; a command
+  that only opens a screen (such as `/status`) comes back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very
