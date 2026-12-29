@@ -2,8 +2,6 @@ use super::{
     IIIClient, Value, call_configuration_with_retry, config_id, ensure_configuration, json,
 };
 
-const KIND: &str = "date-time";
-
 // The engine replaces whole values. Give each choice its own entry so two
 // browsers can edit different fields without overwriting each other.
 fn entries() -> [Value; 2] {
@@ -15,7 +13,7 @@ fn entries() -> [Value; 2] {
         "name": name,
         "description": "Display preference for all browsers on this engine. Set in General settings.",
         "initial_value": "system",
-        "metadata": { "iii_console": KIND },
+        "metadata": { "iii_console": "date-time" },
         "schema": {
             "type": "string",
             "enum": choices,
@@ -26,10 +24,10 @@ fn entries() -> [Value; 2] {
 
 // ensure preserves the value but replaces the schema. Don't take over a
 // custom worker's registration just because it uses the same id.
-pub(super) fn can_register(id: &str, kind: &str, registered: &[Value]) -> bool {
+fn can_register(id: &str, registered: &[Value]) -> bool {
     registered
         .iter()
-        .all(|entry| entry["id"] != id || entry["metadata"]["iii_console"] == kind)
+        .all(|entry| entry["id"] != id || entry["metadata"]["iii_console"] == "date-time")
 }
 
 pub async fn register_date_time(iii: &IIIClient) -> Result<(), String> {
@@ -39,7 +37,7 @@ pub async fn register_date_time(iii: &IIIClient) -> Result<(), String> {
         .ok_or("missing configuration list")?;
     for entry in entries() {
         let id = entry["id"].as_str().expect("format entry id");
-        if config_id() == id || !can_register(id, KIND, registered) {
+        if config_id() == id || !can_register(id, registered) {
             tracing::warn!(
                 id,
                 "format preference unavailable: configuration id already in use"
@@ -60,19 +58,14 @@ mod tests {
         let entries = entries();
         for entry in &entries {
             let id = entry["id"].as_str().unwrap();
-            assert!(can_register(id, KIND, &[]));
-            assert!(can_register(id, KIND, &entries));
+            assert!(can_register(id, &[]));
+            assert!(can_register(id, &entries));
             // The file adapter persists metadata but drops schemas on restart.
             let reloaded = json!({"id": id, "metadata": entry["metadata"], "schema": null});
-            assert!(can_register(id, KIND, &[reloaded]));
+            assert!(can_register(id, &[reloaded]));
+            assert!(!can_register(id, &[json!({"id": id, "schema": null})]));
             assert!(!can_register(
                 id,
-                KIND,
-                &[json!({"id": id, "schema": null})]
-            ));
-            assert!(!can_register(
-                id,
-                KIND,
                 &[json!({"id": id, "schema": {"type": "string"}})]
             ));
         }

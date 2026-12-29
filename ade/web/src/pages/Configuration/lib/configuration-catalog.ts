@@ -1,5 +1,4 @@
 import { isFormatConfiguration } from '@/lib/date-time-configuration'
-import { isPickerLookConfiguration } from '@/lib/model-picker-look-entry'
 import type { ConfigurationSchemaView } from '../tabs/WorkersTab/api'
 
 const INTERNAL_CONFIGURATION_IDS = new Set(['coder', 'shell-ui'])
@@ -12,8 +11,6 @@ export function isOperatorConfiguration(
   entry: Pick<ConfigurationSchemaView, 'id' | 'metadata'>,
 ): boolean {
   return (
-    !INTERNAL_CONFIGURATION_IDS.has(entry.id) &&
-    !isFormatConfiguration(entry) &&
-    !isPickerLookConfiguration(entry)
+    !INTERNAL_CONFIGURATION_IDS.has(entry.id) && !isFormatConfiguration(entry)
   )
 }
