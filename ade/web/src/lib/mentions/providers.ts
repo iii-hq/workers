@@ -31,7 +31,7 @@ const IDLE: MentionProvidersSnapshot = {
 
 let snapshot: MentionProvidersSnapshot = IDLE
 let loadedAt = 0
-let inflight: { all: boolean; done: Promise<void> } | null = null
+let inflight: { all: boolean; done: Promise<boolean> } | null = null
 const listeners = new Set<() => void>()
 
 function publish(next: MentionProvidersSnapshot): void {
@@ -69,10 +69,10 @@ function oddlyNamed(found: readonly MentionProvider[]): MentionProvider[] {
 
 /**
  * Load (or refresh) the provider list. Resolves once the list is at most
- * `maxAgeMs` old; concurrent callers share one request. A failed load keeps
- * the last good list. `all` looks through every function the engine has: a
- * big read, so only for somebody who opened the `@` menu, or for a mention
- * nobody seems to provide. It asks nothing while the functions are unchanged.
+ * `maxAgeMs` old, with `false` when it could not be read: a failed load keeps
+ * the last good list. Concurrent callers share one request. `all` looks
+ * through every function the engine has: a big read, so only for somebody who
+ * opened the `@` menu, or for a mention nobody seems to provide.
  */
 export function loadMentionProviders({
   maxAgeMs = PROVIDERS_MAX_AGE_MS,
@@ -82,9 +82,9 @@ export function loadMentionProviders({
   maxAgeMs?: number
   force?: boolean
   all?: boolean
-} = {}): Promise<void> {
+} = {}): Promise<boolean> {
   const fresh = snapshot.status === 'ready' && Date.now() - loadedAt < maxAgeMs
-  if (!force && !all && fresh) return Promise.resolve()
+  if (!force && !all && fresh) return Promise.resolve(true)
   if (inflight) {
     // Forced: the load in flight may be from before the change.
     return force || (all && !inflight.all)
@@ -97,7 +97,7 @@ export function loadMentionProviders({
     .listProviders({ all })
     .then(
       (found) => {
-        if (generation !== mentionRuntimeGeneration()) return
+        if (generation !== mentionRuntimeGeneration()) return false
         const providers = all ? found : [...found, ...oddlyNamed(found)]
         loadedAt = Date.now()
         publish({
@@ -105,15 +105,17 @@ export function loadMentionProviders({
           providers,
           byName: new Map(providers.map((p) => [p.name, p])),
         })
+        return true
       },
       () => {
-        if (generation !== mentionRuntimeGeneration()) return
+        if (generation !== mentionRuntimeGeneration()) return false
         // Retry on the next read instead of caching the failure.
         loadedAt = 0
         publish({
           ...snapshot,
           status: snapshot.providers.length > 0 ? 'ready' : 'error',
         })
+        return false
       },
     )
     .finally(() => {

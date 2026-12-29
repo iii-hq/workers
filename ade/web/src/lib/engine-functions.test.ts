@@ -5,12 +5,12 @@ import {
   OBSERVE_WAIT_MS,
   onEngineFunctionsChanged,
   readEngineFunctions,
-  readEngineFunctionsWhenQuiet,
   readListedFunctions,
   resetEngineFunctionsForTests,
   SETTLE_MAX_MS,
   SETTLE_MS,
   UNOBSERVED_KEEP_MS,
+  whenFunctionsQuiet,
 } from './engine-functions'
 
 type Answer = { functions: { function_id: string; metadata?: object }[] }
@@ -158,7 +158,7 @@ describe('the shared function list', () => {
   })
 
   it('waits until the list is quiet for a pane that can, not for a menu', async () => {
-    void readEngineFunctionsWhenQuiet()
+    void whenFunctionsQuiet().then(readEngineFunctions)
     await flush()
     observerState?.('active')
     await vi.advanceTimersByTimeAsync(SETTLE_MS - 100)
@@ -170,7 +170,7 @@ describe('the shared function list', () => {
 
     // The menu asks at once, and the pane takes the menu's answer.
     handler?.()
-    const pane = readEngineFunctionsWhenQuiet()
+    const pane = whenFunctionsQuiet().then(readEngineFunctions)
     const menu = readEngineFunctions()
     await flush()
     expect(asked).toHaveLength(2)

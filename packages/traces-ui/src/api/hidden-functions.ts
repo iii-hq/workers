@@ -16,6 +16,32 @@ const FUNCTIONS_LIST_RPC = 'engine::functions::list'
 
 export const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set()
 
+const REMEMBERED_KEY = 'iii.traces.hiddenFunctions'
+
+/**
+ * The ids found last time in this browser. A host may answer late (the
+ * function list is large), and until then these groups should not show up
+ * only to go away again.
+ */
+export function rememberedHiddenIds(): ReadonlySet<string> | undefined {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(REMEMBERED_KEY) ?? '')
+    if (Array.isArray(ids))
+      return new Set(ids.filter((id) => typeof id === 'string'))
+  } catch {
+    // no storage, or nothing in it: the first answer decides
+  }
+  return undefined
+}
+
+export function rememberHiddenIds(ids: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(REMEMBERED_KEY, JSON.stringify([...ids]))
+  } catch {
+    // no storage: nothing to remember
+  }
+}
+
 function parseTraceHiddenIds(res: unknown): ReadonlySet<string> {
   if (!res || typeof res !== 'object') return EMPTY_HIDDEN_IDS
   const rows = (res as Record<string, unknown>).functions
@@ -59,7 +85,9 @@ export async function fetchTraceHiddenFunctionIds(
     (await connect()).call(FUNCTIONS_LIST_RPC, { include_internal: true }),
 ): Promise<ReadonlySet<string>> {
   try {
-    return parseTraceHiddenIds(await listFunctions())
+    const ids = parseTraceHiddenIds(await listFunctions())
+    if (ids.size > 0) rememberHiddenIds(ids)
+    return ids
   } catch {
     return EMPTY_HIDDEN_IDS
   }

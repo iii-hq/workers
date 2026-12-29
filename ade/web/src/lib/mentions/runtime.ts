@@ -8,7 +8,11 @@
  * `setMentionRuntime`; every cache (providers, searches, views) resets.
  */
 
-import { askEngineFunctions, readEngineFunctions } from '@/lib/engine-functions'
+import {
+  askEngineFunctions,
+  readEngineFunctions,
+  whenFunctionsQuiet,
+} from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import type { JsonValue } from '@/types/injectable-ui'
 import { isValidMentionName } from './token'
@@ -36,6 +40,8 @@ export const MENTION_WORD = 'mention'
 export interface MentionRuntime {
   /** `all`: look through every function, also for a provider named oddly. */
   listProviders(options?: { all?: boolean }): Promise<MentionProvider[]>
+  /** Resolves when looking through every function holds up no page. */
+  whenQuiet?(): Promise<void>
   search(
     provider: MentionProvider,
     options: MentionSearchOptions,
@@ -197,6 +203,7 @@ export const iiiMentionRuntime: MentionRuntime = {
     for (const conflict of conflicts) console.warn(`[mentions] ${conflict}`)
     return providers
   },
+  whenQuiet: whenFunctionsQuiet,
   async search(provider, { query, limit, context }) {
     const client = await getIiiClient()
     const res = await client.call<unknown>(

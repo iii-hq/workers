@@ -22,14 +22,14 @@ import {
   consoleConfigWriter,
 } from '@/hooks/lib/console-config-writer'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { readEngineFunctionsWhenQuiet } from '@/lib/engine-functions'
+import { readEngineFunctions, whenFunctionsQuiet } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeTraceFocus } from '@/lib/trace-focus'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 
 const source = createEngineTraceSource(getIiiClient, {
-  listFunctions: readEngineFunctionsWhenQuiet,
+  listFunctions: () => whenFunctionsQuiet().then(readEngineFunctions),
 })
 
 export interface TracesV2Props {

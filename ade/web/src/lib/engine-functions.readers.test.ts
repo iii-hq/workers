@@ -10,7 +10,11 @@ import {
   refreshChatCapabilities,
   startChatCapabilities,
 } from './chat-capabilities'
-import { readEngineFunctionsWhenQuiet, SETTLE_MS } from './engine-functions'
+import {
+  readEngineFunctions,
+  SETTLE_MS,
+  whenFunctionsQuiet,
+} from './engine-functions'
 import { functionRegistered } from './function-presence'
 import { fetchFunctionsCatalog } from './functions-catalog'
 import { iiiMentionRuntime } from './mentions/runtime'
@@ -82,6 +86,8 @@ it('opens and follows changes without the whole list', async () => {
 
   functionsChanged()
   await new Promise((resolve) => setTimeout(resolve, SETTLE_MS + 100))
+  // The capabilities ask again by themselves.
+  expect(client.call.mock.calls.length).toBeGreaterThan(asked)
   await opening()
   expect(wholeLists()).toBe(0)
 })
@@ -92,7 +98,7 @@ it('reads the whole list once for every menu, and once more after a change', asy
       iiiMentionRuntime.listProviders({ all: true }),
       fetchFunctionsCatalog(),
       readEngine(),
-      readEngineFunctionsWhenQuiet(),
+      whenFunctionsQuiet().then(readEngineFunctions),
     ])
   await menus()
   await menus()

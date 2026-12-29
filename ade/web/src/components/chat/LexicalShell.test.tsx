@@ -45,6 +45,12 @@ vi.mock('@/lib/slash-commands', async (importOriginal) => ({
   fetchHarnessCommands: harnessCommands,
 }))
 
+const functionsLoading = vi.hoisted(() => vi.fn(() => false))
+vi.mock('@/hooks/use-functions-catalog', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useFunctionsLoading: functionsLoading,
+}))
+
 let container: HTMLDivElement
 let root: Root
 
@@ -511,6 +517,21 @@ describe('composer keyboard submission with a typeahead', () => {
 
     expect(onSubmit).not.toHaveBeenCalled()
     expect(markdown(editor)).toContain('shell::exec')
+  })
+
+  it('Enter waits for the functions while the id of one is being typed', async () => {
+    functionsLoading.mockReturnValue(true)
+    try {
+      const typed = await renderComposer({
+        content: () => $paragraph('@shell::ex'),
+      })
+      await settle()
+      expect(document.body.textContent).toContain('loading functions')
+      await pressEnter(typed.editable, {})
+      expect(typed.onSubmit).not.toHaveBeenCalled()
+    } finally {
+      functionsLoading.mockReturnValue(false)
+    }
   })
 
   it('Enter still picks when the caret moves from an open / menu to an @ query', async () => {

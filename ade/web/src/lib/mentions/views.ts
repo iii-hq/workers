@@ -103,14 +103,16 @@ export async function requestMentionView(
     await loadMentionProviders()
   }
   let provider = findMentionProvider(name)
-  if (!provider && getMentionProvidersSnapshot().status === 'ready') {
+  let known = getMentionProvidersSnapshot().status === 'ready'
+  if (!provider && known) {
     // Before saying that nobody provides it: look through every function.
-    await loadMentionProviders({ all: true })
+    await getMentionRuntime().whenQuiet?.()
+    known = await loadMentionProviders({ all: true })
     provider = findMentionProvider(name)
   }
   if (!provider) {
     settle(
-      getMentionProvidersSnapshot().status === 'ready'
+      known
         ? { status: 'unknown-provider' }
         : { status: 'error', message: 'mention providers unavailable' },
     )

@@ -21,7 +21,11 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { EMPTY_HIDDEN_IDS, sameHiddenIdSet } from '../api/hidden-functions'
+import {
+  EMPTY_HIDDEN_IDS,
+  rememberedHiddenIds,
+  sameHiddenIdSet,
+} from '../api/hidden-functions'
 import { useTraceSource } from '../host'
 import {
   EMPTY_SPAN_FILTER_PREFS,
@@ -51,6 +55,7 @@ export function useSpanFilterSelection(): SpanFilterControls {
   const { data: producerHidden } = useQuery<ReadonlySet<string>>({
     queryKey: TRACE_HIDDEN_FUNCTIONS_QUERY_KEY,
     queryFn: () => source.hiddenFunctionIds?.() ?? EMPTY_HIDDEN_IDS,
+    placeholderData: rememberedHiddenIds,
     staleTime: 5 * 60_000,
     retry: 1,
     structuralSharing: (previous, next) =>

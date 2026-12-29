@@ -5,6 +5,8 @@ import { fetchFunctionsCatalog } from '@/lib/functions-catalog'
 const NONE: FunctionEntry[] = []
 
 let entries: FunctionEntry[] = NONE
+/** The first read is under way: what is known is not nothing, but unknown. */
+let loading = false
 /** Surfaces on the real engine: without one, nothing is read. */
 let followers = 0
 const listeners = new Set<() => void>()
@@ -17,6 +19,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 const getEntries = () => entries
+const getLoading = () => loading
+
+function emit(): void {
+  for (const listener of [...listeners]) listener()
+}
 
 function same(a: FunctionEntry[], b: FunctionEntry[]): boolean {
   return (
@@ -31,20 +38,28 @@ function same(a: FunctionEntry[], b: FunctionEntry[]): boolean {
 /**
  * Read every function the engine lists, for whoever follows them with
  * `useFunctionsCatalog`. The answer is megabytes on an engine with many
- * workers, so call this when somebody opens the list, not when a page does.
- * It asks nothing while the functions are unchanged; a failed read keeps the
- * last answer.
+ * workers, so call this when somebody opens the list, not when a page does. A
+ * failed read keeps the last answer.
  */
 export async function loadFunctionsCatalog(): Promise<void> {
   if (followers === 0) return
+  if (entries === NONE && !loading) {
+    loading = true
+    emit()
+  }
   try {
     const next = await fetchFunctionsCatalog()
-    if (same(entries, next)) return
-    entries = next
-    for (const listener of [...listeners]) listener()
+    if (!same(entries, next)) entries = next
   } catch {
     // keep the last known answer
   }
+  loading = false
+  emit()
+}
+
+/** Whether the functions are being read for the first time. */
+export function useFunctionsLoading(): boolean {
+  return useSyncExternalStore(subscribe, getLoading, getLoading)
 }
 
 /**

@@ -99,6 +99,35 @@ describe('mention views', () => {
     })
   })
 
+  it('look through every function, once no page waits, before saying that nobody provides it', async () => {
+    const odd = { ...kanban, name: 'odd', getFunctionId: 'odd::lookup' }
+    const runtime = fakeRuntime({ u1: { id: 'u1', label: 'Fix login' } })
+    let quiet = () => {}
+    const whenQuiet = vi.fn(
+      () => new Promise<void>((resolve) => (quiet = resolve)),
+    )
+    Object.assign(runtime, { whenQuiet })
+    runtime.listProviders.mockImplementation((async ({ all = false } = {}) =>
+      all ? [kanban, odd] : [kanban]) as typeof runtime.listProviders)
+    const asked = requestMentionView('odd', 'u1')
+    await vi.waitFor(() => expect(whenQuiet).toHaveBeenCalled())
+    expect(getMentionViewState('odd', 'u1')).toEqual({ status: 'loading' })
+    expect(runtime.listProviders).toHaveBeenCalledTimes(1)
+    quiet()
+    await asked
+    expect(getMentionViewState('odd', 'u1')).toMatchObject({ status: 'ready' })
+  })
+
+  it('do not call a provider unknown when the functions could not be read', async () => {
+    const runtime = fakeRuntime({})
+    await loadMentionProviders()
+    runtime.listProviders.mockRejectedValueOnce(new Error('down'))
+    await requestMentionView('calendar', 'x')
+    expect(getMentionViewState('calendar', 'x')).toMatchObject({
+      status: 'error',
+    })
+  })
+
   it('share one call between concurrent readers and cache the answer', async () => {
     const runtime = fakeRuntime({ u1: { id: 'u1', label: 'Fix login' } })
     await Promise.all([

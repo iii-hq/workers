@@ -215,7 +215,7 @@ The human window into the [`memory`](https://github.com/iii-hq/workers/tree/main
 The composer's `@`-mentions and the model picker pull from the engine in real time.
 
 - `coder::search` (shell worker, path-only, fuzzy, `respect_gitignore`, no dot-entries) — the files half of the `@` menu, one call per settled keystroke → [`web/src/lib/file-search.ts`](web/src/lib/file-search.ts)
-- `engine::functions::list` — read once for the whole tab, and again when `engine::on-functions-changed` says it changed → [`web/src/lib/engine-functions.ts`](web/src/lib/engine-functions.ts)
+- `engine::functions::list` — asked for the few functions a page needs, again when `engine::on-functions-changed` says it changed, and for all of them once somebody opens the `@` menu or the palette → [`web/src/lib/engine-functions.ts`](web/src/lib/engine-functions.ts)
 - `router::models::list` — provider-grouped model catalog, refreshed live by observing `router::models::on-changed` → [`web/src/lib/models-catalog.ts`](web/src/lib/models-catalog.ts)
 
 ### Theming

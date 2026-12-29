@@ -5,10 +5,11 @@
  * The whole list is 3 MB on an engine with 7,000 functions, and every other
  * answer on the connection waits behind it. So a page that opens asks for the
  * few functions it needs (`askEngineFunctions`), and only what shows every
- * function reads all of them, when it is opened: the `@` menu, the palette.
- * The Traces pane opens with the console, so it waits until the page has
- * loaded (`readEngineFunctionsWhenQuiet`). Callers at the same time wait for
- * one answer, and that answer is kept until the list changes.
+ * function reads all of them, when it is opened: the `@` menu, the palette,
+ * the allowlist in Settings. What opens with the console and needs them all
+ * waits until the page has loaded (`whenFunctionsQuiet`): the Traces pane, and
+ * a mention nobody seems to provide. Callers at the same time wait for one
+ * answer, and that answer is kept until the list changes.
  *
  * Kept only while a change cannot go unnoticed: `engine::on-functions-changed`
  * must be observed before the list is asked for. So the first read waits until
@@ -229,13 +230,13 @@ export function readEngineFunctions(): Promise<EngineFunctionList> {
 }
 
 /**
- * The same, for a pane that opens with the console and can do without for a
- * moment: asked once the list has been quiet for `SETTLE_MS`. A page that
- * loads registers its callbacks one after another, and each time changes the
- * list. So a quiet list says that the pages are there, their own answers do
- * not have to wait behind this one, and it is not out of date right away.
+ * Before reading every function while the console may still be opening: waits
+ * until the list has been quiet for `SETTLE_MS`. A page that loads registers
+ * its callbacks one after another, and each time changes the list. So a quiet
+ * list says that the pages are there, their own answers do not have to wait
+ * behind this one, and it is not out of date right away.
  */
-export async function readEngineFunctionsWhenQuiet(): Promise<EngineFunctionList> {
+export async function whenFunctionsQuiet(): Promise<void> {
   await watchChanges(await getIiiClient()).decided
   const latest = Date.now() + SETTLE_MAX_MS
   // Somebody else may have asked meanwhile: then there is nothing to wait for.
@@ -244,7 +245,6 @@ export async function readEngineFunctionsWhenQuiet(): Promise<EngineFunctionList
     if (wait <= 0) break
     await new Promise((resolve) => setTimeout(resolve, wait))
   }
-  return readEngineFunctions()
 }
 
 /**

@@ -22,7 +22,10 @@ import {
   mentionColor,
   mentionIcon,
 } from '@/components/chat/mentions/appearance'
-import { loadFunctionsCatalog } from '@/hooks/use-functions-catalog'
+import {
+  loadFunctionsCatalog,
+  useFunctionsLoading,
+} from '@/hooks/use-functions-catalog'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
@@ -150,6 +153,11 @@ export function MentionsPlugin({
   /* Where the highlight should land after a page is revealed. */
   const revealAtRef = useRef<number | null>(null)
   const isOpen = query !== null
+  const functionsLoading = useFunctionsLoading()
+  /* A function's id is being typed and the list is not here yet: the menu says
+ so and keeps Enter, or the message would leave without its pill. */
+  const awaitsFunction =
+    functionsLoading && !scoped && (query?.includes('::') ?? false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new query starts over at the first page.
   useEffect(() => {
@@ -204,9 +212,10 @@ export function MentionsPlugin({
   const openRef = useRef(false)
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
-      menuOpenRef.current = options.length > 0 || scoped !== null
+      menuOpenRef.current =
+        options.length > 0 || scoped !== null || awaitsFunction
     }
-  }, [options, scoped, menuOpenRef])
+  }, [options, scoped, awaitsFunction, menuOpenRef])
 
   /* The typeahead plugin wraps this callback in editor.update() and passes
  the TextNode holding "@<query>" (shouldSplitNodeWithQuery is true inside
@@ -269,7 +278,9 @@ export function MentionsPlugin({
       ? 'searching files…'
       : providerSearching && (query?.trim().length ?? 0) >= PROVIDER_MIN_QUERY
         ? 'searching mentions…'
-        : undefined
+        : functionsLoading
+          ? 'loading functions…'
+          : undefined
 
   return (
     <LexicalTypeaheadMenuPlugin<MentionOption>
@@ -279,7 +290,8 @@ export function MentionsPlugin({
       onOpen={() => {
         openRef.current = true
         if (menuOpenRef)
-          menuOpenRef.current = options.length > 0 || scoped !== null
+          menuOpenRef.current =
+            options.length > 0 || scoped !== null || awaitsFunction
       }}
       onClose={() => {
         openRef.current = false
@@ -293,7 +305,7 @@ export function MentionsPlugin({
       menuRenderFn={(anchorElementRef, props) => {
         if (!anchorElementRef.current) return null
         // A scoped menu shows even while empty: it says what it is doing.
-        if (options.length === 0 && !scoped) return null
+        if (options.length === 0 && !scoped && !awaitsFunction) return null
         return createPortal(
           <MentionMenu
             anchorEl={anchorElementRef.current}
