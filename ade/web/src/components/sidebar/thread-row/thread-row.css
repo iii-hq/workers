@@ -53,3 +53,10 @@
     display: none;
   }
 }
+
+/* On one line they take it from the title. */
+@container conversation-list (max-width: 15rem) {
+  [data-row-variant]:not([data-row-variant="card"]) .thread-row__duration {
+    display: none;
+  }
+}
