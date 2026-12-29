@@ -20,6 +20,7 @@ export default function setup(host: Host) {
     host.pages.register({
       id: 'learn-iii',
       title: 'learn-iii',
+      resumable: true,
       render: (props) => <LearnIiiPage host={host} {...props} />,
     })
   }

@@ -133,6 +133,7 @@ function TourCard({
         {loaded && openStep ? (
           <span className="learn-overlay-count learn-num">
             {index + 1} / {loaded.steps.length}
+            {tour.updating ? ' · Updating…' : null}
           </span>
         ) : null}
         <Button
@@ -182,7 +183,7 @@ function TourCard({
       <footer className="learn-overlay-foot">
         {/* Removing the worker is the last step's business. */}
         {loaded && openStep && index === loaded.steps.length - 1 ? (
-          <RemoveLearnIii host={host} onClose={closeTour} label="Remove this worker" />
+          <RemoveLearnIii host={host} onClose={closeTour} disabled={tour.updating} />
         ) : null}
         {loaded && openStep ? <StepNav tour={tour} index={index} /> : null}
       </footer>
