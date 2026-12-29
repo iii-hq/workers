@@ -103,9 +103,17 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::obscura::install` — download the pinned Obscura (~70 MB, digest
   checked) for `engine: obscura`; waits until done. The worker also does
   this by itself on the first Obscura launch with no binary found.
-- `browser::recording::start` / `browser::recording::stop` — capture a
-  session's live viewport to a webm or mp4 file via ffmpeg; stop returns the
-  path, duration, and frame count. Requires ffmpeg on PATH.
+- `browser::recording::start` / `browser::recording::stop` — record a tab to
+  an mp4 (or webm) in real time, no sound. Leave `path` out: the worker keeps
+  the video and the person decides about it; give one (absolute, in a folder
+  that exists) only when the file has to be somewhere. `stop` returns the
+  `recording` with its id, path and length, and fails when the video is not
+  whole. Needs ffmpeg: `browser::doctor` says in `recording_available`.
+- `browser::recording::keep` — put a recording in Storage; show the person the
+  `uri` it returns (`iii://storage/...`), which opens in the iii apps.
+- `browser::recording::list` / `get` / `read` / `delete` — the recordings the
+  worker still has, by `recording_id`. Old ones go after a week by themselves;
+  delete one only when the person wants it gone.
 - `browser::navigate` — go to a URL and wait for the load. Like a browser, a
   network failure or an empty HTTP error response leaves Chromium's error
   page in the tab: the call returns `ok: false` with `error` set instead of
@@ -366,8 +374,8 @@ call; high volume), `browser::on-network-event`, `browser::on-picked` (a
 human picked an element in the console UI; the event carries a ref that
 `browser::act` accepts directly), `browser::on-handoff-requested` (a session
 is paused waiting for a human; the console surfaces it beside the live
-viewport), `browser::on-handoff-resolved` and
-`browser::on-download-changed`. These take no args: narrow to one tab with a
+viewport), `browser::on-handoff-resolved`, `browser::on-download-changed` and
+`browser::on-recording-changed`. These take no args: narrow to one tab with a
 filter on `input.session_id`, or leave filters out to hear every tab.
 Two functions are not tied to a tab. `browser::on-crawl-item` is called once
 per crawled page of a `browser::crawl` and once when it ends, with args
