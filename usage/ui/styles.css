@@ -256,6 +256,11 @@
 
 /* ── the export ─────────────────────────────────────────────────────── */
 
+[data-iii-ui='usage'] .usage-ui-weeks {
+  max-height: 40vh;
+  overflow: auto;
+}
+
 [data-iii-ui='usage'] .usage-ui-file {
   height: 40vh;
   margin: 0;

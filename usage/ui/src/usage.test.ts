@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentName, modelName } from './names'
-import { amount, atLeast, chart, fileName, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
+import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
 
 const used = (model: string, cost: number, input = 10): ModelUsed => ({
   model,
@@ -153,15 +153,5 @@ describe('what is written', () => {
   it('counts days in UTC, today among them', () => {
     expect(period(7, Date.UTC(2026, 11, 28, 23, 59))).toEqual({ from: '2026-12-22', to: '2026-12-28' })
     expect(period(90, Date.UTC(2026, 11, 28)).from).toBe('2026-09-30')
-  })
-})
-
-describe('the export', () => {
-  it('is called after its weeks alone', () => {
-    const weeks = (...names: string[]) => ({ weeks: names.map((week) => ({ week })) })
-    expect(fileName(weeks('2026-W50', '2026-W51', '2026-W52'))).toBe('iii-usage-2026-W50-W52.json')
-    expect(fileName(weeks('2026-W53', '2027-W01'))).toBe('iii-usage-2026-W53-2027-W01.json')
-    expect(fileName(weeks('2026-W52'))).toBe('iii-usage-2026-W52.json')
-    expect(fileName(weeks('../x', '2026-W52'))).not.toContain('/')
   })
 })

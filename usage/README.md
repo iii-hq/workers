@@ -55,12 +55,14 @@ that says how many. The browser keeps nothing of it but which view and period yo
 ## An export for an estimate
 
 "How many subscriptions would we need?" can be worked out from what was used so far. On the Usage page, **Export for an
-estimate** shows a file and saves it, and you hand it over yourself: the tokens and the cost of weeks that are over, by
-provider and model. They are the sums of everybody who uses the engine.
+estimate** shows the tokens and the cost of weeks that are over, saves them as a file with every provider and model (JSON,
+or CSV for a spreadsheet), and you hand it over yourself. They are the sums of everybody who uses the engine. **Show the
+file** shows its text, letter by letter what is saved.
 
-It has no calls and no function, and only names from a list: a model that isn't on [the list of public ones](../packages/public-models) is "other model". Tokens are
-rounded to thousands and the cost to cents. Of the days it has the sum of each week's busiest one, without saying which;
-you can put every day in, which shows on which days you worked. It's for the person: the page has it.
+It has no calls and no function, and only names from a list: a model that isn't on
+[the list of public ones](../packages/public-models) is "other model". Tokens are rounded to thousands and the cost to
+cents. Of the days, the JSON has the sum of each week's busiest one, without saying which; you can put every day in, which
+shows on which days you worked. It's for the person: the page has it.
 
 ## What the numbers say
 
