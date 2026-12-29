@@ -324,6 +324,11 @@ async fn what_no_longer_fits_is_left_to_git() {
             write(&hook, "#!/bin/sh\n", 0o755);
             f.commit();
         }),
+        ("a-hook-only-in-the-main-checkout", |f| {
+            git(&f.repo, &["config", "core.hooksPath", "hooks"]);
+            let hook = f.repo.join("hooks/post-index-change");
+            write(&hook, "#!/bin/sh\n", 0o755);
+        }),
         ("attributes-of-a-branch", |f| {
             git(&f.repo, &["config", "attr.tree", "main"]);
         }),
