@@ -184,9 +184,13 @@ struct Deletes {
 
 impl Deletes {
     fn add(&mut self, key: u64, at: DateTime<Utc>) {
-        if self.at.insert(key, at).is_none() {
-            self.order.push_back(key);
+        if let Some(last) = self.at.get_mut(&key) {
+            // They may be told in any order.
+            *last = at.max(*last);
+            return;
         }
+        self.at.insert(key, at);
+        self.order.push_back(key);
         if self.order.len() > DELETES_KEPT
             && let Some(oldest) = self.order.pop_front()
         {
@@ -511,8 +515,12 @@ impl Latest {
     }
 
     /// What a notifications source tells. It may come late or twice, so it
-    /// loses against anything newer.
+    /// loses against anything newer. An old version's end is no file's: when
+    /// it was the last one after all, the next reading says so.
     pub fn heard(&self, event: &ObjectEventNormalized) {
+        if event.old_version {
+            return;
+        }
         let at = match event.event_kind {
             EventKind::Created => event.created_at,
             EventKind::Deleted => event.deleted_at,

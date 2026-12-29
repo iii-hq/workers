@@ -138,6 +138,7 @@ fn object(kind: EventKind, bucket: &str, key: &str) -> ObjectEventNormalized {
         created_at: None,
         deleted_at: None,
         event_kind: kind,
+        old_version: false,
         raw_event_id: format!("raw-{key}"),
     }
 }

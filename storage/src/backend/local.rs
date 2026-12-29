@@ -919,6 +919,7 @@ impl LocalBackend {
             created_at: Some(metadata.last_modified),
             deleted_at: None,
             event_kind: EventKind::Created,
+            old_version: false,
             raw_event_id: random_event_id(),
         };
         self.service.emit(&self.store.bucket_root, event);
@@ -934,6 +935,7 @@ impl LocalBackend {
             created_at: None,
             deleted_at: Some(Utc::now()),
             event_kind: EventKind::Deleted,
+            old_version: false,
             raw_event_id: random_event_id(),
         };
         self.service.emit(&self.store.bucket_root, event);

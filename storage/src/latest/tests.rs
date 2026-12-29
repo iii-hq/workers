@@ -736,6 +736,7 @@ fn event(kind: EventKind, key: &str, at: DateTime<Utc>) -> ObjectEventNormalized
         created_at: created.then_some(at),
         deleted_at: (!created).then_some(at),
         event_kind: kind,
+        old_version: false,
         raw_event_id: "e".into(),
     }
 }
@@ -779,6 +780,147 @@ async fn what_a_notifications_source_tells_enters_unless_it_is_old_news() {
     latest.heard(&event(Created, "short.png", ago(10)));
     assert_eq!(keys(&ask(&state, json!({})).await)[0], "short.png");
     assert_eq!(shelf.readings(), 1);
+}
+
+/// A bucket with three files, read, and what `tell` told of it after that.
+async fn keys_after(tell: impl FnOnce(&dyn Fn(Value))) -> Vec<String> {
+    use crate::events::normalize::{normalize_gcs, normalize_r2, normalize_s3};
+    let shelf = MemoryBackend::with(files(3));
+    let (state, _) = plain(&[("a", &shelf)]).await;
+    ask(&state, json!({})).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let bucket = |_: &str| Some("a".to_string());
+    tell(&|message| {
+        let events = if message.get("Records").is_some() {
+            normalize_s3(&message, &bucket).unwrap()
+        } else if message.get("attributes").is_some() {
+            vec![normalize_gcs(&message, &bucket).unwrap()]
+        } else {
+            vec![normalize_r2(&message, &bucket).unwrap()]
+        };
+        for event in &events {
+            state.latest.heard(event);
+        }
+    });
+    let answer = ask(&state, json!({})).await;
+    assert_eq!(shelf.readings(), 1);
+    keys(&answer).into_iter().map(str::to_string).collect()
+}
+
+fn seconds_ago(seconds: i64) -> String {
+    (Utc::now() - chrono::Duration::seconds(seconds)).to_rfc3339()
+}
+
+/// A GCS message, with `more` among its attributes.
+fn gcs(kind: &str, key: &str, ago: i64, more: Value) -> Value {
+    let mut message = json!({
+        "messageId": "1",
+        "attributes": {
+            "eventType": kind,
+            "eventTime": seconds_ago(ago),
+            "bucketId": "acme-files",
+            "objectId": key,
+        },
+        "data": { "name": key, "size": "5", "etag": format!("{kind}-{ago}") },
+    });
+    let attributes = message["attributes"].as_object_mut().unwrap();
+    attributes.extend(more.as_object().unwrap().clone());
+    message
+}
+
+fn r2(action: &str, key: &str, ago: i64) -> Value {
+    json!({
+        "action": action,
+        "bucket": "acme-files",
+        "object": { "key": key, "size": 5, "eTag": "e" },
+        "eventTime": seconds_ago(ago),
+    })
+}
+
+fn s3(name: &str, key: &str, ago: i64, version: Value) -> Value {
+    let mut object = json!({ "key": key, "size": 5, "eTag": "e" });
+    if version != "none" {
+        object["versionId"] = version;
+    }
+    json!({ "Records": [{
+        "eventName": name,
+        "eventTime": seconds_ago(ago),
+        "s3": { "bucket": { "name": "acme-files" }, "object": object },
+    }] })
+}
+
+const UNTOUCHED: [&str; 3] = ["in/00002.txt", "in/00001.txt", "in/00000.txt"];
+const WITHOUT_THE_LAST: [&str; 2] = ["in/00001.txt", "in/00000.txt"];
+
+#[tokio::test(start_paused = true)]
+async fn a_file_replaced_in_gcs_stays_in_whatever_order_it_is_told() {
+    // Without versions the old one is deleted, with them it is archived.
+    for gone in ["OBJECT_DELETE", "OBJECT_ARCHIVE"] {
+        let written = gcs(
+            "OBJECT_FINALIZE",
+            "in/00000.txt",
+            30,
+            json!({ "overwroteGeneration": "1" }),
+        );
+        let replaced = gcs(
+            gone,
+            "in/00000.txt",
+            30,
+            json!({ "overwrittenByGeneration": "2" }),
+        );
+        for order in [[&written, &replaced], [&replaced, &written]] {
+            let keys = keys_after(|tell| order.into_iter().cloned().for_each(tell)).await;
+            assert_eq!(keys, ["in/00000.txt", "in/00002.txt", "in/00001.txt"]);
+        }
+        let keys = keys_after(|tell| tell(gcs(gone, "in/00002.txt", 30, json!({})))).await;
+        assert_eq!(keys, WITHOUT_THE_LAST, "deleted, not replaced");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_event_counts_from_when_it_happened() {
+    // Before any file here was written.
+    let ago = 20 * 365 * 24 * 60 * 60;
+    let old = ["in/00002.txt", "in/00001.txt", "in/00000.txt", "old.png"];
+    let keys = keys_after(|tell| {
+        tell(gcs("OBJECT_FINALIZE", "old.png", ago, json!({})));
+        // Of files written again since.
+        tell(gcs("OBJECT_FINALIZE", "in/00000.txt", ago, json!({})));
+        tell(gcs("OBJECT_DELETE", "in/00002.txt", ago, json!({})));
+    });
+    assert_eq!(keys.await, old);
+    let keys = keys_after(|tell| {
+        tell(r2("PutObject", "old.png", ago));
+        tell(r2("PutObject", "in/00000.txt", ago));
+        tell(r2("DeleteObject", "in/00002.txt", ago));
+    });
+    assert_eq!(keys.await, old);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_version_deleted_in_s3_leaves_the_file() {
+    let deleted = |name: &'static str, version: Value| {
+        keys_after(move |tell| tell(s3(name, "in/00002.txt", 30, version)))
+    };
+    let delete = "ObjectRemoved:Delete";
+    assert_eq!(deleted(delete, json!("v1")).await, UNTOUCHED);
+    // Without versions there is none to name.
+    for version in [json!("none"), json!(null), json!(""), json!("null")] {
+        assert_eq!(deleted(delete, version).await, WITHOUT_THE_LAST);
+    }
+    // With them, a delete that names none leaves a marker, which has one.
+    let marked = deleted("ObjectRemoved:DeleteMarkerCreated", json!("v3"));
+    assert_eq!(marked.await, WITHOUT_THE_LAST);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_delete_told_late_does_not_make_room_for_a_ghost() {
+    let keys = keys_after(|tell| {
+        tell(s3("ObjectRemoved:Delete", "ghost.png", 10, json!("none")));
+        tell(s3("ObjectRemoved:Delete", "ghost.png", 50, json!("none")));
+        tell(s3("ObjectCreated:Put", "ghost.png", 30, json!("none")));
+    });
+    assert_eq!(keys.await, UNTOUCHED);
 }
 
 #[test]

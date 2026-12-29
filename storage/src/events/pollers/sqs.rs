@@ -166,6 +166,7 @@ mod tests {
             created_at: None,
             deleted_at: None,
             event_kind: EventKind::Created,
+            old_version: false,
             raw_event_id: "".into(),
         };
         assert!(matches_direction(&ev, EventKind::Created));
