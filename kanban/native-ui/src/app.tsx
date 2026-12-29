@@ -1,30 +1,41 @@
 /**
- * The kanban worker's native app for the iii app (ide/projects/
- * kanban-native-ui/design.md): the board as lanes, a ticket with its
- * conversation, new tickets, filters, and the releases and projects to read.
- * Published by src/native_ui.rs as kanban/native.js; it needs catalogue 2
- * (Markdown, Lanes, named hues, drag and drop, ListDetail.listFill).
+ * The kanban worker's native app for the iii app: the pulse of every project
+ * and of one, the board by state, the list, a ticket with what it asks and
+ * its conversation, new tickets and projects, filters, and the releases and
+ * projects to read; and the six widgets for Home. Published by
+ * src/native_ui.rs as kanban/native.js; it needs catalogue 8 (Ring, Road,
+ * Tiles, a Sentence that steps, a Chart that goes on past today).
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { DayPage } from './pages/day'
 import { FiltersPage } from './pages/filters'
+import { MilestonePage } from './pages/milestone'
 import { NewPage } from './pages/new'
+import { NewProjectPage } from './pages/new-project'
+import { OwnProjectPage } from './pages/own-project'
 import { PickPage } from './pages/pick'
 import { ProjectsPage, ReleasesPage } from './pages/plan'
 import { RootPage } from './pages/root'
 import { TextPage } from './pages/text'
 import { TicketPage } from './pages/ticket'
+import { done, far, lands, milestone, waits, working } from './widgets'
 
 defineApp({
-  catalog: 2,
+  catalog: 8,
   pages: {
     root: RootPage,
     ticket: TicketPage,
+    project: OwnProjectPage,
     new: { component: NewPage, modal: true },
+    'new-project': { component: NewProjectPage, modal: true },
+    milestone: { component: MilestonePage, modal: true },
+    day: { component: DayPage, modal: true },
     text: TextPage,
     pick: PickPage,
     filters: FiltersPage,
     releases: ReleasesPage,
     projects: ProjectsPage,
   },
+  widgets: { waits, far, lands, milestone, done, working },
 })

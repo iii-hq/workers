@@ -352,6 +352,7 @@ harness::hook::on-post-turn  asks
 harness::hook::on-pre-call  asks
 harness::hook::on-pre-generate  asks
 harness::hook::on-pre-turn  asks
+harness::hooks::list  asks
 harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
@@ -714,12 +715,18 @@ session::set-harness  asks
 session::set-meta  never
 session::set-status  asks
 session::sizes  read
+session::store::add-attachment  never
+session::store::append-upload  never
 session::store::commit-append  never
+session::store::copy-attachment  never
+session::store::create-upload  never
 session::store::delete-active-leaf  never
 session::store::delete-attachment  never
 session::store::delete-attachments  never
 session::store::delete-entries  never
 session::store::delete-meta  never
+session::store::delete-upload  never
+session::store::finish-upload  never
 session::store::get-active-leaf  never
 session::store::get-attachment  never
 session::store::get-entries  never
@@ -729,15 +736,22 @@ session::store::list-attachments  never
 session::store::list-entries  never
 session::store::list-entry-summaries  never
 session::store::list-metas  never
+session::store::list-uploads  never
 session::store::on-events  never
 session::store::publish-events  never
 session::store::put-attachment  never
 session::store::put-entry  never
 session::store::put-meta  never
+session::store::read-attachment  never
 session::store::set-active-leaf  never
 session::store::stored-sizes  never
 session::unarchive  asks
 session::update-message  never
+session::upload-abort  asks
+session::upload-chunk  asks
+session::upload-finish  asks
+session::upload-start  asks
+session::upload-status  asks
 slack::assistant::set-status  each time
 slack::assistant::set-suggested-prompts  each time
 slack::assistant::set-title  each time
@@ -809,6 +823,8 @@ tailscale::devices::routes::list  asks
 tailscale::devices::routes::set  each time
 tailscale::devices::tags::set  each time
 tailscale::disconnect  each time
+tailscale::dns::config::get  asks
+tailscale::dns::config::set  each time
 tailscale::dns::query  asks
 tailscale::dns::status  read
 tailscale::drive::list  asks
@@ -821,6 +837,10 @@ tailscale::file::receive  asks
 tailscale::file::send  each time
 tailscale::file::targets  asks
 tailscale::ip  read
+tailscale::keys::create  each time
+tailscale::keys::delete  each time
+tailscale::keys::get  asks
+tailscale::keys::list  asks
 tailscale::lock::status  asks
 tailscale::login  each time
 tailscale::logout  each time
@@ -837,7 +857,16 @@ tailscale::serve::reset  each time
 tailscale::share  each time
 tailscale::share::stop  asks
 tailscale::status  read
+tailscale::tailnet::settings::get  asks
+tailscale::tailnet::settings::set  each time
 tailscale::update  each time
+tailscale::users::approve  each time
+tailscale::users::delete  each time
+tailscale::users::get  asks
+tailscale::users::list  asks
+tailscale::users::restore  each time
+tailscale::users::role::set  each time
+tailscale::users::suspend  each time
 tailscale::version  read
 tailscale::whois  asks
 telegram-bot::on-config-change  asks
