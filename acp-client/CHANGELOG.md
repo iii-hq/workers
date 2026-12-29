@@ -179,6 +179,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `resets_at_ms`. For the time the worker reads Antigravity's own database of the
   conversation, read-only; without it the sentence names no time. An error there
   that is another one fails the turn with the server's sentence instead.
+- **Antigravity's steps show as one checklist.** Each `update_steps` call
+  updates the plan in the chat. An unfamiliar input stays a tool card.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
@@ -284,6 +286,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name is. With more than one picture, each comes behind its name, for agents
   that take pictures. The prompt of a message without such a file is the same as
   before.
+- **Antigravity no longer updates itself when the worker starts it.** Kiro's
+  updater stays off for probes and session lists, which can interrupt an
+  install. An entry's `env` can override both defaults.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
@@ -343,6 +348,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   server's sentence. When the database can't be read, the log says why.
 - **After a stop, Antigravity answers the next message, not the one before.**
   It goes on in a new process, in the same session where it can open that again.
+- **Stop reaches the sub-agents of fx.** After fx answers the cancelled
+  prompt, the worker closes the session where supported and stops the
+  process. The next message reopens the same session when fx can.
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are
@@ -380,6 +388,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
   it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
   It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A Kilo turn no longer hangs when its model wants to ask something.** Kilo
+  offered the model a tool whose question reached no client, so the turn waited
+  until `turn_idle_timeout_s`. It is now started with `KILO_CLIENT=acp`, unless
+  its entry sets that itself, and asks in its reply.
 - **A whole number is checked and sent as typed.** In a question card's number field, digits
   past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
   whole-number field now takes only what can be sent as an integer, and a bound is the

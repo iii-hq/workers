@@ -861,6 +861,7 @@ async fn by_command(
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
     let cwd = held.tmp.as_ref().expect("the folder was made").path();
     let spec = SpawnSpec {
+        short: false,
         command: &entry.command,
         args: &args,
         env: &env,
@@ -1017,6 +1018,7 @@ async fn start(
     let grace = manager.options.probe.stop_grace;
     let (engine_url, path) = (manager.iii_url(), manager.agent_path_for(entry));
     let spec = SpawnSpec {
+        short: false,
         command: &entry.command,
         args: &entry.args,
         env: &entry.env,

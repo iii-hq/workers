@@ -23,8 +23,10 @@ use crate::quota;
 use crate::report::Failure;
 use crate::rpc::Inbound;
 
+pub(crate) use checklist::Checklist;
 use files::{Identity, Places};
 
+mod checklist;
 mod errors;
 mod files;
 mod steps;

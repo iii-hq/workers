@@ -123,6 +123,7 @@ async fn run(
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
     let spec = SpawnSpec {
+        short: true,
         command: &entry.command,
         args: &entry.args,
         env: &entry.env,

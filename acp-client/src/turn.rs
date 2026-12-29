@@ -19,7 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, Habits, Modes};
+use crate::habits::{self, AfterStop, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
@@ -690,6 +690,7 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
+                short: false,
                 command: &entry.command,
                 args: &entry.args,
                 env: &env,
@@ -776,6 +777,7 @@ impl Turn {
                     between,
                     named: Named::default(),
                     steps_since: None,
+                    checklist: Habits::of(&self.entry).checklist(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -2312,8 +2314,13 @@ impl Turn {
         }
         if kill_at.is_some() {
             // The row keeps the agent session: the next turn opens it again.
-            if Habits::of(&self.entry).ends_with_a_stop {
-                self.stop_live(slot).await;
+            match Habits::of(&self.entry).after_stop {
+                AfterStop::Keep => {}
+                AfterStop::Restart => self.stop_live(slot).await,
+                AfterStop::CloseAndRestart => {
+                    live.close_session().await;
+                    self.stop_live(slot).await;
+                }
             }
             return Ok(StopReason::Aborted);
         }
@@ -2455,7 +2462,7 @@ impl Turn {
                 .await;
             return None;
         }
-        let mut update = update;
+        let mut update = live.checklist.read(update)?;
         if let Some(notes) = &mut self.notes {
             if let Some(tail) = notes.filter(&mut update) {
                 self.write_prepared(&tail).await;

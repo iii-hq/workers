@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::antigravity::Watch;
+use crate::antigravity::{Checklist, Watch};
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
@@ -28,15 +28,25 @@ pub(crate) struct Habits {
     /// It drops a `session/cancel` that comes before it began the prompt, and
     /// runs the turn to its end.
     pub(crate) drops_early_cancel: bool,
-    /// After a stop its next answer can belong to the message before, so the
-    /// conversation goes on in a new process.
-    pub(crate) ends_with_a_stop: bool,
+    pub(crate) after_stop: AfterStop,
     /// It keeps the steps of a conversation in a database of its own, which
     /// says more about a prompt's end than its answer does ([`Watch`]).
     keeps_steps: bool,
+    /// It sends its plan as calls of `update_steps`.
+    update_steps: bool,
     pub(crate) modes: Modes,
     /// How this program can take a message on ACP version 1.
     pub(crate) steer: Option<Steer>,
+}
+
+/// What to do once the cancelled prompt has answered.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AfterStop {
+    Keep,
+    /// Antigravity's next answer can belong to the message before.
+    Restart,
+    /// fx stops waiting for reports on cancel. Close stops the sub-agents.
+    CloseAndRestart,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -82,8 +92,9 @@ const NONE: Habits = Habits {
     models_come_late: false,
     names_missing_model: false,
     drops_early_cancel: false,
-    ends_with_a_stop: false,
+    after_stop: AfterStop::Keep,
     keeps_steps: false,
+    update_steps: false,
     modes: CODEX,
 };
 
@@ -91,8 +102,9 @@ const NONE: Habits = Habits {
 const ANTIGRAVITY: Habits = Habits {
     steer: Some(Steer::Prompt),
     writes: &[OptionKind::Model],
-    ends_with_a_stop: true,
+    after_stop: AfterStop::Restart,
     keeps_steps: true,
+    update_steps: true,
     ..NONE
 };
 
@@ -102,6 +114,7 @@ const ANTIGRAVITY: Habits = Habits {
 /// only what the person picks.
 const FX: Habits = Habits {
     steer: Some(Steer::Fx),
+    after_stop: AfterStop::CloseAndRestart,
     writes: &[OptionKind::Mode],
     // `code` has fx review its own calls.
     modes: Modes {
@@ -163,6 +176,10 @@ impl Habits {
             "kiro-cli" => &KIRO,
             _ => &NONE,
         }
+    }
+
+    pub(crate) fn checklist(&self) -> Checklist {
+        Checklist::new(self.update_steps)
     }
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {

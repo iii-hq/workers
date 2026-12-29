@@ -52,6 +52,7 @@ pub const SAID_ALOUD: &str = "[Said aloud here since ";
 /// The replayed updates kept so far, newest last, with their sizes.
 #[derive(Debug, Default)]
 pub struct Replay {
+    checklist: crate::antigravity::Checklist,
     updates: VecDeque<(Value, usize)>,
     total: usize,
     /// Older updates went to stay under `MAX_REPLAY_BYTES`.
@@ -557,6 +558,7 @@ impl Manager {
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
         let spec = SpawnSpec {
+            short: false,
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,
@@ -580,7 +582,10 @@ impl Manager {
                 }
                 Err(SpawnError::Failed(e)) => return Loaded::Failed(e),
             };
-            let mut replay = Replay::default();
+            let mut replay = Replay {
+                checklist: crate::habits::Habits::of(entry).checklist(),
+                ..Replay::default()
+            };
             let outcome = async {
                 let (session, replay) = (agent_session_id, &mut replay);
                 let params = wire::initialize_params(offer);
@@ -700,7 +705,9 @@ fn taken(rpc: &RpcClient, replay: &mut Replay, session: &str, message: Inbound) 
         Inbound::Notification { method, mut params }
             if method == "session/update" && params["sessionId"] == session =>
         {
-            replay.push(params["update"].take());
+            if let Some(update) = replay.checklist.read(params["update"].take()) {
+                replay.push(update);
+            }
         }
         Inbound::Notification { .. }
         | Inbound::Fence(_)

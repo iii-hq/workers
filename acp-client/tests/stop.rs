@@ -438,13 +438,19 @@ async fn the_time_to_the_kill_runs_from_the_stop_not_from_the_held_cancel() {
     assert_eq!(live_sessions(&s).await, 0);
 }
 
-/// After a stop Antigravity's next answer can belong to the message before:
-/// it goes on in a new process, in the same session.
+/// With no close or resume, fx and Antigravity still need a fresh process.
+/// Keep the session when load is offered and warn only when it isn't.
 #[cfg(unix)]
 #[tokio::test]
-async fn antigravity_goes_on_in_a_new_process_after_a_stop() {
+async fn a_stop_reopens_the_session_with_load_when_there_is_no_resume() {
     let stops = json!({"updates": [msg("partial")], "then": "stall"});
-    for (name, loads, left) in [("agy", true, 0), ("agy", false, 0), ("other", true, 1)] {
+    for (name, loads, left) in [
+        ("agy", true, 0),
+        ("agy", false, 0),
+        ("fx", true, 0),
+        ("fx", false, 0),
+        ("other", true, 1),
+    ] {
         let script = json!({
             "answers": {"initialize": {"result": {"protocolVersion": 1,
                 "agentCapabilities": {"loadSession": loads}}}},
@@ -457,6 +463,7 @@ async fn antigravity_goes_on_in_a_new_process_after_a_stop() {
         cancel(&s, "s1", "t1").await;
         assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
         assert_eq!(live_sessions(&s).await, left, "{name}");
+        assert!(logged(&s, "session/close").is_empty());
 
         s.turn("s1", "t2", json!({})).await.unwrap();
         streamed_partial(&s, "t2").await;
@@ -467,5 +474,41 @@ async fn antigravity_goes_on_in_a_new_process_after_a_stop() {
         // An agent that can't open it again starts anew, and the chat says so.
         let told = entry(&s, "e_t2_no_resume").is_some();
         assert_eq!(told, left == 0 && !loads, "{name}");
+    }
+}
+
+/// Cancel alone leaves fx's sub-agents working. Even a refused close must
+/// end the process without losing the conversation or turning Stop into an error.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_closes_fx_and_the_next_message_resumes_without_a_warning() {
+    for refuses in [false, true] {
+        let (_dir, agent) = as_program("fx");
+        let mut script = json!({"prompts": [{"then": "stall"}]});
+        if refuses {
+            script["answers"] =
+                json!({"session/close": {"error": {"code": -32603, "message": "busy"}}});
+        }
+        let s = boot(script, agent, fast_run()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        prompted(&s).await;
+        cancel(&s, "s1", "t1").await;
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        assert_eq!(live_sessions(&s).await, 0);
+        assert_eq!(
+            logged(&s, "session/close"),
+            [json!({"sessionId": "fake-1"})]
+        );
+        let methods = s.methods();
+        assert!(methods.ends_with(&["session/cancel".into(), "session/close".into()]));
+
+        s.agent
+            .rewrite(json!({"prompts": [{"updates": [msg("ok")]}]}));
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+        assert_eq!(logged(&s, "session/new").len(), 1);
+        assert_eq!(logged(&s, "session/resume")[0]["sessionId"], "fake-1");
+        assert_eq!(logged(&s, "session/prompt")[1]["sessionId"], "fake-1");
+        assert!(entry(&s, "e_t2_no_resume").is_none());
     }
 }
