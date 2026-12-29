@@ -5,7 +5,9 @@
 #   '*::list'          → allow any worker's ::list leaf
 #   '!function_id'     → deny (quote required — bare ! is YAML tag syntax)
 #   no match           → needs_approval
-# Harness loads via config `permissions_path` and hot-reloads on save.
+# No worker loads this file when it runs: the policy in force is the
+# `approval-gate` configuration entry. Tests of fp keep the calls it refuses as
+# steps in line with the denies here.
 
 version: 1
 
@@ -143,6 +145,13 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  # The person's background commands (chat-harnesses H26): their output and
+  # stop, for the apps through the harness. `shell::list` leaves command lines
+  # out because one can hold a secret; these carry them. The harness, fp and
+  # code-runner refuse them whatever a policy says.
+  - '!shell::background::*'
+  - '!iii::background::*'
+  - '!harness::background::*'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -699,11 +708,9 @@ rules:
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
   - directory::registry::workers::info
-  # Read-only worktree registry surface; mutating worktree ops stay
-  # approval-gated (see the deny block above).
-  - worktree::list
-  - worktree::get
-  - worktree::status
+  # worktree: says whether a path is a usable repository. The rest stays
+  # approval-gated (see the deny block above), the reads list, get and status
+  # too: each runs git over all the files of the worktrees it is asked about.
   - worktree::validate
   # kanban: reads plus the ticket working loop (claim, report, move) that the
   # bundled agent profiles run — see kanban/skills/kanban-tickets.md.
@@ -958,12 +965,14 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create/branch create/commit create) and
-  # the escape hatches
-  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
-  # including writes) stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search,
+  # and gist revisions/comments) are safe reads. Mutations (create/
+  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
+  # create/branch create/commit create, and every gist write) and the escape
+  # hatches (github::exec — arbitrary gh commands; github::api — any REST
+  # endpoint including writes) stay at the needs_approval default. So do
+  # github::gist::list, which returns the links of secret gists (they open
+  # without a login), and github::gist::view, which returns their contents.
   - github::info
   - github::pr::list
   - github::pr::view
@@ -988,6 +997,8 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind its native UI; that UI's writes (issue::reopen,
   # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
   # pr::viewed) keep needs_approval.
@@ -1084,6 +1095,7 @@ rules:
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the
