@@ -229,6 +229,8 @@ acts. Every item carries `event_id`; fetch the full event with
 Timing: a digest is sent after `quiet_ms` (15s) without new items, and never
 later than `max_wait_ms` (2min) after its first item. `max_items` (30) bounds the
 payload; extra items are counted in `omitted_items`, failed checks before the rest.
+A comment that a bot edits again and again comes once, with its last text, when it
+stands still; the result of a known review bot comes at once.
 
 ## Watch lifetime follows its listeners
 

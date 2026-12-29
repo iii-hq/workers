@@ -6,6 +6,7 @@ mod again;
 #[cfg(test)]
 mod again_tests;
 mod api_error;
+mod edits;
 pub mod ends;
 #[cfg(test)]
 mod ends_tests;
@@ -523,6 +524,8 @@ impl Service {
                         ));
                     }
                     self.store()?.change(|data| {
+                        // What is held is older: before the news of this delivery.
+                        held::tell(data, &policy, Utc::now().timestamp_millis());
                         for (watch_id, snapshot) in updates {
                             let Some(w) = data.watches.get_mut(&watch_id) else {
                                 continue;
@@ -623,6 +626,7 @@ impl Service {
             .jobs
             .keys()
             .filter(|id| {
+                if edits::waits(id) { return false; }
                 if matches!(data.jobs.get(id), Some(Job::ReviewNotify { due_at, .. }) if *due_at > now_ms) { return false; }
                 data.publications
                     .get(id)

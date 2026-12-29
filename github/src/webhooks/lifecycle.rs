@@ -915,10 +915,18 @@ impl Service {
             tracing::info!(watches = ?orphaned, "stopped watches that stayed without listeners past the grace period");
         }
         let data = self.store()?.read()?;
-        if !held::heard_again(&data).is_empty() {
+        let edits_wait = data.jobs.keys().any(|id| edits::waits(id));
+        if edits_wait || !held::heard_again(&data).is_empty() {
             let policy = self.policy(&data).await;
             self.store()?.change(|d| {
-                held::tell(d, &policy, Utc::now().timestamp_millis());
+                let now = Utc::now().timestamp_millis();
+                held::tell(d, &policy, now);
+                // Of a watch that is looked at, the next look says it.
+                let looked_at = |w: &Watch| w.live() && self.looks_at(w.spec.topic);
+                let watches = d.watches.clone();
+                edits::settle(d, &policy, now, |edit, quiet_until, _| {
+                    quiet_until <= now && !watches.get(&edit.watch_id).is_some_and(looked_at)
+                });
                 Ok(())
             })?;
         }

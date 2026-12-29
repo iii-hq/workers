@@ -1,10 +1,12 @@
 //! One issue, as a look found it, and what of it is news.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use super::News;
 use super::read::{delivery, lower, nodes, said, string, user};
-use super::remarks::{Remark, remember, written};
+use super::remarks::{Remark, all_comments, remember, written};
 use crate::reads::gh::Problem;
 use crate::webhooks::issues::{IssueSnapshot, LinkedPullRequest};
 use crate::webhooks::normalize;
@@ -31,6 +33,8 @@ pub(crate) struct IssueLook {
     state: IssueSnapshot,
     /// Comments, and what was done to the issue, the oldest first.
     remarks: Vec<Remark>,
+    /// The ids of all its comments, when this look can say so.
+    pub(super) comments: Option<BTreeSet<String>>,
     /// What the login may not read of it, as `health` says it.
     kept_back: Option<String>,
 }
@@ -89,6 +93,7 @@ impl IssueLook {
                 updated_at: node["updatedAt"].as_str().map(str::to_owned),
             },
             remarks,
+            comments: all_comments(node),
             kept_back: said(kept),
         }
     }

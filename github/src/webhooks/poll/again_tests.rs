@@ -8,7 +8,7 @@ const WORDS: &str = "one more thing";
 
 /// Its observers get digests. Without `ignore_self`, which would ask GitHub who
 /// is signed in.
-async fn watched() -> Fake {
+pub(super) async fn watched() -> Fake {
     let fake = Fake::started().await;
     let mut cfg = (**fake.s.cell.read().await).clone();
     cfg.webhooks.notifications = NotificationPolicy {

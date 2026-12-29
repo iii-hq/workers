@@ -59,7 +59,10 @@ pub struct NotificationPolicy {
     /// profile, which has no such event.
     pub notify_all_passed: bool,
     /// agent_actionable: also tell what a bot changed in a comment it wrote
-    /// before. Review bots known to put their result there are always told.
+    /// before, once it stands still: only the last text, when a later look finds it
+    /// unchanged or, with webhooks, after `max_wait_ms` without another edit, and
+    /// after 30 minutes at the latest. Review bots known to put their result there
+    /// are always told, at once.
     pub notify_bot_edits: bool,
     /// Runtime-only login used by ignore_self. Never configured or persisted.
     #[serde(skip)]

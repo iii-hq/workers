@@ -5,12 +5,14 @@
 //! [`normalize`](crate::webhooks::normalize) and the notification policies
 //! treat both alike.
 
+use std::collections::BTreeSet;
+
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::Thing;
 use super::issue::{ISSUE, IssueLook};
-use super::remarks::{Remark, remarks, remember};
+use super::remarks::{Remark, all_comments, remarks, remember};
 use crate::config::Config;
 use crate::items::format::Kind;
 use crate::items::seen;
@@ -139,6 +141,8 @@ pub(crate) struct Look {
     pub required: Option<Vec<String>>,
     /// `None`: not asked for.
     remarks: Option<Vec<Remark>>,
+    /// The ids of all its comments, when this look can say so.
+    comments: Option<BTreeSet<String>>,
 }
 
 pub(crate) enum Found {
@@ -147,6 +151,13 @@ pub(crate) enum Found {
 }
 
 impl Found {
+    /// The ids of all comments there are, when this look can say so.
+    pub fn comments(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::PullRequest(look) => look.comments.as_ref(),
+            Self::Issue(look) => look.comments.as_ref(),
+        }
+    }
     /// How the thing of the ended watch `w` is now, when it is done: then the
     /// watch does not start again. `stop_on`: what the call asks for.
     pub fn done(&self, w: &mut Watch, stop_on: StopOn) -> Result<Option<Snapshot>> {
@@ -341,6 +352,7 @@ impl Look {
             expected,
             required: None,
             remarks: node.get("comments").map(|_| remarks(node)),
+            comments: all_comments(node),
         }
     }
 

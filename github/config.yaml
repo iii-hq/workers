@@ -27,7 +27,8 @@ webhooks:
     profile: agent_actionable
     # Ignore the agent's own comments; its gh login is discovered automatically.
     ignore_self: true
-    # Bots that keep one comment and report by editing it.
+    # Bots that keep one comment and report by editing it: the last text, once it
+    # stands still.
     notify_bot_edits: true
     # Send after 15s without new events; never hold a digest longer than 2min.
     quiet_ms: 15000

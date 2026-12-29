@@ -189,7 +189,7 @@ somebody has to act on. Its `items` are:
 |---|---|
 | `ci.failed` | A check failed, timed out or could not start on the newest commit. With `failure.needs_approval: true` nothing failed: a fork's run or a deployment waits until somebody approves it |
 | `issue_comment:created`, `pull_request_review_comment:created`, `pull_request_review:submitted`, … | Somebody else wrote a comment or a review |
-| `issue_comment:edited` | A bot put its result into the comment it had written before |
+| `issue_comment:edited` | A bot put its result into the comment it had written before, and the comment stands still |
 | `pull_request:conflicting` | It cannot be merged because of conflicts |
 | `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
 | `ci:all_passed` | Every check of the commit has passed, once per commit. Only for who [asks for it](#a-policy-of-your-own) |
@@ -203,6 +203,16 @@ successes, pushes and labels, and a review bot's notice that it is running:
 Codex's summary while it runs without findings, CodeRabbit's "review
 triggered" and its review limit. CodeRabbit's failed pre-merge checks and "Too
 many files!" are told, and so is every bot that is not known here.
+
+A bot that edits one comment again and again is told once, with its last text:
+when a look at least a minute later finds the comment unchanged, or with webhooks
+after `max_wait_ms` without another edit. What it said last is not told when the
+comment is deleted meanwhile; without webhooks the worker sees that only while
+there are fewer than 50 comments. One that never stops is told after 30
+minutes, and the end of the watch tells what still waits. A new comment, a review
+and what a known review bot reports by editing (Codex's summary, CodeRabbit's
+failed checks and notices) never wait. The profiles `all` and `review_assistant`
+get every edit.
 
 Every event has `items`, also a full or a compact one with a single change: an
 entry for each change, oldest first, with an `event_id` and a `kind` of its own.

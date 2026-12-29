@@ -1,6 +1,7 @@
 //! The rules of the `agent_actionable` profile: what needs somebody, told once,
 //! as one digest per watch.
 
+use super::edits;
 use super::notifications::*;
 use super::review_bots::{self, Notice};
 use super::standing::{ALL_PASSED, NOT_REPORTED, REQUIRED_PASSED, is_standing};
@@ -16,11 +17,13 @@ fn needs_approval(source: &str, result: &str) -> bool {
 }
 
 /// An event that needs somebody, and what tells it from one told before.
-struct Actionable {
-    item: DigestItem,
-    semantic: String,
+pub(super) struct Actionable {
+    pub item: DigestItem,
+    pub semantic: String,
     /// A failed job replaces the failure of its workflow.
     supersedes_workflow: bool,
+    /// A bot's edit, which may not be its last one.
+    may_change: bool,
 }
 
 /// How the failed checks of one bot summary are remembered.
@@ -29,7 +32,7 @@ fn failed_checks_told(entity: &str) -> String {
 }
 
 /// What `event` is to an `agent_actionable` observer, or nothing.
-fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable> {
+pub(super) fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable> {
     let mut item = DigestItem {
         event_id: event.event_id.clone(),
         category: event.category,
@@ -40,6 +43,7 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
         body_truncated: false,
     };
     let mut supersedes_workflow = false;
+    let mut may_change = false;
     if event.category == Category::Issue {
         item.detail = compact(event, policy).detail;
     }
@@ -114,10 +118,11 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
             .actor
             .as_deref()
             .is_some_and(|a| a.ends_with("[bot]"));
-        let reports = event.kind == "issue_comment:edited"
-            && (review_bots::reports_in_place(event, notice.as_ref())
-                || (bot && policy.notify_bot_edits));
+        let result = review_bots::reports_in_place(event, notice.as_ref());
+        let reports =
+            event.kind == "issue_comment:edited" && (result || (bot && policy.notify_bot_edits));
         let edited = event.kind.ends_with(":edited") && !reports;
+        may_change = reports && !result;
         let noise = match &notice {
             Some(notice) => *notice == Notice::Acknowledgement,
             None => bot_noise(event),
@@ -159,6 +164,7 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
         item,
         semantic,
         supersedes_workflow,
+        may_change,
     })
 }
 
@@ -175,6 +181,7 @@ pub(crate) fn forget_told(
 ) {
     if let Some(actionable) = actionable(event, policy) {
         state.seen.remove(&actionable.semantic);
+        state.seen.remove(&edits::told_mark(event));
     }
 }
 
@@ -193,14 +200,39 @@ pub(super) fn route(
         let told = failed_checks_told(&event.entity);
         state.seen.retain(|semantic| !semantic.starts_with(&told));
     }
-    let Some(Actionable {
+    if event.final_event {
+        edits::let_all_out(data, &event.watch_id, sub, policy, now);
+    }
+    if edits::is_outdated(data, event, sub) {
+        return;
+    }
+    match actionable(event, policy) {
+        Some(found) if found.may_change => edits::wait(data, event, sub, policy, now, found),
+        found => {
+            edits::forget(data, event, sub);
+            if let Some(found) = found {
+                tell(data, event, sub, policy, now, found);
+            }
+        }
+    }
+}
+
+/// Puts what was `found` in `event` into the digest of `sub`, unless it was told.
+pub(super) fn tell(
+    data: &mut Data,
+    event: &PrEvent,
+    sub: &Subscriber,
+    policy: &NotificationPolicy,
+    now: i64,
+    found: Actionable,
+) {
+    let state_key = state_key(&sub.id, &event.watch_id);
+    let Actionable {
         item,
         semantic,
         supersedes_workflow,
-    }) = actionable(event, policy)
-    else {
-        return;
-    };
+        ..
+    } = found;
     let state = data
         .notification_state
         .entry(state_key.clone())
@@ -254,7 +286,23 @@ pub(super) fn route(
         };
         return;
     }
-    let mut payload = CompactEvent {
+    let mut payload = digest_of(event);
+    push_item(&mut payload, item, policy.max_items, true);
+    data.jobs.insert(
+        id,
+        Job::ReviewNotify {
+            event: Box::new(event.clone()),
+            target: Box::new(sub.clone()),
+            payload: Box::new(payload),
+            due_at: if event.final_event { now } else { quiet_due },
+            first_at: Some(now),
+        },
+    );
+}
+
+/// A digest that starts with `event`, still without an item.
+pub(super) fn digest_of(event: &PrEvent) -> CompactEvent {
+    CompactEvent {
         event_id: event.event_id.clone(),
         watch_id: event.watch_id.clone(),
         repo: event.repo.clone(),
@@ -271,16 +319,5 @@ pub(super) fn route(
         items: vec![],
         omitted_items: 0,
         stopped_because: None,
-    };
-    push_item(&mut payload, item, policy.max_items, true);
-    data.jobs.insert(
-        id,
-        Job::ReviewNotify {
-            event: Box::new(event.clone()),
-            target: Box::new(sub.clone()),
-            payload: Box::new(payload),
-            due_at: if event.final_event { now } else { quiet_due },
-            first_at: Some(now),
-        },
-    );
+    }
 }

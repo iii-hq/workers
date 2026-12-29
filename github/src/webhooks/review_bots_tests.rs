@@ -56,6 +56,7 @@ impl Told {
             attempt: 0,
             snapshot: Snapshot::default(),
             final_event: false,
+            changed_at: None,
             detail: EventDetail {
                 actor: Some(actor.into()),
                 body: Some(body.into()),

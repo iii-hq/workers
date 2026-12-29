@@ -48,7 +48,8 @@ fn bodies(payload: &Value) -> Vec<String> {
         None => vec![body(payload)],
     }
 }
-/// Delivers every notification whatever its quiet time: the comments of each.
+/// Delivers every notification whatever its quiet time, but no edit that waits:
+/// the comments of each.
 async fn deliver(s: &Service) -> Vec<Vec<String>> {
     let calls = delivered(s).await;
     calls.iter().map(|c| bodies(&c.payload)).collect()
@@ -57,8 +58,10 @@ async fn delivered(s: &Service) -> Vec<Call> {
     let store = s.store().unwrap();
     store
         .change(|d| {
-            for job in d.jobs.values_mut() {
-                if let Job::ReviewNotify { due_at, .. } = job {
+            for (id, job) in &mut d.jobs {
+                if let Job::ReviewNotify { due_at, .. } = job
+                    && !edits::waits(id)
+                {
                     *due_at = 0;
                 }
             }
@@ -66,9 +69,9 @@ async fn delivered(s: &Service) -> Vec<Call> {
         })
         .unwrap();
     let before = s.bus.as_ref().unwrap().calls().len();
-    let ids: Vec<String> = store.read().unwrap().jobs.keys().cloned().collect();
-    for id in ids {
-        s.process(&id).await.unwrap();
+    let jobs = store.read().unwrap().jobs;
+    for id in jobs.keys().filter(|id| !edits::waits(id)) {
+        s.process(id).await.unwrap();
     }
     let calls = s.bus.as_ref().unwrap().calls().split_off(before);
     let told = calls.into_iter().filter(|c| c.function == ON_EVENT_FN);
@@ -245,5 +248,133 @@ async fn an_automation_does_not_stand_in_for_the_observer_of_a_chat() {
     s.maintain().await.unwrap();
     assert!(marked().is_none());
     assert_eq!(told(&s).await, [to("second", &[2, 3])], "and nobody twice");
+    s.iii.shutdown_async().await;
+}
+
+/// What a bot wrote in this minute, as the webhook path stores it.
+fn bot(s: &Service, action: &str, minute: u32, words: &str, policy: &NotificationPolicy) {
+    let wrote = |d: &mut Data| {
+        let (w, kind) = (&d.watches["w1"], format!("issue_comment:{action}"));
+        let mut event = normalize::make_event(w, Category::Comments, &kind, "7", 0, false);
+        event.changed_at = Some(format!("2026-01-01T02:{minute:02}:00Z"));
+        event.detail.actor = Some("coverage[bot]".into());
+        event.detail.body = Some(words.into());
+        normalize::persist_event_with_policy(d, event, words, policy);
+        Ok(())
+    };
+    s.store().unwrap().change(wrote).unwrap();
+}
+/// The edits that wait: what each says, and the event it waits since.
+fn waiting(s: &Service) -> Vec<(String, String)> {
+    let jobs = s.store().unwrap().read().unwrap().jobs;
+    let edits = jobs.iter().filter(|(id, _)| edits::waits(id));
+    let edits = edits.filter_map(|(_, job)| match job {
+        Job::ReviewNotify { event, payload, .. } => {
+            Some((event.detail.body.clone()?, payload.event_id.clone()))
+        }
+        _ => None,
+    });
+    edits.collect()
+}
+/// Nobody edits anything for a while.
+async fn quiet(s: &Service) {
+    let quiet = |d: &mut Data| {
+        for job in d.jobs.values_mut() {
+            if let Job::ReviewNotify { due_at, .. } = job {
+                *due_at = 0;
+            }
+        }
+        Ok(())
+    };
+    s.store().unwrap().change(quiet).unwrap();
+    s.maintain().await.unwrap();
+}
+
+// Prevents: with webhooks, where no look follows, a turn for every edit of a bot.
+#[tokio::test]
+async fn with_webhooks_the_edits_of_a_bot_are_told_once_it_was_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    bot(&s, "edited", 1, "10 %", &policy);
+    bot(&s, "edited", 2, "20 %", &policy);
+    s.maintain().await.unwrap();
+    assert_eq!(waiting(&s).len(), 1);
+    assert_eq!(s.store().unwrap().read().unwrap().jobs.len(), 1);
+    quiet(&s).await;
+    assert_eq!(deliver(&s).await, [["20 %"]]);
+    // While nobody observes each edit is held. The next one hears the last, at
+    // once when it is old enough.
+    s.drop_subscribers(&["first".into()]).await.unwrap();
+    bot(&s, "edited", 3, "30 %", &policy);
+    bot(&s, "edited", 4, "40 %", &policy);
+    let later = |d: &mut Data| {
+        for stored in d.event_history.values_mut() {
+            stored.created_at -= policy.max_wait_ms as i64;
+        }
+        Ok(())
+    };
+    s.store().unwrap().change(later).unwrap();
+    observe(&s, "second");
+    s.maintain().await.unwrap();
+    assert_eq!(deliver(&s).await, [["40 %"]]);
+    assert!(s.store().unwrap().read().unwrap().jobs.is_empty());
+    s.iii.shutdown_async().await;
+}
+
+// Prevents: a delivery that failed and comes again takes the last text away.
+#[tokio::test]
+async fn an_older_delivery_does_not_replace_the_last_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    bot(&s, "edited", 5, "done", &policy);
+    bot(&s, "created", 0, "running", &policy);
+    bot(&s, "edited", 3, "50 %", &policy);
+    let said = |s: &Service| -> Vec<String> { waiting(s).into_iter().map(|w| w.0).collect() };
+    assert_eq!(said(&s), ["done"]);
+    assert_eq!(
+        deliver(&s).await,
+        [["running"]],
+        "the first text never waits"
+    );
+    quiet(&s).await;
+    assert_eq!(deliver(&s).await, [["done"]]);
+    // Nor is it news once the last one was told.
+    bot(&s, "edited", 4, "90 %", &policy);
+    assert!(s.store().unwrap().read().unwrap().jobs.is_empty());
+    bot(&s, "edited", 6, "failed", &policy);
+    assert_eq!(said(&s), ["failed"]);
+    s.iii.shutdown_async().await;
+}
+
+// Prevents: what was held comes after a newer delivery and replaces it.
+#[tokio::test]
+async fn what_is_held_is_told_before_the_next_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, policy) = watched(dir.path()).await;
+    s.drop_subscribers(&["first".into()]).await.unwrap();
+    bot(&s, "edited", 1, "10 %", &policy);
+    let held = s.store().unwrap().read().unwrap().watches["w1"]
+        .held
+        .clone();
+    assert_eq!(held.len(), 1);
+    observe(&s, "second");
+    let edited = Inbox {
+        repo: "owner/repo".into(),
+        event: "issue_comment".into(),
+        delivery: "delivery-2".into(),
+        body: json!({ "action": "edited", "issue": { "number": 1, "pull_request": {} },
+            "comment": { "id": 7, "body": "20 %", "updated_at": "2026-01-01T02:02:00Z",
+                "user": { "login": "coverage[bot]" } } }),
+    };
+    let arrives = |d: &mut Data| {
+        d.jobs.insert("inbox:2".into(), Job::Inbox(edited));
+        Ok(())
+    };
+    s.store().unwrap().change(arrives).unwrap();
+    s.process("inbox:2").await.unwrap();
+    // It has waited since the one that was held.
+    assert_eq!(waiting(&s), [("20 %".to_string(), held[0].clone())]);
+    s.maintain().await.unwrap();
+    assert_eq!(waiting(&s)[0].0, "20 %");
     s.iii.shutdown_async().await;
 }

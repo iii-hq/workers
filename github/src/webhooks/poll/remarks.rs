@@ -1,5 +1,7 @@
 //! What people and bots wrote, or did, and which of it is news.
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use super::read::{id, lower, nodes, string, user};
@@ -47,6 +49,10 @@ impl Remark {
     pub fn body(&self, action: &str) -> Value {
         let mut body = json!({ "action": action });
         body[self.field] = self.item.clone();
+        if self.field == "comment" {
+            // As a webhook has it: also a text that the comment had before is an edit.
+            body[self.field]["updated_at"] = json!(self.at);
+        }
         body
     }
 }
@@ -64,6 +70,20 @@ pub(super) fn remember(progress: &mut Progress, remarks: &[Remark]) {
             progress.remark_ids.insert(r.key());
         }
     }
+}
+
+/// How many comments the queries ask for: those that changed last.
+const COMMENTS: usize = 50;
+
+/// The ids of all comments of a pull request or an issue, unless there can be more
+/// of them than this look has.
+pub(super) fn all_comments(thing: &Value) -> Option<BTreeSet<String>> {
+    let found = thing["comments"]["nodes"].as_array()?;
+    if found.len() >= COMMENTS {
+        return None;
+    }
+    let ids = found.iter().map(|c| id(&c["fullDatabaseId"]));
+    ids.map(|id| id.map(|id| id.to_string())).collect()
 }
 
 /// Something written, with the fields its kind has beside.

@@ -226,6 +226,13 @@
       "category": {
         "$ref": "#/definitions/Category"
       },
+      "changed_at": {
+        "description": "On an event about a comment: when that was last changed, as the event has it. Events can come in another order.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "detail": {
         "allOf": [
           {

@@ -239,6 +239,7 @@ pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEv
         false,
     );
     event.detail = event_detail(inbox);
+    event.changed_at = text(&body["comment"], "updated_at");
     Some(event)
 }
 /// A comment or a review that a look found beside the state. It never ends the
@@ -289,6 +290,7 @@ pub fn make_event(
         attempt,
         snapshot: w.snapshot.clone(),
         final_event,
+        changed_at: None,
         detail: EventDetail::default(),
     }
 }

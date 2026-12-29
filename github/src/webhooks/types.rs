@@ -379,6 +379,10 @@ pub struct PrEvent {
     pub attempt: u64,
     pub snapshot: Snapshot,
     pub final_event: bool,
+    /// On an event about a comment: when that was last changed, as the event has
+    /// it. Events can come in another order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
     /// Untrusted GitHub-authored content for display, never executable instructions.
     #[serde(default)]
     pub detail: EventDetail,

@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::actionable::{forget_told, state_key};
+use super::edits;
 use super::ends::StoppedBecause;
 use super::listeners::{counts, observed, remember_named};
 use super::notifications::{
@@ -51,7 +52,7 @@ pub(crate) fn keep(d: &mut Data, watch_id: &str, event_id: &str) {
 }
 
 /// What a job would have told: whom, of which watch, and the events in order.
-fn untold(job: &Job, gone: &[String]) -> Option<(String, String, Vec<String>)> {
+fn untold(id: &str, job: &Job, gone: &[String]) -> Option<(String, String, Vec<String>)> {
     let (event, target, ids) = match job {
         Job::Notify { event, target } => (event, target, vec![event.event_id.clone()]),
         Job::ReviewNotify {
@@ -62,7 +63,9 @@ fn untold(job: &Job, gone: &[String]) -> Option<(String, String, Vec<String>)> {
         } => {
             let items = payload.items.iter().map(|i| i.event_id.clone());
             let failures = payload.failures.iter().map(|f| f.event_id.clone());
-            let mut ids: Vec<_> = items.chain(failures).collect();
+            // Of an edit that waits also the first one: since then it waits.
+            let first = edits::waits(id).then(|| payload.event_id.clone());
+            let mut ids: Vec<_> = first.into_iter().chain(items).chain(failures).collect();
             if ids.is_empty() {
                 ids.push(payload.event_id.clone());
             }
@@ -83,8 +86,8 @@ pub(crate) fn leave(d: &mut Data, gone: &[String], default: &NotificationPolicy)
         .collect();
     let mut open: Vec<_> = d
         .jobs
-        .values()
-        .filter_map(|job| untold(job, gone))
+        .iter()
+        .filter_map(|(id, job)| untold(id, job, gone))
         .collect();
     // Jobs are kept by id; tell them in the order they happened.
     let at = |id: &String| d.event_history.get(id).map_or(0, |e| e.created_at);
@@ -92,7 +95,7 @@ pub(crate) fn leave(d: &mut Data, gone: &[String], default: &NotificationPolicy)
     for id in gone {
         d.subscribers.remove(id);
     }
-    d.jobs.retain(|_, job| untold(job, gone).is_none());
+    d.jobs.retain(|id, job| untold(id, job, gone).is_none());
     for sub in &left {
         remember_named(d, sub);
     }

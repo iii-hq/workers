@@ -31,6 +31,7 @@ fn event(kind: &str, category: Category) -> PrEvent {
             ..Default::default()
         },
         final_event: false,
+        changed_at: None,
         detail: EventDetail::default(),
     }
 }
