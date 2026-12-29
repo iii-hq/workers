@@ -935,6 +935,108 @@ async fn an_update_asks_before_it_replaces_a_persons_file() {
     assert_eq!(read(&p.env.agents_folder.join("planner.md")), PLANNER_V2);
 }
 
+/// A merged profile or skill the next scan would leave out is not written.
+#[tokio::test]
+async fn a_merged_text_that_would_not_load_is_refused() {
+    let p = project();
+    installed_v1(&p).await;
+    publish_v2(&p);
+    let planner = p.env.agents_folder.join("planner.md");
+    let mine = PLANNER_V1.replace("sonnet", "haiku");
+    write(&planner, &mine);
+    let flow = p.env.skills_folder.join("acme/team/tickets/flow.md");
+    write(&flow, &FLOW_V1.replace("Step two.", "Step two (mine)."));
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let flow_path = "skills/acme/team/tickets/flow.md";
+    let merged = |agent: &str, skill: &str| {
+        let text = |content: &str| DecisionInput::Detailed {
+            choice: Decision::Merged,
+            content: Some(content.into()),
+        };
+        BTreeMap::from([
+            ("agents/planner.md".to_string(), text(agent)),
+            (flow_path.to_string(), text(skill)),
+        ])
+    };
+    let good = "---\nname: Planner\nmodel: haiku\n---\nPlan features.\nOpen PRs.\n";
+    for (agent, skill, path, why) in [
+        (
+            "---\nmodel: haiku\n---\nPlan.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "non-empty `name`",
+        ),
+        (
+            "Plan features.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "missing YAML frontmatter",
+        ),
+        (
+            "---\nname: Planner\nicon: rocket-ship\n---\nPlan.\n",
+            FLOW_V2,
+            "agents/planner.md",
+            "`icon`",
+        ),
+        (good, "---\nname: flow\n---\n", flow_path, "empty body"),
+    ] {
+        let e = apply(&p, &plan.plan_id, merged(agent, skill))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("D513 invalid_input: "), "{e}");
+        assert!(e.contains(path) && e.contains(why), "{e}");
+        assert_eq!(read(&planner), mine);
+    }
+    assert!(p.log.lock().unwrap().is_empty());
+    apply(&p, &plan.plan_id, merged(good, FLOW_V2))
+        .await
+        .unwrap();
+    assert_eq!(read(&planner), good);
+    assert_eq!(read(&flow), FLOW_V2);
+}
+
+/// Nor is the worker's own merge, when both sides wrote the same field in
+/// different places and the profile would be gone.
+#[tokio::test]
+async fn a_clean_merge_that_would_not_load_is_refused() {
+    let p = project();
+    let v = |head: &str, tail: &str| {
+        format!(
+            "---\nname: Planner\n{head}color: blue\nicon: search\nmodel: sonnet\n{tail}---\nPlan.\n"
+        )
+    };
+    p.registry
+        .publish("1.0.0", &[("agents/planner.md", &v("", ""))], &[]);
+    let plan = plan_download(&p, "acme/team@^1").await.plan.unwrap();
+    apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    p.registry.publish(
+        "1.1.0",
+        &[("agents/planner.md", &v("hidden: true\n", ""))],
+        &[],
+    );
+    let planner = p.env.agents_folder.join("planner.md");
+    let mine = v("", "hidden: false\n");
+    write(&planner, &mine);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let f = file_of(&plan, "agents/planner.md");
+    assert_eq!(f.default, Some(Decision::Merged));
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(
+        e.starts_with("D513 invalid_input: agents/planner.md"),
+        "{e}"
+    );
+    assert!(e.contains("duplicate"), "{e}");
+    assert_eq!(read(&planner), mine);
+    apply(
+        &p,
+        &plan.plan_id,
+        choice("agents/planner.md", Decision::Mine),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&planner), mine);
+}
+
 #[tokio::test]
 async fn install_plan_blocks_without_compose_and_when_deprecated() {
     let mut p = project();

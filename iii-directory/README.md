@@ -794,7 +794,10 @@ chat cards:
   `directory::kits::plan { plan_id, contents: true }` serves them.
 - An update merges a file you edited with the kit's change three ways
   (`diffy`): `merge: clean` defaults to `merged`; `merge: conflicts` has no
-  default and needs `kit`, `mine`, or `merged` with the resolved text. Conflict
+  default and needs `kit`, `mine`, or `merged` with the resolved text. A merged
+  text that would not load is refused with `D513`: a profile has to pass what
+  `directory::agents::update` checks, a skill what `directory::skills::update`
+  does. Conflict
   markers read `<<<<<<< yours` / `||||||| installed` / `>>>>>>> kit`. A file
   you edited that the kit did not change is not in the plan. A removed file
   you did not edit defaults to `remove`; one you edited defaults to `keep`
