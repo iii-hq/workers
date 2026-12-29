@@ -1595,6 +1595,12 @@ Only the person's own apps set the number of days (`person_only` for any other
 call); turning it off (`null`) is open to anybody. The log names the app that
 set it.
 
+**The branch of a chat's worktree.** Once a chat has a title, the harness asks the
+`ide` worker once to call the chat's branch after it (`shell::worktree::name`):
+`chat-1a2b3c4d` becomes `fix-the-login-button`. That worker only does it for a
+branch it named itself and that is on no remote. The session's metadata has
+`branch_named` from then on.
+
 **Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
 clean up each repository the projects' folders are in, once a day, with the
 pending sweep's cron run (`sweep_expression`; one that runs less often cleans
