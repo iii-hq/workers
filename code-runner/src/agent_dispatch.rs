@@ -126,6 +126,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // The person's word that a conversation's own limits do the asking.
         || function_id == "approval::let-through"
         || HOME_PERSONS.contains(&function_id)
+        // What the person picked leads the next palette they open.
+        || function_id == "palette::picked"
         || [
             "harness::state::",
             "harness::handoff::",
