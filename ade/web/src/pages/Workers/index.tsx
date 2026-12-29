@@ -59,7 +59,7 @@ import {
 import { followOperation } from './follow-operation'
 import {
   interruptionSentences,
-  losesSomething,
+  mayLose,
   readInterruptions,
   workersOf,
 } from './interruptions'
@@ -121,7 +121,8 @@ export type Actions = {
   /**
    * `confirm` for an action that stops or restarts `containers`: it also says
    * which chats and commands that interrupts now. `onlyIfLost` asks only when
-   * something is lost by it, and else agrees at once.
+   * something is lost by it, or could be, and else agrees at once. While it
+   * looks the page is busy, so a second click does nothing.
    */
   confirmRestart: (
     options: ConfirmOptions,
@@ -248,6 +249,9 @@ function WorkersPage({
   const filterRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLElement>(null)
   const alive = useRef(true)
+  // What a stop or restart would interrupt is being read.
+  const lookingNow = useRef(false)
+  const [looking, setLooking] = useState(false)
   const dirtyWorkers = [...settingsByWorker]
     .filter(([, settings]) => {
       const baseline = settings.submittedEntry ?? settings.entry
@@ -311,6 +315,7 @@ function WorkersPage({
   )
 
   const busy =
+    looking ||
     activity?.state === 'running' ||
     [...settingsByWorker.values()].some((settings) => settings.saving)
   const idle = useMemo(
@@ -340,13 +345,18 @@ function WorkersPage({
         options,
         { containers: names, stop = false, onlyIfLost },
       ) {
+        if (lookingNow.current) return false
+        lookingNow.current = true
+        setLooking(true)
         const found = await readInterruptions(
           iii,
           workersOf(names, project),
           stop,
         )
+        lookingNow.current = false
         if (!alive.current) return false
-        if (onlyIfLost && !losesSomething(found)) return true
+        setLooking(false)
+        if (onlyIfLost && !mayLose(found)) return true
         const sentences = interruptionSentences(found, stop)
         return confirm(
           sentences.length

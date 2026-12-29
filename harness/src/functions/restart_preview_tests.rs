@@ -33,6 +33,7 @@ async fn stack(calls: Value, outlives_restart: bool) -> Stack {
                 "name": "Codex", "worker": "acp-client", "status": "running", "started_at": 1 }),
         );
         data.owners.insert("shell::exec".into(), "ide".into());
+        data.terminals = vec![json!({}), json!({})];
         data.jobs = json!([
             { "id": "j1", "status": "running" },
             { "id": "j2", "status": "finished" },
@@ -46,6 +47,12 @@ async fn stack(calls: Value, outlives_restart: bool) -> Stack {
 fn running_command() -> Value {
     json!({ "c1": { "state": "dispatched", "function_id": "shell::exec" },
         "c0": { "state": "done", "function_id": "shell::exec" } })
+}
+
+/// Changes the stored turn of `s1`.
+fn own_turn(stack: &Stack, change: impl FnOnce(&mut Value)) {
+    let key = (crate::state::TURN_SCOPE.to_string(), "s1".to_string());
+    change(stack.data.lock().unwrap().state.get_mut(&key).unwrap());
 }
 
 async fn preview(stack: &Stack, workers: &[&str], stop: bool) -> PreviewResponse {
@@ -103,7 +110,8 @@ async fn the_ides_restart_cuts_the_call_under_way_and_ends_background_commands()
         rows(&answer),
         [("Fix the login form", "iii", Effect::CallCut)]
     );
-    assert_eq!((answer.commands, answer.unread), (1, vec![]));
+    assert_eq!((answer.commands, answer.terminals), (1, 2));
+    assert_eq!(answer.unread, []);
 
     // The same turn with no call under way is not reached.
     let idle = stack(
@@ -128,6 +136,16 @@ async fn iiis_own_turns_go_on_after_the_harness_and_may_end_without_what_a_step_
     }
     let other_provider = preview(&stack, &["provider-openai"], false).await;
     assert_eq!(rows(&other_provider), []);
+    // A provider's id is not always its worker's, and a turn without one runs
+    // on whichever the router picked.
+    for (provider, worker) in [
+        (json!("opencode_go"), "provider-opencode-go"),
+        (json!(null), "provider-openai"),
+    ] {
+        own_turn(&stack, |turn| turn["options"]["provider"] = provider);
+        let answer = preview(&stack, &[worker], false).await;
+        assert_eq!(rows(&answer), [(own, "iii", Effect::MayEnd)], "{worker}");
+    }
     // Everything at once: what ends comes first.
     let all = ["harness", "llm-router", "acp-client", "ide"];
     let answer = preview(&stack, &all, false).await;
@@ -140,21 +158,54 @@ async fn iiis_own_turns_go_on_after_the_harness_and_may_end_without_what_a_step_
     );
 }
 
-// Prevents: "nothing is interrupted" said by an answer that could not look.
+// Prevents: "it goes on by itself" for a chat whose command is cut: after the
+// harness's restart nobody knows how it ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_could_not_be_read_is_named() {
+async fn the_harness_restart_cuts_a_call_under_way() {
+    let stack = stack(running_command(), false).await;
+    let answer = preview(&stack, &["harness"], false).await;
+    let own = "Fix the login form";
+    assert_eq!(rows(&answer), [(own, "iii", Effect::CallCut)]);
+}
+
+// Prevents: a chat that waits on the person shown as interrupted, though its
+// card and its turn are stored; its released command is one under way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_waits_is_reached_only_by_a_released_call() {
+    let held = json!({ "c1": { "state": "pending", "function_id": "shell::exec" } });
+    let stack = stack(held, false).await;
+    own_turn(&stack, |turn| turn["status"] = json!("awaiting_functions"));
+    for worker in ["harness", "session-manager", "ide"] {
+        let answer = preview(&stack, &[worker], false).await;
+        assert_eq!(rows(&answer), [], "{worker}");
+    }
+    own_turn(&stack, |turn| turn["calls"] = running_command());
+    let answer = preview(&stack, &["ide"], false).await;
+    let own = "Fix the login form";
+    assert_eq!(rows(&answer), [(own, "iii", Effect::CallCut)]);
+}
+
+// Prevents: "nothing is interrupted" said by an answer that could not look, and
+// one unreadable part that hides the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_could_not_be_read_is_named_and_hides_nothing_else() {
     let stack = stack(json!({}), false).await;
     stack.data.lock().unwrap().jobs = Value::Null;
-    let answer = preview(&stack, &["ide"], false).await;
+    let answer = preview(&stack, &["ide", "acp-client"], false).await;
     assert_eq!(answer.unread, [Unread::Commands]);
+    assert_eq!(rows(&answer), [("Read the logs", "Codex", Effect::Ends)]);
 
-    // A turn record that doesn't parse here.
-    let key = (crate::state::TURN_SCOPE.to_string(), "s1".to_string());
-    let broken = json!({ "status": "running" });
-    stack.data.lock().unwrap().state.insert(key, broken);
-    let answer = preview(&stack, &["llm-router"], false).await;
-    assert_eq!(
-        (rows(&answer), &answer.unread),
-        (vec![], &vec![Unread::Chats])
-    );
+    // A turn record that doesn't parse here, in either loop.
+    own_turn(&stack, |turn| *turn = json!({ "status": "running" }));
+    let answer = preview(&stack, &["llm-router", "acp-client"], false).await;
+    assert_eq!(answer.unread, [Unread::Chats]);
+    assert_eq!(rows(&answer), [("Read the logs", "Codex", Effect::Ends)]);
+
+    own_turn(&stack, |turn| *turn = Value::Null);
+    let broken = (ext_turn::SCOPE.to_string(), "f2".to_string());
+    let row = json!({ "session_id": "f2", "status": "running" });
+    stack.data.lock().unwrap().state.insert(broken, row);
+    let answer = preview(&stack, &["acp-client"], false).await;
+    assert_eq!(answer.unread, [Unread::Chats]);
+    assert_eq!(rows(&answer), [("Read the logs", "Codex", Effect::Ends)]);
 }

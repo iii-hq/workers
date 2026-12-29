@@ -15,25 +15,26 @@ export type Interruptions = {
   }[]
   /** Background commands that end. */
   commands: number
-  unread?: ('chats' | 'commands')[]
+  /** Open terminals that close. */
+  terminals: number
+  unread?: ('chats' | 'commands' | 'terminals')[]
 }
 
-const NOTHING: Interruptions = { chats: [], commands: 0 }
+const NOTHING: Interruptions = { chats: [], commands: 0, terminals: 0 }
 /** Every name a sentence gives; the others are counted. */
 const NAMED = 3
 /** The question waits for this answer, so it can't take long. */
-const READ_TIMEOUT_MS = 3_000
+const READ_TIMEOUT_MS = 5_000
 
-/** The workers `names` run: a container may have another name than its package. */
+/** The workers `names` run: a container may have another name than its package or folder. */
 export function workersOf(
   names: readonly string[],
   declared: readonly DeclaredContainer[],
 ): string[] {
   const all = names.flatMap((name) => {
-    const container = declared.find((c) => c.name === name)
-    const reference =
-      container?.source === 'package' ? container.ref.split('/').pop() : null
-    return reference ? [name, reference] : [name]
+    const reference = declared.find((c) => c.name === name)?.ref
+    const worker = reference?.split('/').filter(Boolean).pop()
+    return worker ? [name, worker] : [name]
   })
   return [...new Set(all)]
 }
@@ -57,7 +58,7 @@ export function withDependents(
 /**
  * What stopping (`stop`) or restarting `workers` would interrupt now. A
  * harness that isn't there runs no chats, and one that predates the function
- * says nothing: the question is then what it was before.
+ * can't say: only what the ide itself would end is then left open.
  */
 export async function readInterruptions(
   iii: Pick<ExtensionIii, 'call'>,
@@ -71,18 +72,21 @@ export async function readInterruptions(
       { timeoutMs: READ_TIMEOUT_MS },
     )
   } catch (error) {
-    if (isFunctionNotFound(error)) return NOTHING
-    return {
-      ...NOTHING,
-      unread: workers.includes('ide') ? ['chats', 'commands'] : ['chats'],
-    }
+    const chats = isFunctionNotFound(error) ? [] : ['chats' as const]
+    const ide = workers.includes('ide')
+      ? ['commands' as const, 'terminals' as const]
+      : []
+    return { ...NOTHING, unread: [...chats, ...ide] }
   }
 }
 
-/** Whether something is lost, so that a restart asks first where it didn't. */
-export function losesSomething(found: Interruptions): boolean {
+/** Whether something is lost, or could be, so that a restart asks where it didn't. */
+export function mayLose(found: Interruptions): boolean {
   return (
-    found.commands > 0 || found.chats.some((chat) => chat.effect !== 'goes_on')
+    found.commands > 0 ||
+    found.terminals > 0 ||
+    !!found.unread?.length ||
+    found.chats.some((chat) => chat.effect !== 'goes_on')
   )
 }
 
@@ -140,6 +144,12 @@ export function interruptionSentences(
         ? '1 background command ends.'
         : `${found.commands} background commands end.`,
     )
+  if (found.terminals)
+    sentences.push(
+      found.terminals === 1
+        ? '1 open terminal closes.'
+        : `${found.terminals} open terminals close.`,
+    )
   const goesOn = of('goes_on')
   if (goesOn.length) {
     const one = goesOn.length === 1
@@ -151,7 +161,11 @@ export function interruptionSentences(
   }
   if (found.unread?.includes('chats'))
     sentences.push("Couldn't check which chats are working.")
-  if (found.unread?.includes('commands'))
-    sentences.push("Couldn't check for background commands.")
+  const running = [
+    found.unread?.includes('commands') ? 'background commands' : '',
+    found.unread?.includes('terminals') ? 'open terminals' : '',
+  ].filter(Boolean)
+  if (running.length)
+    sentences.push(`Couldn't check for ${running.join(' and ')}.`)
   return sentences
 }

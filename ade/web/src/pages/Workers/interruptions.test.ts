@@ -3,7 +3,7 @@ import type { DeclaredContainer } from './compose-api'
 import {
   type Interruptions,
   interruptionSentences,
-  losesSomething,
+  mayLose,
   readInterruptions,
   withDependents,
   workersOf,
@@ -35,7 +35,7 @@ const chat = (title: string, over: Partial<Chat> = {}): Chat => ({
 const found = (
   chats: Chat[],
   over: Partial<Interruptions> = {},
-): Interruptions => ({ chats, commands: 0, ...over })
+): Interruptions => ({ chats, commands: 0, terminals: 0, ...over })
 const said = (value: Interruptions, stop = false) =>
   interruptionSentences(value, stop).join(' ')
 
@@ -65,8 +65,8 @@ describe('what an update interrupts, in words', () => {
   it('tells what ends from what goes on by itself', () => {
     const own = (effect: Chat['effect'], title = 'Fix the form') =>
       chat(title, { harness: 'iii', effect })
-    expect(said(found([own('call_cut')], { commands: 2 }))).toBe(
-      '“Fix the form” (iii) loses the call it is making, then goes on. 2 background commands end.',
+    expect(said(found([own('call_cut')], { commands: 2, terminals: 1 }))).toBe(
+      '“Fix the form” (iii) loses the call it is making, then goes on. 2 background commands end. 1 open terminal closes.',
     )
     expect(said(found([own('may_end')], { commands: 1 }))).toBe(
       '“Fix the form” (iii) may end with an error. 1 background command ends.',
@@ -81,18 +81,20 @@ describe('what an update interrupts, in words', () => {
   })
 
   it('says what it could not look at', () => {
-    expect(said(found([], { unread: ['chats', 'commands'] }))).toBe(
-      "Couldn't check which chats are working. Couldn't check for background commands.",
+    expect(
+      said(found([], { unread: ['chats', 'commands', 'terminals'] })),
+    ).toBe(
+      "Couldn't check which chats are working. Couldn't check for background commands and open terminals.",
     )
   })
 
-  it('asks where it did not only when something is lost', () => {
-    expect(losesSomething(found([]))).toBe(false)
-    expect(losesSomething(found([chat('A', { effect: 'goes_on' })]))).toBe(
-      false,
-    )
-    expect(losesSomething(found([chat('A')]))).toBe(true)
-    expect(losesSomething(found([], { commands: 1 }))).toBe(true)
+  it('asks where it did not only when something is lost, or could be', () => {
+    expect(mayLose(found([]))).toBe(false)
+    expect(mayLose(found([chat('A', { effect: 'goes_on' })]))).toBe(false)
+    expect(mayLose(found([chat('A')]))).toBe(true)
+    expect(mayLose(found([], { commands: 1 }))).toBe(true)
+    expect(mayLose(found([], { terminals: 1 }))).toBe(true)
+    expect(mayLose(found([], { unread: ['chats'] }))).toBe(true)
   })
 })
 
@@ -105,11 +107,11 @@ describe('reading it', () => {
     expect(call).toHaveBeenCalledWith(
       'harness::restart::preview',
       { workers: ['ide'], stop: true },
-      { timeoutMs: 3000 },
+      { timeoutMs: 5000 },
     )
   })
 
-  it('says nothing without the function, and says so when it fails', async () => {
+  it('says what it could not ask, without the function too', async () => {
     const failing = (error: unknown) =>
       ({
         call: async () => {
@@ -119,14 +121,17 @@ describe('reading it', () => {
     const missing = Object.assign(new Error('Function not found'), {
       code: 'function_not_found',
     })
-    expect(await readInterruptions(failing(missing), ['ide'], false)).toEqual({
-      chats: [],
-      commands: 0,
-    })
+    expect(await readInterruptions(failing(missing), ['acp'], false)).toEqual(
+      found([], { unread: [] }),
+    )
+    expect(
+      (await readInterruptions(failing(missing), ['ide'], false)).unread,
+    ).toEqual(['commands', 'terminals'])
     const late = failing(new Error('timed out'))
     expect((await readInterruptions(late, ['ide'], false)).unread).toEqual([
       'chats',
       'commands',
+      'terminals',
     ])
     expect((await readInterruptions(late, ['acp'], false)).unread).toEqual([
       'chats',
@@ -137,13 +142,14 @@ describe('reading it', () => {
     const declared = [
       container('agents', { ref: 'iii-hq/acp-client' }),
       container('ide'),
-      container('mine', { source: 'path', ref: '/w/other' }),
+      container('mine', { source: 'path', ref: '/w/other/' }),
     ]
     expect(workersOf(['agents', 'ide', 'mine', 'gone'], declared)).toEqual([
       'agents',
       'acp-client',
       'ide',
       'mine',
+      'other',
       'gone',
     ])
   })

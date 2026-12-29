@@ -264,16 +264,21 @@ impl EngineClient {
         )
     }
 
-    /// The worker that registered each function, by function id, internal ones
-    /// included. `None` when the list could not be read.
-    pub async fn function_owners(&self) -> Option<std::collections::HashMap<String, String>> {
+    /// The worker that registered each function, by (namespace, function id),
+    /// internal ones included. `None` when the list could not be read.
+    pub async fn function_owners(
+        &self,
+    ) -> Option<std::collections::HashMap<(String, String), String>> {
         let v = self.list(json!({ "include_internal": true })).await?;
         Some(
             descriptor_items(&v)
                 .into_iter()
                 .filter_map(|item| {
                     let owner = item.get("worker_name")?.as_str()?;
-                    Some((descriptor_id(item)?.to_string(), owner.to_string()))
+                    let namespace = item.get("namespace").and_then(Value::as_str);
+                    let namespace = namespace.unwrap_or("default").to_string();
+                    let function_id = descriptor_id(item)?.to_string();
+                    Some(((namespace, function_id), owner.to_string()))
                 })
                 .collect(),
         )

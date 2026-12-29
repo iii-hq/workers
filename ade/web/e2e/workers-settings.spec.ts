@@ -33,6 +33,7 @@ declare global {
           waiting?: string
         }[]
         commands: number
+        terminals: number
       } | null
       readDelay: number
       savedCount: number
@@ -6713,6 +6714,7 @@ test('a restart says which chats and commands it interrupts, and asks only then'
         },
       ],
       commands: 0,
+      terminals: 0,
     }
   })
   await restart.click()
@@ -6731,12 +6733,13 @@ test('a restart says which chats and commands it interrupts, and asks only then'
         },
       ],
       commands: 2,
+      terminals: 1,
     }
   })
   await restart.click()
   await expect(dialog).toContainText('Restart agent?')
   await expect(dialog).toContainText(
-    "“Read the logs” (Codex) waits for your answer. This ends it, and it doesn't go on by itself. 2 background commands end.",
+    "“Read the logs” (Codex) waits for your answer. This ends it, and it doesn't go on by itself. 2 background commands end. 1 open terminal closes.",
   )
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)

@@ -82,6 +82,8 @@ pub(crate) struct Data {
     pub(crate) owners: BTreeMap<String, String>,
     /// The jobs `shell::list` answers; unset, an error.
     pub(crate) jobs: Value,
+    /// The terminals `shell::pty::sessions` answers.
+    pub(crate) terminals: Vec<Value>,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -289,6 +291,7 @@ impl Data {
                     .chain(self.owners.iter().map(|(id, worker)| json!({"function_id": id, "worker_name": worker})))
                     .collect::<Vec<_>>()
             })),
+            "shell::pty::sessions" => Ok(json!({ "sessions": self.terminals })),
             "shell::list" if !self.jobs.is_null() => Ok(json!({ "jobs": self.jobs })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN

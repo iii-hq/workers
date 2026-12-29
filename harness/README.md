@@ -3000,7 +3000,7 @@ consumers re-read `harness::needs-you::list`.
 
 `harness::restart::preview { workers, stop? }` (internal) says what stopping or
 restarting `workers` would interrupt right now, for the question a person is
-asked before it: `{ chats, commands, unread? }`. It changes nothing. A chat is
+asked before it: `{ chats, commands, terminals, unread? }`. It changes nothing. A chat is
 `{ session_id, title, harness, effect, waiting? }`, `waiting` being the kind of
 its open card in the Needs-you index:
 
@@ -3008,14 +3008,17 @@ its open card in the Needs-you index:
 |---|---|
 | `ends` | A turn of another harness whose worker restarts and does not declare `outlives_restart`, or whose worker stays down (`stop: true`): it ends as failed and does not go on by itself. |
 | `may_end` | A turn of iii's own loop when a worker its every step calls (session-manager, context-manager, llm-router, state, queue, its provider) is away: a step tries again for about five seconds, then the turn fails. |
-| `call_cut` | A turn of iii's own loop that is calling a function of the worker: the call gets an error, and the agent goes on. |
-| `goes_on` | A turn of iii's own loop when the harness restarts too, and a turn whose harness declares `outlives_restart`. |
+| `call_cut` | A turn of iii's own loop that is calling a function of the worker, or any function when the harness restarts: the agent gets an error for the call, or that its result is unknown, and goes on. |
+| `goes_on` | A turn of iii's own loop with no call under way when the harness restarts, and a turn whose harness declares `outlives_restart`. |
 
-`commands` counts the background commands that end with the `ide`: its list
-leaves command lines out, because they can hold credentials. A chat of iii's own
-loop that waits on the person is not in the answer: its card is stored. `unread`
-names what could not be read (`chats`, `commands`), so that an empty answer is
-not taken for "nothing is interrupted".
+`commands` counts the background commands and `terminals` the open terminals
+that end with the `ide`: its list of commands leaves the command lines out,
+because they can hold credentials. A chat of iii's own loop that waits on the
+person is not in the answer: its card is stored. A call that another worker
+makes for the agent (code-runner calling the `ide`) counts for the worker the
+agent called. `unread` names what could not be read in time (`chats`,
+`commands`, `terminals`), so that an empty answer is not taken for "nothing is
+interrupted".
 
 ### Hook points
 
