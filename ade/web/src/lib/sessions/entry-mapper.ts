@@ -540,6 +540,7 @@ function unwrapFunctionCall(
   input: unknown
   description?: string
   unresolvedTarget?: boolean
+  ambiguousArguments?: unknown
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -604,14 +605,18 @@ function unwrapFunctionCall(
   // A direct call with the wrapper's arguments, recorded before the harness
   // recorded it as the `agent_call` it ran as.
   const envelope = directCallEnvelope(block.function_id, block.arguments)
-  if (envelope) {
-    return {
-      functionId: block.function_id,
-      input: envelope.payload,
-      ...(envelope.description ? { description: envelope.description } : {}),
-    }
+  // In `agent_call` exposure the harness reads these as the wrapper's
+  // (`plan_call`), in native exposure as the function's own.
+  const args = block.arguments as Record<string, unknown> | null
+  const ambiguous =
+    args?._streaming === undefined &&
+    (typeof args?.function === 'string' || args?.payload !== undefined)
+  return {
+    functionId: block.function_id,
+    input: envelope ? envelope.payload : args,
+    ...(envelope?.description ? { description: envelope.description } : {}),
+    ...(ambiguous ? { ambiguousArguments: args } : {}),
   }
-  return { functionId: block.function_id, input: block.arguments }
 }
 
 function textOf(blocks: ContentBlock[]): string {
@@ -1217,8 +1222,13 @@ function assistantSegments(
         })
         break
       case 'function_call': {
-        const { functionId, input, description, unresolvedTarget } =
-          unwrapFunctionCall(block)
+        const {
+          functionId,
+          input,
+          description,
+          unresolvedTarget,
+          ambiguousArguments,
+        } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
           role: 'function-call',
@@ -1226,6 +1236,7 @@ function assistantSegments(
           description,
           input,
           unresolvedTarget,
+          ambiguousArguments,
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1484,7 +1495,7 @@ export function applyEntryUpsert(
         : {}),
       // The gate holds the call that will run: its record stands while the
       // call waits, whatever a revision of the entry says.
-      ...(existing.pendingApproval ? heldCall(existing, segment.input) : {}),
+      ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
       description: segment.description ?? existing.description,
     }
   })

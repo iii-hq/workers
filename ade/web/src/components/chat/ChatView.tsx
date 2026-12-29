@@ -2269,7 +2269,7 @@ export function ChatView({
           onPatchMessage(conversation.id, existing.id, {
             pendingApproval: true,
             running: false,
-            ...heldCall(event, existing.input),
+            ...heldCall(event, existing),
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
@@ -3378,9 +3378,7 @@ export function ChatView({
                   onPatchMessage(conversationId, existing, {
                     pendingApproval: event.pendingApproval,
                     running: !event.pendingApproval,
-                    ...(event.pendingApproval
-                      ? heldCall(event, row?.input)
-                      : {}),
+                    ...(event.pendingApproval ? heldCall(event, row) : {}),
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,

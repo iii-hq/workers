@@ -480,6 +480,39 @@ function restored(excerpt: unknown, written: unknown): unknown {
     : Object.fromEntries(entries)
 }
 
+/** Every text in `value`, those in JSON text too. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') {
+    try {
+      return [value, ...textsIn(JSON.parse(value))]
+    } catch {
+      return [value]
+    }
+  }
+  return value !== null && typeof value === 'object'
+    ? Object.values(value).flatMap(textsIn)
+    : []
+}
+
+/**
+ * The gate's excerpt with each text it cut put back where only one in `texts`
+ * starts like it. For arguments of which it is not known what was sent.
+ */
+function completed(excerpt: unknown, texts: string[]): unknown {
+  if (typeof excerpt === 'string') {
+    if (!isCut(excerpt)) return excerpt
+    const start = excerpt.slice(0, -1)
+    const [whole, ...others] = new Set(texts.filter((t) => t.startsWith(start)))
+    return whole === undefined || others.length > 0 ? excerpt : whole
+  }
+  if (Array.isArray(excerpt)) return excerpt.map((v) => completed(v, texts))
+  const fields = recordOf(excerpt)
+  if (!fields) return excerpt
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, v]) => [key, completed(v, texts)]),
+  )
+}
+
 /**
  * What the approval gate's record says over the row of a waiting call: which
  * function runs, and with what. The harness may send other arguments than the
@@ -488,11 +521,14 @@ function restored(excerpt: unknown, written: unknown): unknown {
  */
 export function heldCall(
   held: { functionId: string; input: unknown },
-  written: unknown,
+  row: Pick<FunctionCallMessage, 'input' | 'ambiguousArguments'> | undefined,
 ): Pick<
   FunctionCallMessage,
   'functionId' | 'unresolvedTarget' | 'inputExcerpt'
 > & { input?: unknown } {
+  // A call still being written has only a start of what is sent.
+  const known = recordOf(row?.input)?._streaming === undefined ? row : undefined
+  const written = known?.input
   const [sent, asked] = [recordOf(held.input), recordOf(written)]
   // The harness stamps the folder scope on file calls (`filesystem_scope.rs`),
   // in place of one the model wrote.
@@ -500,7 +536,10 @@ export function heldCall(
     sent && 'fs_scope' in sent && asked && !asked.fs_scope
       ? { ...asked, fs_scope: sent.fs_scope }
       : written
-  const input = restored(held.input, stamped)
+  const input =
+    known?.ambiguousArguments === undefined
+      ? restored(held.input, stamped)
+      : completed(held.input, textsIn(known.ambiguousArguments))
   return {
     functionId: held.functionId,
     unresolvedTarget: false,

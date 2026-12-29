@@ -20,6 +20,7 @@ import {
   timeThought,
   transcriptToMessages,
 } from './entry-mapper'
+import { heldCall } from './stored-records'
 import type { AgentMessage, TranscriptItem } from './types'
 
 function userItem(
@@ -2261,6 +2262,72 @@ describe('applyEntryUpsert', () => {
           input: { body, all: true },
           inputExcerpt: true,
         })
+      }
+    })
+
+    /* The harness can run a call made under the target's own name as it runs
+       the wrapper: it then sends the payload, and nothing written beside it. */
+    it('shows no value written beside the payload as the held one', () => {
+      const cut = `${'n'.repeat(256)}…`
+      const payload = { body: `${'n'.repeat(256)} sent` }
+      const beside = { body: `${'n'.repeat(256)} not sent` }
+      const target = 'notes::remove'
+      const cases: [functionId: string, args: unknown, input: unknown][] = [
+        ['notes::read', { function: target, payload }, payload],
+        [target, { lines: 1, payload }, payload],
+        [target, { description: 'Tidy', payload }, payload],
+        // Two texts start like the held one: it stays as the gate cut it.
+        [
+          'notes::read',
+          { function: target, ...beside, payload },
+          { body: cut },
+        ],
+        [target, { ...beside, payload }, { body: cut }],
+        // The wrapper itself leaves no doubt, also when the harness drops an
+        // argument that the function doesn't take.
+        [
+          'agent_call',
+          {
+            function: target,
+            ...beside,
+            payload: { ...payload, payload: beside },
+          },
+          payload,
+        ],
+      ]
+      for (const [functionId, args, input] of cases) {
+        let messages: Message[] = [
+          waiting({ input: { body: cut }, inputExcerpt: true }),
+        ]
+        for (let i = 0; i < 2; i++) {
+          messages = applyEntryUpsert(messages, entry(functionId, args))
+          expect(messages[0]).toMatchObject({
+            functionId: target,
+            inputExcerpt: true,
+          })
+          expect((messages[0] as FunctionCallMessage).input).toEqual(input)
+        }
+      }
+    })
+
+    it('puts no text back from a call that is still being written', () => {
+      const input = { body: `${'n'.repeat(256)}…` }
+      const payload = { body: `${'n'.repeat(256)} a sta` }
+      for (const [functionId, args] of [
+        ['agent_call', { function: 'notes::remove', payload }],
+        ['notes::remove', { lines: 1, payload }],
+      ] as const) {
+        let [row] = entrySegments(
+          entry(functionId, { ...args, _streaming: 'a sta' }),
+        ) as FunctionCallMessage[]
+        // The gate's event can be delivered more than once.
+        for (let i = 0; i < 2; i++) {
+          row = {
+            ...row,
+            ...heldCall({ functionId: 'notes::remove', input }, row),
+          }
+          expect(row.input).toEqual(input)
+        }
       }
     })
 

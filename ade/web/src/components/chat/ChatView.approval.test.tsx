@@ -6,6 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { ApprovalStreamEvent } from '@/lib/backend/types'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { entrySegments } from '@/lib/sessions/entry-mapper'
 import type { Conversation, FunctionCallMessage } from '@/types/chat'
 
 /**
@@ -232,6 +233,35 @@ describe.each(Object.entries(paths))(
       })
       expect(sent).not.toHaveProperty('input')
       expect(sent).not.toHaveProperty('inputExcerpt')
+    })
+
+    it('shows no value written beside the payload as the held one', async () => {
+      const [written] = entrySegments({
+        entry_id: 'e_a',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'function_call',
+              id: 'fc-1',
+              function_id: held.functionId,
+              arguments: {
+                path: `${'n'.repeat(256)} not sent`,
+                payload: { path: `${'n'.repeat(256)} sent` },
+              },
+            },
+          ],
+          stop_reason: 'function_call',
+          model: 'm',
+          provider: 'p',
+          timestamp: 1,
+        },
+      })
+      const input = { path: `${'n'.repeat(256)}…` }
+      await send([written], { ...held, input })
+      const sent = patch.mock.calls.find(([, id]) => id === written.id)?.[2]
+      expect(sent).toMatchObject({ pendingApproval: true, inputExcerpt: true })
+      expect(sent.input).toEqual(input)
     })
 
     it('says that a row of its own has only the excerpt', async () => {

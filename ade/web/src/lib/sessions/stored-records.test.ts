@@ -410,14 +410,16 @@ describe('heldCall', () => {
       command: cut,
       env: { LANG: 'C', TOKEN: '<redacted>' },
     }
-    expect(heldCall(held(excerpt), written)).toEqual(kept)
+    expect(heldCall(held(excerpt), { input: written })).toEqual(kept)
     // The harness adds the folder scope to every file call.
     expect(
-      heldCall(held({ ...excerpt, fs_scope: { root: '/w' } }), written),
+      heldCall(held({ ...excerpt, fs_scope: { root: '/w' } }), {
+        input: written,
+      }),
     ).toEqual(kept)
-    expect(heldCall(held({}), {})).toEqual(kept)
+    expect(heldCall(held({}), { input: {} })).toEqual(kept)
     // The gate's own excerpt, delivered again.
-    expect(heldCall(held(excerpt), excerpt)).toEqual(kept)
+    expect(heldCall(held(excerpt), { input: excerpt })).toEqual(kept)
   })
 
   it("takes the gate's request when it differs", () => {
@@ -443,7 +445,7 @@ describe('heldCall', () => {
       ['<max-depth>', { path: 'a' }],
     ]
     for (const [excerpt, written] of differ) {
-      expect(heldCall(held(excerpt), written)).toEqual({
+      expect(heldCall(held(excerpt), { input: written })).toEqual({
         ...kept,
         input: excerpt,
         inputExcerpt: true,
@@ -495,7 +497,7 @@ describe('heldCall', () => {
       ],
     ]
     for (const [excerpt, written, input] of merged) {
-      expect(heldCall(held(excerpt), written)).toEqual({
+      expect(heldCall(held(excerpt), { input: written })).toEqual({
         ...kept,
         input,
         inputExcerpt: true,
@@ -503,13 +505,71 @@ describe('heldCall', () => {
     }
   })
 
+  /* What the harness made of such arguments shows only in the gate's record,
+     so a text is whole on the card only when no other one starts like it. */
+  it('puts back the one text that fits when the arguments read two ways', () => {
+    const other = `${long} other`
+    const read: [excerpt: unknown, written: unknown, input: unknown][] = [
+      [{ body: cut }, { x: 1, payload: { body: long } }, { body: long }],
+      [
+        { files: [{ body: cut }], n: 5 },
+        { x: 1, payload: { files: JSON.stringify([{ body: long }]), n: '5' } },
+        { files: [{ body: long }], n: 5 },
+      ],
+      [
+        { body: cut },
+        { x: 1, payload: JSON.stringify({ body: long }) },
+        { body: long },
+      ],
+      // Written twice, but the same.
+      [{ body: cut }, { body: long, payload: { body: long } }, { body: long }],
+      [{ body: cut }, { body: other, payload: { body: long } }, { body: cut }],
+      [
+        { body: cut, payload: 1 },
+        { body: other, payload: { body: long, payload: 1 } },
+        { body: cut, payload: 1 },
+      ],
+      [
+        { body: cut, title: 'a' },
+        { body: other, payload: { text: long, name: 'a' } },
+        { body: cut, title: 'a' },
+      ],
+      [
+        { description: cut },
+        { function: 'shell::exec', description: other, note: long },
+        { description: cut },
+      ],
+      [
+        { token: '<redacted>' },
+        { token: 'a', payload: { token: 'b' } },
+        { token: '<redacted>' },
+      ],
+    ]
+    for (const [excerpt, written, input] of read) {
+      expect(
+        heldCall(held(excerpt), {
+          input: written,
+          ambiguousArguments: written,
+        }),
+      ).toEqual({ ...kept, input, inputExcerpt: true })
+    }
+  })
+
   it("takes the gate's request when the written one is not known", () => {
-    for (const excerpt of [{}, { path: 'a' }, '<redacted>']) {
-      expect(heldCall(held(excerpt), undefined)).toEqual({
-        ...kept,
-        input: excerpt,
-        inputExcerpt: true,
-      })
+    const rows = [
+      undefined,
+      { input: undefined },
+      // Still being written: the text there is only a start of the one sent.
+      { input: { path: 'é'.repeat(260), _streaming: 'é' } },
+    ]
+    for (const row of rows) {
+      for (const excerpt of [{}, { path: 'a' }, { path: cut }, '<redacted>']) {
+        expect(heldCall(held(excerpt), row)).toEqual({
+          ...kept,
+          input: excerpt,
+          inputExcerpt: true,
+        })
+      }
     }
   })
 })

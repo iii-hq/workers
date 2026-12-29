@@ -276,6 +276,12 @@ export interface FunctionCallMessage extends BaseMessage {
    * long values and masks secrets; those the transcript has are put back.
    */
   inputExcerpt?: boolean
+  /**
+   * All that was written for a call made under the target's own name, when the
+   * harness can have read it as the wrapper's arguments: the transcript does
+   * not say which part of it was sent.
+   */
+  ambiguousArguments?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
