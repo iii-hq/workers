@@ -59,6 +59,25 @@ async fn on_a_full_disk_it_gives_up_what_was_kept_for_that() {
     goes(&folder).await;
 }
 
+// Prevents: a link in git's folder that makes this worker write somewhere else.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_written_through_a_link() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let admin = admin(&folder);
+    let elsewhere = r.repo.with_file_name("elsewhere");
+    for name in [mark::RESERVE, mark::FILE] {
+        fs::remove_file(admin.join(name)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, admin.join(name)).unwrap();
+    }
+    mark::reserve(&admin);
+    let (dir, cfg) = (folder.as_path(), cfg());
+    let mark = mark::Mark::new("a".into(), None, Default::default());
+    mark::write(At { dir, cfg: &cfg }, &mark).await;
+    assert!(gone(&elsewhere));
+}
+
 #[tokio::test]
 async fn what_appears_after_the_first_look_keeps_it() {
     let r = repos();
