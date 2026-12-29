@@ -862,11 +862,6 @@ async fn console_assets_served(client: &IIIClient) {
     }
 }
 
-/// iii decision 52 against the engine: the call the console makes for one
-/// new observer (the workspace ring, a tab's asset `sync`, an asset's
-/// content fetch) reaches that observer alone, and reaches it in the shape
-/// of every other call of the function: the envelope for a default
-/// observer, the same envelope with only `output` for a `capture: [output]` one.
 /// One call of the engine's configuration worker.
 async fn configuration(client: &IIIClient, function: &str, payload: Value) -> Result<Value, Error> {
     client
@@ -930,6 +925,11 @@ async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
         .expect("take the choice back");
 }
 
+/// iii decision 52 against the engine: the call the console makes for one
+/// new observer (the workspace ring, a tab's asset `sync`, an asset's
+/// content fetch) reaches that observer alone, and reaches it in the shape
+/// of every other call of the function: the envelope for a default
+/// observer, the same envelope with only `output` for a `capture: [output]` one.
 #[tokio::test]
 async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() {
     if !in_private_home("a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event") {
