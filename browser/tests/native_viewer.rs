@@ -1915,6 +1915,55 @@ async fn in_host(h: &Harness, expression: &str) {
     assert!(!answer.contains("exceptionDetails"), "{answer}");
 }
 
+/// A viewer sends its size and starts its stream at once, also over a tab
+/// that sleeps: one of the two loads the page again, the other neither loads
+/// it twice nor waits for a load that never comes (a url with a fragment). A
+/// call that acts on the page finds it loaded, whichever came first.
+#[tokio::test]
+async fn calls_at_once_over_a_tab_asleep_load_its_page_once() {
+    let Some(h) = boot("  max_sessions: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &format!("{}#there", serve_html(ANIMATED_PAGE))).await;
+    let phone =
+        json!({ "session_id": id, "width": 412, "height": 760, "mobile": true, "fit": true });
+    let viewer = json!({ "session_id": id, "viewer_id": "phone", "scale": 2 });
+    let place = json!({ "session_id": id, "expression": "location.hash" });
+    for _ in 0..3 {
+        // The two pages the worker keeps open: the tab goes to sleep.
+        let others = [STATIC_PAGE, STATIC_PAGE].map(serve_html);
+        let others = [
+            open(&client, &others[0]).await,
+            open(&client, &others[1]).await,
+        ];
+        sleep(Duration::from_millis(500)).await;
+        let listed = call(&client, "browser::sessions::list", json!({})).await;
+        assert_eq!(listed["sessions"][0]["active"], false, "{listed}");
+        let began = Instant::now();
+        let (_, offer, one, two) = tokio::join!(
+            call(&client, "browser::resize", phone.clone()),
+            call(&client, "browser::stream::start", viewer.clone()),
+            call(&client, "browser::evaluate", place.clone()),
+            call(&client, "browser::evaluate", place.clone()),
+        );
+        let took = began.elapsed();
+        assert!(offer["sdp"].is_string(), "{offer}");
+        assert!(took < Duration::from_secs(10), "it took {took:?}");
+        assert_eq!(
+            (&one["value"], &two["value"]),
+            (&json!("#there"), &json!("#there"))
+        );
+        call(&client, "browser::stream::stop", viewer.clone()).await;
+        for other in others {
+            let stop = json!({ "session_id": other });
+            call(&client, "browser::sessions::stop", stop).await;
+        }
+    }
+    client.shutdown_async().await;
+}
+
 /// Four pure colours, each a quarter of the page.
 const COLOUR_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
 content='width=device-width'><style>body{margin:0;height:100vh;background:\

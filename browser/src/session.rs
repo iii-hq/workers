@@ -1110,6 +1110,9 @@ enum Backing {
     Own(Box<tokio::sync::Mutex<Browser>>),
 }
 
+/// A tab's `page_navigation`, held.
+type NavigationTurn = tokio::sync::OwnedMutexGuard<()>;
+
 /// A tab with its page open. Everything here is bound to the page and dies
 /// with it (a sleeping tab keeps only its `Tab`).
 pub struct Session {
@@ -1306,9 +1309,14 @@ impl Session {
     /// the tab shows that page. The error text is returned for the caller to
     /// report; only a broken CDP connection is an `Err`.
     pub async fn navigate(&self, url: &str) -> Result<Option<String>, String> {
-        self.navigate_page(url)
+        let turn = self.navigation_turn().await;
+        self.navigate_in_turn(url, turn)
             .await
             .map_err(|e| format!("navigation failed: {e}"))
+    }
+
+    async fn navigation_turn(&self) -> NavigationTurn {
+        self.page_navigation.clone().lock_owned().await
     }
 
     /// `Page.navigate`, handed to chromiumoxide only once it has let go of
@@ -1319,7 +1327,15 @@ impl Session {
     /// this future before the hand-over sends nothing; after it, the
     /// navigation keeps the tab until chromiumoxide lets go of it.
     async fn navigate_page(&self, url: &str) -> Result<Option<String>, CdpError> {
-        let held = self.page_navigation.clone().lock_owned().await;
+        let turn = self.navigation_turn().await;
+        self.navigate_in_turn(url, turn).await
+    }
+
+    async fn navigate_in_turn(
+        &self,
+        url: &str,
+        held: NavigationTurn,
+    ) -> Result<Option<String>, CdpError> {
         let page = self.page.clone();
         let params = cdp_page::NavigateParams::new(url);
         let navigation = tokio::spawn(async move {
@@ -2415,7 +2431,7 @@ impl Sessions {
         self.arm_expiry(&tab);
 
         let session = match self.wake(&tab, request.headful).await {
-            Ok(session) => session,
+            Ok((session, _)) => session,
             Err(error) => {
                 self.stop(&id, "stopped").await;
                 return Err(error);
@@ -2459,7 +2475,12 @@ impl Sessions {
         // navigation budget before handing the tab over.
         if loading {
             let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
-            let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
+            let load = async {
+                // Another call may be the one that opens the page.
+                drop(session.navigation_turn().await);
+                session.page.wait_for_navigation().await
+            };
+            let _ = tokio::time::timeout(wait, load).await;
         }
         Ok(session)
     }
@@ -2487,27 +2508,34 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
-        let session = self.wake(&tab, None).await?;
-        let mut loading = false;
-        if url != "about:blank" && !url.is_empty() {
-            session.clear_navigation_error();
-            loading = matches!(session.navigate(&url).await, Ok(None));
-            let _ = session.take_navigation_error();
+        let (session, turn) = self.wake(&tab, None).await?;
+        if url == "about:blank" || url.is_empty() {
+            return Ok((session, false));
         }
-        Ok((session, loading))
+        // Of calls that come at once, the one that opened the page loads it.
+        // A second navigation would load it twice, or never end: to a url
+        // with a fragment, the page is there already and loads nothing.
+        let Some(turn) = turn else {
+            return Ok((session, true));
+        };
+        session.clear_navigation_error();
+        let navigation = session.navigate_in_turn(&url, turn).await;
+        let _ = session.take_navigation_error();
+        Ok((session, matches!(navigation, Ok(None))))
     }
 
     /// Open the page for `tab` in the shared browser (launching it if needed)
     /// and register the session as live. Serialized so a burst of calls on
-    /// one sleeping tab opens one page.
+    /// one sleeping tab opens one page: the call that opened it also has the
+    /// turn of the page's first navigation.
     async fn wake(
         self: &Arc<Self>,
         tab: &Arc<Tab>,
         headful: Option<bool>,
-    ) -> Result<Arc<Session>, String> {
+    ) -> Result<(Arc<Session>, Option<NavigationTurn>), String> {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
-            return Ok(session);
+            return Ok((session, None));
         }
         // Refuse a proxy the engine cannot honour before making room puts
         // another tab to sleep (or closes an idle incognito one): the engine
@@ -2663,12 +2691,13 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .extend(pumps);
         tab.touch();
+        let turn = session.navigation_turn().await;
         self.live
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
         self.emit_updated(tab, true).await;
-        Ok(session)
+        Ok((session, Some(turn)))
     }
 
     /// Put unwatched tabs to sleep, least recently used first, until a page
