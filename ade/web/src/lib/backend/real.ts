@@ -27,6 +27,7 @@ import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import {
   CONNECTION_LOST,
   isConnectionLost,
+  isNotConnected,
   onEngineReturned,
 } from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
@@ -668,6 +669,8 @@ async function realListQueued(
 
 /** Messages whose send lost its answer to a break in the connection. */
 const lostAnswers = new Set<string>()
+/** Messages that never left this page: there was no connection. */
+const neverSent = new Set<string>()
 
 /** `sent`, and remembers `messageId` when only its answer may be lost. */
 async function answerOf<T>(messageId: string, sent: Promise<T>): Promise<T> {
@@ -676,6 +679,7 @@ async function answerOf<T>(messageId: string, sent: Promise<T>): Promise<T> {
   } catch (err) {
     if (errorCode(err) === 'TIMEOUT')
       lostAnswers.add(predictedUserEntryId(messageId))
+    if (isNotConnected(err)) neverSent.add(predictedUserEntryId(messageId))
     throw err
   }
 }
@@ -693,6 +697,7 @@ async function realHasMessage(
   sessionId: string,
   entryId: string,
 ): Promise<boolean | undefined> {
+  if (neverSent.delete(entryId)) return false
   const tries = lostAnswers.has(entryId) ? LOST_ANSWER_TRIES : 1
   let there: boolean | undefined
   for (let asked = 0; asked < tries; asked += 1) {

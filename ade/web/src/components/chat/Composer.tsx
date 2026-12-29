@@ -64,6 +64,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { isConnectionGone, useConnectionGone } from '@/lib/engine-return'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -600,6 +601,21 @@ function chipsPlacedIn(
   })
 }
 
+/** `text` below what is in the draft, as it was given. */
+function addToDraft(editor: LexicalEditor | null, text: string): void {
+  editor?.update(
+    () => {
+      const paragraph = $createParagraphNode().append($createTextNode(text))
+      const root = $getRoot()
+      const last = root.getLastChild()
+      if (last && last.getTextContent().trim() === '') last.replace(paragraph)
+      else root.append(paragraph)
+      paragraph.selectEnd()
+    },
+    { discrete: true },
+  )
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -891,10 +907,12 @@ export function Composer({
   )
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
-  const submitDisabled = inputDisabled || submitBlocked
+  const connectionGone = useConnectionGone()
+  const submitDisabled = inputDisabled || submitBlocked || connectionGone
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
-  const optionsDisabled = isStreaming || blocked
+  // Without a connection a pick would be undone on return.
+  const optionsDisabled = isStreaming || blocked || connectionGone
 
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
@@ -1255,6 +1273,10 @@ export function Composer({
     if (!externalInput) return
     return onComposerInsert(({ text, submit }) => {
       if (!submit) return
+      if (isConnectionGone()) {
+        addToDraft(lexicalEditorRef.current, text)
+        return
+      }
       if (sendNowRef.current) {
         sendNowRef.current(text)
         return
@@ -1286,14 +1308,15 @@ export function Composer({
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
-  // What a send was held for has turned into something else, like a connection
-  // that is gone: then only the person sends it.
-  const wasHolding = useRef(holdSubmit)
+  // Nothing that waits here goes out by itself after a break: the chat may have
+  // gone on elsewhere. It stays in the box, and the person sends it.
   useEffect(() => {
-    if (wasHolding.current && !holdSubmit && submitDisabled)
-      pendingSubmitRef.current = null
-    wasHolding.current = holdSubmit
-  }, [holdSubmit, submitDisabled])
+    if (!connectionGone) return
+    pendingSubmitRef.current = null
+    claimDraftSend?.()
+    for (const text of heldSendsRef.current.splice(0))
+      addToDraft(lexicalEditorRef.current, text)
+  }, [connectionGone, claimDraftSend, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.

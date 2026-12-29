@@ -87,6 +87,9 @@ export interface ObserverOptions {
 }
 
 export interface CallOptions {
+  /** Also while the connection counts as gone (`isConnectionGone`): only for
+   *  the question whether the engine is back. */
+  evenIfGone?: boolean
   timeoutMs?: number
   namespace?: string
 }
@@ -327,6 +330,8 @@ export function wrapSdk(
   }
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
+  /** How long a call waits for a connection that has just gone. */
+  const HELD_AT_MOST_MS = 10_000
 
   // Corrected once from the engine's answer when a `compose::*` call misses
   // (an ADE worker too old to report it, or a daemon that moved).
@@ -354,14 +359,22 @@ export function wrapSdk(
     held.clear()
     for (const call of calls) go(call)
   }
-  const offGone = watchConnectionGone(() => {
-    if (!connected && isConnectionGone())
+  // Refused for good, the SDK has its own word for it.
+  let failed = false
+  /** A socket can be open before anybody is behind it: while the connection
+   *  counts as gone only the question whether it is back goes out. */
+  const settleHeld = () => {
+    if (failed || (connected && !isConnectionGone()))
+      release(({ send }) => send())
+    else if (!connected && isConnectionGone())
       release(({ fail }) => fail(notConnectedError()))
-  })
+  }
+  const offGone = watchConnectionGone(settleHeld)
   sdk.addConnectionStateListener?.((state) => {
     connected = state === 'connected'
+    failed = state === 'failed'
     if (connected) hasConnected = true
-    if (connected) release(({ send }) => send())
+    settleHeld()
     if (connected) for (const call of waiting) call.sent = true
     else for (const call of waiting) if (call.sent) unanswerable.add(call)
   })
@@ -376,19 +389,28 @@ export function wrapSdk(
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
+    evenIfGone = false,
   ): Promise<T> {
     // Again when it breaks once more in the same moment.
-    while (hasConnected && !connected) {
-      if (isConnectionGone()) throw notConnectedError()
+    while (
+      hasConnected &&
+      !failed &&
+      !evenIfGone &&
+      (!connected || isConnectionGone())
+    ) {
+      if (!connected && isConnectionGone()) throw notConnectedError()
       let timer: ReturnType<typeof setTimeout> | undefined
       await new Promise<void>((send, fail) => {
         const call: Held = { send, fail }
         held.add(call)
         // A page without the note never hears that it is gone.
-        timer = setTimeout(() => {
-          held.delete(call)
-          fail(notConnectedError())
-        }, timeoutMs)
+        timer = setTimeout(
+          () => {
+            held.delete(call)
+            fail(notConnectedError())
+          },
+          Math.min(timeoutMs, HELD_AT_MOST_MS),
+        )
       }).finally(() => clearTimeout(timer))
     }
     return new Promise<T>((resolve, reject) => {
@@ -423,11 +445,23 @@ export function wrapSdk(
       payload = { file: connection.composeFile, ...payload }
     }
     if (options?.namespace !== undefined) {
-      return sdkCall<T>(functionId, payload, timeoutMs, options.namespace)
+      return sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        options.namespace,
+        options.evenIfGone,
+      )
     }
     const namespace = routedNamespace(functionId)
     try {
-      return await sdkCall<T>(functionId, payload, timeoutMs, namespace)
+      return await sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        namespace,
+        options?.evenIfGone,
+      )
     } catch (error) {
       // Compose serves `compose::*` only in its daemon's namespace. When the
       // engine names it, follow it: otherwise every install fails with

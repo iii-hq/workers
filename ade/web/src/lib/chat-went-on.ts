@@ -6,6 +6,9 @@ import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
 const READ_MS = 10_000
 /** The newest entries; further back only when what was seen isn't among them. */
 const TAIL_LIMITS = [15, 200]
+/** A message that was just sent is in neither place for a moment: the harness
+ *  reads the agent and the folder's rules before it writes it down. */
+const LOOK_AGAIN_MS = 2_000
 
 /**
  * Whether a person has written in a chat since it was last seen here, so that
@@ -23,6 +26,17 @@ export async function chatWentOn(
   seen: string | null,
   known: ReadonlySet<string> = new Set(),
 ): Promise<'no' | 'yes' | 'unknown'> {
+  const first = await lookOnce(sessionId, seen, known)
+  if (first !== 'no') return first
+  await new Promise((resolve) => setTimeout(resolve, LOOK_AGAIN_MS))
+  return lookOnce(sessionId, seen, known)
+}
+
+async function lookOnce(
+  sessionId: string,
+  seen: string | null,
+  known: ReadonlySet<string>,
+): Promise<'no' | 'yes' | 'unknown'> {
   try {
     // The queue first: a message only ever moves from there to the others.
     const queued = await readQueued(sessionId, READ_MS)
@@ -35,8 +49,10 @@ export async function chatWentOn(
       if (at < 0 && hasMore) continue
       if (at < 0 && seen !== null) return 'unknown'
       const news = [...items.slice(at + 1), ...queued].filter(
-        // The harness marks what no person wrote with an `origin`.
-        ({ entry_id, origin }) => !origin && !known.has(entry_id),
+        // The harness marks what no person wrote with an `origin`, and what a
+        // person said aloud with `spoken`.
+        ({ entry_id, origin }) =>
+          (!origin || 'spoken' in origin) && !known.has(entry_id),
       )
       if (!transcriptToMessages(news).some(isFromPerson)) return 'no'
       return seen === null ? 'unknown' : 'yes'

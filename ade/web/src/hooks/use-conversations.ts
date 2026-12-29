@@ -72,6 +72,7 @@ import {
 } from '@/lib/conversation-details'
 import type { DraftContent } from '@/lib/draft-after-break'
 import { draftReplaced } from '@/lib/draft-replaced'
+import { askOnReturn } from '@/lib/engine-return'
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
@@ -4045,14 +4046,16 @@ export function useConversations(
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
           const full = metadataForWrite(conv)
+          const patch = {
+            session_id: id,
+            ...(title ? { title } : {}),
+            ...(conv.sessionMetadata?.read_only === true
+              ? {}
+              : consoleMetadataPatch(full, entry?.keys)),
+          }
           const written = getChatCapabilities().patchMeta
-            ? patchSessionMeta({
-                session_id: id,
-                ...(title ? { title } : {}),
-                ...(conv.sessionMetadata?.read_only === true
-                  ? {}
-                  : consoleMetadataPatch(full, entry?.keys)),
-              })
+            ? // It names only what was changed, so it can go out later, too.
+              askOnReturn(() => patchSessionMeta(patch))
             : setSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
@@ -5082,6 +5085,13 @@ export function useConversations(
       })
     },
     save: async (id) => {
+      // Attached in the break: their upload failed with the connection.
+      if (
+        hasUnstoredDraftAttachments(draftAttachmentsRef.current.get(id) ?? [])
+      ) {
+        storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)
+      }
       queueDraftSave(id, {
         text: draftTextsRef.current.get(id) ?? '',
         attachmentIds: draftAttachmentIds(

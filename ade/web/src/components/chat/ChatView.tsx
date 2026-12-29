@@ -145,6 +145,7 @@ import { syncEditorWorkspace } from '@/lib/editor-sync'
 import {
   CONNECTION_LOST,
   isConnectionLost,
+  isNotConnected,
   onEngineReturned,
   useConnectionGone,
 } from '@/lib/engine-return'
@@ -2397,6 +2398,7 @@ export function ChatView({
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    if (connectionGone) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
       if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
@@ -2409,6 +2411,7 @@ export function ChatView({
     harnessReady,
     harnessFolders,
     prefillWorkingDir,
+    connectionGone,
     conversation.draft,
     conversation.workingDir,
     conversation.id,
@@ -3778,7 +3781,15 @@ export function ChatView({
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
     const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(() => {
+      void backend.abortRun?.(sessionId).catch((error: unknown) => {
+        if (isNotConnected(error))
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(
+              'Stop could not go out without a connection. Press it again once it is back.',
+              'warn',
+            ),
+          )
         stopRequestedRef.current = false
         setStopping(false)
         setStopRequested(false)

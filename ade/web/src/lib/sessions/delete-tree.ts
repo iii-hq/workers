@@ -1,6 +1,7 @@
 import {
   askTwice,
   isConnectionLost,
+  isNotConnected,
   onEngineReturned,
 } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
@@ -176,7 +177,8 @@ export function deleteSessionTree(
         accept(await recovery)
       } catch (error) {
         // It is read again once the page is back.
-        if (!isConnectionLost(error)) finish(undefined, error)
+        if (!isConnectionLost(error) && !isNotConnected(error))
+          finish(undefined, error)
       }
     }
     void start().catch((error: unknown) => finish(undefined, error))

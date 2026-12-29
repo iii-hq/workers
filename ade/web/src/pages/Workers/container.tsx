@@ -33,7 +33,7 @@ import {
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
-import { isConnectionLost } from '@/lib/engine-return'
+import { askOnReturn, isConnectionLost } from '@/lib/engine-return'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Empty, Notice, SearchBox } from './components/kit'
@@ -570,7 +570,10 @@ function LogTab({
     void (async () => {
       while (!cancelled && cursor.current) {
         try {
-          const result = await api.logs(name, cursor.current, 0, WAIT_MS)
+          const from = cursor.current
+          const result = await askOnReturn(() =>
+            api.logs(name, from, 0, WAIT_MS),
+          )
           if (cancelled) return
           const own = result.containers.find((c) => c.container === name)
           if (own?.cursor) cursor.current = own.cursor

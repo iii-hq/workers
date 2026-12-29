@@ -10,6 +10,7 @@ import {
   removeAlwaysAllow as rpcRemoveAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
+import { isNotConnected, onEngineReturned } from '@/lib/engine-return'
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
@@ -37,6 +38,16 @@ export function useApprovalSettings(
   )
   const [loaded, setLoaded] = useState(!enabled)
   const activeRef = useRef(sessionId)
+  // Asked for without a connection: once more when it is back.
+  const [reads, setReads] = useState(0)
+  const isOwed = useRef(false)
+  useEffect(
+    () =>
+      onEngineReturned(() => {
+        if (isOwed.current) setReads((n) => n + 1)
+      }),
+    [],
+  )
 
   useEffect(() => {
     activeRef.current = sessionId
@@ -45,6 +56,8 @@ export function useApprovalSettings(
       setLoaded(true)
       return
     }
+    void reads
+    isOwed.current = false
     setLoaded(false)
     let cancelled = false
     void (async () => {
@@ -84,6 +97,10 @@ export function useApprovalSettings(
         setLoaded(true)
       } catch (err) {
         if (cancelled) return
+        if (isNotConnected(err)) {
+          isOwed.current = true
+          return
+        }
         console.error(
           '[approval-settings] load failed — is approval-gate running with the new handlers? mode picker will default to "manual" and writes will fail.',
           err,
@@ -95,7 +112,7 @@ export function useApprovalSettings(
     return () => {
       cancelled = true
     }
-  }, [sessionId, enabled])
+  }, [sessionId, enabled, reads])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {

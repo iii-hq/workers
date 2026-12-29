@@ -1,3 +1,5 @@
+import { askOnReturn } from '@/lib/engine-return'
+
 /**
  * Any server-held JSON object that is replaced wholesale on write — the
  * `console` configuration entry, the workspace layout document, …
@@ -92,7 +94,8 @@ export class SerializedConfigWriter {
 
   private async commit(entry: PendingConfigWrite): Promise<void> {
     try {
-      const committed = await this.write(entry.transform)
+      // Changed without a connection: it counts once that is back.
+      const committed = await askOnReturn(() => this.write(entry.transform))
 
       this.removePending(entry.revision)
       this.settledRevision = entry.revision

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { EngineOverlayCard } from '@/components/engine/EngineOverlayCard'
 import {
   engineDialogOpen,
@@ -182,7 +183,11 @@ export function EngineDisconnectOverlay({
       if (cancelled || !client || probing || !lost || recovered) return
       probing = true
       void client
-        .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
+        .call(
+          PROBE_FUNCTION,
+          {},
+          { timeoutMs: ENGINE_PROBE_TIMEOUT_MS, evenIfGone: true },
+        )
         .then(
           (answer) => {
             probing = false
@@ -200,6 +205,8 @@ export function EngineDisconnectOverlay({
               return
             }
             recovered = true
+            // What was written in the break is saved before the page goes.
+            setConnectionGone(false)
             setPhase('back')
             reloadSoon()
           },
@@ -303,7 +310,7 @@ export function EngineDisconnectOverlay({
   }, [enabled])
 
   useEffect(() => {
-    setConnectionGone(enabled && phase !== 'connected')
+    setConnectionGone(enabled && phase === 'lost')
     return () => setConnectionGone(false)
   }, [enabled, phase])
 
@@ -345,27 +352,27 @@ export function EngineDisconnectOverlay({
         {reloadNow}
       </EngineOverlayCard>
     )
-  // Like `ConnectionNotice`, which speaks until the engine was first reached.
-  return (
+  // Like `ConnectionNotice`, which speaks until the engine was first reached,
+  // but over the dialogs, which may be open too. No "Reload" here: it would
+  // take what was written since with it.
+  return createPortal(
     <div
       data-engine-overlay={phase}
       role="alert"
-      className="fixed top-14 left-1/2 z-50 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+      className="fixed top-14 left-1/2 z-[70] flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge max-sm:top-28 max-sm:py-2"
     >
       <div className="min-w-0 flex-1">
         <p className="font-medium">
           {offline ? 'You are offline' : 'Connection lost. Reconnecting…'}
         </p>
-        <p className="text-ink-faint">
+        <p className="text-ink-faint max-sm:sr-only">
           {`Nothing reaches ${name} right now. You can go on reading, and what you write stays in the message box.`}
         </p>
       </div>
-      <div className="flex gap-2">
-        <Button type="button" variant="secondary" onClick={engineUi.openList}>
-          Switch engine
-        </Button>
-        {reloadNow}
-      </div>
-    </div>
+      <Button type="button" variant="secondary" onClick={engineUi.openList}>
+        Switch engine
+      </Button>
+    </div>,
+    document.body,
   )
 }

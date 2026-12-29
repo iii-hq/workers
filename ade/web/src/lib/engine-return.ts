@@ -77,6 +77,26 @@ export function notConnectedError(): Error {
 export const isNotConnected = (error: unknown): boolean =>
   (error as { code?: unknown } | null)?.code === 'NOT_CONNECTED'
 
+/**
+ * `ask`, and again after each break that kept it from going out. For what a
+ * person did that has to happen all the same, and may happen late.
+ */
+export async function askOnReturn<T>(ask: () => Promise<T>): Promise<T> {
+  for (;;) {
+    try {
+      return await ask()
+    } catch (error) {
+      if (!isNotConnected(error)) throw error
+      await new Promise<void>((resolve) => {
+        const off = onEngineReturned(() => {
+          off()
+          resolve()
+        })
+      })
+    }
+  }
+}
+
 /** The `code` of a stream's end when only the answer to the send was lost. */
 export const CONNECTION_LOST = 'connection_lost'
 
