@@ -573,7 +573,10 @@ async fn takes_a_quarter_of_the_disk_space_at_most() {
     for n in 0..3 {
         let make = async { drop(f.plain(&format!("plain-{n}"))) };
         plain.push(cost(&f.top, make).await);
-        let make = async { assert_eq!(f.fill(&format!("fast-{n}")).await.1, Filled::Yes) };
+        let make = async {
+            let filled = f.fill(&format!("fast-{n}")).await.1;
+            assert!(matches!(filled, Filled::Yes { .. }), "{filled:?}");
+        };
         fast.push(cost(&f.top, make).await);
     }
     eprintln!("KiB and time, plain: {plain:?}, fast: {fast:?}");
