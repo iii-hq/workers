@@ -4,10 +4,17 @@
 import { type RefObject, useEffect, useRef } from 'react'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
 
+/** What the hint's `pointer-coarse:` goes by. */
+const TOUCH = '(pointer: coarse)'
+/** A Japanese keyboard's space. */
+const FULL_WIDTH_SPACE = '\u3000'
+
 /**
  * Tab or → takes the suggestion into the empty box, as text the person can
- * change; Escape is rid of it. Heard before the editor, and only while the
- * suggestion is on screen: that is an empty box, where no menu can be open.
+ * change; Escape is rid of it. A touch keyboard has neither, so there a space
+ * takes it: at the start of an empty box it has no other use. Heard before the
+ * editor, and only while the suggestion is on screen: that is an empty box,
+ * where no menu can be open.
  */
 export function useNextPromptKeys(
   shellRef: RefObject<HTMLElement | null>,
@@ -19,22 +26,37 @@ export function useNextPromptKeys(
   useEffect(() => {
     const shell = shellRef.current
     if (!shell || !suggestion) return
+    const offered = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest('[contenteditable="true"]') !== null &&
+      shell.querySelector('[data-next-prompt]') !== null
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return
       if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey)
         return
       const takes = event.key === 'Tab' || event.key === 'ArrowRight'
       if (!takes && event.key !== 'Escape') return
-      const inEditor =
-        event.target instanceof Element &&
-        event.target.closest('[contenteditable="true"]') !== null
-      if (!inEditor || !shell.querySelector('[data-next-prompt]')) return
+      if (!offered(event.target)) return
       event.preventDefault()
       event.stopPropagation()
       if (takes) acceptRef.current(suggestion.text)
       else suggestion.dismiss()
     }
+    // A touch keyboard's keydown doesn't say which key it was; the text does.
+    const onBeforeInput = (event: InputEvent) => {
+      if (event.data !== ' ' && event.data !== FULL_WIDTH_SPACE) return
+      // In the middle of a word being composed it can't be stopped, nor meant.
+      if (event.isComposing || !event.cancelable) return
+      if (!window.matchMedia(TOUCH).matches || !offered(event.target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      acceptRef.current(suggestion.text)
+    }
     shell.addEventListener('keydown', onKeyDown, true)
-    return () => shell.removeEventListener('keydown', onKeyDown, true)
+    shell.addEventListener('beforeinput', onBeforeInput, true)
+    return () => {
+      shell.removeEventListener('keydown', onKeyDown, true)
+      shell.removeEventListener('beforeinput', onBeforeInput, true)
+    }
   }, [shellRef, suggestion])
 }

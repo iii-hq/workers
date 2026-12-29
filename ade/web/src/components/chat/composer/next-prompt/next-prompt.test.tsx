@@ -16,10 +16,12 @@ vi.mock('@/lib/iii-client', async (original) => ({
 }))
 
 let root: Root
+let touch = false
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  touch = false
   vi.stubGlobal('matchMedia', (media: string) => ({
-    matches: false,
+    matches: touch && media === '(pointer: coarse)',
     media,
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -101,6 +103,53 @@ describe.each([
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  /** As a touch keyboard writes: the keydown says nothing. */
+  const type = async (data: string, init: InputEventInit = {}) => {
+    const event = new InputEvent('beforeinput', {
+      data,
+      inputType: 'insertText',
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    })
+    await press('Unidentified', { keyCode: 229 } as KeyboardEventInit)
+    await act(async () => {
+      field().dispatchEvent(event)
+    })
+    return event
+  }
+
+  it.each([
+    ['a space', ' '],
+    ['a full-width space', '\u3000'],
+  ])('%s takes it on a touch keyboard', async (_which, space) => {
+    touch = true
+    await render()
+    expect((await type(space)).defaultPrevented).toBe(true)
+    // Without the space, and still to be sent.
+    expect(field().textContent).toBe('Now commit it.')
+    expect(shown()).toBeNull()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('a space stays a space with a mouse, in a word being composed, and without one', async () => {
+    await render()
+    await type(' ')
+    expect(field().textContent).not.toContain('Now commit it.')
+    touch = true
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render()
+    await type(' ', { isComposing: true })
+    expect(field().textContent).not.toContain('Now commit it.')
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render({ initialText: 'my own words' })
+    await type(' ')
+    expect(field().textContent).toContain('my own words')
+    expect(field().textContent).not.toContain('Now commit it.')
+  })
+
   it('a tap on its hint takes it, and leaves the caret', async () => {
     await render()
     const hint = document.querySelector<HTMLElement>('[data-use-suggestion]')
@@ -140,7 +189,7 @@ describe.each([
   it('tells a screen reader what it is, and gives it a way to take it', async () => {
     await render()
     expect(field().getAttribute('aria-placeholder')).toBe(
-      'Suggestion: Now commit it. Tab or the button after this field uses it.',
+      'Suggestion: Now commit it. Tab, on a touch keyboard a space, or the button after this field uses it.',
     )
     expect(field().getAttribute('aria-label')).toBe('message composer')
     // The hint is part of a drawing no screen reader sees; this one is not.

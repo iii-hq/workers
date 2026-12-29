@@ -1,7 +1,6 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
-import { ArrowRight } from '@iii-workers/icons'
 import { Kbd } from '@/components/shadcn/kbd'
 import { Pressable } from '@/components/ui/Pressable'
 import type { NextPrompt } from '@/hooks/use-next-prompt'
@@ -38,10 +37,7 @@ function NextPromptHint({
         className="pointer-events-auto relative mt-0.5 inline-flex shrink-0 rounded-sm text-ink-faint hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
       >
         <Kbd className="pointer-coarse:hidden">Tab</Kbd>
-        <ArrowRight
-          aria-hidden
-          className="hidden size-4 pointer-coarse:block"
-        />
+        <Kbd className="hidden pointer-coarse:inline-flex">Space</Kbd>
       </Pressable>
     </span>
   )
@@ -56,7 +52,7 @@ export function suggestionPlaceholder(
   accept: (text: string) => void,
 ) {
   return {
-    placeholder: `Suggestion: ${text} Tab or the button after this field uses it.`,
+    placeholder: `Suggestion: ${text} Tab, on a touch keyboard a space, or the button after this field uses it.`,
     placeholderView: (
       <NextPromptHint text={text} onAccept={() => accept(text)} />
     ),

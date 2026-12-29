@@ -21,8 +21,8 @@
 ### Added
 
 - **The empty composer suggests what you might write next.** After a reply it stands there in grey:
-  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
-  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
+  Tab or → takes it as text, on a phone a space or a tap on the hint, Escape or typing is rid of it,
+  and nothing is sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
   it off.
 - **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
   the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
