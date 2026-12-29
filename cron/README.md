@@ -164,7 +164,7 @@ iii call cron::schedules::create --json '{
 | `name` | required | Up to 120 characters. |
 | `expression` | required | As for `cron::on-tick`. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given (a `harness::send` also gets `options.unattended: true` unless the input answers it: nobody is there); without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
