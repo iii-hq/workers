@@ -8,6 +8,14 @@
         "additionalProperties": false,
         "description": "The `voice_settings` ElevenLabs takes on a text-to-speech request.",
         "properties": {
+          "accent": {
+            "description": "The country to read with, as `pt-BR`: one that `provider::elevenlabs::accents` lists. A model that reads audio tags is told it before the text, unless the voice is from there or `language` is another one; ElevenLabs charges for the tag. Others leave it out. Not one of ElevenLabs' own settings, and never sent as one.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
           "similarity_boost": {
             "description": "0 to 1: how closely the output keeps to the original voice.",
             "format": "double",
@@ -61,7 +69,7 @@
       },
       "language": {
         "default": null,
-        "description": "ISO 639-1 language to enforce, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); ignored by models that pick it from the text.",
+        "description": "ISO 639-1 language to enforce, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); ignored by models that pick it from the text. Its region asks for nothing: `voice_settings.accent` does.",
         "type": [
           "string",
           "null"

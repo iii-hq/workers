@@ -1,0 +1,143 @@
+import { memo, type ReactNode, useMemo } from 'react'
+import { type Block, type Inline, type Names, onlyEmoji, parse } from './parse'
+import { useScreen } from './screen'
+
+export function useNames(): Names {
+  const { people, conversations } = useScreen()
+  return useMemo(
+    () => ({
+      people: new Set(people.map((p) => p.name.toLowerCase())),
+      channels: new Set(conversations.filter((c) => c.kind !== 'direct').map((c) => c.title.toLowerCase())),
+    }),
+    [people, conversations],
+  )
+}
+
+function Words({ parts }: { parts: Inline[] }): ReactNode {
+  const { people, me, conversations, openConversation, openPerson } = useScreen()
+  return parts.map((part, i) => {
+    const key = `${i}-${part.is}`
+    switch (part.is) {
+      case 'text':
+        return part.text
+      case 'break':
+        return <br key={key} />
+      case 'code':
+        return <code key={key}>{part.text}</code>
+      case 'strong':
+        return (
+          <strong key={key}>
+            <Words parts={part.children} />
+          </strong>
+        )
+      case 'em':
+        return (
+          <em key={key}>
+            <Words parts={part.children} />
+          </em>
+        )
+      case 'del':
+        return (
+          <del key={key}>
+            <Words parts={part.children} />
+          </del>
+        )
+      case 'link':
+        return (
+          <a href={part.href} key={key} rel="noopener noreferrer" target="_blank" title={part.href}>
+            <Words parts={part.children} />
+          </a>
+        )
+      case 'everyone':
+        return (
+          <span className="tc-mention" data-me="" key={key}>
+            {part.text}
+          </span>
+        )
+      case 'person': {
+        const person = people.find((p) => p.name.toLowerCase() === part.name.toLowerCase())
+        return (
+          <button
+            className="tc-mention"
+            data-me={person?.name === me?.name ? '' : undefined}
+            key={key}
+            onClick={() => person && openPerson(person.name)}
+            type="button"
+          >
+            @{person?.display_name ?? part.name}
+          </button>
+        )
+      }
+      case 'channel': {
+        const channel = conversations.find(
+          (c) => c.kind !== 'direct' && c.title.toLowerCase() === part.name.toLowerCase(),
+        )
+        return (
+          <button
+            className="tc-mention"
+            key={key}
+            onClick={() => channel && openConversation(channel.id)}
+            type="button"
+          >
+            {part.text}
+          </button>
+        )
+      }
+    }
+  })
+}
+
+function Blocks({ blocks }: { blocks: Block[] }): ReactNode {
+  return blocks.map((block, i) => {
+    const key = `${i}-${block.is}`
+    switch (block.is) {
+      case 'text':
+        return (
+          <p dir="auto" key={key}>
+            <Words parts={block.children} />
+          </p>
+        )
+      case 'heading':
+        return (
+          <p className="tc-text__heading" dir="auto" key={key}>
+            <Words parts={block.children} />
+          </p>
+        )
+      case 'quote':
+        return (
+          <blockquote key={key}>
+            <Blocks blocks={block.blocks} />
+          </blockquote>
+        )
+      case 'code':
+        return (
+          <pre key={key}>
+            <code>{block.text}</code>
+          </pre>
+        )
+      case 'list': {
+        const List = block.ordered ? 'ol' : 'ul'
+        return (
+          <List key={key} {...(block.ordered ? { start: block.start } : {})}>
+            {block.items.map((item, j) => (
+              <li data-depth={item.depth || undefined} dir="auto" key={`${key}-${j}`}>
+                <Words parts={item.children} />
+              </li>
+            ))}
+          </List>
+        )
+      }
+    }
+  })
+}
+
+/** What somebody wrote, as they meant it. */
+export const Text = memo(function Text({ text }: { text: string }) {
+  const names = useNames()
+  const blocks = useMemo(() => parse(text, names), [text, names])
+  return (
+    <div className="tc-text" data-emoji={onlyEmoji(text) ? '' : undefined}>
+      <Blocks blocks={blocks} />
+    </div>
+  )
+})

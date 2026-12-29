@@ -20,6 +20,7 @@ operational contract).
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::let-through` | console, apps (human-only) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
@@ -127,7 +128,10 @@ by the test suites when the harness binary is not available:
   `{ session_id, turn_id, function_call_id, action: "execute" }` (release a
   held call) and `{ ..., action: "deliver", is_error, content, details }`
   (settle with a result), idempotent on the deterministic entry id,
-  returning `{ resolved, turn_resumed }`.
+  returning `{ resolved, turn_resumed }`. The harness takes either for a
+  call this worker holds only from the connection that registered
+  `approval::gate`, in its own namespace; any other caller gets
+  `function.resolve_not_holder`.
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

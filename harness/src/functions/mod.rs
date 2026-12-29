@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
@@ -402,6 +403,27 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
+    );
     register(
         iii,
         deps,
@@ -704,6 +726,95 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // A conversation's limits (chat-harnesses Part 9).
+    {
+        use crate::limits::check;
+        register_internal(
+            iii,
+            deps,
+            check::CHECK_ID,
+            check::CHECK_DESC,
+            |d, r| async move { check::check(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::GET_ID,
+            check::GET_DESC,
+            |d, r| async move { check::get(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::FORGET_ID,
+            check::FORGET_DESC,
+            |d, r| async move { check::forget_all(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::ALWAYS_ID,
+            check::ALWAYS_DESC,
+            |d, r| async move { check::allow_always(&d, r).await },
+        );
+    }
+
+    // The side chat of another harness's conversation (chat-harnesses Part 8).
+    {
+        use crate::side_chat::consult::{self, source, talk};
+        // Offered by the turn loop to such a side chat only, which answers
+        // them itself with the conversation it consults.
+        register_internal(
+            iii,
+            deps,
+            source::SEARCH_ID,
+            source::SEARCH_DESC,
+            |_d, r| async move { consult::direct_search(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            source::READ_ID,
+            source::READ_DESC,
+            |_d, r| async move { consult::direct_read(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            consult::CONSULT_ID,
+            consult::CONSULT_DESC,
+            |d, r| async move { consult::consult(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::DIGEST_ID,
+            talk::DIGEST_DESC,
+            |d, r| async move { talk::digest(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SAID_ID,
+            talk::SAID_DESC,
+            |d, r| async move { talk::said(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SETTLE_ID,
+            talk::SETTLE_DESC,
+            |d, r| async move { talk::settle(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::TAKE_BACK_ID,
+            talk::TAKE_BACK_DESC,
+            |d, r| async move { talk::take_back(&d, r).await },
+        );
+    }
+
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
     // control-plane like the rest (D37). Agents are denied `harness::retry`.
     register_internal(
@@ -793,6 +904,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         harnesses::COMMANDS_ID,
         harnesses::COMMANDS_DESC,
         |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
     );
     register_internal(
         iii,
@@ -931,6 +1049,7 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
@@ -996,11 +1115,16 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
