@@ -19,7 +19,7 @@ import { Activity, ArrowLeft, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { client } from '../api'
 import type { GroupStatus, GroupSummary, StatusResponse } from '../api'
-import { EVENT, FN, PAGE_ID } from '../shared'
+import { EVENT, PAGE_ID } from '../shared'
 import { GroupDetailView } from './detail'
 import { GroupsListView, ListStatus } from './list'
 import { OPEN_STATES, PAGE_SIZE, behindNotice, bulkOutcome, sinceMs } from './present.js'
@@ -107,11 +107,10 @@ export function SentinelPage({
   const limit = page.key === key ? page.limit : PAGE_SIZE
   if (page.key !== key) setPage({ key, limit })
 
-  const groups = useWorkerLive({
+  const read = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::${PAGE_ID}-ui::events::${pane}`,
     sources: [EVENT.groupChanged, EVENT.investigationChanged],
-    remember: [FN.groupsList, { ...query, limit }],
     fetch: useCallback(
       () =>
         api
@@ -127,11 +126,23 @@ export function SentinelPage({
           // counts under the list describe these filters, not the new ones.
           .then((response) => ({
             ...response,
+            key,
+            limit,
             answered: { statuses: filters.statuses, window: filters.window, relevance },
           })),
-      [api, filters.statuses, filters.service, filters.window, search, relevance, limit],
+      [api, filters.statuses, filters.service, filters.window, search, relevance, limit, key],
     ),
   })
+
+  const { refresh } = read
+  const previous = useRef({ key, limit })
+  useEffect(() => {
+    if (previous.current.key === key && previous.current.limit === limit) return
+    previous.current = { key, limit }
+    refresh()
+  }, [key, limit, refresh])
+  const data = read.data?.key === key ? read.data : null
+  const groups = { ...read, data, fresh: Boolean(data?.limit === limit && read.fresh && !read.error) }
 
   // Every worker the list has shown, so narrowing to one does not make the
   // others vanish from the menu that would widen it again.
