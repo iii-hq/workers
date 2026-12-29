@@ -113,6 +113,9 @@ pub struct Turn {
     pub idle_since: Option<u64>,
     /// The Chat stopped the turn: nothing more is typed for it.
     pub stopping: bool,
+    /// What it typed was put back in the prompt after a Stop, and is erased:
+    /// nothing more comes of it.
+    pub taken_back: bool,
     /// "Switch now" stops it, or a switch that waited (`switch.rs`): the messages
     /// that wait go on after it.
     pub switched: bool,
@@ -161,6 +164,7 @@ impl Turn {
             started_at: now,
             idle_since: None,
             stopping: false,
+            taken_back: false,
             switched: false,
             untyped: false,
             held: false,

@@ -2974,8 +2974,6 @@ impl Worker {
         tokio::spawn(async move {
             // Put back in the prompt: Claude Code stopped, and says no more.
             let until = now_ms() + CANCEL_GRACE_MS;
-            let untyped = |s: &mut Sess| s.turn.as_ref().is_some_and(|turn| turn.untyped);
-            let was_typed = me.with(&id, untyped) == Some(false);
             while me.turn_is(&id, &turn_id) && now_ms() < until {
                 sleep_ms(100).await;
                 if let Some(pane) = me.pane(&id)
@@ -2984,7 +2982,8 @@ impl Worker {
                     break;
                 }
                 // The look at the terminal, once a second, was faster.
-                if was_typed && me.with(&id, untyped) == Some(true) {
+                let taken = |s: &mut Sess| s.turn.as_ref().is_some_and(|turn| turn.taken_back);
+                if me.with(&id, taken) == Some(true) {
                     break;
                 }
             }

@@ -190,7 +190,13 @@ pub(crate) fn stopped(s: &mut Sess) {
 /// it is erased: Claude doesn't have it. Going on hands it over again, and the
 /// next message of the person's goes alone. A `!` command ran, if not to its end.
 fn give_back(s: &mut Sess, typed: Typed) {
-    if typed.stopped.is_none() || typed.texts[0].starts_with('!') {
+    if typed.stopped.is_none() {
+        return;
+    }
+    if let Some(turn) = s.turn.as_mut().filter(|turn| turn.stopping) {
+        turn.taken_back = true;
+    }
+    if typed.texts[0].starts_with('!') {
         return;
     }
     // Handed over again, it is no message Claude Code has.

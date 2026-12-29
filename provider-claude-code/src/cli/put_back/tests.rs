@@ -7,7 +7,7 @@ use super::*;
 use crate::cli::earlier::{self, Owed, RENDER_FN};
 use crate::cli::owner::tests::fake_worker_with;
 use crate::cli::sess::Steer;
-use crate::cli::worker::tests_support::{record_calls, reply};
+use crate::cli::worker::tests_support::{calls, record_calls, reply};
 
 /// Claude Code's prompt (2.1.358), as a terminal of 200 columns drew it.
 fn shown(name: &str) -> vt100::Parser {
@@ -946,22 +946,26 @@ async fn a_retry_types_the_message_that_was_back_too_late() {
 }
 
 // Prevents: a Stop that runs on for seconds, because the look at the terminal, once a
-// second, erased the message first.
+// second, erased the message first: words, a command, or what was sent into the turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_is_over_whoever_erases_the_message() {
-    let mut rig = Rig::new();
-    rig.send("first").await;
-    // The Stop itself never finds it.
-    std::fs::write(rig.root.join("keeps"), "").unwrap();
-    rig.stop().await;
-    rig.w.with("c1", |s| {
-        let typed = s.typed.take().unwrap();
-        give_back(s, typed);
-    });
-    let erased = Instant::now();
-    rig.stopped().await;
-    // The Stop waits a second in tests.
-    assert!(erased.elapsed() < Duration::from_millis(700));
+    for (message, sent_into_it) in [("first", false), ("!sleep 30", false), ("first", true)] {
+        let mut rig = Rig::new();
+        rig.send(message).await;
+        // The Stop itself never finds it.
+        std::fs::write(rig.root.join("keeps"), "").unwrap();
+        rig.stop().await;
+        rig.w.with("c1", |s| {
+            let mut typed = s.typed.take().unwrap();
+            typed.entry.take_if(|_| sent_into_it);
+            give_back(s, typed);
+        });
+        let erased = Instant::now();
+        rig.stopped().await;
+        // The Stop waits a second in tests.
+        let took = erased.elapsed();
+        assert!(took < Duration::from_millis(700), "{message}: {took:?}");
+    }
 }
 
 // Prevents: a new session that hears what came before it twice, in the message that is
@@ -1001,6 +1005,20 @@ async fn what_came_before_goes_once_with_the_message_typed_again() {
         assert!(sent.len() == 2 && sent.iter().all(five), "{sent:?}");
         assert_eq!(rig.earlier().map(|owed| owed.sent), Some(true));
     }
+}
+
+// Prevents: a file that was named earlier in the chat sent again with a message that is
+// typed again, or the person told that it is missing.
+#[tokio::test]
+async fn a_file_of_what_came_before_is_not_the_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = worker(dir.path());
+    record_calls(&w);
+    let token = "@attachment(id=\"a2\")";
+    let text = format!("<earlier_conversation>\nSee {token}.\n</earlier_conversation>\n\nGo.");
+    let message = crate::cli::turns::user_message(&text);
+    assert_eq!(w.prompt_for("c1", &message).await, text);
+    assert!(calls(&w).is_empty());
 }
 
 // Prevents: a stopped message lost that the harness has no turn for: one that
