@@ -425,7 +425,7 @@ export function compactRequest(fields: Record<string, string | boolean | undefin
  * `list` response or a late push can never paint over a newer overview.
  */
 export function newerSnapshot<T extends { generated_at_ms: number }>(current: T | null, next: T): T {
-  if (current && next.generated_at_ms < current.generated_at_ms) return current
+  if (current && next.generated_at_ms <= current.generated_at_ms) return current
   return next
 }
 

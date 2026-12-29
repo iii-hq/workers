@@ -2,7 +2,7 @@
 //!
 //! 1. Forwards the build-time target triple to the binary as `env!("TARGET")`.
 //! 2. Builds the injected console UI that `src/ui.rs` embeds via
-//!    `include_str!` (page, styles and the xterm module) when it is missing
+//!    `include_str!` (page, page body, styles and xterm) when it is missing
 //!    or stale. Set `SKIP_UI_BUILD=1` to use the existing `ui/dist/` outputs
 //!    as-is.
 
@@ -17,7 +17,12 @@ fn main() {
 
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "ui",
-        assets: &["dist/page.js", "dist/styles.css", "dist/xterm.js"],
+        assets: &[
+            "dist/page.js",
+            "dist/page-body.js",
+            "dist/styles.css",
+            "dist/xterm.js",
+        ],
         // The terminal bundles the shared terminal font.
         packages: &["packages/console-ui", "packages/terminal-font"],
         extra: &[],
