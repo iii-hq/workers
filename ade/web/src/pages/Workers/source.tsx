@@ -191,19 +191,22 @@ function PackageSource({
   const inPlace = inPlaceVersion(declared)
   const update = async () => {
     if (!selector) return
-    const ok = await actions.confirm({
-      title: `Update ${declared.name} to ${selector}?`,
-      description: withAlsoStarts(
-        inPlace
-          ? `Compose installs it and restarts only ${declared.name}; workers that depend on it see it reconnect.`
-          : `${declared.name} is not named after its package, so Compose updates it through the whole project and restarts every container.`,
-        actions.idle,
-        [declared.name],
-      ),
-      confirmLabel: inPlace
-        ? `Update ${declared.name}`
-        : 'Update and restart all',
-    })
+    const ok = await actions.confirmRestart(
+      {
+        title: `Update ${declared.name} to ${selector}?`,
+        description: withAlsoStarts(
+          inPlace
+            ? `Compose installs it and restarts only ${declared.name}; workers that depend on it see it reconnect.`
+            : `${declared.name} is not named after its package, so Compose updates it through the whole project and restarts every container.`,
+          actions.idle,
+          [declared.name],
+        ),
+        confirmLabel: inPlace
+          ? `Update ${declared.name}`
+          : 'Update and restart all',
+      },
+      { containers: inPlace ? [declared.name] : actions.everyone },
+    )
     if (ok)
       await actions.track(
         `Updating ${declared.name} to ${selector}`,
@@ -385,15 +388,18 @@ function PathSource({
   }, [api, settled, moved, declared.run])
 
   const pointTo = async (path: string) => {
-    const ok = await actions.confirm({
-      title: `Point ${declared.name} to ${shortPath(path)}?`,
-      description: withAlsoStarts(
-        `${declared.name} restarts from that directory. If it does not build or start there, it stays down until you point it back.`,
-        actions.idle,
-        [declared.name],
-      ),
-      confirmLabel: 'Point and restart',
-    })
+    const ok = await actions.confirmRestart(
+      {
+        title: `Point ${declared.name} to ${shortPath(path)}?`,
+        description: withAlsoStarts(
+          `${declared.name} restarts from that directory. If it does not build or start there, it stays down until you point it back.`,
+          actions.idle,
+          [declared.name],
+        ),
+        confirmLabel: 'Point and restart',
+      },
+      { containers: [declared.name] },
+    )
     if (ok)
       await actions.track(
         `Pointing ${declared.name} to ${shortPath(path)}`,

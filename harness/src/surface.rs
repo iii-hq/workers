@@ -96,6 +96,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::needs_you::ListRequest, crate::needs_you::ListResponse>(
             crate::needs_you::LIST_ID,
         ),
+        spec::<
+            crate::functions::restart_preview::PreviewRequest,
+            crate::functions::restart_preview::PreviewResponse,
+        >(crate::functions::restart_preview::ID),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),

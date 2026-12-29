@@ -77,6 +77,11 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// Functions `engine::functions::list` answers with the worker that
+    /// registered them, beside `registry`.
+    pub(crate) owners: BTreeMap<String, String>,
+    /// The jobs `shell::list` answers; unset, an error.
+    pub(crate) jobs: Value,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -280,8 +285,11 @@ impl Data {
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({
-                "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
+                "functions": self.registry.iter().map(|id| json!({"function_id": id}))
+                    .chain(self.owners.iter().map(|(id, worker)| json!({"function_id": id, "worker_name": worker})))
+                    .collect::<Vec<_>>()
             })),
+            "shell::list" if !self.jobs.is_null() => Ok(json!({ "jobs": self.jobs })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
@@ -975,6 +983,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         instructions: false,
         limits: false,
         limits_detail: None,
+        outlives_restart: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),

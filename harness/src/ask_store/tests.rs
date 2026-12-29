@@ -2177,6 +2177,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         instructions: false,
         limits: false,
         limits_detail: None,
+        outlives_restart: false,
     };
     deps.routes.remember(
         &deps.functions().await,

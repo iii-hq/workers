@@ -121,6 +121,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
         || function_id == "harness::switch"
+        // It names every chat at work, whoever it belongs to.
+        || function_id == "harness::restart::preview"
         || function_id == "session::set-harness"
         || KANBAN_PERSONS.contains(&function_id)
         // The person's word that a conversation's own limits do the asking.

@@ -49,6 +49,7 @@ import type {
 } from './compose-api'
 import type { DiscardedSettingsDraft } from './discarded-draft'
 import type { Actions } from './index'
+import { withDependents } from './interruptions'
 import {
   dependentsOf,
   draftFrom,
@@ -165,14 +166,28 @@ export function ContainerView({
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb === 'down') {
-      const ok = await actions.confirm({
-        title: `Stop ${name}?`,
-        description: neededBy.length
-          ? `Compose stops ${name} and what depends on it: ${neededBy.join(', ')}.`
-          : `Compose stops ${name}. Nothing depends on it.`,
-        confirmLabel: 'Stop',
-        tone: 'danger',
-      })
+      const ok = await actions.confirmRestart(
+        {
+          title: `Stop ${name}?`,
+          description: neededBy.length
+            ? `Compose stops ${name} and what depends on it: ${neededBy.join(', ')}.`
+            : `Compose stops ${name}. Nothing depends on it.`,
+          confirmLabel: 'Stop',
+          tone: 'danger',
+        },
+        { containers: withDependents(name, all), stop: true },
+      )
+      if (!ok) return
+    }
+    if (verb === 'restart') {
+      const ok = await actions.confirmRestart(
+        {
+          title: `Restart ${name}?`,
+          description: `Compose restarts only ${name}.`,
+          confirmLabel: 'Restart',
+        },
+        { containers: [name], onlyIfLost: true },
+      )
       if (!ok) return
     }
     const label = {
@@ -184,20 +199,23 @@ export function ContainerView({
   }
 
   const remove = async () => {
-    const ok = await actions.confirm({
-      title: `Remove ${name}?`,
-      description: withAlsoStarts(
-        `Compose takes ${name} and every start_after reference to it out of the compose file, then stops only ${name}.${
-          neededBy.length
-            ? ` ${neededBy.join(', ')} no longer ${neededBy.length === 1 ? 'waits' : 'wait'} for it.`
-            : ''
-        }`,
-        actions.idle,
-        [name],
-      ),
-      confirmLabel: `Remove ${name}`,
-      tone: 'danger',
-    })
+    const ok = await actions.confirmRestart(
+      {
+        title: `Remove ${name}?`,
+        description: withAlsoStarts(
+          `Compose takes ${name} and every start_after reference to it out of the compose file, then stops only ${name}.${
+            neededBy.length
+              ? ` ${neededBy.join(', ')} no longer ${neededBy.length === 1 ? 'waits' : 'wait'} for it.`
+              : ''
+          }`,
+          actions.idle,
+          [name],
+        ),
+        confirmLabel: `Remove ${name}`,
+        tone: 'danger',
+      },
+      { containers: [name], stop: true },
+    )
     if (
       ok &&
       (await actions.track(`Removing ${name}`, (operationId) =>

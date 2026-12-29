@@ -9,6 +9,11 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **`harness::restart::preview { workers, stop? }` says what a restart would interrupt**
+  (internal): the chats at work that the workers' stop reaches, each with what happens to
+  it (it ends, may end, loses the call it is making, or goes on by itself), and how many
+  background commands end. A harness says with `capabilities.outlives_restart` that its
+  running turns go on when its worker restarts. What could not be read is named.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

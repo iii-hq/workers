@@ -24,6 +24,7 @@ pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod projects;
+pub mod restart_preview;
 pub mod send;
 pub mod session_tree;
 pub mod spawn;
@@ -402,6 +403,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_ID,
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        restart_preview::ID,
+        restart_preview::DESC,
+        |d, r| async move { restart_preview::handle(&d, r).await },
     );
     register(
         iii,
@@ -1099,6 +1107,7 @@ mod tests {
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::restart::preview",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",

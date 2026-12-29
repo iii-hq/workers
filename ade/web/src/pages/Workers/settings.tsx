@@ -592,16 +592,18 @@ function SettingsForm({
     try {
       const also = alsoStarts(actions.idle, [name])
       if (
-        also.length &&
-        !(await actions.confirm({
-          title: `Save ${name}?`,
-          description: withAlsoStarts(
-            `Compose rewrites the declaration and restarts ${name}.`,
-            actions.idle,
-            [name],
-          ),
-          confirmLabel: 'Save and restart',
-        }))
+        !(await actions.confirmRestart(
+          {
+            title: `Save ${name}?`,
+            description: withAlsoStarts(
+              `Compose rewrites the declaration and restarts ${name}.`,
+              actions.idle,
+              [name],
+            ),
+            confirmLabel: 'Save and restart',
+          },
+          { containers: [name], onlyIfLost: !also.length },
+        ))
       ) {
         focusResult.current = false
         return

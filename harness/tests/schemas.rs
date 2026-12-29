@@ -108,6 +108,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::list",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::restart::preview",
             "harness::link-card",
             "harness::observe",
             "harness::unobserve",
