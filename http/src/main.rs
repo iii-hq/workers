@@ -17,6 +17,12 @@ use iii_sdk::{InitOptions, register_worker};
 use iii_http::config::RestApiConfig;
 use iii_http::configuration;
 
+/// musl's own allocator takes one lock for every allocation, so the runtime's
+/// threads wait for each other when many requests run at once.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser, Debug)]
 #[command(name = "http", about = "HTTP server worker for iii.")]
 struct Cli {
