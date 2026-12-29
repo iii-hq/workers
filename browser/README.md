@@ -1513,6 +1513,8 @@ misplaces an injected touch there: a tap is a click, a drag turns the wheel
 (the frame's, then the page's), and a finger held still for half a second
 holds the button down. A finger that comes over such a frame while it scrolls
 the page scrolls on by the wheel. A pinch with a finger there does not zoom.
+What the page has over the frame (a menu, a carousel over a map) is touched
+as the rest of the page is.
 
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted

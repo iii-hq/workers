@@ -636,11 +636,18 @@ function detachDebugger(tabId) {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === 'Target.attachedToTarget' && params?.targetInfo?.type === 'iframe') {
     const debuggee = debuggees.get(source.tabId)
-    const came = { session: params.sessionId, box: null, came: performance.now() }
-    debuggee?.frames.set(params.targetInfo.targetId, came)
+    if (!debuggee) return
+    const { frames, hand } = debuggee
+    if (frames.size >= FRAMES_MOST) {
+      const all = [...frames.values()]
+      frames.delete((all.find(({ box }) => box === null) ?? all[0]).id)
+    }
+    const id = params.targetInfo.targetId
+    const frame = { id, session: params.sessionId, came: performance.now() }
+    frames.set(id, frame)
     // It may have come under a finger.
-    const { last, landed } = debuggee?.hand ?? {}
-    if (last ?? landed) seeFrames(debuggee, last ?? landed)
+    const finger = hand?.last ?? hand?.landed
+    if (finger) seeFrames(debuggee, finger, [frame])
     return
   }
   if (method === 'Target.detachedFromTarget') {
@@ -652,6 +659,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     }
     return
   }
+  // Another page: what was flicked is gone.
+  if (method === 'Runtime.executionContextsCleared') debuggees.get(source.tabId)?.fling?.stop()
   if (method !== 'Runtime.bindingCalled' || params?.name !== '__iiiLiveWatch') return
   let event
   try {
@@ -676,8 +685,11 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   // Closed tab: the capture ends too and closes the streams. Anything else
   // (another client took it over): attach again so input keeps working.
   if (reason === 'target_closed') return
-  const { refs } = debuggee
-  attachDebugger(source.tabId).catch(() => {})
+  const { refs, hand, fling } = debuggee
+  fling?.stop()
+  // The hand is gone too: the button it may hold down is let go.
+  const lost = () => hand?.mouse?.leave(true)
+  attachDebugger(source.tabId).then(lost, () => {})
   debuggees.get(source.tabId).refs = refs
 })
 
@@ -800,51 +812,130 @@ const TOUCH_SLOP = 8
  * without such frames nothing is asked and nothing waits.
  *
  * `box` is where the frame is in the picture, and `seen` where the finger was
- * then. `still`: the finger moves and the frame doesn't. One that moves with
- * the content moves with the finger too, which so never comes over it.
- * `came`: when it did, until it was seen once.
+ * when that was asked. `still`: the finger moves and the frame doesn't, or
+ * nobody knows yet.
+ * `came`: when it did, until it was seen once. `asking`: what waits for the
+ * page's answer, `FRAMES_MS` at most.
  */
-function seeFrames(debuggee, seen) {
+function seeFrames(debuggee, seen, frames) {
   const send = (method, params) => chrome.debugger.sendCommand(debuggee.target, method, params)
-  const see = async ([frameId, frame]) => {
-    let box = null
-    try {
-      frame.owner ??= (await send('DOM.getFrameOwner', { frameId })).backendNodeId
-      const { quads } = await send('DOM.getContentQuads', { backendNodeId: frame.owner })
-      if (quads.length) {
-        const xs = quads.flatMap((quad) => quad.filter((_, i) => i % 2 === 0))
-        const ys = quads.flatMap((quad) => quad.filter((_, i) => i % 2 === 1))
-        box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
-      }
-    } catch {
-      // Not drawn, or gone.
-    }
+  const where = async (frame) => {
+    const { id } = frame
+    frame.owner ??= (await send('DOM.getFrameOwner', { frameId: id })).backendNodeId
+    const { quads } = await send('DOM.getContentQuads', { backendNodeId: frame.owner })
+    if (!quads.length) return null
+    const xs = quads.flatMap((quad) => quad.filter((_, i) => i % 2 === 0))
+    const ys = quads.flatMap((quad) => quad.filter((_, i) => i % 2 === 1))
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+  }
+  const note = (frame, asking, box) => {
+    if (frame.asking !== asking) return
     const same = frame.box && box?.every((edge, i) => Math.abs(edge - frame.box[i]) < 1)
     if (!frame.seen || Math.hypot(seen.x - frame.seen.x, seen.y - frame.seen.y) > 1) {
       frame.still = !frame.seen || !!same
     }
-    Object.assign(frame, { box, seen, came: 0 })
+    Object.assign(frame, { box, seen, came: 0, asking: null })
   }
-  debuggee.seeing ??= Promise.all([...debuggee.frames].map(see)).finally(() => {
-    debuggee.seeing = null
-  })
-  return debuggee.seeing
+  const now = performance.now()
+  const ask = (frame) => {
+    const asking = { since: now }
+    Object.assign(frame, { asking, asked: now })
+    // An error: it isn't drawn, or is gone.
+    const asked = where(frame).then(
+      (box) => note(frame, asking, box),
+      () => note(frame, asking, null),
+    )
+    const late = new Promise((resolve) => setTimeout(resolve, FRAMES_MS))
+    asking.done = Promise.race([asked, late])
+    return asking.done
+  }
+  return Promise.all(
+    frames.map((frame) => {
+      const { asking } = frame
+      return asking && now - asking.since < FRAMES_LOST_MS ? asking.done : ask(frame)
+    }),
+  )
 }
 
-/** The frame of another site that a finger is over, as they were last seen. */
-function frameUnder(debuggee, finger) {
-  for (const frame of debuggee.frames.values()) {
+/** How far a finger is from a frame, by where that was last seen. */
+const awayFrom = ({ x, y }, { box }) => {
+  // Not seen yet, it may be anywhere; one that isn't drawn is nowhere.
+  if (!box) return box === undefined ? -1e9 : 1e9
+  const [left, top, right, bottom] = box
+  return Math.max(left - x, x - right, top - y, y - bottom)
+}
+
+/** For a finger that lands: resolves when it is known what is under it. On a
+ * page with many frames only the nearest are waited for. */
+function seeLanding(debuggee, finger) {
+  const frames = [...debuggee.frames.values()]
+  for (const frame of frames) frame.seen = null
+  frames.sort((a, b) => awayFrom(finger, a) - awayFrom(finger, b))
+  const far = frames.findIndex(({ box }, i) => i >= FRAMES_AT_ONCE && box !== undefined)
+  const near = far < 0 ? frames : frames.splice(0, far)
+  const known = seeFrames(debuggee, finger, near)
+  if (far > 0) seeFrames(debuggee, finger, frames)
+  return known
+}
+
+/** For a finger that moves: those it may soon be over at every move, and now
+ * and then the ones that weren't looked at for longest. */
+function seeMove(debuggee, finger) {
+  const frames = [...debuggee.frames.values()]
+  const near = frames.filter((frame) => awayFrom(finger, frame) < FRAMES_NEAR)
+  const now = performance.now()
+  if (!(now - debuggee.sawFar < FRAMES_EVERY_MS)) {
+    debuggee.sawFar = now
+    frames.sort((a, b) => (a.asked ?? 0) - (b.asked ?? 0))
+    near.push(...frames.slice(0, FRAMES_AT_ONCE))
+  }
+  seeFrames(debuggee, finger, [...new Set(near)])
+}
+
+/** The frame of another site that a finger is over, as they were last seen.
+ * One that moves went on while the page answered, and so did the finger: it is
+ * where that was when it asked. Without an answer, the frame is where it was. */
+function frameUnder({ frames, hand }, finger) {
+  for (const frame of frames.values()) {
     const { box, still, seen } = frame
-    if (!box) continue
-    const { x, y } = still ? finger : seen
+    if (!box || hand.covered.has(frame)) continue
+    const { x, y } = still ? finger : (seen ?? finger)
     if (x >= box[0] && y >= box[1] && x < box[2] && y < box[3]) return frame
   }
   return null
 }
 
+/** A finger landed where a frame is: on the frame, or on something of the
+ * page's that lies over it (a menu, a carousel over a map)? That takes fingers
+ * as the rest of the page does, until the last one goes. Not asked again on
+ * their way: a finger that comes over a frame cannot wait for the answer. */
+async function seeCover(debuggee, hand, frame, { x, y }) {
+  const send = (method, params) => chrome.debugger.sendCommand(debuggee.target, method, params)
+  try {
+    const { cssVisualViewport: view } = await send('Page.getLayoutMetrics')
+    const at = { x: Math.floor(view.pageX + x), y: Math.floor(view.pageY + y) }
+    const { backendNodeId } = await send('DOM.getNodeForLocation', at)
+    if (backendNodeId !== frame.owner) hand.covered.add(frame)
+  } catch {
+    // Nothing there, or the page is on its way out.
+  }
+}
+
+const within = (value, least, most) => Math.min(Math.max(value, least), most)
+
 /** How long a finger that lands waits to know what is under it. A page that
  * takes longer is stuck, and gets the touch as it comes. */
 const FRAMES_MS = 150
+/** One without an answer for this long is asked again. */
+const FRAMES_LOST_MS = 1000
+/** While a finger moves: from how near (px) a frame is looked at every time,
+ * and how often others are. */
+const FRAMES_NEAR = 100
+const FRAMES_EVERY_MS = 100
+/** How many are looked at then, and waited for when a finger lands. */
+const FRAMES_AT_ONCE = 32
+/** How many are followed: with more, those not drawn go, then the first. */
+const FRAMES_MOST = 200
 /** A finger that rests this long over a frame of another site holds the
  * button down, for what is pressed and held, or dragged. */
 const HOLD_MS = 500
@@ -897,6 +988,10 @@ function takeHand(stream, begin) {
     landed: null,
     /** Where the page last had it. */
     last: undefined,
+    /** When the first finger landed. */
+    since: performance.now(),
+    /** The frames with something over them (`seeCover`). */
+    covered: new Set(),
     /**
      * When the fingers moved, on this machine's clock, from the time the
      * device gave (`ts`, ms from any origin): the distances are the
@@ -1104,24 +1199,28 @@ function inputPump(stream) {
       if (scrolls || frame.gone || debuggees.get(stream.tabId)?.hand !== hand) return
       pressed = true
       press()
-    }, HOLD_MS)
+    }, Math.max(0, HOLD_MS - (performance.now() - hand.since)))
     /** The content follows the finger by (dx, dy). CDP scales the place of a
      * wheel by the page's zoom, and not how far it turns. */
     const scroll = (dx, dy) => {
       const debuggee = debuggees.get(stream.tabId)
       if (!debuggee || (!dx && !dy)) return
-      if (box) seeFrames(debuggee, at)
+      if (box) seeFrames(debuggee, at, [frame])
       const { scale } = debuggee
-      const turn = box ? frameWheelLane : wheelLane
-      wheel({ type: 'mouseWheel', ...at, deltaX: -dx * scale, deltaY: -dy * scale }, turn)
+      // On the page, such a frame may come under it at any moment.
+      wheel({ type: 'mouseWheel', ...at, deltaX: -dx * scale, deltaY: -dy * scale }, frameWheelLane)
     }
     /** When it is the page that scrolls, the wheel goes with the frame, or
      * the next thing that scrolls and comes under it would take it over. */
     const follow = () => {
       if (!box || !frame.box) return
-      const [x, y] = [at.x + frame.box[0] - box[0], at.y + frame.box[1] - box[1]]
+      const { width, height } = stream.viewport
+      const scale = debuggees.get(stream.tabId)?.scale ?? 1
+      at = {
+        x: within(at.x + frame.box[0] - box[0], 1, width / scale - 1),
+        y: within(at.y + frame.box[1] - box[1], 1, height / scale - 1),
+      }
       box = frame.box
-      if (x > 0 && y > 0) at = { x, y }
     }
     const fling = () => {
       const debuggee = debuggees.get(stream.tabId)
@@ -1137,13 +1236,17 @@ function inputPump(stream) {
         follow()
         scroll(...speed.map((one) => one * FADE_MS * (faded - gone)))
         gone = faded
-        if (far * (1 - faded) < 3) debuggee.fling.stop()
+        if (far * (1 - faded) < 3) stop()
       }, 16)
+      const stop = () => {
+        clearInterval(timer)
+        debuggee.fling = null
+      }
       debuggee.fling = {
         stream,
         stop() {
-          clearInterval(timer)
-          debuggee.fling = null
+          stop()
+          frameWheelLane.drop()
         },
       }
     }
@@ -1155,8 +1258,11 @@ function inputPump(stream) {
         count = points.length
         if (count > 1) scrolls = true
         if (pressed) {
-          stream.held.at = { x, y }
-          move({ type: 'mouseMoved', x, y, button: 'left', buttons: 1 })
+          // A second finger moves nothing, nor does the first one's leaving.
+          if (count === 1 && last) at = { x: at.x + x - last.x, y: at.y + y - last.y }
+          last = count === 1 ? { x, y } : null
+          stream.held.at = at
+          move({ type: 'mouseMoved', ...at, button: 'left', buttons: 1 })
           return
         }
         if (!scrolls && Math.hypot(x - at.x, y - at.y) <= TOUCH_SLOP) return
@@ -1166,17 +1272,17 @@ function inputPump(stream) {
         // The wheel stays over the frame.
         if (box) {
           box = frame.box ?? box
-          at = {
-            x: Math.min(Math.max(x, box[0] + 1), box[2] - 1),
-            y: Math.min(Math.max(y, box[1] + 1), box[3] - 1),
-          }
+          at = { x: within(x, box[0] + 1, box[2] - 1), y: within(y, box[1] + 1, box[3] - 1) }
         }
         last = { x, y }
       },
       /** The last finger left (`off`: the gesture is off). */
       leave(off, timestamp) {
         clearTimeout(rest)
-        if (pressed) return button('mouseReleased', stream.held.at)
+        if (pressed) {
+          move.drop()
+          return button('mouseReleased', stream.held.at)
+        }
         if (off) return undefined
         if (scrolls) {
           if (timestamp * 1000 - trail.at(-1)?.time < SPEED_MS / 2) fling()
@@ -1214,9 +1320,17 @@ function inputPump(stream) {
       return
     }
     hand.waiting = [[kind, points, timestamp]]
+    const known = seeLanding(debuggee, points[0]).then(() => {
+      if (debuggee.hand !== hand) return undefined
+      return Promise.all(
+        points.map((point) => {
+          const frame = frameUnder(debuggee, point)
+          return frame && seeCover(debuggee, hand, frame, point)
+        }),
+      )
+    })
     const late = new Promise((resolve) => setTimeout(resolve, FRAMES_MS))
-    for (const frame of debuggee.frames.values()) frame.seen = null
-    Promise.race([seeFrames(debuggee, points[0]), late]).then(() => {
+    Promise.race([known, late]).then(() => {
       const came = hand.waiting
       hand.waiting = null
       for (const one of came) if (debuggee.hand === hand) fingers(hand, ...one)
@@ -1246,13 +1360,14 @@ function inputPump(stream) {
     if (kind === 's') {
       const frame = points.map((point) => frameUnder(debuggee, point)).find(Boolean)
       if (!frame) return false
+      flushMoves(true)
       if (hand.down) sendTouch('touchCancel', [], timestamp)
       hand.mouse = mouseHand(hand, finger, points.length > 1 ? null : frame)
       return true
     }
     // Fingers that both landed on the page keep what is under them.
     if (points.length > 1) return false
-    seeFrames(debuggee, finger)
+    seeMove(debuggee, finger)
     // One that just came may be under the finger: known in a moment.
     const now = performance.now()
     const came = [...debuggee.frames.values()].some((one) => one.came && now - one.came < FRAMES_MS)
