@@ -62,31 +62,105 @@
   font-variant-numeric: tabular-nums;
 }
 
-[data-iii-ui='usage'] .usage-ui-totals dl {
+/* ── parts of a whole ───────────────────────────────────────────────── */
+
+[data-iii-ui='usage'] .usage-ui-parts {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 24px;
+  flex-direction: column;
+  gap: 10px;
   margin: 0;
   font-size: 13px;
 }
 
-[data-iii-ui='usage'] .usage-ui-totals dt {
+[data-iii-ui='usage'] .usage-ui-whole {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+
+[data-iii-ui='usage'] .usage-ui-whole > i {
+  min-width: 2px;
+}
+
+[data-iii-ui='usage'] .usage-ui-parts dl,
+[data-iii-ui='usage'] .usage-ui-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+[data-iii-ui='usage'] .usage-ui-parts dt,
+[data-iii-ui='usage'] .usage-ui-facts dt {
   color: var(--color-ink-faint);
 }
 
-[data-iii-ui='usage'] .usage-ui-totals dd {
+[data-iii-ui='usage'] .usage-ui-parts dt > i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+[data-iii-ui='usage'] .usage-ui-parts dd,
+[data-iii-ui='usage'] .usage-ui-facts dd {
   margin: 0;
   color: var(--color-ink);
   font-variant-numeric: tabular-nums;
 }
 
+[data-iii-ui='usage'] .usage-ui-facts dd {
+  font-size: 20px;
+  font-weight: var(--font-weight-semibold);
+}
+
+[data-iii-ui='usage'] [data-kind] {
+  background: var(--color-ink);
+}
+
+[data-iii-ui='usage'] [data-kind='0'] {
+  opacity: 0.6;
+}
+
+[data-iii-ui='usage'] [data-kind='1'] {
+  opacity: 0.25;
+}
+
+[data-iii-ui='usage'] [data-kind='2'] {
+  opacity: 0.4;
+}
+
 /* ── the chart ──────────────────────────────────────────────────────── */
 
 [data-iii-ui='usage'] .usage-ui-chart {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
   margin: 0;
+}
+
+[data-iii-ui='usage'] .usage-ui-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  /* The first and the last number stand at their lines. */
+  margin-block: -7px;
+  color: var(--color-ink-faint);
+  font-size: 11px;
+  line-height: 14px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-iii-ui='usage'] .usage-ui-ends {
+  grid-column: 2;
+}
+
+[data-iii-ui='usage'] .usage-ui-readout {
+  grid-column: 1 / -1;
 }
 
 [data-iii-ui='usage'] .usage-ui-readout {
@@ -109,7 +183,26 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[data-iii-ui='usage'] .usage-ui-key:hover {
+  color: var(--color-ink);
+}
+
+[data-iii-ui='usage'] .usage-ui-key[aria-pressed='false'] {
+  text-decoration: line-through;
+}
+
+[data-iii-ui='usage'] .usage-ui-key[aria-pressed='false'] > i {
+  opacity: 0.25;
 }
 
 [data-iii-ui='usage'] .usage-ui-key > i {
@@ -125,13 +218,8 @@
   height: 200px;
   border-top: 1px dashed var(--color-rule);
   border-bottom: 1px solid var(--color-rule);
-}
-
-[data-iii-ui='usage'] .usage-ui-top {
-  margin-bottom: -4px;
-  color: var(--color-ink-faint);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  /* The line at the half. */
+  background: linear-gradient(var(--color-rule), var(--color-rule)) center / 100% 1px no-repeat;
 }
 
 [data-iii-ui='usage'] .usage-ui-plot:focus-visible {
@@ -219,6 +307,25 @@
 [data-iii-ui='usage'] .usage-ui-name {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* A row's part of the total, in its agent's colour. */
+[data-iii-ui='usage'] .usage-ui-part {
+  max-width: 200px;
+  height: 2px;
+  margin-top: 4px;
+}
+
+[data-iii-ui='usage'] .usage-ui-part > i {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+}
+
+@media (max-width: 480px) {
+  [data-iii-ui='usage'] .usage-ui-share {
+    display: none;
+  }
 }
 
 [data-iii-ui='usage'] .usage-ui-function {

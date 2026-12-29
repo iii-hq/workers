@@ -52,6 +52,9 @@ The page **Usage** draws the same numbers: cost, tokens or calls per day for the
 model, by agent or by day; calls by group and function, or by day. It is the place to throw counted calls away, after a question
 that says how many. The browser keeps nothing of it but which view and period you chose.
 
+A click on a model shows it alone: day by day, what a million of its tokens cost, and how much of its input came from the
+cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again.
+
 ## An export for an estimate
 
 "How many subscriptions would we need?" can be worked out from what was used so far. On the Usage page, **Export for an

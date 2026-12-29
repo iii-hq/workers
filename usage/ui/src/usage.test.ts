@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { agentName, modelName } from './names'
-import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
+import {
+  amount,
+  atLeast,
+  bandsOf,
+  cacheHit,
+  chart,
+  type ModelUsed,
+  only,
+  OTHER,
+  percent,
+  period,
+  type Report,
+  rows,
+  shown,
+  takes,
+  tokens,
+  top,
+} from './usage'
 
 const used = (model: string, cost: number, input = 10): ModelUsed => ({
   model,
@@ -153,5 +170,50 @@ describe('what is written', () => {
   it('counts days in UTC, today among them', () => {
     expect(period(7, Date.UTC(2026, 11, 28, 23, 59))).toEqual({ from: '2026-12-22', to: '2026-12-28' })
     expect(period(90, Date.UTC(2026, 11, 28)).from).toBe('2026-09-30')
+  })
+})
+
+describe('some of the models', () => {
+  const day = (label: string, ...by_model: ModelUsed[]) => ({ day: label, complete: true, by_model })
+  const one = used('a::one', 1, 300)
+  const two = used('b::two', 2, 100)
+  const all = [used('a::one', 1, 200), used('a::one', 0, 100), used('b::two', 2, 100)]
+  const report: Report = {
+    from: '2026-12-27',
+    to: '2026-12-28',
+    calls: { complete: true, total: 0, days: [], groups: [], groups_left_out: 0, functions: [], functions_left_out: 0 },
+    models: {
+      ...used('', 3, 400),
+      complete: true,
+      by_model: [one, two],
+      days: [day('2026-12-27', all[0], all[2]), day('2026-12-28', all[1])],
+    },
+  }
+  const models = report.models as NonNullable<Report['models']>
+
+  it('have their own sums, by day too', () => {
+    const left = only(models, (model) => model === 'b::two')
+    expect(tokens(left)).toBe(tokens(two))
+    expect(left.cost_usd).toBe(2)
+    expect(left.days?.map((d) => d.by_model.length)).toEqual([1, 0])
+  })
+
+  /** Prevents: another colour for an agent once one before it is left out. */
+  it('keep the places of all', () => {
+    const bands = bandsOf(models)
+    expect(bands.names).toEqual(['a', 'b'])
+    const drawn = chart({ ...report, models: only(models, (model) => model === 'b::two') }, 'cost', bands)
+    expect(drawn?.names).toEqual(['a', 'b'])
+    expect(drawn?.columns.map((column) => column.total)).toEqual([2, 0])
+  })
+
+  it('say how much of the input came from the cache', () => {
+    const cached = { ...one, input_tokens: 100, cache_read_tokens: 800, cache_write_tokens: 100 }
+    expect(cacheHit(cached)).toBe(0.8)
+    expect(cacheHit({ ...cached, input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 })).toBeNull()
+  })
+
+  it('are never all of it, nor nothing, when others are there', () => {
+    expect([0, 0.004, 0.125, 0.999, 1].map(percent)).toEqual(['0%', '<1%', '13%', '99%', '100%'])
   })
 })

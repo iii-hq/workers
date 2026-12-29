@@ -96,8 +96,68 @@ export interface Chart {
   columns: Column[]
 }
 
-/** Null: there are no numbers by day. */
-export function chart(report: Report, view: View): Chart | null {
+/** The agents that have a colour, the one with the most tokens first. */
+export interface Bands {
+  names: string[]
+  of: (agent: string) => string
+}
+
+/** By tokens in every view, so that an agent keeps its colour. */
+export function bandsOf(models: Models): Bands {
+  const all = new Map<string, number>()
+  for (const used of models.by_model) add(all, agentOf(used.model), tokens(used))
+  const agents = [...all].sort((a, b) => b[1] - a[1]).map(([name]) => name)
+  const own = new Set(agents.slice(0, AGENTS))
+  return {
+    names: agents.length > AGENTS ? [...own, OTHER] : agents,
+    of: (agent) => (own.has(agent) ? agent : OTHER),
+  }
+}
+
+/** The numbers of the models that `keep` says yes to. */
+export function only(models: Models, keep: (model: string) => boolean): Models {
+  const by_model = models.by_model.filter((used) => keep(used.model))
+  const sum = (of: keyof Used) => by_model.reduce((all, used) => all + used[of], 0)
+  return {
+    complete: models.complete,
+    turns: sum('turns'),
+    input_tokens: sum('input_tokens'),
+    output_tokens: sum('output_tokens'),
+    cache_read_tokens: sum('cache_read_tokens'),
+    cache_write_tokens: sum('cache_write_tokens'),
+    cost_usd: sum('cost_usd'),
+    by_model,
+    days: models.days?.map((day) => ({ ...day, by_model: day.by_model.filter((used) => keep(used.model)) })),
+  }
+}
+
+/** The tokens by what they were. */
+export function kinds(used: Used): { name: string; value: number }[] {
+  return [
+    { name: 'Input', value: used.input_tokens },
+    { name: 'Read from cache', value: used.cache_read_tokens },
+    { name: 'Written to cache', value: used.cache_write_tokens },
+    { name: 'Output', value: used.output_tokens },
+  ]
+}
+
+/** How much of the input came from the cache; null without input. */
+export function cacheHit(used: Used): number | null {
+  const input = used.input_tokens + used.cache_read_tokens + used.cache_write_tokens
+  return input > 0 ? used.cache_read_tokens / input : null
+}
+
+export function percent(share: number): string {
+  if (share > 0 && share < 0.01) return '<1%'
+  // Something else was there too.
+  return `${share < 1 ? Math.min(99, Math.round(share * 100)) : 100}%`
+}
+
+/**
+ * Null: there are no numbers by day. `bands` are those of all models when
+ * `report` has only some.
+ */
+export function chart(report: Report, view: View, bands?: Bands): Chart | null {
   const days = daysOf(report)
   if (view === 'calls') {
     const counted = new Map(report.calls.days.map((day) => [day.day, day]))
@@ -111,23 +171,13 @@ export function chart(report: Report, view: View): Chart | null {
   }
   if (!report.models?.days) return null
   const value = (used: Used) => (view === 'cost' ? used.cost_usd : tokens(used))
-  const all = new Map<string, number>()
-  for (const day of report.models.days) {
-    // By tokens in every view, so that an agent keeps its colour.
-    for (const used of day.by_model) add(all, agentOf(used.model), tokens(used))
-  }
-  const agents = [...all].sort((a, b) => b[1] - a[1]).map(([name]) => name)
-  const own = new Set(agents.slice(0, AGENTS))
-  const names = agents.length > AGENTS ? [...own, OTHER] : agents
+  const { names, of } = bands ?? bandsOf(report.models)
   const counted = new Map(report.models.days.map((day) => [day.day, day]))
   const columns = days.map((day): Column => {
     const found = counted.get(day)
     if (!found) return { day, total: 0, complete: false }
     const sums = new Map<string, number>()
-    for (const used of found.by_model) {
-      const agent = agentOf(used.model)
-      add(sums, own.has(agent) ? agent : OTHER, value(used))
-    }
+    for (const used of found.by_model) add(sums, of(agentOf(used.model)), value(used))
     const bands = names.map((name) => ({ name, value: sums.get(name) ?? 0 }))
     const total = bands.reduce((sum, band) => sum + band.value, 0)
     return { day, bands, total, complete: found.complete }

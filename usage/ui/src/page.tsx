@@ -24,17 +24,24 @@ import {
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
-import { DayChart } from './chart'
+import { DayChart, tone } from './chart'
 import { ExportDialog } from './export'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
+import { ModelDialog } from './model'
 import { agentName, modelName } from './names'
+import { ShareBar } from './share-bar'
 import {
   agentOf,
   amount,
   atLeast,
+  bandsOf,
   type By,
   chart,
+  kinds,
   type Models,
+  OTHER,
+  only,
+  percent,
   period,
   type Report,
   rows,
@@ -191,8 +198,9 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
 
 function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' | 'tokens'; onExport: () => void }) {
   const [chosen, setChosen] = useState<By>('model')
-  const { models } = report
-  if (!models) {
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
+  const [open, setOpen] = useState<string | null>(null)
+  if (!report.models) {
     return (
       <EmptyState
         icon={ChartColumn}
@@ -201,15 +209,31 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
       />
     )
   }
-  const drawn = chart(report, view)
-  const agents = [...new Set(models.by_model.map((used) => agentOf(used.model)))]
+  const all = report.models
+  const bands = bandsOf(all)
+  const agents = [...new Set(all.by_model.map((used) => agentOf(used.model)))]
+  // Another period may not have an agent that was left out.
+  const out = new Set(bands.names.filter((name) => hidden.has(name)))
+  const models = out.size > 0 ? only(all, (model) => !out.has(bands.of(agentOf(model)))) : all
+  const drawn = chart({ ...report, models }, view, bands)
+  const toggle = (name: string) => {
+    const next = new Set(out)
+    if (!next.delete(name)) next.add(name)
+    // With the last one gone there would be nothing to see.
+    setHidden(next.size === bands.names.length ? new Set() : next)
+  }
   const by = chosen === 'day' && !drawn ? 'model' : chosen
   const table = rows(models, by, view)
+  const measure = (row: { cost: number; tokens: number }) => (view === 'cost' ? row.cost : row.tokens)
+  const total = table.reduce((sum, row) => sum + measure(row), 0)
+  const share = (row: { cost: number; tokens: number }) => (total > 0 ? measure(row) / total : 0)
+  const left = [...out].map((name) => (name === OTHER ? 'the others' : agentName(name, agents)))
   return (
     <>
       <Totals models={models} view={view} />
+      {left.length > 0 ? <p className="usage-ui-note">Without {left.join(', ')}.</p> : null}
       {drawn ? (
-        <DayChart chart={drawn} view={view} />
+        <DayChart chart={drawn} view={view} hidden={out} onToggle={bands.names.length > 1 ? toggle : undefined} />
       ) : (
         <StatusPanel headline="Numbers by day need a newer harness worker" detail="The totals and the table work without." />
       )}
@@ -227,6 +251,7 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
                 <TableHead>{BY.find((option) => option.value === by)?.label}</TableHead>
                 <TableHead className="usage-ui-number">Cost</TableHead>
                 <TableHead className="usage-ui-number">Tokens</TableHead>
+                {by === 'day' ? null : <TableHead className="usage-ui-number usage-ui-share">Share</TableHead>}
                 <TableHead className="usage-ui-number">Turns</TableHead>
               </TableRow>
             </TableHeader>
@@ -234,14 +259,31 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
               {table.map((row) => (
                 <TableRow key={row.name}>
                   <TableCell className="usage-ui-name">
-                    {by === 'agent'
-                      ? agentName(row.name, agents)
-                      : by === 'model'
-                        ? modelName(row.name, agents)
-                        : row.name}
+                    {by === 'model' ? (
+                      <button type="button" className="usage-ui-group" onClick={() => setOpen(row.name)}>
+                        {modelName(row.name, agents)}
+                      </button>
+                    ) : by === 'agent' ? (
+                      agentName(row.name, agents)
+                    ) : (
+                      row.name
+                    )}
+                    {by !== 'day' && measure(row) > 0 ? (
+                      <div className="usage-ui-part" aria-hidden>
+                        <i
+                          data-tone={tone(bands.of(agentOf(row.name)), bands.names)}
+                          style={{ width: `${share(row) * 100}%` }}
+                        />
+                      </div>
+                    ) : null}
                   </TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.cost, 'cost', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.tokens, 'tokens', row.complete)}</TableCell>
+                  {by === 'day' ? null : (
+                    <TableCell className="usage-ui-number usage-ui-share">
+                      {measure(row) > 0 ? percent(share(row)) : null}
+                    </TableCell>
+                  )}
                   <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>
                 </TableRow>
               ))}
@@ -255,17 +297,21 @@ function ModelsView({ report, view, onExport }: { report: Report; view: 'cost' |
           </Button>
         </div>
       </section>
+      {open ? (
+        <ModelDialog
+          report={report}
+          model={open}
+          name={modelName(open, agents)}
+          bands={bands}
+          view={view}
+          onClose={() => setOpen(null)}
+        />
+      ) : null}
     </>
   )
 }
 
 function Totals({ models, view }: { models: Models; view: 'cost' | 'tokens' }) {
-  const parts: [string, number][] = [
-    ['Input', models.input_tokens],
-    ['Read from cache', models.cache_read_tokens],
-    ['Written to cache', models.cache_write_tokens],
-    ['Output', models.output_tokens],
-  ]
   return (
     <section className="usage-ui-totals">
       <strong>
@@ -276,14 +322,7 @@ function Totals({ models, view }: { models: Models; view: 'cost' | 'tokens' }) {
       {view === 'cost' ? (
         <p className="usage-ui-note">At the prices of the providers' APIs. With a subscription you didn't pay this.</p>
       ) : (
-        <dl>
-          {parts.map(([name, value]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>{amount(value, 'tokens')}</dd>
-            </div>
-          ))}
-        </dl>
+        <ShareBar label="Tokens by kind" parts={kinds(models)} />
       )}
     </section>
   )
