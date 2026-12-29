@@ -303,7 +303,7 @@ describe('findChatFile', () => {
   it('looks in the rest of the chat’s own checkout only when its folder has none', async () => {
     const chat = (files: string[]) =>
       findChatFile('a.ts', '/repo/web', worker(files), all('/repo'))
-    const files = ['/repo/.git', '/repo/ide/a.ts']
+    const files = ['/repo/.git', '/repo/ide/a.ts', '/repo/web/b.ts']
     expect(await chat(files)).toBe('/repo/ide/a.ts')
     expect(await chat([...files, '/repo/web/src/a.ts'])).toBe(
       '/repo/web/src/a.ts',

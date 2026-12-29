@@ -160,9 +160,12 @@ export async function findChatFile(
     const outside = looked.flatMap(({ where, top }) => {
       if (top === undefined) return []
       if (!inside(home, top)) return top
-      if (inside(where, home)) return []
-      return inFolder.files.length === 0 || !inside(home, where) ? where : []
+      return inside(where, home) || inside(home, where) ? [] : where
     })
+    if (inFolder.files.length === 0) {
+      const { top } = await lookWhereItWorked(home)
+      if (top !== undefined && top !== home) outside.push(top)
+    }
     const others = await Promise.all(
       [...new Set(outside)].map((folder) =>
         search(folder).catch(() => ({ files: [], cut: true })),
