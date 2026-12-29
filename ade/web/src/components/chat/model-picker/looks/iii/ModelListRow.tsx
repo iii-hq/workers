@@ -83,9 +83,7 @@ export function ModelListRow(
         }
         label={starLabel}
       >
-        <StarIcon
-          className={cn('size-4', !props.isFavorite && STAR_OUTLINE)}
-        />
+        <StarIcon className={cn('size-4', !props.isFavorite && STAR_OUTLINE)} />
       </RowTooltip>
     </span>
   )

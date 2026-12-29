@@ -285,8 +285,9 @@ export function pickerRows(
         key,
         {
           ...section,
-          count: models.filter(({ subProvider }) => subProvider === section.name)
-            .length,
+          count: models.filter(
+            ({ subProvider }) => subProvider === section.name,
+          ).length,
         },
       ]),
     ),

@@ -13,13 +13,13 @@ import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
-import { ModelPickerLookSync } from '@/hooks/use-model-picker-look'
 import {
   normalizeLegacyControlPlaneHash,
   replaceHash,
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { ModelPickerLookSync } from '@/hooks/use-model-picker-look'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'

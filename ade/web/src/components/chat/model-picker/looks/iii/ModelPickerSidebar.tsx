@@ -21,8 +21,8 @@ import {
 import { FAVORITES_TAB, type PickerTab } from '../../lib/picker-rows'
 import type { ProviderInstanceId } from '../../lib/types'
 import { describeUnavailableInstance } from '../describe-unavailable'
-import { PickerHeading } from './PickerHeading'
 import { STAR_OUTLINE } from './ModelListRow'
+import { PickerHeading } from './PickerHeading'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not

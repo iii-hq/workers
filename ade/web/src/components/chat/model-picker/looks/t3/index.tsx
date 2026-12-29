@@ -37,7 +37,9 @@ export const T3_LOOK: PickerLook = {
   controlsOf: columnControls,
   Options,
   LastLine: ({ children }) => (
-    <div className="flex shrink-0 items-center border-t border-edge">{children}</div>
+    <div className="flex shrink-0 items-center border-t border-edge">
+      {children}
+    </div>
   ),
   Footer: PickerFooter,
 }

@@ -2,10 +2,10 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { ModelPickerRow } from '@/pages/Configuration/tabs/ModelPickerRow'
 import { getIiiClient } from '@/lib/iii-client'
 import { rememberPickerLook } from '@/lib/model-picker-look'
 import { subscribeObserved } from '@/lib/observe-events'
+import { ModelPickerRow } from '@/pages/Configuration/tabs/ModelPickerRow'
 import { ModelPickerLookSync } from './use-model-picker-look'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)

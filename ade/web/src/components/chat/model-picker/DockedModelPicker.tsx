@@ -6,13 +6,13 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
-import { cn } from '@/lib/utils'
 import { usePickerLook } from '@/lib/model-picker-look'
+import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
-import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { LookChoice } from './LookChoice'
-import { ModelPickerContent } from './ModelPickerContent'
+import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { LOOKS } from './looks'
+import { ModelPickerContent } from './ModelPickerContent'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not

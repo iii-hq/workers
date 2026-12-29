@@ -8,8 +8,8 @@ import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import { PickerLookContext, type PickerLookId } from '@/lib/model-picker-look'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
-import { ModelPickerContent } from './ModelPickerContent'
 import { BOTH } from './looks/hands'
+import { ModelPickerContent } from './ModelPickerContent'
 import type { ModelEsque } from './providerIconUtils'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -342,7 +342,7 @@ describe.each(BOTH)('in the look %s', (drawn) => {
       expect(rows()[0]).toBe('m::30')
     })
 
-  it('has the model just picked among the first once the search is cleared', async () => {
+    it('has the model just picked among the first once the search is cleared', async () => {
       const over = { modelOptionsByInstance: new Map([['iii', many]]) }
       await open({ ...over, model: 'm::0' })
       await type('model 1234')
@@ -358,10 +358,14 @@ describe.each(BOTH)('in the look %s', (drawn) => {
         getModelDisabledReason: (_, slug) =>
           Number(slug.slice(3)) < 1990 ? 'No key yet' : null,
       })
-      expect(rows().slice(0, 3)).toEqual(['m::0', 'm::1999', 'm::1990'])
+      // One that can't be picked is in its tooltip's hands, and no row of `rows`.
+      const first = [...host.querySelectorAll('[data-model-option]')]
+        .slice(0, 3)
+        .map((row) => row.getAttribute('data-model-option'))
+      expect(first).toEqual(['m::0', 'm::1999', 'm::1990'])
     })
 
-      it('draws a long list in part only', async () => {
+    it('draws a long list in part only', async () => {
       await open({ modelOptionsByInstance: new Map([['iii', many]]) })
       await allOf()
       expect(rows().length).toBeGreaterThan(5)
