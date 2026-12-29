@@ -894,6 +894,7 @@ pub fn register(iii: &IIIClient) {
                  answers it, `change` and `now_ms`. For the harness.",
             )
             .request_format(serde_json::json!(schemars::schema_for!(Notice)))
+            .response_format(serde_json::json!(schemars::schema_for!(Notice)))
             .metadata(internal())
             .private(),
     );
