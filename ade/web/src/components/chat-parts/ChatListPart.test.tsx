@@ -6,6 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   BUILT_IN_PART,
   chatListCommands,
+  chatLists,
   chooseChatList,
   chosenChatList,
   keepMarkFresh,
@@ -601,6 +602,29 @@ describe('the place of the chat list', () => {
     expect(partHung('worker/mine', '2', later)).toBe(true)
   })
 
+  it('leaves one that threw alone when the panel is there again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const drawn = vi.fn()
+    offer(() => {
+      drawn()
+      throw new Error('broken')
+    })
+    chooseChatList('worker/mine')
+    await draw()
+    expect(host.textContent).toContain('Mine stopped working')
+    await act(async () => root.unmount())
+    drawn.mockClear()
+    root = createRoot(host)
+    await draw()
+    expect(drawn).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Mine stopped working')
+    const again = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Try again',
+    )
+    await act(async () => again?.click())
+    expect(drawn).toHaveBeenCalled()
+  })
+
   it('leaves no mark of a draw that was given up', async () => {
     const never = new Promise<string>(() => undefined)
     offer(() => <p>{use(never)}</p>)
@@ -755,6 +779,10 @@ describe('what stands outside the part', () => {
     // Whichever way the person went back, the key knows the last one.
     expect(swapChatList()).toBe(true)
     expect(chosenChatList()).toBe('worker/mine')
+    // Its worker went: there is no other list to switch to.
+    for (const off of offers.splice(0)) off()
+    expect(swapChatList()).toBe(false)
+    expect(chosenChatList()).toBe('worker/mine')
   })
 
   it('hears its key before anything on the page', async () => {
@@ -811,6 +839,22 @@ describe('what stands outside the part', () => {
     expect(rows().map(({ title }) => title)).toEqual([
       "Chat list: the ADE's own",
     ])
+  })
+
+  it('knows the way back and tries again also when Settings chose', () => {
+    offer(() => null)
+    chatLists.choose('worker/mine')
+    markPartStarting('worker/mine', '1')
+    chatLists.choose(BUILT_IN_PART)
+    expect(swapChatList()).toBe(true)
+    expect(partHung('worker/mine', '1', Date.now() + 60_000)).toBe(false)
+  })
+
+  it('refuses a name too long to be kept', () => {
+    const list = { id: `a${'b'.repeat(200)}`, title: 'Long', load: vi.fn() }
+    expect(() => readChatList(list, 'worker', 'worker/page.js')).toThrow(
+      'too long',
+    )
   })
 
   it('writes out what a title hides, on one short line', () => {

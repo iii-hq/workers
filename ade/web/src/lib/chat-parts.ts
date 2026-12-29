@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { registerPageCommands } from '@/lib/page-commands'
-import { partEntries } from '@/lib/part-entries'
+import { partEntries, readPartChoice } from '@/lib/part-entries'
 import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
 import type { ChatListRegistration, PageCommand } from '@/types/injectable-ui'
 
@@ -42,10 +42,21 @@ export interface RegisteredChatList extends ChatListRegistration, PartOffer {
   readRevision: () => string
 }
 
+/** The list to come back to from the ADE's own. */
+const LAST_KEY = 'iii-chat-list-part-last'
+
 export const chatLists = createPartKind<PartOffer | RegisteredChatList>({
   entry: partEntries.chatList,
   own: [{ key: BUILT_IN_PART, title: "The ADE's own" }],
   standard: BUILT_IN_PART,
+  onChoose(key, before) {
+    try {
+      if (before !== BUILT_IN_PART) localStorage.setItem(LAST_KEY, before)
+    } catch {
+      // The key only knows this one then.
+    }
+    clearPartMarks(key)
+  },
 })
 
 const isWorkers = (
@@ -69,6 +80,9 @@ export function readChatList(
       'chat.registerList: a kebab-case id, a title and load() are required',
     )
   }
+  const key = `${scope}/${id}`
+  if (readPartChoice(key) === null)
+    throw new Error(`chat.registerList: ${key} is too long to be kept`)
   return {
     id,
     title: name,
@@ -77,7 +91,7 @@ export function readChatList(
       typeof description === 'string'
         ? plainWords(description, DESCRIPTION_CHARS)
         : undefined,
-    key: `${scope}/${id}`,
+    key,
     scope,
     path,
     revision: readRevision(),
@@ -113,9 +127,6 @@ export function useChatLists(): readonly RegisteredChatList[] {
   return useMemo(() => offers.filter(isWorkers), [offers])
 }
 
-/** The list to come back to from the ADE's own. */
-const LAST_KEY = 'iii-chat-list-part-last'
-
 function read(name: string): string | null {
   try {
     return localStorage.getItem(name)
@@ -128,22 +139,14 @@ function read(name: string): string | null {
 export const chosenChatList = (): string => chatLists.view().wanted
 
 /** The person's own choice, on this screen. */
-export function chooseChatList(key: string): void {
-  const before = chosenChatList()
-  try {
-    if (before !== BUILT_IN_PART) localStorage.setItem(LAST_KEY, before)
-  } catch {
-    // The key only knows this one then.
-  }
-  clearPartMarks(key)
-  chatLists.choose(key)
-}
+export const chooseChatList = (key: string): void => chatLists.choose(key)
 
 /**
  * The way back: the ADE's own list, and from there the one chosen before, if
  * it is still offered. Answers whether there was one to switch to.
  */
 export function swapChatList(): boolean {
+  if (offeredChatLists().length === 0) return false
   if (chosenChatList() !== BUILT_IN_PART) {
     chooseChatList(BUILT_IN_PART)
     return true
@@ -231,8 +234,17 @@ export function markPartDrawn(key: string, place: string): void {
   forget((mark) => mark === markName(key, place))
 }
 
+/** Which code of a list threw while it was drawn, on this page load. */
+const threw = new Map<string, string>()
+
+export const markPartThrew = (key: string, revision: string): void => {
+  threw.set(key, revision)
+}
+export const partThrew = (key: string): string | undefined => threw.get(key)
+
 /** Forget every mark of a part: the person tries it again. */
 export function clearPartMarks(key: string): void {
+  threw.delete(key)
   forget((mark) => mark.startsWith(`${STARTING_KEY}:${key}:`))
 }
 

@@ -6,8 +6,12 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { usePart } from '@/hooks/use-part-choices'
-import type { PartKind } from '@/lib/parts/part-kind'
+import { hasPartRow, type PartKind, standsIn } from '@/lib/parts/part-kind'
 import { SettingsRow } from '@/pages/Configuration/components/primitives'
+
+/** Shown for a choice that isn't drawn here, so that every look, also the one
+ *  that stands in, can be picked. No look has this key. */
+const NOT_DRAWN = 'not-drawn'
 
 /** Which look a part has. Hidden while there is nothing to choose. */
 export function PartRow({
@@ -21,20 +25,26 @@ export function PartRow({
   label: string
   description: string
 }) {
-  const { offers, wanted } = usePart(kind)
+  const view = usePart(kind)
+  if (!hasPartRow(view)) return null
+  const { offers, choice, wanted } = view
+  const notDrawn = standsIn(view)
   const current = offers.find((offer) => offer.key === wanted)
-  if (offers.length < 2 && current) return null
   const options = offers.map(({ key, title, path, Preview }) => ({
     value: key,
     label: path ? `${title} (${path})` : title,
     Preview,
   }))
-  if (!current)
+  if (notDrawn || !current) {
+    const chosen = offers.find((offer) => offer.key === choice)
     options.push({
-      value: wanted,
-      label: `${wanted}, not running`,
+      value: notDrawn ? NOT_DRAWN : wanted,
+      label: chosen
+        ? `${chosen.title}, not used here`
+        : `${choice ?? wanted}, not running`,
       Preview: undefined,
     })
+  }
   return (
     <SettingsRow
       id={id}
@@ -46,8 +56,10 @@ export function PartRow({
       }
       control={
         <Select
-          value={wanted}
-          onValueChange={(value) => kind.choose(value as string)}
+          value={notDrawn ? NOT_DRAWN : wanted}
+          onValueChange={(value) => {
+            if (value !== NOT_DRAWN) kind.choose(value as string)
+          }}
           items={options}
         >
           <SelectTrigger aria-label={label} className="min-w-40">

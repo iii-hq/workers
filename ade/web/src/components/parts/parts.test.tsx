@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPartKind, type PartOffer } from '@/lib/parts/part-kind'
 import { ForcePart, PartLook, type ReadyPart } from './PartLook'
 import { PartQuestion } from './PartQuestion'
+import { PartRow } from './PartRow'
 
 let host: HTMLElement
 let root: Root
@@ -64,6 +65,26 @@ it('gives a look that throws its stand-in, and the next choice a new try', () =>
   expect(host.textContent).toBe('Old here')
   act(() => kind.choose('ade:new'))
   expect(host.textContent).toBe('New here')
+})
+
+it('offers every look in Settings while the chosen one is not drawn', () => {
+  const kind = createPartKind<PartOffer>({
+    entry: 'console-test',
+    own: [{ key: 'ade:own', title: 'Own' }],
+    standard: 'ade:own',
+  })
+  const row = <PartRow kind={kind} id="row" label="List" description="How" />
+  act(() => root.render(row))
+  expect(host.textContent).toBe('')
+  act(() => kind.receive('w/it'))
+  expect(host.textContent).toContain('w/it, not running')
+  act(() => {
+    kind.offer({ key: 'w/it', title: 'It', path: 'w/page.js' })
+  })
+  act(() => kind.answer(false))
+  expect(host.textContent).toContain('It, not used here')
+  act(() => kind.choose('w/it'))
+  expect(host.textContent).toContain('It (w/page.js)')
 })
 
 it('asks one question at a time, and names where the look comes from', () => {

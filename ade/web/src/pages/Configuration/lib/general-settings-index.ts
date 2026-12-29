@@ -362,7 +362,7 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
-    /** A worker offers another chat list. */
+    /** The chat list has a row (`hasPartRow`). */
     chatLists?: boolean
   } = {},
 ): SettingsSearchField[] {

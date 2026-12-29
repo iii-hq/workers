@@ -15,6 +15,8 @@ import {
   BUILT_IN_PART,
   chooseChatList,
   markPartDrawn,
+  markPartThrew,
+  partThrew,
   useChatLists,
   useChosenChatList,
 } from '@/lib/chat-parts'
@@ -51,11 +53,17 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
   const waiting = useWaitingForPerson(props.conversations)
   // Of which version of the code; new code draws again by itself.
   const [broken, setBroken] = useState<number>()
+  /** What threw before this place was there: not tried again by itself. */
+  const [threw, setThrew] = useState(() => partThrew(chosen))
   /** Of which version: it drew nothing but its wait, and goes on out of sight. */
   const [stuck, setStuck] = useState<number>()
   // New code draws in a place of its own: the old one takes only its own mark.
   const place = `${useId()}${state.is === 'ready' ? state.version : ''}`
   const name = part?.title ?? 'The chat list you chose'
+  const isBroken =
+    state.is === 'ready' &&
+    (state.version === broken ||
+      (threw !== undefined && threw === part?.revision))
   const why =
     state.is === 'hung'
       ? `${name} didn't finish drawing last time.`
@@ -65,7 +73,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
           ? part
             ? `${name} is still loading.`
             : `${name} isn't running.`
-          : state.is === 'ready' && state.version === broken
+          : isBroken
             ? `${name} stopped working.`
             : state.is === 'ready' && state.version === stuck
               ? `${name} is still loading.`
@@ -86,6 +94,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
                 ? () => {
                     setStuck(undefined)
                     setBroken(undefined)
+                    setThrew(undefined)
                     retry()
                   }
                 : undefined
@@ -98,7 +107,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
           <NeedsYouLine waiting={waiting.mains} {...props} />
         </>
       )}
-      {part && state.is === 'ready' && state.version !== broken ? (
+      {part && state.is === 'ready' && !isBroken ? (
         <div className={why ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
           <ErrorBoundary
             key={state.version}
@@ -107,6 +116,7 @@ function ChosenList({ chosen, ...props }: ListProps & { chosen: string }) {
                 onBroke={() => {
                   // It came back from drawing: it didn't hang.
                   markPartDrawn(chosen, place)
+                  markPartThrew(chosen, part.revision)
                   setBroken(state.version)
                 }}
               />

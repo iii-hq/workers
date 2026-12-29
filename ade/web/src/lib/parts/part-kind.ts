@@ -25,6 +25,16 @@ export interface PartView<T extends PartOffer> {
   question?: T
 }
 
+/** What was chosen isn't what is drawn: not agreed to here, or not there. */
+export const standsIn = ({ choice, wanted }: PartView<PartOffer>): boolean =>
+  choice !== null && choice !== wanted
+
+/** Whether Settings has something to choose, or to take back. */
+export const hasPartRow = (view: PartView<PartOffer>): boolean =>
+  view.offers.length > 1 ||
+  standsIn(view) ||
+  !view.offers.some((offer) => offer.key === view.wanted)
+
 export interface PartKind<T extends PartOffer = PartOffer> {
   /** Its entry in `configuration`. */
   readonly entry: string
@@ -98,12 +108,15 @@ export function createPartKind<T extends PartOffer>({
   own,
   standard,
   standIn = standard,
+  onChoose,
 }: {
   entry: string
   own: readonly T[]
   /** Drawn while nothing was chosen. */
   standard: string
   standIn?: string
+  /** Before a choice of the person's counts, wherever it was made. */
+  onChoose?: (key: string, before: string) => void
 }): PartKind<T> {
   const storageKey = `iii-part:${entry}`
   const listeners = new Set<() => void>()
@@ -114,6 +127,8 @@ export function createPartKind<T extends PartOffer>({
   let unsaved: Kept | undefined
   let save: ((value: string) => Promise<void>) | undefined
   let saving = false
+  /** Chosen on this visit and not stored yet: no older word replaces it. */
+  let chosenNow = false
   let current: PartView<T>
 
   const kept = (): Kept => {
@@ -133,8 +148,10 @@ export function createPartKind<T extends PartOffer>({
     }
   }
 
-  /** Works out what is drawn. The one place that decides it. */
-  const settle = () => {
+  /** Works out what is drawn. The one place that decides it. Told of another
+   *  tab's word it only reads: two tabs with different code of one look would
+   *  answer each other for ever. */
+  const settle = ({ writes = true } = {}) => {
     const offers = [
       ...own,
       ...new Map(registrations.map(({ part }) => [part.key, part])).values(),
@@ -168,7 +185,8 @@ export function createPartKind<T extends PartOffer>({
         }
       }
     }
-    if (now.inUse !== before.inUse || now.yes !== before.yes) keep(now)
+    if (writes && (now.inUse !== before.inUse || now.yes !== before.yes))
+      keep(now)
     current = view
     for (const listener of [...listeners]) listener()
   }
@@ -191,7 +209,7 @@ export function createPartKind<T extends PartOffer>({
     if (event.key !== storageKey && event.key !== null) return
     // Another tab could write: what it kept counts.
     unsaved = undefined
-    settle()
+    settle({ writes: false })
   }
 
   /** One at a time, so the engine ends up with the choice made last. */
@@ -203,14 +221,21 @@ export function createPartKind<T extends PartOffer>({
       .then(
         () => {
           const now = kept()
-          if (now.choice === choice) keep({ ...now, sent: true })
+          if (now.choice !== choice) return
+          chosenNow = false
+          keep({ ...now, sent: true })
         },
         // It counts here, and goes up with the engine's next answer.
         (error) => console.error(`[console] ${entry} wasn't stored`, error),
       )
       .finally(() => {
         saving = false
-        if (kept().choice !== choice) store()
+        // Another one was chosen meanwhile, here or in another tab, whose save
+        // may have come first: it goes up after this one.
+        const now = kept()
+        if (now.choice === choice || now.choice === null) return
+        keep({ ...now, sent: false })
+        store()
       })
   }
 
@@ -245,6 +270,8 @@ export function createPartKind<T extends PartOffer>({
       settle()
     },
     choose(key) {
+      onChoose?.(key, current.wanted)
+      chosenNow = true
       keep({ ...agree(kept(), key), choice: key, sent: false })
       settle()
       store()
@@ -252,6 +279,7 @@ export function createPartKind<T extends PartOffer>({
     answer(yes) {
       const key = current.question?.key
       if (!key) return
+      if (yes) onChoose?.(key, current.wanted)
       const now = kept()
       keep(yes ? agree(now, key) : { ...now, no: [...now.no, key] })
       settle()
@@ -261,12 +289,15 @@ export function createPartKind<T extends PartOffer>({
       const now = kept()
       const choice = readPartChoice(value)
       // Chosen here while the engine was away: that is the newer one. A browser
-      // that meets the engine for the first time follows what is there.
-      if (!now.sent && choice !== now.choice && (now.met || choice === null)) {
+      // that meets the engine for the first time follows what is there, unless
+      // the person chose on this very visit.
+      const newer = now.met || chosenNow || choice === null
+      if (!now.sent && choice !== now.choice && newer) {
         if (!now.met) keep({ ...now, met: true })
         return store()
       }
       if (choice === now.choice && now.sent && now.met) return
+      chosenNow = false
       keep({ ...now, choice, sent: true, met: true })
       settle()
     },
