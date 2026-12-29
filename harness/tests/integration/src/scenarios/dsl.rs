@@ -1135,6 +1135,7 @@ pub(super) struct TruncatedCall<'a> {
 }
 
 enum ResponseKind {
+    Refused(String),
     StartupError {
         message: String,
         kind: ErrorKind,
@@ -1176,6 +1177,15 @@ enum ResponseKind {
 }
 
 impl Response {
+    /// The provider refuses the request as invalid, before any stream: the
+    /// router answers with its own words and the provider's stay on the error.
+    pub(super) fn refused(message: &str) -> Self {
+        Self {
+            kind: ResponseKind::Refused(message.to_string()),
+            usage: usage(0, 0),
+        }
+    }
+
     /// An accepted stream that sends only keepalives before failing.
     pub(super) fn startup_error(message: &str, kind: ErrorKind) -> Self {
         Self {
@@ -1455,6 +1465,22 @@ impl Response {
                 true,
                 None,
             ),
+            ResponseKind::Refused(message) => {
+                let mut error =
+                    assistant_message(Vec::new(), StopReason::Error, None, model, timestamp);
+                error.error_message = Some(message);
+                error.error_kind = Some(ErrorKind::Permanent);
+                (
+                    vec![AssistantMessageEvent::Error { error }],
+                    StopReason::Error,
+                    false,
+                    Some(ErrorShape {
+                        code: "router/provider_rejected".to_string(),
+                        message: format!("Provider {:?} rejected this request.", model.provider),
+                        error_details: None,
+                    }),
+                )
+            }
             ResponseKind::StartupError {
                 message,
                 kind,

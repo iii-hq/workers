@@ -629,6 +629,13 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **One damaged picture no longer breaks a chat.** When a provider refuses a request
+  over a picture, the step goes out again without it, with a marker for the model in
+  its place, and a notice in the chat says so. Later messages to that model leave it
+  out from the start; another model gets it, and so does this one when you send it
+  again. A provider seldom says which picture it means, so the others sent with it
+  are left out too. Before, the turn failed, and so did
+  every later one, because the picture went out with each of them.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the

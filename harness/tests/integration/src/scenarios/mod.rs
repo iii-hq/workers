@@ -43,6 +43,7 @@ mod observer_expiry_notice;
 mod oversized_function_result;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
+mod provider_refused_picture;
 mod provider_startup_timeout;
 mod queued_message_edit_unqueue;
 mod repeated_failed_call_breaker;
@@ -116,6 +117,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         call_argument_reconciliation::scenario(),
         call_argument_diagnosis::scenario(),
         provider_recovery_exhausted::scenario(),
+        provider_refused_picture::scenario(),
         provider_startup_timeout::scenario(),
         standing_observer_delivery::scenario(),
         state_worker_sidecar::scenario(),
@@ -155,7 +157,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 67);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
