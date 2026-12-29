@@ -67,3 +67,4 @@ pub mod snooze;
 pub mod store;
 pub mod surface;
 pub mod types;
+pub mod wakes;

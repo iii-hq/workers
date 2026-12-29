@@ -1488,6 +1488,26 @@ impl SessionStore for FsStore {
         self.append_and_apply(&meta.session_id, record).await
     }
 
+    /// Under the cache's lock, as [`Self::commit_append`].
+    async fn change_meta(
+        &self,
+        session_id: &str,
+        change: &(dyn Fn(&mut SessionMeta) -> bool + Sync),
+    ) -> Result<Option<SessionMeta>, StoreError> {
+        let mut cache = self.loaded(session_id).await?;
+        let Some(mut meta) = cache.session(session_id).meta.clone() else {
+            return Ok(None);
+        };
+        if !change(&mut meta) {
+            return Ok(None);
+        }
+        let record = Record::Meta { meta: meta.clone() };
+        let (loc, _) = self.append_record(session_id, &record)?;
+        cache.session(session_id).apply(record, loc);
+        cache.wrote(session_id);
+        Ok(Some(meta))
+    }
+
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {
         self.mutate_snapshot(session_id, |s| s.meta = None).await
     }
