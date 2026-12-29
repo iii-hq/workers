@@ -152,9 +152,10 @@ async function show(value: JsonValue, answers = ANSWERS, extra: Partial<ConfigFo
   const buttons = () => [...page.querySelectorAll('button')]
   const click = (name: string) =>
     act(async () => {
-      const found = buttons().find((button) =>
-        (button.getAttribute('aria-label') ?? button.textContent)?.startsWith(name),
-      )
+      const nameOf = (button: HTMLButtonElement) => button.getAttribute('aria-label') ?? button.textContent
+      const found =
+        buttons().find((button) => nameOf(button) === name) ??
+        buttons().find((button) => nameOf(button)?.startsWith(name))
       if (!found) throw new Error(`no button ${name}`)
       found.click()
     })
