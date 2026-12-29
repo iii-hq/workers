@@ -2,6 +2,7 @@
 // Changed for ADE.
 
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Selection } from '@tiptap/pm/state'
 import {
   appendInlineRuns,
   codeBlockSource,
@@ -153,12 +154,31 @@ export function serializeSelection(
   return serializeEditorDoc(selectionAsDoc(doc, from, to)).value
 }
 
+/**
+ * A selection that ends at the start of a list item, quote, heading or code
+ * block has nothing of it, so it ends with the block above.
+ */
+function beforeUnselectedMarker(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): number {
+  const $to = doc.resolve(to)
+  const { parent } = $to
+  if (!parent.isTextblock || !parent.content.size || $to.parentOffset > 0)
+    return to
+  if ($to.depth === 1 && parent.type.name === 'paragraph') return to
+  const above = Selection.findFrom(doc.resolve($to.before()), -1, true)
+  return above && above.to > from ? above.to : to
+}
+
 /** Restores list and quote markers omitted by slices that contain only shared-block content. */
 export function selectionAsDoc(
   doc: ProseMirrorNode,
   from: number,
-  to: number,
+  end: number,
 ): ProseMirrorNode {
+  const to = beforeUnselectedMarker(doc, from, end)
   const slice = doc.slice(from, to)
   const $from = doc.resolve(from)
   let depth = $from.sharedDepth(to)

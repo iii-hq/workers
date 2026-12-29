@@ -99,6 +99,16 @@ function composer(text = '') {
       dispatch(tr)
       return api
     },
+    /** Types `s` over what stands from `from` to `to`. */
+    over: (from: number, to: number, s: string) => {
+      clock += 80
+      dispatch(state.tr.setSelection(TextSelection.create(state.doc, from, to)))
+      for (const ch of s) {
+        clock += 80
+        dispatch(state.tr.insertText(ch))
+      }
+      return api
+    },
     moveTo: (pos: number) => {
       clock += 80
       dispatch(state.tr.setSelection(TextSelection.create(state.doc, pos)))
@@ -118,6 +128,14 @@ describe('composer undo grouping', () => {
     expect(editor.text()).toBe('hello there')
     expect(editor.undo().text()).toBe('hello ')
     expect(editor.undo().text()).toBe('hello world')
+    expect(editor.undo().text()).toBe('')
+  })
+
+  // Prevents: an undo that leaves the first letter in place of the old word.
+  it('takes a word typed over another back in one step', () => {
+    const editor = composer().type('say hello').over(5, 10, 'howdy')
+    expect(editor.text()).toBe('say howdy')
+    expect(editor.undo().text()).toBe('say hello')
     expect(editor.undo().text()).toBe('')
   })
 

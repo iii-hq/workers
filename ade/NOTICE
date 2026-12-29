@@ -18,6 +18,11 @@ logos/t3.ts aside, come from T3 Code too, at commit
 9f25a242a26098cc7a69a983939773242b1d06ce: the chat's rich text composer. They
 were split into smaller modules and use ADE's own tokens and types.
 
+Later fixes taken from T3 Code into them:
+702b88ef4b6 (a ticked task keeps its tick), a1ff8260047 (Tab leaves code alone),
+add5baf00a4 (a copied line without the next marker) and pull request 68402 at
+84e6d1da6cf (one undo for a word typed over another).
+
 T3 Code is under this license:
 
 MIT License
