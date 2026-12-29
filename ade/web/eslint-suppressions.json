@@ -10,9 +10,6 @@
     },
     "shadcn/no-inline-styles": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 106
     }
   },
   "src/components/EmailPrompt.tsx": {
