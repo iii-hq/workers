@@ -161,9 +161,9 @@ export function ViewsDropdown({
           // A stray click or Escape doesn't throw a typed name away; the X
           // and Cancel do. (This package has its own copy of the dialog.)
           const stray =
-            details.reason === 'outside-press' || details.reason === 'escape-key'
-          const before =
-            nameDialog === 'rename' ? (activeView?.name ?? '') : ''
+            details.reason === 'outside-press' ||
+            details.reason === 'escape-key'
+          const before = nameDialog === 'rename' ? (activeView?.name ?? '') : ''
           if (stray && nameInput !== before) {
             if (details.reason === 'escape-key') details.event.preventDefault()
             details.cancel()
