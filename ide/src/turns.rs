@@ -2008,9 +2008,10 @@ impl TurnLog {
                     let text = look
                         .and_then(|(_, times)| times)
                         .map(|times| times.text(start));
-                    change.older = change
-                        .older
-                        .filter(|_| text.is_some_and(|age| age < Age::Turn));
+                    let found = change.older.take();
+                    if text.is_some_and(|age| age < Age::Turn) {
+                        change.older = found.clone();
+                    }
                     let known = turn.files.iter_mut().find(|file| file.path == change.path);
                     if let Some(known) = known
                         && known.before.as_ref().is_none_or(|before| !before.stored)
@@ -2025,7 +2026,11 @@ impl TurnLog {
                             known.before = change.before.take().or(known.before.take());
                         } else {
                             change.before = None;
-                            if times.is_some_and(|times| times.file(start) < Age::Turn) {
+                            // Without a birth it is new only as the last tool left it.
+                            let as_left = found == known.after_revision;
+                            if times.is_some_and(|times| {
+                                times.file(start) < Age::Turn || !(times.knows_birth() || as_left)
+                            }) {
                                 known.is_no_new_one();
                             }
                         }

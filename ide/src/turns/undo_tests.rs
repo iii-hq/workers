@@ -218,6 +218,9 @@ const SAVED: [u64; 3] = [10, 1_000, 2_500];
 
 const PRECIOUS: &str = "../precious.txt";
 
+/// A file with this in its path has no birth, as on disks and systems that tell none.
+pub(super) const NO_BIRTH: &str = "no-birth.txt";
+
 /// A turn in a repository, and beside its folder a file somebody saved `ms` before it.
 async fn beside(ms: u64) -> Turn {
     let turn = Turn::starts(0, |root| {
@@ -875,15 +878,44 @@ async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
     }
 }
 
-// Prevents: the same when the command also wrote into it, and only its birth is old.
+// Prevents: the same when something was written into it since, by the same command, a
+// second one or a tool after it: its text is new, and only its birth is old. Where no
+// birth is known, that it isn't as a tool left it.
 #[tokio::test]
 async fn a_file_from_before_the_turn_that_was_moved_here_and_added_to_stays() {
-    let turn = beside(3_600_000).await;
-    turn.tool("made.txt", "made\n").await;
-    turn.moves(PRECIOUS, "made.txt");
-    turn.adds("made.txt");
-    turn.seen("made.txt", "modified").await;
-    turn.leaves("made.txt", "precious\nmore\n", "").await;
+    for (ms, made) in [10, 3_600, 3_600_000]
+        .into_iter()
+        .flat_map(|ms| [(ms, "made.txt"), (ms, NO_BIRTH)])
+    {
+        for (is_seen, is_by_tool) in [(false, false), (true, false), (false, true)] {
+            let turn = beside(ms).await;
+            turn.tool(made, "made\n").await;
+            turn.moves(PRECIOUS, made);
+            if is_seen {
+                turn.seen(made, "modified").await;
+            }
+            turn.adds(made);
+            turn.seen(made, "modified").await;
+            let mut text = "precious\nmore\n";
+            if is_by_tool {
+                text = "a tool's\n";
+                turn.tool(made, text).await;
+            }
+            let case = format!("{ms} ms, {made}, {is_seen}, {is_by_tool}");
+            turn.leaves(made, text, &case).await;
+        }
+    }
+}
+
+// Prevents: files that stay without need where no birth is known.
+#[tokio::test]
+async fn without_a_birth_what_only_tools_wrote_goes() {
+    let turn = beside(3_600).await;
+    turn.tool(NO_BIRTH, "made\n").await;
+    turn.tool(NO_BIRTH, "again\n").await;
+    turn.seen(NO_BIRTH, "modified").await;
+    assert_eq!(turn.undo(NO_BIRTH).await, "removed");
+    assert_eq!(turn.read(NO_BIRTH), None);
 }
 
 // Prevents: that such a file came forgotten once it is written again and has new times:

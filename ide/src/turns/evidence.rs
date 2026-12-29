@@ -81,8 +81,12 @@ impl Times {
     /// Of what is at `path` itself, also of a link. `None` when there is nothing.
     pub(super) fn of(path: &str) -> Option<Self> {
         let meta = std::fs::symlink_metadata(path).ok()?;
+        let born = meta.created().ok().and_then(system_time_ms);
+        // As on a disk that keeps none.
+        #[cfg(test)]
+        let born = born.filter(|_| !path.contains(super::undo_tests::NO_BIRTH));
         Some(Self {
-            born: meta.created().ok().and_then(system_time_ms),
+            born,
             written: meta.modified().ok().and_then(system_time_ms),
         })
     }
