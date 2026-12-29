@@ -36,6 +36,8 @@ export interface Account {
   signedOut: boolean
   /** Null: nobody has read its figures yet. */
   reading: Reading | null
+  /** Somebody asked for a reading just now, and none came. */
+  missed: boolean
 }
 
 /** The accounts of one kind: Claude Code's, Codex's. */
@@ -97,6 +99,7 @@ export function familiesOf(answer: unknown): Family[] {
           name: `${kind} · ${givenName(account) ?? at + 1}`,
           signedOut: account.state === 'signed_out',
           reading: readingOf(account.usage),
+          missed: false,
         },
       ]
     })
@@ -114,7 +117,7 @@ export function withReadings(known: readonly Family[], answer: unknown): Family[
       accounts: family.accounts.map((account) => {
         const row = rows.find(({ id }) => id === account.id)
         const reading = row ? readingOf(row.usage) : null
-        return { ...account, reading: reading ?? (account.reading && { ...account.reading, failed: true }) }
+        return { ...account, reading: reading ?? account.reading, missed: !reading }
       }),
     }
   })
@@ -153,14 +156,15 @@ export function resets(window: Window, now: number): string | null {
 }
 
 /** What has to stand beside an account's figures: how old they are, or why there are none. */
-export function noteOf({ signedOut, reading }: Account, now: number): string | null {
+export function noteOf({ signedOut, reading, missed }: Account, now: number): string | null {
+  const failed = missed || reading?.failed
   if (!reading || reading.windows.length === 0) {
     if (signedOut) return 'Not signed in.'
-    if (reading?.failed) return 'Couldn’t be read just now.'
+    if (failed) return 'Couldn’t be read just now.'
     return reading ? 'Unknown: its provider names none.' : 'Unknown: nobody has read its limits yet.'
   }
   const old = now - reading.asOfMs >= OLD_MS ? ageOf(now - reading.asOfMs) : null
-  if (reading.failed) return `Couldn’t be read just now${old ? `; these are from ${old}` : ''}.`
+  if (failed) return `Couldn’t be read just now${old ? `; these are from ${old}` : ''}.`
   return old && `Read ${old}.`
 }
 

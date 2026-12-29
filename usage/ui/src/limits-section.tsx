@@ -1,4 +1,5 @@
 import { Button, type Host } from '@iii-dev/console-ui'
+import { errorCode } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { type CSSProperties, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -35,8 +36,10 @@ export function PlanLimits({ host }: { host: Host }) {
   }, [host])
 
   useEffect(() => {
-    // Without a harness there are no accounts: the page works without.
-    look().catch(() => setFailed(true))
+    look().catch((why) => {
+      // Without a harness there are no accounts, and so nothing to say about them.
+      if (errorCode(why)?.toLowerCase() !== 'function_not_found') setFailed(true)
+    })
     // Only the words move on; nobody is asked.
     const clock = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(clock)

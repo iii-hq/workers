@@ -77,5 +77,8 @@ describe('the figures', () => {
     expect(noteOf(missed, now + 3 * HOUR)).toBe('Couldn’t be read just now; these are from 3 hours ago.')
     expect(noteOf({ ...account, reading: null }, now)).toBe('Unknown: nobody has read its limits yet.')
     expect(noteOf({ ...account, reading: null, signedOut: true }, now)).toBe('Not signed in.')
+    // Never read before, and the first reading doesn't come either.
+    const [unread] = withReadings([{ ...family, accounts: [{ ...account, reading: null }] }], answer())[0].accounts
+    expect(noteOf(unread, now)).toBe('Couldn’t be read just now.')
   })
 })
