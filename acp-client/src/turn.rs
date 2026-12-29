@@ -1598,6 +1598,7 @@ impl Turn {
         self.read_queued(live, false).await;
         live.between.close().await;
         self.mapper.take_compactions(live.between.mapper());
+        live.calls.hear(&self.req.reports);
         // A turn stopped before its prompt never prompts.
         let pending =
             raced.or_else(|| std::iter::from_fn(|| events.try_recv().ok()).find(TurnEvent::stops));
@@ -2104,7 +2105,8 @@ impl Turn {
             | Inbound::ReplayComplete { .. } => return None,
         };
         live.named.note(session.as_deref(), &update);
-        live.calls.note(session.as_deref(), &update);
+        let chat = (self.req.session_id.as_str(), live.acp_session_id.as_str());
+        (live.calls).follow(self.manager.host(), chat, session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -2271,6 +2273,7 @@ impl Turn {
             }
         };
         (live.named).note(params["sessionId"].as_str(), &params["toolCall"]);
+        live.calls.refused(&params);
         self.requests += 1;
         self.refuse(&rpc, id, self.requests, &params, &why).await;
     }

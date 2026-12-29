@@ -420,7 +420,7 @@ impl Worker {
 
     /// The conversation whose terminal asks for the calls of `id`: itself,
     /// or the one its sub-agent works for.
-    fn asks_in(&self, id: &str) -> String {
+    pub(crate) fn asks_in(&self, id: &str) -> String {
         let w = self.world();
         let mut id = id;
         // As deep as sub-agents go, and never around in a circle.

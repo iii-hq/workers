@@ -21,6 +21,11 @@
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
   Claude Code through its prompt hook, beside the message, which is typed as the person
   wrote it. The description declares `said`, while the hooks are on.
+- **iii's hooks hear of Claude Code's calls that ended.** While the turn says that
+  one listens (`reports`), the worker tells the harness of each call once its
+  result is in the transcript, a sub-agent's under the chat it works for, with the
+  arguments and the text the Chat shows. Claude Code waits for nothing. The
+  description declares `post_call`.
 - **iii's hooks count in Claude Code conversations.** An observer of
   `harness::hook::on-pre-call` whose args name `claude-code` under `harnesses`
   is asked before a tool call runs, in every permission mode and for sub-agents'

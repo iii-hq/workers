@@ -1454,7 +1454,8 @@ impl Worker {
             };
         let limits = self.take_limits(&session_id, &payload);
         let said = self.with(&session_id, |s| keep_said(s, &payload)) == Some(true);
-        if created || moved || delegated || limits || said {
+        let hears = self.take_reports(&session_id, &payload);
+        if created || moved || delegated || limits || said || hears {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();

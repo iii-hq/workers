@@ -53,6 +53,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **What a hook of iii's tells the agent with a message** (`note` of a turn) is
   a block after the person's words, and is left out of what is read back from
   the agent's history. The description declares `notes`.
+- **iii's hooks hear of each call that ended,** one the agent ran without asking
+  included, while the turn says that one listens (`reports`): an `on-post-call`
+  observer whose `harnesses` names the agent gets the call and the text of its
+  result as the Chat shows them. The agent waits for nothing. The description
+  declares `post_call`.
 - **A hook set in iii can refuse what an agent asks permission for.** An
   `on-pre-call` observer whose `harnesses` names the agent is asked before the
   request is allowed or shown as a card, and may refuse it; the Chat says why.

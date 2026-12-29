@@ -12,6 +12,10 @@
 //! reads by itself. While nobody can ask, a call goes on only where the
 //! harness said that no hook has to agree; in any other of iii's chats it is
 //! refused, also in one the harness has not answered for yet.
+//!
+//! A call that ended is told to the harness too, once its result is in Claude
+//! Code's transcript, while the chat's turn says that a hook hears of it
+//! ([`Worker::tell_ended`]). Nothing waits for that.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +56,8 @@ const SHORT_REPORT_TIMEOUT: Duration = Duration::from_millis(2_200);
 const REST: Duration = Duration::from_millis(250);
 /// How long the engine may take to say whether it has a function.
 const LISTED_MS: u64 = 1_000;
+/// How long the harness may take to hear of a call that ended.
+const TOLD_MS: u64 = 5_000;
 /// How often a waiting gate looks whether the engine is still there.
 const CONNECTED_EVERY: Duration = Duration::from_millis(250);
 
@@ -190,13 +196,14 @@ fn refused(answer: &Value) -> Option<String> {
     })
 }
 
-/// What a hook can do in a Claude Code chat, for the harness's list. Nothing
-/// while Claude Code's hooks do not reach this worker (`on`).
+/// What a hook can do in a Claude Code chat, for the harness's list. It refuses
+/// nothing while Claude Code's hooks do not reach this worker (`on`).
 pub fn reach(on: bool) -> Value {
     if on {
-        json!({ "pre_call": { "can": ["deny"] } })
+        json!({ "pre_call": { "can": ["deny"] }, "post_call": { "can": [] } })
     } else {
-        json!({})
+        // Read from the transcript, with none of Claude Code's own hooks.
+        json!({ "post_call": { "can": [] } })
     }
 }
 
@@ -224,9 +231,75 @@ impl Worker {
         // ends the turn; after a hook's refusal Claude goes on.
         let own = self.gate(id, event);
         match refused {
-            Some(reason) if !own.as_ref().is_some_and(refuses) => Some(refusal(&reason)),
+            Some(reason) if !own.as_ref().is_some_and(refuses) => {
+                if let Some(call) = event["tool_use_id"].as_str() {
+                    self.with(id, |s| s.refused.insert(call.to_string()));
+                }
+                Some(refusal(&reason))
+            }
             _ => own,
         }
+    }
+
+    /// Keeps whether a hook hears of the chat's calls that end, as the turn
+    /// `payload` says (`reports`). Whether that changed.
+    pub(crate) fn take_reports(&self, id: &str, payload: &Value) -> bool {
+        let named = payload["reports"].as_array();
+        let hears = named.is_some_and(|moments| moments.contains(&json!("call_ended")));
+        self.with(id, |s| {
+            std::mem::replace(&mut s.hears_ended, hears) != hears
+        }) == Some(true)
+    }
+
+    /// Keeps what the call `call` of the conversation `id`, a chat or its
+    /// sub-agent, was made with, for whoever hears of its end.
+    pub(crate) fn note_input(&self, id: &str, call: &str, input: &Value) {
+        self.with(&self.asks_in(id), |s| {
+            if s.hears_ended {
+                s.inputs.insert(call.to_string(), input.clone());
+            }
+        });
+    }
+
+    /// Tells iii's hooks that the call `call` of the conversation `id` ended
+    /// with `content`, as the Chat shows it. Not of one a hook refused, which
+    /// never ran, nor of Claude's question to the person. One that ran while
+    /// the worker started again comes without its arguments.
+    pub(crate) fn tell_ended(
+        self: &Arc<Self>,
+        id: &str,
+        call: &str,
+        function_id: &str,
+        content: &Value,
+        is_error: bool,
+    ) {
+        let chat = self.asks_in(id);
+        let heard = self.with(&chat, |s| {
+            let input = s.inputs.remove(&call.to_string());
+            (s.hears_ended && !s.refused.contains(&call.to_string()))
+                .then(|| input.unwrap_or_else(|| json!({})))
+        });
+        let Some(arguments) = heard.flatten() else {
+            return;
+        };
+        if function_id == tool_function_id("AskUserQuestion") {
+            return;
+        }
+        let mut request = json!({
+            "session_id": chat,
+            "moment": "call_ended",
+            "call": { "id": call, "function_id": function_id, "arguments": arguments },
+            "result": { "content": content, "is_error": is_error },
+        });
+        if let Some(agent) = self.with(id, |s| s.agent_id.clone()).flatten() {
+            request["subagent"] = json!({ "id": agent });
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = me.call(REPORT_FN, request, TOLD_MS).await {
+                tracing::warn!(session = %chat, %error, "iii's hooks did not hear of a call that ended");
+            }
+        });
     }
 
     /// The conversation a gate's `event` is of: the one it says itself

@@ -666,11 +666,7 @@ impl Mapper {
             // shortcut: pi-acp resends pi's whole window on each update once pi
             // cuts its output (2000 lines or 50 KB), so the 64 KiB tail can repeat
             // earlier windows several times; upgrade when pi-acp sends only the new part.
-            output.push_str(data);
-            if output.len() > MAX_TERMINAL_BYTES {
-                let cut = output.ceil_char_boundary(output.len() - MAX_TERMINAL_BYTES);
-                output.drain(..cut);
-            }
+            keep_tail(output, data);
         }
         call.exited |= meta.is_some_and(|m| m.get("terminal_exit").is_some());
         if call.done && call.fallback {
@@ -1085,7 +1081,11 @@ fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// either, its terminal's output; without that, its raw output as JSON;
 /// without that, `(no output)`, unless the call has pictures to show, which
 /// say it then.
-fn result_text(update: &Value, terminal: Option<String>, pictures: bool) -> Option<String> {
+pub(crate) fn result_text(
+    update: &Value,
+    terminal: Option<String>,
+    pictures: bool,
+) -> Option<String> {
     let lines = update.get("content").map(content_lines).unwrap_or_default();
     let terminal = terminal.filter(|t| !t.is_empty());
     // Blank text gives way to a terminal's output, and stays the result without one.
@@ -1137,6 +1137,15 @@ pub(crate) fn content_lines(content: &Value) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Adds `data` to a terminal's `output`, of which the end is kept.
+pub(crate) fn keep_tail(output: &mut String, data: &str) {
+    output.push_str(data);
+    if output.len() > MAX_TERMINAL_BYTES {
+        let cut = output.ceil_char_boundary(output.len() - MAX_TERMINAL_BYTES);
+        output.drain(..cut);
+    }
 }
 
 pub(crate) fn cap(mut text: String) -> String {

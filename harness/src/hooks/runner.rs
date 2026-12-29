@@ -931,6 +931,17 @@ pub(crate) async fn run_chain(
         HookPoint::PreCall => {
             chain_pre_call(invoker, bindings, input, resume_after.as_deref()).await
         }
+        // The agent of another harness has read the result: each observer is
+        // told, whatever one before it answered.
+        HookPoint::PostCall if harness != crate::functions::harnesses::III => {
+            let (namespace, function_id) = called(&input);
+            for binding in &bindings {
+                if functions_match(binding, &namespace, &function_id) {
+                    let _ = invoke(invoker, binding, input.clone()).await;
+                }
+            }
+            HookChainOutcome::default()
+        }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
     }

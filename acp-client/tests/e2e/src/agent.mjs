@@ -27,6 +27,8 @@ async function prompt({ sessionId, prompt }) {
   for (const command of commands) {
     const yes = await allowed(sessionId, command)
     if (yes) execSync(command, { cwd })
+    const ended = { sessionUpdate: 'tool_call_update', toolCallId: `call-${asked}`, status: yes ? 'completed' : 'failed' }
+    send({ method: 'session/update', params: { sessionId, update: ended } })
     appendFileSync(process.env.ANSWERS, `${yes ? 'yes' : 'no'} ${command}\n`)
   }
   send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } })

@@ -483,6 +483,13 @@ pub struct Sess {
     pub said: Option<String>,
     /// What a hook of iii's tells Claude Code with a message.
     pub note: Option<Note>,
+    /// A hook of iii's hears of its calls that end, as its last turn said
+    /// (`iii_hooks.rs`), and what they were called with, by call id, while they
+    /// run; its sub-agents' included.
+    pub hears_ended: bool,
+    pub inputs: BoundedMap<String, Value>,
+    /// The calls a hook refused: they end without having run.
+    pub refused: BoundedSet<String>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -687,6 +694,9 @@ impl Sess {
             instructions: None,
             said: None,
             note: None,
+            hears_ended: false,
+            inputs: BoundedMap::new(500),
+            refused: BoundedSet::new(500),
             parent: None,
             agent_id: None,
             file: None,
@@ -837,6 +847,9 @@ pub struct SavedSession {
     pub said: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
+    /// A hook of iii's hears of its calls that end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hears_ended: bool,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

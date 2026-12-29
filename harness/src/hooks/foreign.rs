@@ -1,20 +1,24 @@
 //! iii's hooks in a chat another harness runs. Its worker tells the harness
-//! what its agent is about to do (`harness::hook::report`), and the harness
-//! asks the same hook points it asks for a turn of its own.
+//! what its agent is about to do and what it has done
+//! (`harness::hook::report`), and the harness asks the same hook points it asks
+//! for a turn of its own.
 //!
-//! Three rules keep a hook honest there:
+//! Four rules keep a hook honest there:
 //! - An observer gets another harness's calls only when its args name the
 //!   harness (`harnesses`). One that names none is asked for iii's own chats
 //!   alone, as before there were others.
 //! - A hook can only refuse. Nothing it answers approves a call, and one that
 //!   wants the call changed or held refuses it: the call must not run as it
 //!   was.
+//! - What has ended is only told ([`HookRegistry::tell_foreign_call_ended`]):
+//!   the agent has read the result already.
 //! - Each harness says what a hook can do in it ([`HookReach`]). A point its
 //!   agent only tells of afterwards is never offered as one that can refuse.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,7 +51,13 @@ pub type HookReaches = BTreeMap<String, HookReach>;
 impl HookPoint {
     /// Whether another harness's worker can report this point.
     pub fn reported(self) -> bool {
-        matches!(self, HookPoint::PreCall)
+        matches!(self, HookPoint::PreCall | HookPoint::PostCall)
+    }
+
+    /// Whether an observer is only told of it in another harness's chat,
+    /// whatever it may answer in an iii chat.
+    fn told_there(self) -> bool {
+        self == HookPoint::PostCall
     }
 }
 
@@ -68,18 +78,22 @@ pub fn own_reaches() -> HookReaches {
 /// The reach a harness's description declares, without what cannot be true: a
 /// point this harness does not know or is never told of there, and any answer
 /// but a refusal. A point that comes before something and could not stop it is
-/// left out: its name would promise what it does not do.
+/// left out: its name would promise what it does not do. One an observer is only
+/// told of stands with nothing it can do.
 pub fn declared_reaches(declared: &Value) -> HookReaches {
     HookPoint::all()
         .filter(|point| point.reported())
         .filter(|point| {
             let can = declared[point.input_name()]["can"].as_array();
-            can.is_some_and(|can| can.contains(&json!(HookAnswer::Deny)))
+            can.is_some_and(|can| point.told_there() || can.contains(&json!(HookAnswer::Deny)))
         })
         .map(|point| {
-            let reach = HookReach {
-                can: vec![HookAnswer::Deny],
-                only_when_asked: declared[point.input_name()]["only_when_asked"] == true,
+            let reach = match point.told_there() {
+                true => HookReach::default(),
+                false => HookReach {
+                    can: vec![HookAnswer::Deny],
+                    only_when_asked: declared[point.input_name()]["only_when_asked"] == true,
+                },
             };
             (point.input_name().to_string(), reach)
         })
@@ -93,9 +107,11 @@ pub fn with_prompt_notes(declared: Option<HookReaches>, notes: bool) -> Option<H
         return declared;
     }
     let mut reaches = declared.unwrap_or_default();
-    let can = vec![HookAnswer::Mutate];
-    let point = HookPoint::PrePrompt.input_name().to_string();
-    reaches.insert(point, HookReach { can });
+    let reach = HookReach {
+        can: vec![HookAnswer::Mutate],
+        ..Default::default()
+    };
+    reaches.insert(HookPoint::PrePrompt.input_name().to_string(), reach);
     Some(reaches)
 }
 
@@ -137,7 +153,7 @@ pub(super) fn check_harnesses(
     }
 }
 
-/// A call another harness's agent is about to make.
+/// A call another harness's agent is about to make, or has made.
 #[derive(Debug, Clone)]
 pub struct ForeignCall<'a> {
     pub id: &'a str,
@@ -148,9 +164,14 @@ pub struct ForeignCall<'a> {
 }
 
 impl HookRegistry {
-    /// The pre_call observers asked for the chat `session_id` of `harness`.
-    pub fn foreign_bindings(&self, harness: &str, session_id: &str) -> Vec<HookBinding> {
-        let mut bindings = self.bindings(HookPoint::PreCall);
+    /// The observers of `point` asked for the chat `session_id` of `harness`.
+    pub fn foreign_bindings(
+        &self,
+        point: HookPoint,
+        harness: &str,
+        session_id: &str,
+    ) -> Vec<HookBinding> {
+        let mut bindings = self.bindings(point);
         bindings.retain(|binding| {
             binding.covers(harness) && super::runner::sessions_match(binding, session_id)
         });
@@ -166,11 +187,38 @@ impl HookRegistry {
         call: ForeignCall<'_>,
         deadline: Instant,
     ) -> Option<String> {
-        let input = foreign_input(record, &call);
+        let input = foreign_input(HookPoint::PreCall, record, &call);
         let outcome = self
             .call_point_with(HookPoint::PreCall, input, None, Some(deadline))
             .await;
         refusal(outcome.unwrap_or_default(), call.arguments)
+    }
+
+    /// Tell the post_call observers that `call`, of the turn `record`, ended
+    /// with `content`. Nothing waits for them, and nothing they answer counts.
+    pub fn tell_foreign_call_ended(
+        &self,
+        record: &ExtTurnRecord,
+        call: ForeignCall<'_>,
+        content: &[Value],
+        is_error: bool,
+    ) {
+        let mut input = foreign_input(HookPoint::PostCall, record, &call);
+        input["result"] = json!({
+            "function_call_id": call.id,
+            "function_id": call.function_id,
+            "content": content,
+            "is_error": is_error,
+            "details": Value::Null,
+        });
+        let hooks = self.clone();
+        let told = async move {
+            hooks
+                .call_point_with(HookPoint::PostCall, input, None, None)
+                .await
+        };
+        // In the trace of the call that told it.
+        tokio::spawn(told.with_context(Context::current()));
     }
 }
 
@@ -190,10 +238,10 @@ pub(super) fn envelope(point: HookPoint, record: &ExtTurnRecord) -> Value {
     input
 }
 
-/// The hook input of `call`: a pre_call input with the harness it runs in.
-fn foreign_input(record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
+/// The hook input of `call` at `point`: an iii chat's with the harness it runs in.
+fn foreign_input(point: HookPoint, record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
     let namespace = crate::clients::engine::resolve_namespace(call.function_id, None);
-    let mut input = envelope(HookPoint::PreCall, record);
+    let mut input = envelope(point, record);
     input["call"] = json!({
         "id": call.id,
         "function_id": call.function_id,
@@ -201,7 +249,7 @@ fn foreign_input(record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
         "implicit_namespace": namespace,
         "arguments": call.arguments,
     });
-    if record.limits.is_some() {
+    if point == HookPoint::PreCall && record.limits.is_some() {
         input["limited"] = json!(true);
     }
     if let Some(subagent) = call.subagent {
@@ -292,11 +340,17 @@ mod tests {
         // An agent that runs some calls without asking says so.
         let asking = json!({ "pre_call": { "can": ["deny"], "only_when_asked": true } });
         assert_eq!(declared(asking.clone()), asking);
+        // Told of a call that ended, whatever else the description says.
+        for can in [json!([]), json!(["mutate", "hold"])] {
+            let ended = json!({ "post_call": { "can": can, "only_when_asked": true } });
+            assert_eq!(declared(ended), json!({ "post_call": { "can": [] } }));
+        }
         // A "before" that stops nothing, and shapes of another version.
         for nothing in [
             json!({ "pre_call": { "can": [] } }),
             json!({ "pre_call": { "can": ["mutate"] } }),
             json!({ "pre_call": true }),
+            json!({ "post_call": true }),
             json!(["pre_call"]),
             Value::Null,
         ] {

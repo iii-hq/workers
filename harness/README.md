@@ -3054,10 +3054,21 @@ and, for a call of the agent's own sub-agent, `subagent { id, name? }`;
 `limited` is set as in an iii chat; `step`, `depth` and `agent_id` are absent,
 and the ids are the transcript's (`claude-code::Bash`, `agent::execute`).
 
+An `on-post-call` observer takes `harnesses` the same way and is told of the calls
+that ended there, those its agent ran without asking included. The agent has read
+the result by then: nothing waits for the hook, and nothing it answers counts. Each
+observer gets the result as the chat shows it (`content`, `is_error`, with
+`details` null). A turn hands the worker `reports: ["call_ended"]` when it starts
+while such an observer covers the chat, and the worker reports nothing otherwise,
+so one bound during a turn hears from the next one on. A call that a hook refused
+isn't told, since it never ran; one that the person or the agent's own rules
+refused may come as failed. A call the harness couldn't be told of, because it was
+away, isn't told later.
+
 What a hook can do differs by harness, and each says it in its description's
 `hooks`, which `harness::harnesses::list` passes on: `{ "pre_call": { "can":
-["deny"] } }`. A point that is missing there is never reported by the harness's
-worker. A description that names a `pre` point it cannot refuse at has that
+["deny"] }, "post_call": { "can": [] } }`. A point that is missing there is never
+reported by the harness's worker, and one with an empty `can` is only told. A description that names a `pre` point it cannot refuse at has that
 point left out. `only_when_asked: true` says that the hook is asked only about
 the calls the agent asks permission for, by its own mode and rules, as with
 acp-client's agents: what such an agent runs without asking (Codex in full
@@ -3082,7 +3093,7 @@ Hook args: `{ functions?, sessions?, harnesses?, payload?, result_into?, retry_p
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the
 sessions (omit for every session), `harnesses` globs the harnesses
-(`on-pre-call`: omit for iii's own chats; `on-pre-prompt`: omit for every other
+(`on-pre-call`, `on-post-call`: omit for iii's own chats; `on-pre-prompt`: omit for every other
 harness's), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
 call (default 5000), and `on_error` is `fail_closed` (default for the `pre`

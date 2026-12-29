@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
-import { startStack, until } from './stack.mjs'
+import { sleep, startStack, until } from './stack.mjs'
 
 const REASON = 'Run the tests before you push.'
 const HARNESS = 'acp-scripted'
@@ -17,6 +17,8 @@ let failed = false
 const asked = []
 /** What the hook that names no harness was asked. */
 const others = []
+/** What the hook that hears of ended calls was told. */
+const heard = []
 /** Runs while the first one thinks. */
 let meanwhile = async () => {}
 
@@ -59,12 +61,20 @@ before(async () => {
     others.push(input)
     return { decision: 'deny', reason: 'never here' }
   })
+  // What it answers counts for nothing: the call is over.
+  stack.iii.registerFunction('rules::heard', async (input) => {
+    heard.push(input)
+    return { decision: 'hold' }
+  })
+  const ended = { function_id: 'harness::hook::on-post-call', args: { harnesses: [HARNESS] } }
+  stack.iii.observe(ended, 'rules::heard')
   const point = 'harness::hook::on-pre-call'
   stack.iii.observe({ function_id: point, args: { harnesses: [HARNESS], timeout_ms: 20_000 } }, 'rules::check')
   stack.iii.observe({ function_id: point }, 'rules::iii-only')
-  await until('both hooks', async () => {
+  await until('the hooks', async () => {
     const { hooks } = await stack.call('harness::hooks::list', {})
-    return hooks.find((hook) => hook.point === 'pre_call').observers.length >= 2
+    const observers = (point) => hooks.find((hook) => hook.point === point).observers.length
+    return observers('pre_call') >= 2 && observers('post_call') >= 1
   })
 })
 
@@ -78,7 +88,8 @@ step('the harness says that a hook can refuse what the agent asks for', async ()
     const { harnesses } = await stack.call('harness::harnesses::list', {})
     return harnesses.find((harness) => harness.id === HARNESS && harness.state === 'ready')
   })
-  assert.deepEqual(entry.hooks, { pre_call: { can: ['deny'], only_when_asked: true } })
+  assert.deepEqual(entry.hooks.pre_call, { can: ['deny'], only_when_asked: true })
+  assert.deepEqual(entry.hooks.post_call, { can: [] })
 })
 
 step('a request no hook refuses goes on, and the command runs', async () => {
@@ -98,6 +109,18 @@ step('a refused command does not run, and the chat says why', async () => {
   assert.ok(!ran('pushed'))
   assert.equal(status, 'completed')
   assert.ok((await chat()).includes(`Scripted may not run “touch pushed” here. ${REASON}`), await chat())
+})
+
+step('a hook hears of the call that ran, and not of the refused one', async () => {
+  const [input] = await until('the hook hears of it', () => heard.length > 0 && heard)
+  assert.equal(input.harness, HARNESS)
+  assert.equal(input.session_id, CHAT)
+  assert.equal(input.call.function_id, 'agent::execute')
+  assert.equal(input.call.arguments.command, 'touch allowed')
+  assert.equal(input.result.is_error, false)
+  assert.ok(Array.isArray(input.result.content))
+  await sleep(1000)
+  assert.equal(heard.length, 1)
 })
 
 step('a hook that names no harness is not asked', async () => {

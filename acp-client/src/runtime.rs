@@ -227,6 +227,10 @@ pub struct TurnRequest {
     /// What a hook of iii's tells the agent with `message`: a block after that.
     #[serde(default)]
     pub note: Option<String>,
+    /// What iii's hooks want to hear of the turn: `call_ended`, each call once
+    /// it ended (`harness::hook::report`).
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.

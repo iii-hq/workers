@@ -13,15 +13,22 @@
 //! than the question counts as none only while the engine lists another
 //! function of it, since the engine says "not found" of one that is stopped
 //! or starting just as well.
+//!
+//! A call that ended is told to the hooks too, asked about or not, while the
+//! turn says that one hears of it (`reports`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
+use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::host::Host;
 use crate::limits;
+use crate::transcript;
+use crate::wire;
 
 const REPORT_FN: &str = "harness::hook::report";
 /// A function every harness has that runs other agents' chats, registered
@@ -39,29 +46,89 @@ const REST: Duration = Duration::from_millis(250);
 /// How often a harness that is away is looked for.
 const AGAIN: Duration = Duration::from_millis(500);
 const LISTED_MS: u64 = 1_000;
+/// What a turn's `reports` calls a call that ended, and its report too.
+const ENDED: &str = "call_ended";
+/// How long the harness may take to hear of one.
+const TOLD_MS: u64 = 5_000;
 
 /// What the agent said of its running calls, by session and call: a request
 /// may name its call by the id alone, and the chat shows what came before.
 #[derive(Default)]
-pub(crate) struct Calls(HashMap<(String, String), Value>);
+pub(crate) struct Calls {
+    running: HashMap<(String, String), Value>,
+    /// A hook hears of each call that ended, as the last turn said (`reports`).
+    hears_ended: bool,
+    /// The calls that are told, or that never ran since a hook refused them.
+    settled: HashSet<(String, String)>,
+}
 
 impl Calls {
+    /// What the hooks want to hear of the turn that starts (`reports`).
+    pub(crate) fn hear(&mut self, reports: &[String]) {
+        self.hears_ended = reports.iter().any(|moment| moment == ENDED);
+        self.settled.clear();
+    }
+
     /// Notes a `tool_call`, a `tool_call_update` or a request's `toolCall`. A
-    /// call that ended asks no more.
-    pub(crate) fn note(&mut self, session: Option<&str>, call: &Value) {
-        let Some(id) = call["toolCallId"].as_str() else {
-            return;
-        };
+    /// call that ended asks no more; it is what comes back, the first time,
+    /// while a hook hears of it.
+    fn note(&mut self, session: Option<&str>, call: &Value) -> Option<Value> {
+        let id = call["toolCallId"].as_str()?;
         let key = (session.unwrap_or_default().to_string(), id.to_string());
-        if let Some("completed" | "failed" | "cancelled") = call["status"].as_str() {
-            self.0.remove(&key);
-            return;
-        }
-        let known = self.0.entry(key).or_insert_with(|| json!({}));
+        let known = (self.running.entry(key.clone())).or_insert_with(|| json!({}));
         for part in ["title", "kind", "locations", "rawInput"] {
             if !call[part].is_null() {
                 known[part] = call[part].clone();
             }
+        }
+        if self.hears_ended {
+            note_output(known, call);
+        }
+        let ends = matches!(
+            call["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        );
+        if !ends {
+            return None;
+        }
+        let ended = self.running.remove(&key);
+        ended.filter(|_| self.hears_ended && self.settled.insert(key))
+    }
+
+    /// Notes `update` of the agent's `session` in the chat `session_id`, whose
+    /// agent session is `own`, and tells the hooks of the call it ended. Nobody
+    /// waits for them.
+    pub(crate) fn follow(
+        &mut self,
+        host: &Arc<dyn Host>,
+        (session_id, own): (&str, &str),
+        session: Option<&str>,
+        update: &Value,
+    ) {
+        let Some(ended) = self.note(session, update) else {
+            return;
+        };
+        let id = update["toolCallId"].as_str().unwrap_or_default();
+        let mut report = told(session_id, ENDED, named(id, &ended), session, own);
+        report["result"] = json!({
+            "content": text_of(&ended),
+            "is_error": update["status"] != "completed",
+        });
+        let host = host.clone();
+        let telling = async move {
+            if let Err(error) = host.call(REPORT_FN, report, TOLD_MS).await {
+                tracing::warn!(%error, "iii's hooks did not hear of a call that ended");
+            }
+        };
+        // In the turn's trace, as the calls it makes itself are.
+        tokio::spawn(telling.with_context(Context::current()));
+    }
+
+    /// A hook refused the request `params`: its call ends without having run.
+    pub(crate) fn refused(&mut self, params: &Value) {
+        let session = params["sessionId"].as_str().unwrap_or_default();
+        if let Some(id) = params["toolCall"]["toolCallId"].as_str() {
+            (self.settled).insert((session.to_string(), id.to_string()));
         }
     }
 
@@ -72,18 +139,53 @@ impl Calls {
         self.note(session, call);
         let id = call["toolCallId"].as_str().unwrap_or_default();
         let key = (session.unwrap_or_default().to_string(), id.to_string());
-        let known = self.0.get(&key).unwrap_or(call);
-        let mut report = json!({
-            "session_id": session_id,
-            "moment": "call_starting",
-            "call": named(id, known),
-        });
-        // A sub-agent works in a session of its own.
-        if let Some(session) = session.filter(|session| *session != own) {
-            report["subagent"] = json!({ "id": session });
-        }
-        report
+        let known = self.running.get(&key).unwrap_or(call);
+        told(session_id, "call_starting", named(id, known), session, own)
     }
+}
+
+/// The report of `call` at `moment` in the chat `session_id`, whose agent
+/// session is `own`; made in the agent's `session`.
+fn told(session_id: &str, moment: &str, call: Value, session: Option<&str>, own: &str) -> Value {
+    let mut report = json!({ "session_id": session_id, "moment": moment, "call": call });
+    // A sub-agent works in a session of its own.
+    if let Some(session) = session.filter(|session| *session != own) {
+        report["subagent"] = json!({ "id": session });
+    }
+    report
+}
+
+/// Keeps what `update` says a running call put out, without its pictures.
+fn note_output(known: &mut Value, update: &Value) {
+    if let Some(content) = update["content"].as_array() {
+        let picture =
+            |item: &&Value| item["type"] == "content" && item["content"]["type"] == "image";
+        known["pictures"] = json!(content.iter().any(|item| picture(&item)));
+        let text: Vec<&Value> = content.iter().filter(|item| !picture(item)).collect();
+        known["content"] = json!(text);
+    }
+    if !update["rawOutput"].is_null() {
+        known["rawOutput"] = update["rawOutput"].clone();
+    }
+    if let Some(data) = (update.pointer("/_meta/terminal_output/data")).and_then(Value::as_str) {
+        let mut output = known["terminal"].as_str().unwrap_or_default().to_string();
+        transcript::keep_tail(&mut output, data);
+        known["terminal"] = json!(output);
+    }
+}
+
+/// The text the chat shows as the result of the call `ended`, cut where it cuts.
+fn text_of(ended: &Value) -> Vec<Value> {
+    let pictures = ended["pictures"] == true;
+    let mut output = json!({ "content": ended["content"] });
+    // It may hold their bytes.
+    if !pictures {
+        output["rawOutput"] = ended["rawOutput"].clone();
+    }
+    let terminal = ended["terminal"].as_str().map(wire::shown);
+    let text = transcript::result_text(&output, terminal, pictures);
+    let block = |text| json!({ "type": "text", "text": transcript::cap(text) });
+    text.map(block).into_iter().collect()
 }
 
 /// What the hooks say of a request.
@@ -239,7 +341,7 @@ mod tests {
         let mut calls = Calls::default();
         let run = json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Push",
             "kind": "execute", "rawInput": { "command": "git push" } });
-        calls.note(Some("child"), &run);
+        assert!(calls.note(Some("child"), &run).is_none());
         calls.note(
             Some("child"),
             &json!({ "toolCallId": "t1", "title": "Push it" }),
@@ -263,6 +365,73 @@ mod tests {
         );
         let after = calls.report("s1", "a1", &asks("child"));
         assert_eq!(after["call"]["function_id"], "agent::other");
+    }
+
+    // Prevents: a hook told of another text than the chat shows, of a picture's
+    // bytes, or twice of one call.
+    #[test]
+    fn a_call_that_ended_has_the_text_the_chat_shows() {
+        let text =
+            |text: &str| json!({ "type": "content", "content": { "type": "text", "text": text } });
+        let picture = json!({ "type": "content", "content": { "type": "image", "data": "QUJD" } });
+        let raw = json!({ "exit_code": 1 });
+        let output = |data: &str| json!({ "terminal_output": { "data": data } });
+        for (updates, shown) in [
+            (
+                vec![
+                    json!({ "content": [text("old")] }),
+                    json!({ "content": [text("a.txt")] }),
+                ],
+                Some("a.txt"),
+            ),
+            (
+                vec![json!({ "rawOutput": raw })],
+                Some(r#"{"exit_code":1}"#),
+            ),
+            (
+                vec![json!({ "content": [picture], "rawOutput": { "data": "QUJD" } })],
+                None,
+            ),
+            (
+                vec![json!({ "content": [picture, text("a cat")] })],
+                Some("a cat"),
+            ),
+            (
+                vec![
+                    json!({ "_meta": output("one\n") }),
+                    json!({ "_meta": output("two\n") }),
+                ],
+                Some("one\ntwo"),
+            ),
+            (vec![], Some("(no output)")),
+        ] {
+            let mut calls = Calls::default();
+            calls.hear(&[ENDED.to_string()]);
+            for mut update in updates {
+                update["toolCallId"] = json!("t1");
+                assert!(calls.note(Some("a1"), &update).is_none());
+            }
+            let end = json!({ "toolCallId": "t1", "status": "completed" });
+            let ended = calls.note(Some("a1"), &end).unwrap();
+            let blocks: Vec<Value> = (shown.into_iter())
+                .map(|shown| json!({ "type": "text", "text": shown }))
+                .collect();
+            assert_eq!(text_of(&ended), blocks);
+            assert!(calls.note(Some("a1"), &end).is_none(), "once");
+        }
+    }
+
+    #[test]
+    fn a_call_is_told_only_when_it_ran_and_somebody_listens() {
+        let end = json!({ "toolCallId": "t1", "status": "failed" });
+        assert!(Calls::default().note(None, &end).is_none());
+        let mut calls = Calls::default();
+        calls.hear(&[ENDED.to_string()]);
+        calls.refused(&json!({ "sessionId": "a1", "toolCall": { "toolCallId": "t1" } }));
+        assert!(calls.note(Some("a1"), &end).is_none());
+        assert!(calls.note(Some("child"), &end).is_some(), "another one");
+        calls.hear(&["another_moment".to_string()]);
+        assert!(calls.note(Some("a2"), &end).is_none());
     }
 
     #[test]

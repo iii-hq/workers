@@ -387,3 +387,116 @@ async fn a_call_taken_back_is_not_answered() {
     let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
     assert_eq!(answer.expect("no wait for the hook"), None);
 }
+
+/// What the harness was told of calls that ended, once there are `n`.
+async fn told(w: &Arc<Worker>, n: usize) -> Vec<Value> {
+    for _ in 0..200 {
+        let told: Vec<Value> = calls(w)
+            .into_iter()
+            .filter_map(|(f, p)| (f == REPORT_FN && p["moment"] == "call_ended").then_some(p))
+            .collect();
+        if told.len() >= n {
+            return told;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("not told of {n} calls");
+}
+
+fn made(call: &str, tool: &str) -> Value {
+    json!({ "type": "assistant", "uuid": format!("a_{call}"), "message": {
+        "id": format!("m_{call}"), "model": "made-up", "role": "assistant", "stop_reason": "tool_use",
+        "content": [{ "type": "tool_use", "id": call, "name": tool, "input": { "command": call } }] } })
+}
+
+fn result(call: &str, text: &str, is_error: bool) -> Value {
+    json!([{ "type": "tool_result", "tool_use_id": call, "content": text, "is_error": is_error }])
+}
+
+// Prevents: a hook that hears of nothing after a call, or of another call's
+// arguments; and a call that a hook refused told as one that ran.
+#[tokio::test]
+async fn a_hook_hears_of_a_call_that_ended() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    let run = |call: &'static str, tool: &'static str| {
+        let w = w.clone();
+        async move {
+            w.on_assistant("c1", &made(call, tool)).await;
+            w.on_tool_results("c1", &result(call, "done", call == "toolu_b"))
+                .await;
+        }
+    };
+    // Nobody listens yet.
+    run("toolu_quiet", "Bash").await;
+    assert!(w.take_reports("c1", &json!({ "reports": ["call_ended"] })));
+    assert!(!w.take_reports("c1", &json!({ "reports": ["call_ended"] })));
+
+    w.on_assistant("c1", &made("toolu_1", "Bash")).await;
+    reply(&w, REPORT_FN, |_| json!({ "decision": "deny" }));
+    assert_eq!(decision(&gate(&w, event("Bash")).await), "deny");
+    w.on_tool_results("c1", &result("toolu_1", "refused", true))
+        .await;
+    run("toolu_ask", "AskUserQuestion").await;
+    run("toolu_a", "Edit").await;
+    run("toolu_b", "mcp__github__create_issue").await;
+    // It ran while the worker started again.
+    w.on_tool_results("c1", &result("toolu_c", "late", false))
+        .await;
+
+    let mut told = told(&w, 3).await;
+    told.sort_by_key(|p| p["call"]["id"].to_string());
+    let ended = |id: &str, function: &str, arguments: Value, text: &str, is_error: bool| {
+        json!({ "session_id": "c1", "moment": "call_ended",
+            "call": { "id": id, "function_id": function, "arguments": arguments },
+            "result": { "content": [{ "type": "text", "text": text }], "is_error": is_error } })
+    };
+    assert_eq!(
+        told,
+        [
+            ended(
+                "toolu_a",
+                "claude-code::Edit",
+                json!({ "command": "toolu_a" }),
+                "done",
+                false
+            ),
+            ended(
+                "toolu_b",
+                "github::create_issue",
+                json!({ "command": "toolu_b" }),
+                "done",
+                true
+            ),
+            ended("toolu_c", "claude-code::tool", json!({}), "late", false),
+        ]
+    );
+    // A turn nobody listens to.
+    assert!(w.take_reports("c1", &json!({})));
+    run("toolu_later", "Bash").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let told = calls(&w)
+        .into_iter()
+        .filter(|(_, p)| p["moment"] == "call_ended");
+    assert_eq!(told.count(), 3);
+}
+
+// Prevents: a sub-agent's call told under its own conversation, which no turn
+// of iii's runs, so that the harness turns it away.
+#[tokio::test]
+async fn a_sub_agents_call_ends_in_the_chat_it_works_for() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    w.take_reports("c1", &json!({ "reports": ["call_ended"] }));
+    let mut child = Sess::new("s_child", &root.path().to_string_lossy());
+    child.parent = Some("c1".into());
+    child.agent_id = Some("a1".into());
+    w.world().sessions.insert("s_child".into(), child);
+    w.on_assistant("s_child", &made("toolu_s", "Read")).await;
+    w.on_tool_results("s_child", &result("toolu_s", "text", false))
+        .await;
+    let told = &told(&w, 1).await[0];
+    assert_eq!(told["session_id"], "c1");
+    assert_eq!(told["subagent"], json!({ "id": "a1" }));
+    assert_eq!(told["call"]["arguments"], json!({ "command": "toolu_s" }));
+}

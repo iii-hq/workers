@@ -206,6 +206,7 @@ impl Worker {
             s.instructions = saved.instructions;
             s.said = saved.said;
             s.note = saved.note;
+            s.hears_ended = saved.hears_ended;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -427,6 +428,7 @@ impl Worker {
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
                 note: s.note.clone(),
+                hears_ended: s.hears_ended,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),

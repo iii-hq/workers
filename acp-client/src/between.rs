@@ -365,7 +365,8 @@ pub(crate) async fn handle(
         | Inbound::ReplayComplete { .. } => return,
     };
     live.named.note(session.as_deref(), &update);
-    live.calls.note(session.as_deref(), &update);
+    let chat = (live.session_id.as_str(), live.acp_session_id.as_str());
+    (live.calls).follow(manager.host(), chat, session.as_deref(), &update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)
@@ -450,6 +451,9 @@ async fn answer(
                 allow = allow::answer(level, &params, folder, &live.named);
             }
             Said::GoesOn { watched: false } => {}
+        }
+        if refused.is_some() {
+            live.calls.refused(params);
         }
     }
     let session = params.get("sessionId").and_then(Value::as_str);

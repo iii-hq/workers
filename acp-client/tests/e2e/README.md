@@ -8,7 +8,8 @@ home folder and a free port of its own.
 It covers what the unit tests put a stand-in in place of: the agent's request, the
 engine, the harness and the hook's worker. A request that no hook refuses goes on, and
 the command runs. One that a hook refuses doesn't, with "Allow every request" on, and
-the chat has the reason. A hook that names no harness isn't asked. With the harness
+the chat has the reason. A hook on `on-post-call` hears of the command that ran, and not
+of the refused one. A hook that names no harness isn't asked. With the harness
 stopped, no command runs that a hook must agree to.
 
 A hook in the real Codex is in `tests/real_codex.rs`.
