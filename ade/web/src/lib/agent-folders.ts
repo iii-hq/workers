@@ -15,8 +15,8 @@ export interface AgentFolders {
 
 /** More than these are not where the agent is any more. */
 const FOLDERS = 8
-/** How many calls whose arguments the page doesn't have are asked for. */
-const CALLS = 100
+/** How many calls are asked for whose arguments the page doesn't have. */
+const CALLS = 200
 
 /** A redirection, a word with its quotes, what ends a command, or a comment. */
 const TOKEN =
@@ -71,21 +71,34 @@ class Trail {
   /** Runs one command in `at` and says where it leaves the shell. What a
       program other than these does with its words, they are only words. */
   command(argv: string[], at: string | null): string | null {
+    // Where it runs; the shell itself stays where it is.
+    let from = at
     let start = argv.findIndex((word) => !BEFORE.test(word))
-    if (RUNS.test(nameOf(argv[start])))
+    if (RUNS.test(nameOf(argv[start]))) {
+      const wrapper = start
       start = argv.findIndex((word) =>
         /^(?:git|cd|pushd|\w*sh)$/.test(nameOf(word)),
       )
+      // `env -C /repo` and `sudo -D /repo` go there first.
+      const options = argv.slice(wrapper, start < 0 ? undefined : start)
+      const flag = options.findIndex((word) =>
+        /^(?:-[CD]|--chdir)\b/.test(word),
+      )
+      if (flag > 0) {
+        const to = /^(?:-[CD]|--chdir)=?(.+)$/.exec(options[flag])?.[1]
+        from = this.go(to ?? options[flag + 1] ?? '~', from)
+      }
+    }
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
     if (name === 'cd' || name === 'pushd') {
       const to = words.find((word) => !/^-(?:[LPe@]+|-)$/.test(word))
       // Back to where it was: that counts already.
-      return to === '-' ? null : this.go(to ?? '~', at)
+      return to === '-' ? null : this.go(to ?? '~', from)
     }
     if (name === 'popd') return null
     if (name === 'git') {
-      let there = at
+      let there = from
       for (let i = 0; words[i]?.startsWith('-'); i += 1) {
         if (words[i] === '-C') there = this.go(words[++i] ?? '~', there)
         else if (words[i] === '-c') i += 1
@@ -93,7 +106,7 @@ class Trail {
     } else if (SHELL.test(name)) {
       const flag = words.findIndex((word) => /^-\w*c$/.test(word))
       const body = flag < 0 ? undefined : words[flag + 1]
-      if (body !== undefined) this.script(body, at)
+      if (body !== undefined) this.script(body, from)
     }
     return at
   }
@@ -178,20 +191,22 @@ export async function agentFolders(
       (message): message is FunctionCallMessage =>
         message.role === 'function-call',
     )
-    .slice(-CALLS)
-  const leftOut = calls.filter((call) => call.unloaded)
+  const leftOut = calls.filter((call) => call.unloaded).slice(-CALLS)
   const ids = new Set(leftOut.map((call) => entryIdOfMessage(call.id)))
   const loaded =
     ids.size > 0 ? await load([...ids]).catch(() => undefined) : undefined
   const trail = new Trail()
   for (const call of calls) {
+    // The folder the chat had then. A command without one of its own ran there.
+    if (call.root) trail.go(call.root, null)
     const id = call.functionCallId ?? ''
     if (!call.unloaded) trail.call(call.input)
     else if (loaded?.has(id)) trail.call(loaded.get(id))
     else trail.complete = false
   }
+  const folders = [...new Set(trail.folders.reverse())]
   return {
-    folders: [...new Set(trail.folders.reverse())].slice(0, FOLDERS),
-    complete: trail.complete,
+    folders: folders.slice(0, FOLDERS),
+    complete: trail.complete && folders.length <= FOLDERS,
   }
 }

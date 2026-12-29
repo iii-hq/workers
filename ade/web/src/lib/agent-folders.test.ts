@@ -35,6 +35,14 @@ describe('foldersOfCall', () => {
     ],
     [{ command: "env -i A=1 bash -c 'cd /repo'" }, ['/repo']],
     [{ command: 'time cd /repo && make' }, ['/repo']],
+    [
+      { command: 'env', args: ['-C', '/tmp/a', 'bash', '-lc', 'pwd'] },
+      ['/tmp/a'],
+    ],
+    [
+      { command: 'env --chdir=/a sh -c "cd b"; sudo -D /c make; cd src' },
+      ['/a', '/a/b', '/c'],
+    ],
     // Words that are only words.
     [{ command: 'ssh host "cd /srv && ls"' }, []],
     [{ command: 'cd /b && docker run x sh -c "cd /srv"' }, ['/b']],
@@ -143,5 +151,36 @@ describe('agentFolders', () => {
       folders: ['/new'],
       complete: false,
     })
+  })
+
+  it('counts the folder the chat had at each call', async () => {
+    const messages = [
+      call('1', { command: 'ls' }, { root: '/other' }),
+      call('2', { command: 'ls' }, { root: '/repo' }),
+      reply,
+    ]
+    expect(await agentFolders(messages, 'reply', vi.fn())).toEqual({
+      folders: ['/repo', '/other'],
+      complete: true,
+    })
+  })
+
+  it('says when there were more folders or calls than it takes', async () => {
+    const went = Array.from({ length: 9 }, (_, i) =>
+      call(`${i}`, { cwd: `/w${i}` }),
+    )
+    const found = await agentFolders([...went, reply], 'reply', vi.fn())
+    expect(found.folders).toHaveLength(8)
+    expect(found.complete).toBe(false)
+    const many = Array.from({ length: 201 }, (_, i) =>
+      call(`${i}`, undefined, { unloaded: true }),
+    )
+    const load = vi.fn(
+      async (ids: string[]) => new Map(ids.map((id) => [`call-${id}`, {}])),
+    )
+    expect((await agentFolders([...many, reply], 'reply', load)).complete).toBe(
+      false,
+    )
+    expect(load.mock.calls[0][0]).toHaveLength(200)
   })
 })
