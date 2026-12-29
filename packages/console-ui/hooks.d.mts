@@ -98,6 +98,7 @@ export interface WorkerLive<T> {
   /**
    * True once this page has read `data` itself, under the key it has now. It
    * stays true while it reads again, and when that read reaches nobody. False
+   * once a read was refused or failed, until one is answered; also
    * without data, while `data` comes from the tab's memory, and after an event
    * in a background tab until it was read again: say so on the page
    * (`loading`: updating; not `loading`: it could not be updated).
