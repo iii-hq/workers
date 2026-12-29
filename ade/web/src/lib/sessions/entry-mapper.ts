@@ -48,6 +48,7 @@ import type {
   Attachment,
   FunctionCallMessage,
   Message,
+  MessagePatch,
   ObserverFiredData,
   SystemMessage,
   SystemNoticeFailure,
@@ -57,10 +58,12 @@ import type {
 } from '@/types/chat'
 import {
   directCallEnvelope,
+  heldCall,
   isAgentCall,
   isObserverFiredType,
   OBSERVER_FIRED_CUSTOM_TYPE,
   observerFiredOf,
+  wrappedArguments,
 } from './stored-records'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
@@ -539,6 +542,7 @@ function unwrapFunctionCall(
   description?: string
   unresolvedTarget?: boolean
   calledNamespace?: string
+  writtenInput?: unknown
 } {
   if (isAgentCall(block.function_id)) {
     if (block.arguments && typeof block.arguments === 'object') {
@@ -583,7 +587,7 @@ function unwrapFunctionCall(
         }
         return {
           functionId: args.function,
-          input: args.payload ?? {},
+          input: wrappedArguments(args),
           description,
           ...calledNamespace,
         }
@@ -610,14 +614,19 @@ function unwrapFunctionCall(
   // A direct call with the wrapper's arguments, recorded before the harness
   // recorded it as the `agent_call` it ran as.
   const envelope = directCallEnvelope(block.function_id, block.arguments)
-  if (envelope) {
-    return {
-      functionId: block.function_id,
-      input: envelope.payload,
-      ...(envelope.description ? { description: envelope.description } : {}),
-    }
+  // In `agent_call` exposure the harness reads these as the wrapper's
+  // (`plan_call`), in native exposure as the function's own. The transcript
+  // doesn't say which, so the row keeps all of them.
+  const args = block.arguments as Record<string, unknown> | null
+  const twoWays =
+    args?._streaming === undefined &&
+    (typeof args?.function === 'string' || args?.payload !== undefined)
+  return {
+    functionId: block.function_id,
+    input: envelope ? envelope.payload : args,
+    ...(envelope?.description ? { description: envelope.description } : {}),
+    ...(twoWays ? { writtenInput: args } : {}),
   }
-  return { functionId: block.function_id, input: block.arguments }
 }
 
 function textOf(blocks: ContentBlock[]): string {
@@ -1229,6 +1238,7 @@ function assistantSegments(
           description,
           unresolvedTarget,
           calledNamespace,
+          writtenInput,
         } = unwrapFunctionCall(block)
         const msg: FunctionCallMessage = {
           id,
@@ -1238,6 +1248,7 @@ function assistantSegments(
           input,
           unresolvedTarget,
           ...(calledNamespace ? { calledNamespace } : {}),
+          writtenInput,
           functionCallId: block.id,
           sessionId,
           createdAt: message.timestamp,
@@ -1455,8 +1466,30 @@ export function carryLiveCall(
     ...(segment.unloaded && !isAgentCall(existing.functionId)
       ? { functionId: existing.functionId, unresolvedTarget: false }
       : {}),
+    // The gate holds the call that will run: its record stands while the call
+    // waits, whatever a revision of the entry says.
+    ...(existing.pendingApproval ? heldCall(existing, segment) : {}),
     description: segment.description ?? existing.description,
   }
+}
+
+/**
+ * Patch the message with this id. A patch that is a function gets the message
+ * as it stands: the one last drawn can be a revision behind.
+ */
+export function applyMessagePatch(
+  messages: Message[],
+  messageId: string,
+  patch: MessagePatch | ((message: Message) => MessagePatch),
+): Message[] {
+  return messages.map((m) =>
+    m.id === messageId
+      ? ({
+          ...m,
+          ...(typeof patch === 'function' ? patch(m) : patch),
+        } as Message)
+      : m,
+  )
 }
 
 /**
@@ -1522,7 +1555,7 @@ export function applyEntryUpsert(
                 ...(result.is_error ? { failed: true } : {}),
               }
       : (row: FunctionCallMessage): FcallPatch =>
-          row.unloaded && row.input === undefined
+          row.unloaded && (row.input === undefined || row.inputExcerpt)
             ? { ...settled, output: functionResultOutput(result) }
             : {
                 ...settled,

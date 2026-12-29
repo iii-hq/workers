@@ -18,6 +18,7 @@ import {
   isCallSettled,
   isEntryRow,
 } from './entry-mapper'
+import { heldCall } from './stored-records'
 
 const isCall = (m: Message): m is FunctionCallMessage =>
   m.role === 'function-call'
@@ -130,6 +131,7 @@ export function appendWaitingCall(
     ...row,
     running: false,
     pendingApproval: true,
+    ...heldCall(call, row),
     sessionId: call.sessionId ?? row.sessionId,
     namespace: call.namespace,
     calledNamespace: row.calledNamespace ?? call.calledNamespace,
@@ -213,6 +215,7 @@ function keepOfRow(
     ...m,
     pendingApproval: true,
     running: false,
+    ...heldCall(known, m),
     sessionId: known.sessionId ?? m.sessionId,
     namespace: known.namespace,
     filesystemAccess: known.filesystemAccess,

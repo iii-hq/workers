@@ -384,3 +384,41 @@ describe("the gate's word about a call, live", () => {
     ])
   })
 })
+
+describe('the request that will run, where it is not what the agent wrote', () => {
+  const sent = { command: 'npm run build', fs_scope: { root: '/work' } }
+  const held = gateRow({ input: sent, inputExcerpt: true })
+  const request = (c: Conversation) =>
+    c.messages.find((m): m is FunctionCallMessage => m.role === 'function-call')
+      ?.input
+
+  it('is on the row when the gate speaks after the reply', () => {
+    const live = chat({
+      messages: applyEntryUpsert([], call('e_1'), { sessionId: CHAT }),
+    })
+    expect(request(appendMessageToConversation(live, held))).toEqual(sent)
+  })
+
+  it('stays when the reply, or a read of it, comes after the gate', () => {
+    const waiting = appendMessageToConversation(chat(), held)
+    const upserted = applyEntryUpsert(waiting.messages, call('e_1'), {
+      sessionId: CHAT,
+    })
+    expect(request(chat({ messages: upserted }))).toEqual(sent)
+    const read = mergeHydratedConversation(
+      waiting,
+      [call('e_1')],
+      [],
+      page,
+    )
+    expect(request(read)).toEqual(sent)
+    const again = mergeHydratedConversation(
+      read,
+      [call('e_1')],
+      [],
+      page,
+    )
+    expect(rows(again)).toEqual(rows(read))
+    expect(request(again)).toEqual(sent)
+  })
+})

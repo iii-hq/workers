@@ -294,7 +294,7 @@ describe('rowSummary', () => {
       description: 'Build it',
     })
     expect(titleOf(html)).toBe('Run make')
-    expect(html).toContain('Waiting for your approval · Build it')
+    expect(html).toContain('Waiting for your approval · Agent says: Build it')
   })
 
   it("a throwing summary keeps the host's row", () => {
