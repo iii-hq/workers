@@ -152,7 +152,8 @@ export function AttachmentChip({
           alt=""
           draggable={false}
           onError={() => setBroken(small)}
-          className="size-full object-cover"
+          // Its own edge, since it lies over the chip's.
+          className="size-full rounded-l-md object-cover outline -outline-offset-1 outline-foreground/15"
         />
       ) : image ? (
         <ImageIcon size={16} aria-hidden className="text-ok" />
