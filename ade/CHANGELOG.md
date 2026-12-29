@@ -36,6 +36,8 @@
 
 ### Added
 
+- **Share a reply from the phone.** "Share…" in a reply's menu hands its text to the system's share
+  sheet, so it goes to any app without copying. It shows where the browser has one, which needs https.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
