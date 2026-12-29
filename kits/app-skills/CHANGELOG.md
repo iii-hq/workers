@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.3
+
+- **`iii-native-ui`** takes the SDK from npm. It copied it from one commit of `iii-hq/workers` written in the skill,
+  which had catalogues 1 and 2 while the skill taught up to 5: the components from 3 on weren't there. The worker's
+  workspace also exempts the SDK from pnpm's minimum release age, which takes an older version without a word, and the
+  build block says when npm has a newer one. `git` is no longer needed. A worker that holds a copy keeps it until the
+  user says otherwise.
+
+## 0.3.2
+
+- **`iii-backend`** follows `iii/base` 0.1.3: one worker per domain, in the language of the domain's ready library. It
+  said all of a project's own code is one worker, with a module per business context, and Rust by default. Each domain's
+  worker now registers only its own functions and applies its own migrations, in Rust where no library decides;
+  existing code is not split unasked. A step two domains must both take is a row in the caller's transaction,
+  enqueued after the commit and again on a schedule until it is marked sent, to a queue defined with
+  `queue::define`, no longer a topic. The compose example and "Ready for iii cloud" speak of several
+  workers: `cloud.build` is one command run in every worker's folder, and each worker waits for the database when
+  it starts. The README states the same rule.
+
 ## 0.3.1
 
 - **`iii-native-ui`** knows the catalogues past 2: what each one added up to catalogue 5 (time and data: `Countdown`,
