@@ -498,6 +498,59 @@ async fn writes_keep_filters_and_run_no_hook() {
     assert_eq!(git(&repo, &["show", "main:b.f"]), "stored too");
 }
 
+/// `includeIf` can bring settings in for a worktree's own git folder or branch
+/// alone, where the repository it is made from does not have them.
+#[tokio::test]
+async fn create_runs_no_hook_that_only_the_new_worktree_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let programs = Programs::new();
+    let env = make_env(tmp.path(), test_config(tmp.path()));
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    for (name, only) in [
+        ("folder", "gitdir:**/worktrees/**"),
+        ("branch", "onbranch:iii/**"),
+    ] {
+        let extra = format!(".git/{name}");
+        let set = |key: &str, value: &str| {
+            let key = format!("hook.{name}.{key}");
+            git(&repo, &["config", "--file", &extra, &key, value]);
+        };
+        set("event", "post-index-change");
+        set("command", &programs.add(name, ""));
+        git(&repo, &["config", &format!("includeIf.{only}.path"), name]);
+    }
+    let made = create::handle(&env.deps, create_request(&repo)).await;
+    let made = made.unwrap();
+    assert_eq!(programs.ran(), Vec::<String>::new());
+    let wt = Path::new(&made.path);
+    assert_eq!(read(wt.join("README.md")), read(repo.join("README.md")));
+    // They are in force there.
+    let names = ["config", "--name-only", "--get-regexp", "^hook"];
+    let names = git(wt, &names);
+    assert!(names.contains("hook.folder.command"), "{names}");
+    assert!(names.contains("hook.branch.command"), "{names}");
+}
+
+#[tokio::test]
+async fn a_worktree_whose_files_cannot_be_written_is_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let programs = Programs::new();
+    let env = make_env(tmp.path(), test_config(tmp.path()));
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    commit_file(&repo, ".gitattributes", "*.f filter=f\n", "attributes");
+    commit_file(&repo, "a.f", "stored\n", "a.f");
+    git(&repo, &["config", "filter.f.required", "true"]);
+    let smudge = programs.add("smudge", "exit 1");
+    git(&repo, &["config", "filter.f.smudge", &smudge]);
+    let failed = create::handle(&env.deps, create_request(&repo)).await;
+    assert_eq!(failed.unwrap_err().code, codes::GIT_NONZERO);
+    assert_eq!(programs.ran(), ["smudge"]);
+    let listed = git(&repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+}
+
 /// The filters are off for a status, and a file they made is as checked out.
 #[tokio::test]
 async fn a_filtered_file_does_not_make_a_worktree_dirty() {

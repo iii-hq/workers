@@ -73,14 +73,22 @@ pub async fn worktree_add(
 ) -> Result<(), WError> {
     let reason = format!("iii:worktree {worktree_id}");
     let path_str = worktree_path.to_string_lossy();
-    run_git_writing_ok(
-        repo,
-        &[
-            "worktree", "add", "--lock", "--reason", &reason, "-b", branch, &path_str, base_sha,
-        ],
-        timeout_ms,
-    )
-    .await?;
+    #[rustfmt::skip]
+    let add = [
+        "worktree", "add", "--no-checkout", "--lock", "--reason", &reason, "-b", branch, &path_str,
+        base_sha,
+    ];
+    run_git_writing_ok(repo, &add, timeout_ms).await?;
+    // The files are left to a git in the worktree: its settings can name hooks
+    // that `repo`'s do not. When that fails the worktree goes too, as it does
+    // when `git worktree add` writes the files.
+    if let Err(e) = reset_hard(worktree_path, timeout_ms).await {
+        worktree_unlock(repo, worktree_path, timeout_ms).await;
+        if let Err(cleanup) = worktree_remove(repo, worktree_path, true, timeout_ms).await {
+            tracing::warn!(error = %cleanup, "cleanup after a failed checkout also failed");
+        }
+        return Err(e);
+    }
     if let Err(e) = settled_status(worktree_path, timeout_ms).await {
         tracing::debug!(error = %e, "status of the new worktree failed");
     }
