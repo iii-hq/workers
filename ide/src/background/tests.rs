@@ -758,18 +758,19 @@ async fn what_a_job_left_running_when_it_ended_is_still_the_person_s() {
 async fn no_look_is_made_on_the_thread_that_answers() {
     let _alone = alone().await;
     for by in ["itself", "user", "agent"] {
-        let server = if by == "itself" { "0.3" } else { "60" };
-        let line = format!("sleep {server} >/dev/null 2>&1 & exit 0");
-        let job = start(cfg(0), &line).await;
+        let job = start(cfg(0), "sleep 60 >/dev/null 2>&1 & echo $!; exit 0").await;
         ended_for_the_agent(&job).await;
         // It is looked for a few times.
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(job.item().await["state"], "running", "{by}");
+        let item = job.item().await;
+        assert_eq!(item["state"], "running", "{by}");
+        let left: i32 = item["last_line"].as_str().unwrap().parse().unwrap();
         let job_id = job.job_id.clone();
         match by {
             "user" => drop(job.stop().await.unwrap()),
             "agent" => drop(crate::functions::kill::handle(KillRequest { job_id }).await),
-            _ => {}
+            // It ends without the worker's doing.
+            _ => assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0),
         }
         job.ended().await;
         // The jobs' tasks run on this thread too.
