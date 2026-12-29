@@ -479,6 +479,10 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
     };
     // "Copy it before you delete it", said the other way round. With something
     // taken back a word may rightly come from there.
+    let movable = match is_german {
+        true => german::movable(&said, &kept),
+        false => Vec::new(),
+    };
     let changed_order = !taken_back.contains(&true)
         && (0..kept.len()).any(|at| {
             let word = kept[at].as_str();
@@ -488,8 +492,7 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
                 && !is(word, MONEY)
                 && word != "percent"
                 && (!in_a_number(&is_now, at) || is_german && is(word, MONTHS))
-                && !(is_german
-                    && (german::is_turned(&said, &kept, at) || german::may_move(&said, &kept, at)))
+                && !(is_german && (german::is_turned(&said, &kept, at) || movable[at]))
         });
     // "Tuesday at ten, no wait, Tuesday is a holiday": the day went with it.
     let went = |word: &str| (0..said.len()).any(|at| taken_back[at] && said[at] == word);
@@ -517,11 +520,21 @@ fn holds(raw: &str, cleaned: &str, hints: &[String], is_german: bool) -> bool {
         let mut signs = SIGNS.iter().filter(|(_, names)| names.contains(&word));
         signs.any(|(sign, _)| is_within_a_word(*sign, cleaned))
     };
-    let has_hour = |of: std::ops::RangeInclusive<u64>| {
-        let mut digits = is_now.iter().flat_map(|number| &number.digits);
-        digits.any(|hour| hour.parse::<u64>().is_ok_and(|hour| of.contains(&hour)))
+    let hours = |numbers: &[Number]| -> Vec<u64> {
+        let digits = numbers.iter().flat_map(|number| &number.digits);
+        digits.filter_map(|hour| hour.parse().ok()).collect()
     };
-    let (has_late_hour, has_night_hour) = (has_hour(12..=24), has_hour(0..=5));
+    let (was_hours, is_hours) = (hours(&was), hours(&is_now));
+    // "Viertel nach acht abends" is 20:15, and 8:15 is not.
+    let mut early = was_hours
+        .iter()
+        .filter(|hour| (1..=11).contains(*hour))
+        .peekable();
+    let has_late_hour = match early.peek() {
+        Some(_) => early.any(|hour| is_hours.contains(&(hour + 12))),
+        None => is_hours.iter().any(|hour| (12..=24).contains(hour)),
+    };
+    let has_night_hour = is_hours.iter().any(|hour| (0..=5).contains(hour));
     let explained = |word: &str| {
         let may_go = match is_german {
             // "Acht Uhr abends" is 20:00, and it stays in "heute Abend".

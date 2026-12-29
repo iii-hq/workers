@@ -449,46 +449,43 @@ pub fn alike(a: &str, b: &str) -> bool {
 }
 
 /// A day or a time that is the only one may be said first or last: "gemacht
-/// heute" and "heute gemacht". Whether the word of `kept` at `at` is it, or is
-/// where it was but for that.
-pub fn may_move(said: &[String], kept: &[String], at: usize) -> bool {
+/// heute" and "heute gemacht". Which words of `kept` are it, or are where they
+/// were but for that.
+pub fn movable(said: &[String], kept: &[String]) -> Vec<bool> {
     let is_time = |word: &String| !is(word, MONEY) && rows(word).next().is_some();
     let mut times = (0..said.len()).filter(|at| is_time(&said[*at]));
     let (Some(time), None) = (times.next(), times.next()) else {
-        return false;
+        return vec![false; kept.len()];
     };
     // "Ich habe gestern versprochen, es abzuholen", and "wenn du heute kommst,
-    // bring es mit": which part it is of, only its place tells.
+    // bring es mit": which part it is of, only its place tells. "Nur heute" is
+    // not "heute nur".
     let is_part = |word: &String| {
         is(word, &[CLAUSES]) && !["and", "or", "but", "then"].contains(&word.as_str())
     };
     let is_to = |word: &String| {
-        let rest = TURNS
+        let mut rest = TURNS
             .iter()
             .filter_map(|turn| word.strip_prefix(turn)?.strip_prefix("zu"));
-        word.ends_with('n') && rest.into_iter().any(|rest| rest.len() > 3)
+        word.ends_with('n') && rest.any(|rest| rest.len() > 3)
     };
-    let has_parts = said[..time].iter().any(is_part)
+    let stays = said[..time].iter().any(is_part)
         || said.iter().any(is_to)
+        || time > 0 && is(&said[time - 1], &[&["nur", "erst", "schon", "auch"]])
         || said
             .windows(2)
             .any(|pair| pair[0] == "zu" && pair[1].ends_with('n'));
-    if has_parts || kept[at] == said[time] {
-        return !has_parts;
+    if stays {
+        return vec![false; kept.len()];
     }
     let without = |words: &[String]| -> Vec<String> {
-        words
-            .iter()
-            .filter(|word| **word != said[time])
-            .cloned()
-            .collect()
+        let others = words.iter().filter(|word| **word != said[time]);
+        others.cloned().collect()
     };
     let (_, was_said) = in_order(&without(said), &without(kept));
-    was_said[at
-        - kept[..at]
-            .iter()
-            .filter(|word| **word == said[time])
-            .count()]
+    let mut was_said = was_said.into_iter();
+    let is_movable = |word: &String| *word == said[time] || was_said.next().unwrap_or(false);
+    kept.iter().map(is_movable).collect()
 }
 
 /// A telephone, digit by digit: none of them is gone, a zero at the start too.
@@ -670,11 +667,15 @@ pub fn takes_back_these(said: &[String], there: &[bool], at: usize, within: usiz
     let is_gone = |at: &usize| !there[*at] && says(&said[*at]) && !new.contains(&said[*at]);
     let gone = (from..at).filter(is_gone).count();
     let has_others = gone <= new.iter().filter(is_new).count();
+    // "Fünfzig Franken an Tom nein sechzig vom Konto": only the amount is said
+    // again, and Tom goes for another one after the same word, "an Eva".
+    let is_by_kind = new.get(first).is_some_and(|word| kind(word).is_some());
+    let has_another = |i: usize| !is_by_kind || i > 0 && new.contains(&said[i - 1]);
     let goes = |i: &usize| {
         there[*i]
             || match kind(&said[*i]) {
                 Some(of) => new.iter().any(|word| kind(word) == Some(of)),
-                None => has_others || !is_gone(i),
+                None => !is_gone(i) || has_others && has_another(*i),
             }
     };
     (from..at).filter(goes).chain([at]).collect()
@@ -1226,6 +1227,22 @@ mod tests {
         let mut wrong = Vec::new();
         for (raw, cleaned) in [
             (
+                "wir sehen uns heute Abend um viertel nach acht vor dem Kino",
+                "Wir sehen uns heute Abend um 20:15 Uhr vor dem Kino.",
+            ),
+            (
+                "wir essen um viertel nach acht abends",
+                "Wir essen um 20:15 Uhr.",
+            ),
+            (
+                "überweis fünfzig Franken an Tom nein sechzig Franken an Eva",
+                "Überweis 60 Franken an Eva.",
+            ),
+            (
+                "überweis fünfzig Franken an Tom nein sechzig Franken vom Sparkonto",
+                "Überweis 60 Franken an Tom vom Sparkonto.",
+            ),
+            (
                 "überweis fünfzig Franken an Tom nein sechzig Franken bis Freitag",
                 "Überweis 60 Franken an Tom bis Freitag.",
             ),
@@ -1413,6 +1430,20 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_long_text_in_two_other_halves_takes_no_time() {
+        let half =
+            |letter: &str| -> String { (0..600).map(|n| format!("{letter}{n:03}x ")).collect() };
+        let (one, two) = (half("wort"), half("satz"));
+        let started = std::time::Instant::now();
+        accept(
+            &format!("ich habe heute {one}{two}"),
+            &format!("ich habe heute {two}{one}"),
+            &[],
+        );
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]
@@ -1653,6 +1684,22 @@ mod tests {
             (
                 "ähm er schickt dir die Unterlagen",
                 "Er schickte dir die Unterlagen.",
+            ),
+            (
+                "wir sehen uns heute Abend um viertel nach acht vor dem Kino",
+                "Wir sehen uns heute um 8:15 Uhr vor dem Kino.",
+            ),
+            (
+                "wir sehen uns heute Abend um viertel nach acht vor dem Kino",
+                "Wir sehen uns heute um Viertel nach acht vor dem Kino.",
+            ),
+            (
+                "überweis fünfzig Franken an Tom nein sechzig Franken vom Sparkonto",
+                "Überweis sechzig Franken vom Sparkonto.",
+            ),
+            (
+                "ich habe nur heute Zeit für dich",
+                "Ich habe heute nur Zeit für dich.",
             ),
             // The words of two languages.
             (
