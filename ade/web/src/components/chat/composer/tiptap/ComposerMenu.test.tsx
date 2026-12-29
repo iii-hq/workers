@@ -349,7 +349,8 @@ it('goes on searching for what is pasted into an open menu', async () => {
   await paste('rev')
   expect(rows()).toEqual(['review'])
   await press('Enter')
-  expect(words()).toBe('look at /skill:review ')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('look at /skill:review')
 })
 
 // Prevents: a command that acts at once and takes the draft with it.
