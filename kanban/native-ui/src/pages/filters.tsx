@@ -25,6 +25,8 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import type { Project } from '../api'
+import { personOf } from '../derived'
 import {
   activeCount,
   allLabels,
@@ -32,11 +34,11 @@ import {
   type FacetKey,
   type Filters,
   facetCounts,
-  matches,
+  matcher,
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
-import { hueOf, priorityLabel } from '../format'
+import { plural, priorityLabel, projectHue } from '../format'
 import {
   agents,
   boardRows,
@@ -45,14 +47,15 @@ import {
   loadError,
   matchContext,
   meta,
-  nameOf,
+  milestones,
+  needWhole,
   online,
+  projectOf,
   projects,
   readAll,
   readingAll,
   releases,
   setFilters,
-  setFiltersOpen,
 } from '../state'
 
 /** Labels shown before "Show all". */
@@ -66,25 +69,32 @@ interface Option {
 
 export function FiltersPage() {
   // The counts need every card while the page is open (after Clear all, the board pages again).
-  setFiltersOpen(true)
-  onCleanup(() => setFiltersOpen(false))
+  needWhole('filters', true)
+  onCleanup(() => needWhole('filters', false))
   readAll()
   const [text, setText] = createSignal(filters().q)
   const [allLabelsShown, setAllLabelsShown] = createSignal(false)
   let timer: number | undefined
 
   const update = (patch: Partial<Filters>) => setFilters({ ...filters(), ...patch })
+  const search = () => {
+    clearTimeout(timer)
+    timer = undefined
+    update({ q: text() })
+  }
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
-    timer = setTimeout(() => update({ q: value }), 300)
+    timer = setTimeout(search, 300)
   }
+  // Back right after a word: it counts, now and not on a page that is gone.
+  onCleanup(() => timer !== undefined && search())
 
   const rows = () => boardRows()
   const shown = createMemo(() => {
     const f = filters()
     const ctx = matchContext()
-    return rows().filter((r) => matches(r, f, ctx)).length
+    return rows().filter(matcher(f, ctx)).length
   })
   const counts = (key: FacetKey) => facetCounts(rows(), filters(), matchContext(), key)
 
@@ -100,8 +110,12 @@ export function FiltersPage() {
   const assigneeOptions = createMemo(() => {
     const ids = new Set([...agents().map((a) => a.id), ...rows().flatMap((r) => (r.assignee ? [r.assignee] : []))])
     return options('assignees', [
-      { value: '', label: 'Unassigned' },
-      ...[...ids].map((id) => ({ value: id, label: nameOf(id), hue: hueOf(agents().find((a) => a.id === id)?.color) })),
+      { value: '', label: 'Nobody yet' },
+      ...[...ids].map((id) => ({
+        value: id,
+        label: personOf(id).name,
+        hue: personOf(id).hue,
+      })),
     ])
   })
   const priorityOptions = createMemo(() =>
@@ -117,16 +131,36 @@ export function FiltersPage() {
     ),
   )
   const labelOptions = () => (allLabelsShown() ? allLabelOptions() : allLabelOptions().slice(0, LABELS_SHOWN))
+  const projectOption = (p: Project) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })
   const projectOptions = createMemo(() =>
     options('projects', [
       { value: '', label: 'No project' },
-      ...projects().map((p) => ({ value: p.id, label: p.name, hue: hueOf(p.color) })),
+      ...projects()
+        .filter((p) => !p.run)
+        .map(projectOption),
     ]),
+  )
+  const runOptions = createMemo(() =>
+    options(
+      'projects',
+      projects()
+        .filter((p) => p.run)
+        .map(projectOption),
+    ),
   )
   const releaseOptions = createMemo(() =>
     options('releases', [
       { value: '', label: 'No release' },
       ...releases().map((r) => ({ value: r.id, label: r.name })),
+    ]),
+  )
+
+  const milestoneOptions = createMemo(() =>
+    options('milestones', [
+      { value: '', label: 'No milestone' },
+      ...milestones()
+        .filter((m) => !filters().projects.length || filters().projects.includes(m.project_id))
+        .map((m) => ({ value: m.id, label: m.name, hue: projectHue(projectOf(m.project_id)?.color) })),
     ]),
   )
 
@@ -156,7 +190,7 @@ export function FiltersPage() {
     <Page
       testTag="filters-page"
       title="Filters"
-      subtitle={complete() ? `${shown()} of ${rows().length} tickets` : null}
+      subtitle={complete() ? `${shown()} of ${plural(rows().length, 'ticket')}` : null}
       top={
         <TextField
           testTag="filter-text"
@@ -228,13 +262,17 @@ export function FiltersPage() {
               <Text role="micro" tone="muted">
                 Updated
               </Text>
-              <Segmented
-                testTag="filter-updated"
-                compact
-                options={UPDATED_WINDOWS.map((w) => w.label)}
-                selected={UPDATED_WINDOWS.findIndex((w) => w.id === filters().updated)}
-                onSelect={(i: number) => update({ updated: UPDATED_WINDOWS[i]?.id ?? 'any' })}
-              />
+              <Row gap={6} wrap testTag="filter-updated">
+                <For each={UPDATED_WINDOWS}>
+                  {(w) => (
+                    <Chip
+                      text={w.label}
+                      selected={filters().updated === w.id}
+                      onPress={() => update({ updated: w.id })}
+                    />
+                  )}
+                </For>
+              </Row>
             </Column>
             {facet('Assignee', 'assignees', assigneeOptions)}
             {facet('Priority', 'priorities', priorityOptions)}
@@ -254,6 +292,8 @@ export function FiltersPage() {
               </Button>
             </Show>
             {facet('Project', 'projects', projectOptions)}
+            {facet('Agent runs', 'projects', runOptions)}
+            <Show when={milestones().length > 0}>{facet('Milestone', 'milestones', milestoneOptions)}</Show>
             {facet('Release', 'releases', releaseOptions)}
           </Column>
         </Scroll>
