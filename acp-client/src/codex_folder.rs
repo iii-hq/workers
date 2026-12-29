@@ -241,9 +241,14 @@ impl Settings {
 fn key(folder: &Path) -> String {
     let text = folder.display().to_string();
     match cfg!(windows) {
-        true => text.trim_start_matches(r"\\?\").to_lowercase(),
+        true => windows_key(&text),
         false => text,
     }
+}
+
+/// Folds A to Z alone, as Codex does: it finds no name spelled another way.
+fn windows_key(folder: &str) -> String {
+    folder.trim_start_matches(r"\\?\").to_ascii_lowercase()
 }
 
 /// The nearest folder at or above `dir` with one of `markers` in it.
@@ -261,18 +266,25 @@ fn root(dir: &Path, markers: &[String]) -> Option<PathBuf> {
 /// The main checkout of the repository at `root`: `root` itself, or for a
 /// folder of `git worktree` the one it belongs to, when each names the other.
 fn main_checkout(root: &Path) -> Option<PathBuf> {
-    let git = root.join(".git");
-    if git.is_dir() {
+    if root.join(".git").is_dir() {
         return Some(root.to_path_buf());
     }
-    let git = root.join(link(&git)?.strip_prefix("gitdir:")?.trim());
-    let git = git.canonicalize().ok()?;
+    let git = git_dir(root)?.canonicalize().ok()?;
     let back = git.join(link(&git.join("gitdir"))?);
     let common = git.parent().filter(|it| it.ends_with("worktrees"))?;
     let common = common.parent()?;
     let main = common.parent()?;
-    let known = same(back.parent()?, root) && same(&main.join(".git"), common);
+    let known = same(back.parent()?, root) && same(&git_dir(main)?, common);
     known.then(|| main.to_path_buf())
+}
+
+/// The folder of git's that `.git` in `checkout` is, or names in a file.
+fn git_dir(checkout: &Path) -> Option<PathBuf> {
+    let git = checkout.join(".git");
+    if git.is_dir() {
+        return Some(git);
+    }
+    Some(checkout.join(link(&git)?.strip_prefix("gitdir:")?.trim()))
 }
 
 /// The path in a small file of git's. Anything else that lies there, as a
@@ -469,6 +481,52 @@ mod tests {
         std::fs::write(lab.at("repo/in/sub/.git"), "gitdir: ../worktrees/x\n").unwrap();
         std::fs::write(shape.join("gitdir"), "../../sub/.git\n").unwrap();
         assert_eq!(lab.out("repo/in/sub"), lab.keys(&["repo/in/sub"]));
+    }
+
+    #[test]
+    fn a_worktree_takes_the_answer_of_a_folder_whose_git_file_names_the_repository() {
+        let lab = Lab::new();
+        // `git clone --bare <url> clone/.bare`, and a worktree beside it.
+        let kept = lab.at("clone/.bare/worktrees/tree");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::create_dir_all(lab.at("clone/tree/.codex")).unwrap();
+        let link = format!("gitdir: {}\n", kept.display());
+        std::fs::write(lab.at("clone/tree/.git"), link).unwrap();
+        let back = format!("{}\n", lab.at("clone/tree/.git").display());
+        std::fs::write(kept.join("gitdir"), back).unwrap();
+        lab.answers("home/.codex", &[("clone", "trusted")]);
+        let out = lab.keys(&["clone/tree"]);
+        // Without that file, or with one that names another repository.
+        assert_eq!(lab.out("clone/tree"), out);
+        let git = lab.at("clone/.git");
+        std::fs::write(&git, "gitdir: ../repo/.git\n").unwrap();
+        assert_eq!(lab.out("clone/tree"), out);
+        for bare in ["./.bare", lab.at("clone/.bare").to_str().unwrap()] {
+            std::fs::write(&git, format!("gitdir: {bare}\n")).unwrap();
+            assert_eq!(lab.out("clone/tree"), Vec::<String>::new(), "{bare}");
+        }
+    }
+
+    #[test]
+    fn a_windows_folder_keeps_the_case_of_letters_other_than_a_to_z() {
+        for (folder, name) in [
+            (r"\\?\C:\Users\Émile\Repo", r"c:\users\Émile\repo"),
+            (r"C:\Users\Иван\repo", r"c:\users\Иван\repo"),
+        ] {
+            assert_eq!(windows_key(folder), name);
+        }
+    }
+
+    #[test]
+    fn settings_in_toml_1_1_are_read_as_codex_reads_them() {
+        let lab = Lab::new();
+        lab.answers("home/.codex", &[("repo", "trusted")]);
+        let file = lab.at("home/.codex/config.toml");
+        let good = std::fs::read_to_string(&file).unwrap();
+        for newer in [r#"x = "\e[0m""#, "x = { a = 1,\n  b = 2 }"] {
+            lab.config("home/.codex", &format!("{newer}\n{good}"));
+            assert_eq!(lab.out("repo"), Vec::<String>::new(), "{newer}");
+        }
     }
 
     /// Prevents: a start that waits for ever, or fills the memory.
