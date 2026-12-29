@@ -316,7 +316,6 @@ function PackageSource({
             <div className="wk-buttons">
               <Button
                 variant="ghost"
-                className="wk-press"
                 onClick={() => {
                   setPolicy(
                     current === 'latest' || current === 'next'
@@ -330,7 +329,6 @@ function PackageSource({
               </Button>
               <Button
                 variant="default"
-                className="wk-press"
                 disabled={actions.busy}
                 onClick={() => void update()}
               >
@@ -474,7 +472,6 @@ function PathSource({
                       action={
                         <Button
                           variant="outline"
-                          className="wk-press"
                           onClick={onOpenSettings}
                         >
                           Change it
@@ -509,14 +506,12 @@ function PathSource({
               <div className="wk-buttons">
                 <Button
                   variant="ghost"
-                  className="wk-press"
                   onClick={() => setPath(declared.ref)}
                 >
                   Cancel
                 </Button>
                 <Button
                   variant="default"
-                  className="wk-press"
                   disabled={actions.busy}
                   onClick={() => void pointTo(target.path)}
                 >
@@ -588,7 +583,7 @@ function CheckoutPicker({
             />
           ) : null}
           {checkout.path === current ? (
-            <Badge variant="secondary" className="wk-badge font-inter">
+            <Badge variant="secondary">
               current
             </Badge>
           ) : null}
@@ -637,7 +632,7 @@ function CheckoutPicker({
             <>
               <Button
                 variant="ghost"
-                className="wk-picker-group wk-press"
+                className="wk-picker-group"
                 aria-expanded={otherOpen}
                 onClick={() => setShowOther((open) => !open)}
               >

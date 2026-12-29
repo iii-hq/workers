@@ -592,7 +592,7 @@ function WorkersPage({
             <Button
               variant="secondary"
               size="default"
-              className="wk-add-worker wk-press"
+              className="wk-add-worker"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
               onClick={() => setAdding(true)}
@@ -612,7 +612,7 @@ function WorkersPage({
               {narrow ? (
                 <Button
                   variant="ghost"
-                  className="wk-back wk-press"
+                  className="wk-back"
                   onClick={() => setDrilled(false)}
                 >
                   <ChevronLeft data-icon="inline-start" />
@@ -634,7 +634,6 @@ function WorkersPage({
                   action={
                     <Button
                       variant="outline"
-                      className="wk-press"
                       onClick={live.refresh}
                     >
                       Retry
@@ -693,7 +692,6 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          className="wk-press"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }
