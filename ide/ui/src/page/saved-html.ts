@@ -104,8 +104,10 @@ export function savedFrame(html: string): SavedFrame | null {
   }
   const page = framePage(body)
   const frame = { page, height: frameHeight(html), cost, copies: 0 }
-  // A picture in it can be a drawing too, also with its address in escapes.
-  if (!/<math[\s/>]|svg|<[^<>]*&/i.test(body.replace(PICTURE_BYTES, '$1'))) return frame
+  // A picture in it can be a drawing too, and its address can be written in
+  // escapes, or over several lines.
+  const written = body.replace(PICTURE_BYTES, '$1').replace(/[\t\n\r]/g, '')
+  if (!/<math[\s/>]|svg|&|\\/i.test(written)) return frame
   const tree = parsed(page, 'text/html')
   if (tree !== null && hasLinkedFormula(tree)) return null
   return { ...frame, copies: tree === null ? null : copiesOf(tree, false) }

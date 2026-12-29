@@ -43,42 +43,78 @@ export function parsed(source: string, type: 'text/html' | 'image/svg+xml'): Doc
   return page.querySelector('parsererror') === null ? page : null
 }
 
-/** An icon has a few parts, and none is used again. */
+/** An icon is small, has a few parts, and none is used again. */
+const ICON_CHARS = 10_000
 const ICON_PARTS = 200
-const DRAWN = /data:image\/svg\+xml((?:;[\w=-]+)*),([^"')\s]*)/gi
+const DRAWING = /^data:image\/svg\+xml((?:;[\w=-]+)*),([\s\S]*)$/i
+const STYLE_ADDRESS = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)"|'((?:[^'\\]|\\[\s\S])*)'|((?:[^"'()\\\s]|\\[\s\S])*))\s*\)/gi
 
-/** Whether every drawing that is written into an address or a style is as
-    simple as an icon. */
-function holdsIcons(value: string): boolean {
-  const drawings = [...value.matchAll(DRAWN)]
-  // One that is written in another way is not looked into. Without a type it is
-  // text, and no drawing.
-  const others = value.split(/data:/i).slice(1).filter((rest) => !TYPED.test(rest) && !/^[;,]/.test(rest))
-  if (drawings.length < others.length) return false
-  return drawings.every(([, how, bytes]) => {
-    try {
-      const drawing = parsed(/;base64$/i.test(how) ? atob(decodeURIComponent(bytes)) : decodeURIComponent(bytes), 'image/svg+xml')
-      return drawing !== null && drawing.querySelectorAll('*').length <= ICON_PARTS && copiesOf(drawing, true) === 0
-    } catch {
-      return false
-    }
+/** A style as a browser reads it: no comments, and no escapes. */
+const unescaped = (style: string) =>
+  style.replace(/\\(?:([0-9a-f]{1,6})\s?|([\s\S]))/gi, (_, code?: string, char?: string) => {
+    const point = code === undefined ? 0 : Number.parseInt(code, 16)
+    return char ?? (point > 0 && point < 0x110000 ? String.fromCodePoint(point) : '')
   })
+
+/** The `data:` in it that are neither another kind of file nor, for want of a
+    type, plain text. */
+const drawingsIn = (value: string) =>
+  value
+    .replace(/[\0-\x20]/g, '')
+    .split(/data:/i)
+    .slice(1)
+    .filter((rest) => !TYPED.test(rest) && !/^[;,]/.test(rest)).length
+
+/** The parts of the icon at an address, or null for any other drawing. */
+function iconParts(address: string): number | null {
+  const [, how = '', bytes = ''] = DRAWING.exec(address.trim().replace(/[\t\n\r]/g, '')) ?? []
+  if (bytes === '' || bytes.length > 3 * ICON_CHARS) return null
+  try {
+    const text = decodeURIComponent(bytes)
+    const drawing = parsed(/;base64$/i.test(how) ? atob(text) : text, 'image/svg+xml')
+    const parts = drawing?.querySelectorAll('*').length ?? 0
+    return drawing !== null && parts <= ICON_PARTS && copiesOf(drawing, true) === 0 ? parts : null
+  } catch {
+    return null
+  }
 }
 
-/** Whether a page without a drawing of its own has only icons in its pictures. */
-const hasIconsOnly = (elements: Element[]) =>
-  elements.every(
-    (element) =>
-      (element.localName !== 'style' || holdsIcons(element.textContent ?? '')) &&
-      [...element.attributes].every(({ localName: name, value }) => !(ADDRESSES.has(name) || STYLES.has(name)) || holdsIcons(value)),
-  )
+/** What the drawings in the pictures of a page come to that has none of its
+    own, or null when one of them is no icon. */
+function iconsIn(elements: Element[]): number | null {
+  let sum = 0
+  const add = (addresses: string[], all: number): boolean => {
+    // One that is written in another way is not looked into.
+    if (addresses.length !== all) return false
+    for (const address of addresses) {
+      const parts = iconParts(address)
+      if (parts === null) return false
+      sum += parts
+      if (sum > COPIES) return false
+    }
+    return true
+  }
+  const inStyle = (style: string): boolean => {
+    const bare = style.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
+    const addresses = [...bare.matchAll(STYLE_ADDRESS)].map(([, double, single, plain]) => unescaped(double ?? single ?? plain ?? ''))
+    return add(addresses.filter((address) => drawingsIn(address) > 0), drawingsIn(unescaped(bare)))
+  }
+  for (const element of elements) {
+    if (element.localName === 'style' && !inStyle(element.textContent ?? '')) return null
+    for (const { localName: name, value } of element.attributes) {
+      if (STYLES.has(name) && !inStyle(value)) return null
+      if (ADDRESSES.has(name) && drawingsIn(value) > 0 && !add([value], drawingsIn(value))) return null
+    }
+  }
+  return sum
+}
 
 /** What its parts come to by being used, in elements, or null when it has to
     wait. `alone`: an SVG file, and not a page with a drawing in it, whose policy
     keeps out whatever leads elsewhere. */
 export function copiesOf(page: Document, alone: boolean): number | null {
   const elements = [...page.querySelectorAll('*')]
-  if (page.getElementsByTagNameNS(SVG, 'svg').length === 0) return hasIconsOnly(elements) ? 0 : null
+  if (page.getElementsByTagNameNS(SVG, 'svg').length === 0) return iconsIn(elements)
   const styles = new Map<Element, { name: string; style: string }[]>()
   for (const element of elements) {
     // A browser reads the text of a style without that of elements in it.
