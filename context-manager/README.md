@@ -233,6 +233,21 @@ kind a larger context window would fix. A `context/overflow` error that follows
 a failed inline compaction ends with `; compaction failed: ` and this object as
 JSON; the message before it is unchanged.
 
+**What a summary took.** `calls`, on `context::compact`'s `ok` and `overflow` and on
+the assemble's `compaction`, lists every call to the model, as the router
+answered it:
+
+```jsonc
+"calls": [{ "provider": "anthropic", "model": "claude-opus-5-5",
+            "usage": { "input": 151200, "output": 1840, "cost_usd": 0.802 } }]
+```
+
+A long history takes several, and a call can be paid for though the summary
+failed. What the attempts the router retried reported is one more entry. `usage`
+is absent when nobody knows what the call used: the provider reported nothing, broke
+off, or didn't answer in time. A call the router or the provider turned down cost
+nothing and isn't listed. A `context/overflow` error doesn't carry `calls`.
+
 ### Read-only model-switch preview
 
 `context::assemble` accepts `options.preview_only: true` for a read-only

@@ -33,6 +33,8 @@ const INSTRUCTIONS: &str = "keep the ticket ids";
 /// The refreshed window after a summary, with [`snapshot`]'s prompt and
 /// tools (16k) and `context::count-tokens` answering [`COUNTED`].
 const COUNTED: u64 = 18_000;
+/// What a summary here cost, in dollars.
+const SUMMARY_COST: f64 = 0.25;
 const AFTER: u64 = 16_000 + COUNTED;
 
 #[derive(Clone, Default)]
@@ -440,6 +442,20 @@ impl Stack {
         self.store.lock().unwrap().clone()
     }
 
+    /// Wait for the summary's `calls` ([`SUMMARY_COST`]) in today's row of `S`.
+    async fn summary_counted(&self) {
+        let store = self.store.clone();
+        wait_until("the summary's cost is in the daily ledger", || {
+            let store = store.lock().unwrap();
+            store.state.iter().any(|((scope, key), row)| {
+                scope == "harness_usage_daily"
+                    && key.ends_with(&format!("/{S}"))
+                    && row["models"][format!("claude-code::{MODEL}")]["cost_usd"] == SUMMARY_COST
+            })
+        })
+        .await;
+    }
+
     /// Run one `harness::turn` step of `session_id`'s turn.
     async fn run(&self, session_id: &str, step: u64) {
         let turn = self.store().get("harness_turn", session_id);
@@ -619,7 +635,13 @@ fn session(session_id: &str, title: &str, metadata: Value) -> Value {
 
 fn ok_compact() -> Value {
     json!({ "status": "ok", "summary": "## Goal\n- fix the build", "tail_start_index": 2,
-            "tokens_before": 120_000, "tokens_after": 9_000, "used_prior_summary": false })
+            "tokens_before": 120_000, "tokens_after": 9_000, "used_prior_summary": false,
+            "calls": summary_calls() })
+}
+
+fn summary_calls() -> Value {
+    json!([{ "provider": "claude-code", "model": MODEL,
+             "usage": { "input": 120_000, "output": 900, "cost_usd": SUMMARY_COST } }])
 }
 
 /// The conversation in project acme-web (160k) past its threshold at the end
@@ -697,6 +719,7 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
     assert_eq!(record["tokens_before"], 120_000);
     assert_eq!(record["tail_start_entry_id"], "u2");
     let compaction_id = record["compaction_id"].as_str().unwrap().to_string();
+    stack.summary_counted().await;
 
     // Every client: started, then completed with contract C's fields.
     let phases: Vec<Value> = store
@@ -1027,6 +1050,8 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
     let done = stack.completions(1).await;
     stack.turn_completed().await;
     stack.release();
+    // context-manager finishes what was stopped, and it is paid for.
+    stack.summary_counted().await;
     let store = stack.store();
     assert_eq!(done[0]["status"], "cancelled");
     assert_eq!(done[0]["trigger"], "auto");
@@ -1175,13 +1200,14 @@ async fn a_late_stop_keeps_the_continuation_of_a_stopped_compaction() {
 /// context grew by another 10 % of the threshold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failures_and_small_gains_back_off_and_a_usage_limit_does_not() {
-    // A failure.
+    // A failure, after a first call that was paid for.
     let mut store = ended_world(150_000, 12_000, 916_000);
-    store.compact_reply = json!({ "status": "overflow", "failure": {
+    store.compact_reply = json!({ "status": "overflow", "calls": summary_calls(), "failure": {
         "kind": "rate_limited", "message": "Too many requests." } });
     let stack = Stack::new(store, projects(), global(None)).await;
     stack.run(S, 3).await;
     let done = stack.completions(1).await;
+    stack.summary_counted().await;
     {
         let store = stack.store();
         let message = "Auto-compact failed: Too many requests. The conversation goes on and compacts at the model's limit.";
@@ -1292,7 +1318,8 @@ fn compacted_assembly(echo: Option<Value>) -> Value {
     });
     if let Some(echo) = echo {
         reply["compaction_budget"] = echo;
-        reply["compaction"] = json!({ "trigger": "budget", "status": "compacted" });
+        reply["compaction"] = json!({ "trigger": "budget", "status": "compacted",
+                                      "calls": summary_calls() });
     }
     reply
 }
@@ -1319,6 +1346,7 @@ async fn an_inline_compaction_at_the_budget_is_recorded_and_emitted() {
         json!({ "claude-code": { "account": "work" } })
     );
 
+    stack.summary_counted().await;
     let compaction_id = format!("cmp_{TURN}_0");
     let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
     assert_eq!(record["compaction_id"], compaction_id);

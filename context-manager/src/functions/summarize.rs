@@ -5,8 +5,10 @@ use super::assemble::PROVIDER_COUNT_SHARE;
 use crate::core::estimate::{Estimator, estimator_for_model};
 use crate::core::prune::cap_results_with_sizes;
 use crate::core::summary::{build_system_prompt, render_user_prompt, strip_media};
-use crate::ports::{Deps, SummarizeError, SummarizeRequest, TurnKnobs};
-use crate::types::{AgentMessage, ContentBlock, Failure, FailureKind, ModelInput, ProviderOptions};
+use crate::ports::{CallLog, Deps, SummarizeError, SummarizeRequest, TurnKnobs};
+use crate::types::{
+    AgentMessage, ContentBlock, Failure, FailureKind, ModelCall, ModelInput, ProviderOptions,
+};
 
 // Bound cost and runtime even when a summary fails to shrink between chunks.
 const MAX_CHUNKS: usize = 32;
@@ -31,6 +33,7 @@ pub(super) struct PromptSteering<'a> {
 /// `max_result_tokens` is the cap the caller's results are held to (`0`
 /// none): assemble's, after a request's override, or the configured one.
 /// `provider_options` ride on every `router::chat` call the pipeline makes.
+/// Answers those calls too, whatever came of them.
 pub(super) async fn summarize_head(
     deps: &Deps,
     model: &ModelInput,
@@ -39,7 +42,7 @@ pub(super) async fn summarize_head(
     max_result_tokens: u64,
     steering: PromptSteering<'_>,
     provider_options: Option<&ProviderOptions>,
-) -> Result<String, SummarizeError> {
+) -> (Result<String, SummarizeError>, Vec<ModelCall>) {
     let config = deps.config().await;
     let mut stripped = strip_media(head);
     // Each result as the agent saw it: under the same cap, whole across its
@@ -59,6 +62,7 @@ pub(super) async fn summarize_head(
             .saturating_mul(1_000)
             .saturating_sub(1_000),
     );
+    let log = CallLog::default();
     let operation = summarize_prompt(
         deps,
         model,
@@ -66,15 +70,17 @@ pub(super) async fn summarize_head(
         input_budget,
         steering,
         provider_options,
+        &log,
     );
-    tokio::time::timeout(Duration::from_millis(timeout_ms), operation)
+    let summary = tokio::time::timeout(Duration::from_millis(timeout_ms), operation)
         .await
-        .map_err(|_| {
-            SummarizeError::Failed(Failure::new(
+        .unwrap_or_else(|_| {
+            Err(SummarizeError::Failed(Failure::new(
                 FailureKind::Timeout,
                 "summary pipeline exceeded its time budget",
-            ))
-        })?
+            )))
+        });
+    (summary, log.calls())
 }
 
 /// A history the pipeline cannot fit: the input did not fit (`input_too_large`).
@@ -89,6 +95,7 @@ async fn summarize_prompt(
     input_budget: u64,
     steering: PromptSteering<'_>,
     provider_options: Option<&ProviderOptions>,
+    log: &CallLog,
 ) -> Result<String, SummarizeError> {
     let estimator = estimator_for_model(&model.id);
     let mut remaining = prompt;
@@ -184,6 +191,7 @@ async fn summarize_prompt(
                     model: model.id.clone(),
                     provider: model.provider.clone(),
                     provider_options: provider_options.cloned(),
+                    log: log.clone(),
                 })
                 .await;
             match result {

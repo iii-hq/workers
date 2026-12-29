@@ -21,7 +21,9 @@ use crate::configuration::ConfigCell;
 use crate::ports::{
     ModelBudget, ModelResolver, SummarizeError, SummarizeRequest, Summarizer, TurnKnobs,
 };
-use crate::types::{AgentFunction, AgentMessage, ErrorDetails, Failure, FailureKind, Model};
+use crate::types::{
+    AgentFunction, AgentMessage, ErrorDetails, Failure, FailureKind, Model, ModelCall, Usage,
+};
 
 const MODELS_GET_TIMEOUT_MS: u64 = 5_000;
 /// A local tokenizer answers in milliseconds; a provider's metering API is a
@@ -253,6 +255,7 @@ impl Summarizer for RouterSummarizer {
         // Read the outer budget from the live snapshot so a
         // summarizer_timeout_ms change takes effect without a restart.
         let timeout_ms = self.config.read().await.summarizer_timeout_ms;
+        let call = req.log.began(req.provider.as_deref(), &req.model);
         let call_result = self
             .iii
             .call(CallRequest {
@@ -262,6 +265,17 @@ impl Summarizer for RouterSummarizer {
                 timeout_ms: Some(timeout_ms),
             })
             .await;
+
+        match &call_result {
+            Ok(response) => req.log.ended(call, calls_of(&req, response)),
+            Err(error) if is_unroutable(error) => req.log.ended(call, Vec::new()),
+            Err(Error::Remote { code, .. }) if is_refusal(code) => {
+                req.log.ended(call, Vec::new());
+            }
+            // Timed out or cut off: it stays as it began, the router may still
+            // be at it.
+            Err(_) => {}
+        }
 
         // The terminal event precedes the call response; give the
         // socket a short drain window, then stop reading either way.
@@ -324,6 +338,47 @@ fn chat_payload(req: &SummarizeRequest, writer_ref: Value) -> Value {
         payload["provider_options"] = json!(options);
     }
     payload
+}
+
+/// What `router::chat`'s answer says was spent: the final attempt, and the
+/// ones the router retried before it, which it sums. Without a usage (some
+/// providers send an empty one) only a refusal cost nothing.
+fn calls_of(req: &SummarizeRequest, response: &Value) -> Vec<ModelCall> {
+    let reported = |field: &str| {
+        serde_json::from_value::<Usage>(response[field].clone())
+            .ok()
+            .filter(|usage| *usage != Usage::default())
+    };
+    let name = |field: &str| response[field].as_str().filter(|name| !name.is_empty());
+    let call = |usage| ModelCall {
+        provider: name("provider")
+            .or(req.provider.as_deref())
+            .map(str::to_string),
+        model: name("model").unwrap_or(&req.model).to_string(),
+        usage,
+    };
+    let retried = reported("retried_usage").map(|usage| call(Some(usage)));
+    let last = reported("usage");
+    let code = response["error"]["code"].as_str().unwrap_or_default();
+    let refused = response["ok"] == false && is_refusal(code);
+    retried
+        .into_iter()
+        .chain((last.is_some() || !refused).then(|| call(last)))
+        .collect()
+}
+
+/// Router codes after which a provider may have taken the request, and nobody
+/// knows what it cost.
+const MAY_HAVE_SPENT: [&str; 4] = [
+    "router/stream_timeout",
+    "router/stream_idle_timeout",
+    "router/stream_incomplete",
+    "router/provider_transient",
+];
+
+/// The router or the provider turned the call down: it cost nothing.
+fn is_refusal(code: &str) -> bool {
+    code.starts_with("router/") && !MAY_HAVE_SPENT.contains(&code)
 }
 
 /// A failed `router::chat` call (the bus refused or timed out) as a
@@ -602,7 +657,37 @@ mod tests {
             model: "claude-x".into(),
             provider: Some("claude-code".into()),
             provider_options,
+            log: Default::default(),
         }
+    }
+
+    #[test]
+    fn what_a_failed_or_silent_call_was_spent_on() {
+        let calls = |response: Value| calls_of(&summarize_request(None), &response);
+        let one = |provider: &str, usage| {
+            vec![ModelCall {
+                provider: Some(provider.into()),
+                model: "claude-x".into(),
+                usage,
+            }]
+        };
+        // Answered without a word on its usage: spent, not known.
+        assert_eq!(calls(json!({ "ok": true })), one("claude-code", None));
+        // Failed after it was paid for, on the provider the router chose.
+        let failed = json!({ "ok": false, "provider": "anthropic", "usage": { "input": 7 } });
+        let usage = Usage {
+            input: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(calls(failed), one("anthropic", Some(usage)));
+        let failed =
+            |code: &str| calls(json!({ "ok": false, "usage": {}, "error": { "code": code } }));
+        // The provider took the request and went silent: not known, not free.
+        for code in MAY_HAVE_SPENT {
+            assert_eq!(failed(code), one("claude-code", None), "{code}");
+        }
+        assert_eq!(failed("router/provider_rate_limited"), vec![]);
+        assert_eq!(failed("router/context_overflow"), vec![]);
     }
 
     #[test]

@@ -38,8 +38,8 @@ use crate::error::ContextError;
 use crate::functions::resolve_model;
 use crate::ports::{Deps, TurnKnobs};
 use crate::types::{
-    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, Failure, ModelInput,
-    ProviderOptions, Role, ThinkingLevel,
+    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, Failure, ModelCall,
+    ModelInput, ProviderOptions, Role, ThinkingLevel,
 };
 
 const TEXT_ONLY_IMAGE_OMITTED: &str = "[image omitted: model does not support vision]";
@@ -354,6 +354,9 @@ pub struct CompactionReport {
     /// Present when `status` is `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// The calls to the model it took, as `context::compact`'s `calls`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<ModelCall>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -610,7 +613,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             .collect();
         // What the prompt, the tools and the overhead leave of the budget.
         let room = soft_budget.saturating_sub(token_count.saturating_sub(sizes.iter().sum()));
-        let attempt = try_compact(
+        let (attempt, calls) = try_compact(
             deps,
             &req.model,
             &working,
@@ -661,6 +664,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             trigger,
             status,
             failure,
+            calls,
         });
     }
 
@@ -943,14 +947,14 @@ async fn try_compact(
     working: &[AgentMessage],
     sizes: &[u64],
     plan: InlineCompaction<'_>,
-) -> CompactAttempt {
+) -> (CompactAttempt, Vec<ModelCall>) {
     let config = deps.config().await;
     let leases = deps.leases().await;
     let ttl_ms = (config.lease_ttl_secs * 1_000) as i64;
     let Some(nonce) =
         lease::acquire(leases.as_ref(), deps.clock.as_ref(), plan.lease_key, ttl_ms).await
     else {
-        return CompactAttempt::Busy;
+        return (CompactAttempt::Busy, Vec::new());
     };
 
     let outcome = async {
@@ -972,15 +976,15 @@ async fn try_compact(
         // at a prior compaction's assistant-boundary tail_start); skip
         // compaction and let emergency reduction do the shrinking.
         if selection.head_len >= working.len() {
-            return CompactAttempt::Skipped;
+            return (CompactAttempt::Skipped, Vec::new());
         }
         let head = &working[..selection.head_len];
         if head.is_empty() {
-            return CompactAttempt::Skipped;
+            return (CompactAttempt::Skipped, Vec::new());
         }
 
         let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
-        match summarize_head(
+        let (summary, calls) = summarize_head(
             deps,
             model,
             head,
@@ -989,8 +993,8 @@ async fn try_compact(
             plan.steering,
             plan.provider_options,
         )
-        .await
-        {
+        .await;
+        let attempt = match summary {
             Ok(summary) => CompactAttempt::Compacted(CompactionOutcome {
                 summary,
                 head_len: selection.head_len,
@@ -1004,7 +1008,8 @@ async fn try_compact(
                 tracing::warn!(error = %err, "assemble: compaction skipped");
                 CompactAttempt::Failed(err.failure())
             }
-        }
+        };
+        (attempt, calls)
     }
     .await;
 

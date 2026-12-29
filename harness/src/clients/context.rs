@@ -58,6 +58,20 @@ pub struct AssembleCompaction {
     pub status: String,
     #[serde(default)]
     pub failure: Option<CompactFailure>,
+    /// The calls to the model it took. None from an older context-manager.
+    #[serde(default)]
+    pub calls: Vec<ModelCall>,
+}
+
+/// One call to a model that a summary took.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ModelCall {
+    #[serde(default)]
+    pub provider: Option<String>,
+    pub model: String,
+    /// Absent when the provider reported none, or nobody waited for it.
+    #[serde(default)]
+    pub usage: Option<crate::types::event::Usage>,
 }
 
 impl AssembleCompaction {
@@ -245,6 +259,9 @@ pub enum CompactOutput {
         tokens_before: u64,
         #[serde(default)]
         tokens_after: Option<u64>,
+        /// The calls to the model it took. None from an older context-manager.
+        #[serde(default)]
+        calls: Vec<ModelCall>,
     },
     Busy,
     Empty,
@@ -252,6 +269,8 @@ pub enum CompactOutput {
     Overflow {
         #[serde(default)]
         failure: Option<CompactFailure>,
+        #[serde(default)]
+        calls: Vec<ModelCall>,
     },
 }
 
@@ -539,13 +558,17 @@ mod tests {
     #[test]
     fn an_overflow_carries_its_failure_when_there_is_one() {
         let old: CompactOutput = serde_json::from_value(json!({ "status": "overflow" })).unwrap();
-        assert!(matches!(old, CompactOutput::Overflow { failure: None }));
+        assert!(matches!(
+            old,
+            CompactOutput::Overflow { failure: None, calls } if calls.is_empty()
+        ));
         let new: CompactOutput = serde_json::from_value(json!({
             "status": "overflow", "failure": { "kind": "input_too_large", "message": "too big" }
         }))
         .unwrap();
         let CompactOutput::Overflow {
             failure: Some(failure),
+            ..
         } = new
         else {
             panic!("a failure")

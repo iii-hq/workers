@@ -2486,8 +2486,14 @@ subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
 to its root's row and to `subagents`, which lists the first 50 sub-agent
 sessions (each once) and past them counts one per turn of a sub-agent not
 listed; a root turn adds one `turns` when it ends, under the model it ran on;
-a failed generation with no usage adds nothing. A row takes its root's
-side-chat mark and project when it is made. Rows older than 400 days are
+a failed generation with no usage adds nothing. A summary of the conversation
+(`/compact`, an automatic one, or one a turn makes on its way) adds every call it
+took, under the model that answered it, also when no summary came of them or a
+Stop gave it up: context-manager names the calls (`calls`). An older
+context-manager names none: a finished summary then counts as one call with its
+cost unreported, a failed one as nothing. Not counted: a summary the harness stopped waiting for (its timeout),
+and one made on the way when the context did not fit even so. A row takes its
+root's side-chat mark and project when it is made. Rows older than 400 days are
 dropped: the first write of each UTC day lists the scope's keys.
 
 The ledger assumes one harness process per engine: a row is read, changed and

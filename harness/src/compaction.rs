@@ -614,30 +614,27 @@ async fn summarise(
         .iter()
         .map(|(_, message)| serde_json::to_value(message).unwrap_or(Value::Null))
         .collect();
-    let response = deps
-        .context()
-        .await
-        .compact(CompactParams {
-            messages,
-            model_id: req.model.clone(),
-            provider: req.provider.clone(),
-            previous_summary: anchor.summary.clone(),
-            instructions: req.instructions.clone(),
-            lease_key: req.session_id.clone(),
-            provider_options: req.provider_options.clone(),
-            // Forced: no verbatim budget and one turn, so context-manager
-            // keeps the last exchange whole and summarises the rest.
-            preserve_recent_tokens: req.force.then_some(0),
-            tail_turns: req.force.then_some(1),
-            notice_indices,
-        })
-        .await;
-    match response {
+    let params = CompactParams {
+        messages,
+        model_id: req.model.clone(),
+        provider: req.provider.clone(),
+        previous_summary: anchor.summary.clone(),
+        instructions: req.instructions.clone(),
+        lease_key: req.session_id.clone(),
+        provider_options: req.provider_options.clone(),
+        // Forced: no verbatim budget and one turn, so context-manager
+        // keeps the last exchange whole and summarises the rest.
+        preserve_recent_tokens: req.force.then_some(0),
+        tail_turns: req.force.then_some(1),
+        notice_indices,
+    };
+    match compact_and_count(deps, req, params).await {
         Ok(CompactOutput::Ok {
             summary,
             tail_start_index,
             tokens_before,
             tokens_after,
+            calls: _,
         }) => {
             let tail = tail_entry(&candidate, settled, tail_start_index);
             Summarised::Done(Summary {
@@ -657,7 +654,7 @@ async fn summarise(
         }
         Ok(CompactOutput::Busy) => Summarised::Busy,
         Ok(CompactOutput::Empty) => Summarised::Empty,
-        Ok(CompactOutput::Overflow { failure }) => {
+        Ok(CompactOutput::Overflow { failure, .. }) => {
             Summarised::Failed(failure_reason(deps, req, failure.as_ref()).await, failure)
         }
         Err(error) => {
@@ -669,6 +666,36 @@ async fn summarise(
             Summarised::Failed(reason, failure)
         }
     }
+}
+
+/// `context::compact`; what it took goes to the daily ledger behind the answer.
+/// On its own task: a Stop gives up the summary, context-manager finishes it
+/// all the same, and it is paid for.
+async fn compact_and_count(
+    deps: &Deps,
+    req: &Request,
+    params: CompactParams,
+) -> Result<CompactOutput, String> {
+    use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    let (deps, session_id) = (deps.clone(), req.session_id.clone());
+    let (provider, model) = (req.provider.clone(), req.model.clone());
+    let (answered, answer) = tokio::sync::oneshot::channel();
+    let work = async move {
+        let output = deps.context().await.compact(params).await;
+        let (calls, written) = match &output {
+            Ok(CompactOutput::Ok { calls, .. }) => (calls.clone(), true),
+            Ok(CompactOutput::Overflow { calls, .. }) => (calls.clone(), false),
+            _ => (Vec::new(), false),
+        };
+        let _ = answered.send(output);
+        let asked = (provider.as_deref(), model.as_str());
+        crate::usage_daily::summaries::record(&deps, &session_id, asked, &calls, written).await;
+    };
+    // In the turn's trace, as before.
+    tokio::spawn(work.with_context(Context::current()));
+    answer
+        .await
+        .unwrap_or_else(|_| Err("the compaction's task ended without an answer".into()))
 }
 
 /// Why the summariser failed, in words (D162), with the account's name
