@@ -100,6 +100,8 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
+  itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was

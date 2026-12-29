@@ -102,11 +102,18 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(html).not.toContain('~/work/acme/web')
   })
 
-  it('shows the 3 newest roots, then "1 more"', () => {
-    const html = render()
+  it('shows the 3 newest roots, then "2 more", but no "1 more" for a single one', () => {
+    const html = render({
+      conversations: [
+        ...list,
+        conversation('Fifth', 15, { projectId: 'prj_acme' }),
+      ],
+    })
     expect(html).toContain('aria-label="open Checkout copy pass"')
     expect(html).not.toContain('aria-label="open Fourth"')
-    expect(html).toContain('1 more')
+    expect(html).toContain('2 more')
+    expect(render()).toContain('aria-label="open Fourth"')
+    expect(render()).not.toContain('1 more')
   })
 
   it('keeps an empty project with "No conversations yet"', () => {

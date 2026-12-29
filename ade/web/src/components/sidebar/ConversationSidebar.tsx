@@ -45,7 +45,6 @@ import {
   NO_PROJECT_GROUP_KEY,
   noProjectRowFolder,
   PINNED_GROUP_KEY,
-  PROJECT_ROOTS_SHOWN,
 } from '@/lib/conversation-groups'
 import {
   buildConversationTree,
@@ -758,7 +757,9 @@ export function ConversationSidebar({
           ...(group.chatProject &&
           !folded &&
           !group.archived &&
-          (hidden > 0 || (expanded && group.roots.length > PROJECT_ROOTS_SHOWN))
+          (hidden > 0 ||
+            (expanded &&
+              capProjectRoots(group.roots, false, activeId).hidden > 0))
             ? [
                 {
                   kind: 'more' as const,
@@ -772,7 +773,7 @@ export function ConversationSidebar({
             : []),
         ]
       }),
-    [sections, headers, isFolded, projectsExpanded],
+    [sections, headers, isFolded, projectsExpanded, activeId],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
