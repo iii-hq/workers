@@ -151,7 +151,7 @@ it('keeps each list current independently and shows diagnostics for one visit', 
     expect(current.sessions?.generated_at_ms).toBe(3)
     scan.mockRejectedValueOnce(timeout)
     await act(async () => current.refresh())
-    expect(current.ports).toEqual(ports)
+    expect(current.ports).toEqual({ ...ports, error: null })
     tree.mockRejectedValueOnce(timeout)
     scan.mockRejectedValueOnce(new Error('Unavailable'))
     await act(async () => current.refresh())
