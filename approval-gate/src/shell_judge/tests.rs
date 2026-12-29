@@ -493,22 +493,17 @@ fn a_line_too_long_to_read_asks() {
 }
 
 #[test]
-fn the_reason_names_the_part_that_asked() {
+fn the_reason_says_what_kind_of_thing_asked() {
     for (verdict, words) in [
-        (script("ls && git push"), "`git`"),
-        (script("ls | wc -x a.txt"), "`-x`"),
-        (script("ls src /etc/hosts"), "`/etc/hosts`"),
-        (script("ls && cat .env"), "`cat`"),
+        (script("ls && git push"), "a program is not on the list"),
+        (script("ls | wc -x a.txt"), "an option or argument"),
+        (script("ls src /etc/hosts"), "outside the chat's folder"),
         (script("ls > a.txt"), "cannot take apart"),
         (judged(json!({ "command": "ls", "stdin": "a" })), "input"),
     ] {
         let Verdict::NeedsHuman(why) = verdict else {
             panic!("{words}: nobody was asked");
         };
-        assert!(why.to_string().contains(words), "{why}");
+        assert!(why.contains(words), "{why}");
     }
-    let Verdict::NeedsHuman(long) = plain(&"x".repeat(500)) else {
-        panic!("nobody was asked");
-    };
-    assert!(long.to_string().chars().count() < 160, "{long}");
 }

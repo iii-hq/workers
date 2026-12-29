@@ -238,9 +238,7 @@ fn only_lists(
     match shell_judge::judge(call.function_id, call.arguments) {
         Some(shell_judge::Verdict::NeedsNoHuman) => true,
         Some(shell_judge::Verdict::NeedsHuman(why)) => {
-            // The reason can quote the command, so it stays out of the log
-            // unless somebody asks for it.
-            tracing::debug!(function_id = %call.function_id, %why, "the command needs a person");
+            tracing::debug!(function_id = %call.function_id, why, "the command needs a person");
             false
         }
         None => false,

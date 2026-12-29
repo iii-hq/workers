@@ -7,7 +7,7 @@
 
 use super::Why;
 
-const UNREAD: Why = Why::Unread("the line has something the gate cannot take apart for sure");
+const UNREAD: Why = "the line has something the gate cannot take apart for sure";
 
 /// Output thrown away, or both outputs joined: the redirections that write
 /// nothing. They stand alone, after a command's name.

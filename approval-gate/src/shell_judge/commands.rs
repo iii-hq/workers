@@ -96,10 +96,12 @@ const COMMANDS: &[Command] = &[
     command("uname", "amnprsv", Operands::None),
 ];
 
+const MORE: Why = "an option or argument may make a command do more than list";
+
 /// `Ok` when `argv` is known to only list.
 pub(super) fn judge(argv: &[String], folder: Folder<'_>) -> Result<(), Why> {
     let Some((program, args)) = argv.split_first() else {
-        return Err(Why::Unread("the call has no command"));
+        return Err("the call has no command");
     };
     match program.as_str() {
         // It prints what it is given, whatever that looks like.
@@ -114,11 +116,11 @@ pub(super) fn judge(argv: &[String], folder: Folder<'_>) -> Result<(), Why> {
             {
                 Ok(())
             }
-            [first, ..] => Err(refuse("date", first)),
+            _ => Err(MORE),
         },
         name => match COMMANDS.iter().find(|command| command.name == name) {
             Some(command) => command.judge(args, folder),
-            None => Err(Why::Program(clip(program))),
+            None => Err("a program is not on the list of commands that only list"),
         },
     }
 }
@@ -135,7 +137,7 @@ impl Command {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if arg.starts_with('-') && arg != "-" && !operands.is_empty() {
-                return Err(refuse(self.name, arg));
+                return Err(MORE);
             }
             if arg == "--" {
                 operands.extend(args.by_ref().map(String::as_str));
@@ -147,23 +149,23 @@ impl Command {
                     None => self.long.contains(&long),
                 };
                 if !known {
-                    return Err(refuse(self.name, arg));
+                    return Err(MORE);
                 }
             } else if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
                 for (at, option) in cluster.char_indices() {
                     if self.short_value.contains(option) {
                         // Its value is the rest of the word, else the next one.
                         let value: &str = match &cluster[at + option.len_utf8()..] {
-                            "" => args.next().ok_or_else(|| refuse(self.name, arg))?,
+                            "" => args.next().ok_or(MORE)?,
                             rest => rest,
                         };
                         if leads_elsewhere(folder, value) || !self.takes_value(value) {
-                            return Err(refuse(self.name, value));
+                            return Err(MORE);
                         }
                         break;
                     }
                     if !self.short.contains(option) {
-                        return Err(refuse(self.name, arg));
+                        return Err(MORE);
                     }
                 }
             } else {
@@ -175,12 +177,10 @@ impl Command {
             Operands::None => 0,
             Operands::Paths(most) => most,
         };
-        if let Some(extra) = operands.get(most) {
-            return Err(refuse(self.name, extra));
+        if operands.len() > most {
+            return Err(MORE);
         }
-        operands
-            .iter()
-            .try_for_each(|path| inside(folder, self.name, path))
+        operands.iter().try_for_each(|path| inside(folder, path))
     }
 }
 
@@ -211,43 +211,22 @@ fn find(args: &[String], folder: Folder<'_>) -> Result<(), Why> {
     let starts_tests = |arg: &String| arg.starts_with(['-', '!', '(']);
     let tests = args.iter().position(starts_tests).unwrap_or(args.len());
     let (paths, tests) = args.split_at(tests);
-    paths
-        .iter()
-        .try_for_each(|path| inside(folder, "find", path))?;
+    paths.iter().try_for_each(|path| inside(folder, path))?;
     let mut tests = tests.iter();
     while let Some(test) = tests.next() {
         let known = PLAIN.contains(&test.as_str())
             || (WITH_VALUE.contains(&test.as_str()) && tests.next().is_some());
         if !known {
-            return Err(refuse("find", test));
+            return Err(MORE);
         }
     }
     Ok(())
 }
 
-fn inside(folder: Folder<'_>, program: &str, path: &str) -> Result<(), Why> {
+fn inside(folder: Folder<'_>, path: &str) -> Result<(), Why> {
     if folder.holds(path) {
-        return Ok(());
+        Ok(())
+    } else {
+        Err("a path may be outside the chat's folder")
     }
-    Err(Why::Path {
-        program: program.to_string(),
-        path: clip(path),
-    })
-}
-
-fn refuse(program: &str, argument: &str) -> Why {
-    Why::Argument {
-        program: program.to_string(),
-        argument: clip(argument),
-    }
-}
-
-/// A part of the command, short enough to name.
-fn clip(part: &str) -> String {
-    const LONGEST: usize = 60;
-    if part.chars().count() <= LONGEST {
-        return part.to_string();
-    }
-    let kept: String = part.chars().take(LONGEST - 1).collect();
-    format!("{kept}…")
 }

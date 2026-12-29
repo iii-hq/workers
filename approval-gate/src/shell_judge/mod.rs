@@ -9,6 +9,12 @@
 //! Everything else needs one: an unknown program, option or argument, a
 //! variable, a redirection into a file, a line that cannot be read.
 //!
+//! It is the gate's own because the answer lets a call run that would have
+//! asked, and that is the deployment's to say: the worker that runs the command
+//! can ask for a person with its mark, and cannot free its functions from one.
+//! The gate copies one thing from it, how `command` and `args` become words
+//! (`argv`). An argument `shell::exec` gets later asks until it is added here.
+//!
 //! What a file holds is not for this module to give away: a command that shows
 //! it (`cat`, `grep`) is not on the list, whatever file it names.
 //!
@@ -40,41 +46,9 @@ pub enum Verdict {
     NeedsHuman(Why),
 }
 
-/// Why a command needs a person, naming the part that asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Why {
-    /// The call or its line could not be taken apart.
-    Unread(&'static str),
-    /// This program is not on the list.
-    Program(String),
-    /// The program is, but not with this option or argument.
-    Argument { program: String, argument: String },
-    /// A path that is not known to be inside the chat's folder.
-    Path { program: String, path: String },
-}
-
-impl std::fmt::Display for Why {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unread(what) => write!(f, "{what}"),
-            Self::Program(program) => {
-                write!(
-                    f,
-                    "`{program}` is not on the list of commands that only list"
-                )
-            }
-            Self::Argument { program, argument } => {
-                write!(f, "`{program}` with `{argument}` may do more than list")
-            }
-            Self::Path { program, path } => {
-                write!(
-                    f,
-                    "`{program}` looks at `{path}`, which may be outside the chat's folder"
-                )
-            }
-        }
-    }
-}
+/// Why a command needs a person, in fixed words. It never holds a part of the
+/// command, which can have a credential in it.
+pub type Why = &'static str;
 
 /// Judge a call of one of the [`COMMAND_FUNCTIONS`]; `None` for any other
 /// function.
@@ -90,7 +64,7 @@ pub fn judge(function_id: &str, arguments: &Value) -> Option<Verdict> {
 
 fn judge_call(arguments: &Value) -> Result<(), Why> {
     let Value::Object(call) = arguments else {
-        return Err(Why::Unread("the call's arguments are not an object"));
+        return Err("the call's arguments are not an object");
     };
     let folder = Folder::of(call)?;
     for (name, value) in call {
@@ -101,18 +75,18 @@ fn judge_call(arguments: &Value) -> Result<(), Why> {
             name => PLAIN_ARGUMENTS.contains(&name),
         };
         if !plain && !value.is_null() {
-            return Err(Why::Unread(match name.as_str() {
+            return Err(match name.as_str() {
                 "cwd" => "the command may run outside the chat's folder",
                 "env" => "the call sets environment variables",
                 "stdin" => "the call hands the command input",
                 "target" => "the call names where the command runs",
                 _ => "the call has an argument the gate does not know",
-            }));
+            });
         }
     }
     let argv = argv(call)?;
     if argv.iter().map(String::len).sum::<usize>() > LONGEST_LINE {
-        return Err(Why::Unread("the command is too long to take apart"));
+        return Err("the command is too long to take apart");
     }
     match argv.as_slice() {
         [shell, flag, line] if matches!(shell.as_str(), "sh" | "bash") && flag == "-c" => {
@@ -128,7 +102,7 @@ fn judge_call(arguments: &Value) -> Result<(), Why> {
 /// The program and its arguments as `shell::exec` reads them: `args` as they
 /// are, or without `args` the words of `command`.
 fn argv(call: &Map<String, Value>) -> Result<Vec<String>, Why> {
-    const UNREAD: Why = Why::Unread("the command cannot be read");
+    const UNREAD: Why = "the command cannot be read";
     let command = call.get("command").and_then(Value::as_str).ok_or(UNREAD)?;
     match call.get("args") {
         None | Some(Value::Null) => shell_words::split(command).map_err(|_| UNREAD),
@@ -157,7 +131,7 @@ impl<'a> Folder<'a> {
             .map(|root| root.trim_end_matches('/'))
             .filter(|root| root.starts_with('/') && !climbs(root))
             .map(|root| Self { root })
-            .ok_or(Why::Unread("the chat has no folder of its own"))
+            .ok_or("the chat has no folder of its own")
     }
 
     /// Whether `path`, as written, is this folder or lies below it. A relative
