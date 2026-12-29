@@ -738,12 +738,15 @@ pub(crate) async fn invoke_target_classified(
     namespace: Option<&str>,
     arguments: &Value,
 ) -> (ResultData, bool) {
-    let (arguments, start_note) =
+    let (mut arguments, start_note) =
         match scaffold_start_gate(function_id, namespace, arguments, policy) {
             StartGate::Pass => (arguments.clone(), None),
             StartGate::Deny(denied) => return (denied, false),
             StartGate::FilesOnly(arguments, note) => (arguments, Some(note)),
         };
+    if let Some(off) = policy.switched_off() {
+        off.ask_without(function_id, &mut arguments);
+    }
     if let Some(denied) = project_wide_compose_denial(function_id, &arguments) {
         return (denied, false);
     }

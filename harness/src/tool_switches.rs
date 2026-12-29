@@ -34,6 +34,10 @@ use crate::window::Window;
 /// The key on a project's record and in the Chat settings.
 pub const FIELD: &str = "tools";
 
+const SKILLS_INDEX_ID: &str = "directory::skills::index";
+/// In the index's input what to leave out, in its answer what was.
+const WITHOUT: &str = "without";
+
 /// What can be switched, as `harness::projects::list` tells clients.
 pub const KINDS: [&str; 2] = ["skills", "servers"];
 
@@ -461,6 +465,21 @@ impl SwitchedOff {
         ))
     }
 
+    /// Have the directory leave out of its index what is off. One that doesn't know
+    /// `without` answers all of it, and [`Self::strip`] takes it out.
+    pub fn ask_without(&self, function_id: &str, arguments: &mut Value) {
+        if function_id != SKILLS_INDEX_ID || self.off.skills.is_empty() {
+            return;
+        }
+        let asked = arguments.get(WITHOUT).and_then(Value::as_array);
+        let mut without = asked.cloned().unwrap_or_default();
+        without.extend(self.off.skills.iter().map(|skill| json!(skill.name)));
+        if !arguments.is_object() {
+            *arguments = json!({});
+        }
+        arguments[WITHOUT] = Value::Array(without);
+    }
+
     /// Take what is off out of a directory function's `answer`. The refusal
     /// when the answer itself is a skill that is off: the directory also
     /// finds one by another spelling of its id, so its answer decides, and by
@@ -474,7 +493,18 @@ impl SwitchedOff {
                 return self.skill_refusal(id, name);
             }
             "directory::skills::list" => self.strip_rows(answer),
-            "directory::skills::index" => self.strip_index(answer),
+            SKILLS_INDEX_ID => {
+                // One that says it left all of them out has done it.
+                let without = answer.as_object_mut()?.remove(WITHOUT);
+                let without = without.as_ref().and_then(Value::as_array);
+                let is_left_out = |off: &OffName| {
+                    let mut names = without.into_iter().flatten().filter_map(Value::as_str);
+                    names.any(|name| key(name) == key(&off.name))
+                };
+                if !self.off.skills.iter().all(is_left_out) {
+                    self.strip_index(answer);
+                }
+            }
             "directory::search_functions" => {
                 self.strip_rows(answer);
                 self.strip_workers(answer);
@@ -511,8 +541,8 @@ impl SwitchedOff {
         });
     }
 
-    /// The index is one text with a block per worker, each naming the id that
-    /// loads its skill.
+    /// The index of a directory that doesn't know `without`: one text with a block
+    /// per worker, each naming the id that loads its skill.
     fn strip_index(&self, answer: &mut Value) {
         let Some(body) = answer.get("body").and_then(Value::as_str) else {
             return;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::clients::FunctionDescriptor;
 use crate::config::WorkerConfig;
+use crate::functions::chat_settings;
 use crate::projects::{NewProject, ProjectPatch};
 use crate::types::turn::ExposeMode;
 
@@ -380,8 +381,43 @@ async fn directory_answers_leave_out_what_is_off() {
             "workers_count": count })
     };
     let mut index = page(3, &["agent-memory", "kits/review", "shell"]);
-    off.strip("directory::skills::index", &mut index);
+    off.strip(SKILLS_INDEX_ID, &mut index);
     assert_eq!(index, page(2, &["agent-memory", "shell"]));
+
+    // A directory that leaves them out itself: its text is taken as it is.
+    let mut asked = json!({ "without": ["notes"] });
+    off.ask_without(SKILLS_INDEX_ID, &mut asked);
+    assert_eq!(asked, json!({ "without": ["notes", "review"] }));
+    let mut bare = Value::Null;
+    off.ask_without(SKILLS_INDEX_ID, &mut bare);
+    assert_eq!(bare, json!({ "without": ["review"] }));
+    let mut other = json!({});
+    off.ask_without("directory::skills::list", &mut other);
+    assert_eq!(other, json!({}));
+    let mut index = json!({ "body": "In other words.", "workers_count": 1, "without": ["review"] });
+    off.strip(SKILLS_INDEX_ID, &mut index);
+    assert_eq!(
+        index,
+        json!({ "body": "In other words.", "workers_count": 1 })
+    );
+
+    // One that says so of only some of them: the text is cut as before.
+    let two = json!({ "skills": { "review": false, "shell": false } });
+    let two = policy_off(&deps, ToolsOff::of(None, &switches(two))).await;
+    let two = two.switched_off().unwrap();
+    for (said, left) in [
+        (json!([" Review "]), page(1, &["agent-memory"])),
+        (json!("review, shell"), page(1, &["agent-memory"])),
+        (
+            json!(["shell", " Review "]),
+            page(2, &["agent-memory", "shell"]),
+        ),
+    ] {
+        let mut index = page(2, &["agent-memory", "shell"]);
+        index["without"] = said.clone();
+        two.strip(SKILLS_INDEX_ID, &mut index);
+        assert_eq!(index, left, "{said}");
+    }
 
     let mut found = json!({
         "skills": [{ "id": "review", "title": "Review" }],
