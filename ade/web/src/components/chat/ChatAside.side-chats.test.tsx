@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ContextItems } from '@/lib/backend/context-items'
-import type { SideChatRow } from '@/lib/chat-aside'
+import type { SideChatQuote, SideChatRow } from '@/lib/chat-aside'
 import { onComposerInsert, registerComposer } from '@/lib/composer-insert'
 import type { Attachment, Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
@@ -187,6 +187,10 @@ let root: Root | null = null
 let container: HTMLElement | null = null
 const changed = vi.fn()
 let engineItems: ContextItems | null = null
+let quote: SideChatQuote | null = null
+const setQuote = (next: SideChatQuote | null) => {
+  quote = next
+}
 
 function render(request: AsideRequest | null = null, phone = false) {
   if (!container) {
@@ -206,8 +210,8 @@ function render(request: AsideRequest | null = null, phone = false) {
           request={request}
           observers={[]}
           onDisposeObserver={() => {}}
-          pendingQuote={null}
-          onPendingQuoteChange={() => {}}
+          pendingQuote={quote}
+          onPendingQuoteChange={setQuote}
           onJumpToMessage={() => {}}
           contextItems={engineItems}
           engineSideChats
@@ -236,6 +240,7 @@ beforeEach(() => {
   mocks.setSessionDraft.mockReset()
   mocks.setSessionDraft.mockResolvedValue({ draft: null, attachments: [] })
   changed.mockReset()
+  quote = null
   engineItems = items([
     {
       session_id: 'logs',
@@ -424,10 +429,33 @@ describe('ChatAside with the engine side chats', () => {
     render()
     act(() => button('Back to context')?.click())
     await settle()
-    expect(document.querySelector('[data-side-chat="fresh"]')).toBeNull()
+    expect(document.querySelector('[data-row="fresh"]')).not.toBeNull()
     expect(mocks.call).not.toHaveBeenCalledWith('harness::side-chat::close', {
       session_id: 'fresh',
     })
+  })
+
+  // Prevents: "Why this?" sent without the passage it is about.
+  it('has the quote again with the text it was left with', () => {
+    const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
+    const ctx = makeCtx([main, why, logs, fresh])
+    ctx.getDraftText.mockImplementation((id) =>
+      id === 'fresh' ? 'Why this?' : undefined,
+    )
+    mocks.ctx = ctx
+    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+    render()
+    act(() => button('Open fresh')?.click())
+    quote = asked
+    render()
+    act(() => button('Back to context')?.click())
+    expect(quote).toBeNull()
+    render()
+    act(() => button('Open why')?.click())
+    expect(quote).toBeNull()
+    act(() => button('Back to context')?.click())
+    act(() => button('Open fresh')?.click())
+    expect(quote).toBe(asked)
   })
 
   it('forks at the reply a "Side chat" action names', async () => {

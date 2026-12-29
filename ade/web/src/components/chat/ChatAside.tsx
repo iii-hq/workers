@@ -237,6 +237,9 @@ interface ChatAsideProps {
   onSideChatsChanged?: () => void
 }
 
+/** The quotes of side chats that were left with their text unsent, by side chat. */
+const leftQuotes = new Map<string, SideChatQuote>()
+
 /**
  * The chat's side panel: the conversation's Context, and a temporary Side
  * chat that sees the conversation up to when it opened. The side chat is a
@@ -523,12 +526,20 @@ export function ChatAside({
     },
     [conversation.id],
   )
-  const openExistingSideChat = useCallback((id: string) => {
-    setSideError(null)
-    setKept(null)
-    setFocusSide(true)
-    setOpenId(id)
-  }, [])
+  const openExistingSideChat = useCallback(
+    (id: string) => {
+      setSideError(null)
+      setKept(null)
+      setFocusSide(true)
+      if (id !== openIdRef.current) {
+        const quote = leftQuotes.get(id)
+        if (quote) onPendingQuoteChange(quote)
+      }
+      leftQuotes.delete(id)
+      setOpenId(id)
+    },
+    [onPendingQuoteChange],
+  )
 
   const openSince = openChat ? (openChat.createdAt ?? 0) : 0
   const openFrom = sideChatFrom(openChat)
@@ -556,6 +567,7 @@ export function ChatAside({
       ctx.getDraftText(target.id)?.trim() ||
       ctx.getDraftAttachments(target.id)?.length
     ) {
+      if (pendingQuote) leftQuotes.set(target.id, pendingQuote)
       return
     }
     // One that was read is known to be empty: out of the list at once.

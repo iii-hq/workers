@@ -1040,6 +1040,27 @@ async fn close_deletes_an_empty_side_chat_and_keeps_one_with_messages() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_keeps_what_was_written_and_not_sent() {
+    let fake = Fake::with_conversation().await;
+    let file = json!([{ "attachment_id": "att_1", "name": "log.txt" }]);
+    for (key, value, deleted) in [
+        ("draft", json!("Why 5?"), false),
+        ("draft_attachments", file, false),
+        ("draft", json!("  "), true),
+        ("draft_attachments", json!([]), true),
+    ] {
+        let sid = fake.open().await.session_id;
+        let set = value.clone();
+        let mut data = fake.data.lock().unwrap();
+        data.sessions.get_mut(&sid).unwrap()[key] = set;
+        drop(data);
+        let request = SideChatRequest { session_id: sid };
+        let closed = close(&fake.deps, request).await.unwrap();
+        assert_eq!(closed.deleted, deleted, "{key}: {value}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_reads_an_old_side_chats_transcript_after_its_fork_point() {
     let fake = Fake::with_conversation().await;
     {

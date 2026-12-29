@@ -1846,8 +1846,9 @@ with `…`), unless `title_manual` is set.
 
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
-answers `deleted: true`; one with messages stays (`deleted: false`). Clients
-call it when the person closes an empty side chat. **`keep`** removes
+answers `deleted: true`; one with messages, or with a draft in it
+(`session::set-draft`), stays (`deleted: false`). Clients call it when the person
+closes an empty side chat. **`keep`** removes
 `side_chat_of`, `side_chat_from`, `side_chat_lock`, `side_chat_fork_point` and
 the lock, and puts the conversation's `project_id` on it (`touch: false`): it
 becomes an ordinary conversation in the conversation's project.

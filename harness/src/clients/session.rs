@@ -383,6 +383,20 @@ impl SessionClient {
         })
     }
 
+    /// Whether something unsent is parked on the session: words or files in
+    /// its message box (`session::set-draft`).
+    pub async fn holds_draft(&self, session_id: &str) -> Result<bool, HarnessError> {
+        let response = self
+            .call("session::get", json!({ "session_id": session_id }))
+            .await?;
+        let meta = &response["meta"];
+        let has_words = meta["draft"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
+        let files = meta["draft_attachments"].as_array();
+        Ok(has_words || files.is_some_and(|files| !files.is_empty()))
+    }
+
     /// Every session `session::list` reports for `metadata` (a subset
     /// filter; `None` lists all), across all pages.
     pub async fn list_summaries(
