@@ -155,7 +155,8 @@ SHARED_TEST_SUPPORT = {
     "fp/Cargo.toml": ("workflow",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     "rbac-proxy/": ("identity",),
-    "secrets/": ("identity",),
+    # atlassian's keeps its token in the secrets worker.
+    "secrets/": ("atlassian", "identity"),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
