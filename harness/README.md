@@ -2977,8 +2977,7 @@ session leaves nothing there.
 
 An app that shows an item end takes no more live news of it. So a job that was
 only out of reach, and comes back after it was said to be `lost`, is another item
-(`added`), and so is one with the name (`job_id`) of an earlier one: an item's `id`
-is its job's, or `<job_id>~<n>` when the conversation may have shown that id before.
+(`added`), whose `id` is `<id of the lost one>~<n>`.
 
 `rev` never goes back, a restart included. Each change takes an item's to the
 clock, or one above the last, and the state holds a mark above all that was told

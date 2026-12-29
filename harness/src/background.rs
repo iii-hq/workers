@@ -414,6 +414,7 @@ impl Known {
     fn hear(&mut self, job: Job, at: Instant, now_ms: u64) -> Option<Change> {
         self.seen = self.seen.max(Some(at));
         self.missing_since = None;
+        self.forgotten = false;
         let untold = std::mem::take(&mut self.untold);
         if job.rev <= self.job.rev {
             // Notices may arrive out of order.
@@ -465,7 +466,7 @@ struct Conversation {
     /// No `rev` above this was told; see [`Conversation::reserve`].
     #[serde(default)]
     rev_reserved: u64,
-    /// By item: a job's own id, or `<id>~<n>` when an item had it before.
+    /// By item: a job's own id, or `<id>~<n>` for one back after it was lost.
     jobs: BTreeMap<String, Known>,
 }
 
@@ -477,65 +478,34 @@ impl Conversation {
         }
     }
 
-    /// What the shell of `namespace` said of a job at `at`: the items that
-    /// changed.
-    ///
-    /// An open app takes no more live news of an item that ended. So a job is
-    /// another item when an earlier one had its name (an agent may name its
-    /// job), and when it comes back after it was said to be lost.
+    /// What the shell of `namespace` said of a job at `at`: the item it changed.
+    /// `None`: nothing new.
     fn apply(
         &mut self,
         namespace: &str,
         job: Job,
         at: Instant,
         now_ms: u64,
-    ) -> Vec<(String, Change)> {
-        let named = self.jobs.iter_mut().filter(|(_, k)| k.job.id == job.id);
-        let mut named: Vec<(&String, &mut Known)> = named.collect();
-        named.sort_by_key(|(_, known)| known.n);
-        // A job is only its own shell's to speak of.
-        if named.iter().any(|(_, known)| known.namespace != namespace) {
-            return Vec::new();
-        }
-        let started = job.started_at_ms;
-        let same = named
-            .iter()
-            .rposition(|(_, known)| known.job.started_at_ms == started);
-        if let Some(i) = same {
-            // The shell answers for a name with the last job that has it.
-            let last = i + 1 == named.len();
-            let (id, known) = &mut named[i];
+    ) -> Option<(String, Change)> {
+        let mut id = job.id.clone();
+        let items = self.jobs.iter_mut().filter(|(_, k)| k.job.id == job.id);
+        if let Some((item, known)) = items.max_by_key(|(_, known)| known.n) {
             let lost = known.lost_at_ms.is_some();
-            if lost && known.seen >= Some(at) {
-                // From before its shell was seen without it.
-                return Vec::new();
+            // A job is only its own shell's to speak of. And this may be from
+            // before that shell was seen without it.
+            if known.namespace != namespace || (lost && known.seen >= Some(at)) {
+                return None;
             }
             if !(lost && job.state.is_live()) {
                 let change = known.hear(job, at, now_ms);
-                known.forgotten = !last;
-                return change.map(|c| (id.to_string(), c)).into_iter().collect();
+                return change.map(|change| (item.clone(), change));
             }
-        } else if named.iter().any(|(_, k)| k.job.started_at_ms > started) {
-            return Vec::new();
-        }
-        let mut changes = Vec::new();
-        for (id, known) in named {
+            // Its shell was only away. An open app takes no live news of an
+            // item that ended, so the job goes on as another.
             known.missing_since = None;
-            known.forgotten = true;
-            if known.state().is_live() {
-                // Its shell gave the name again without a word of its end.
-                known.lose(at, now_ms);
-                changes.push((id.clone(), Change::State));
-            }
+            id = format!("{id}~{}", self.last_n + 1);
         }
-        // With every item it ever had still here, nobody has seen the name.
-        let new = self.jobs.len() == self.last_n as usize && !self.jobs.contains_key(&job.id);
         self.last_n += 1;
-        let id = if new {
-            job.id.clone()
-        } else {
-            format!("{}~{}", job.id, self.last_n)
-        };
         let mut known = Known {
             n: self.last_n,
             namespace: namespace.to_string(),
@@ -549,8 +519,7 @@ impl Conversation {
         };
         known.raise(now_ms);
         self.jobs.insert(id.clone(), known);
-        changes.push((id, Change::Added));
-        changes
+        Some((id, Change::Added))
     }
 
     /// What the shells asked at `asked` answered for `sessions`: `None` for one
@@ -565,21 +534,20 @@ impl Conversation {
     ) -> Vec<(String, Change)> {
         let mut changes = Vec::new();
         for (namespace, jobs) in answers {
-            let listed: Option<BTreeSet<(String, u64)>> = jobs.as_ref().map(|jobs| {
-                let jobs = jobs.iter();
-                jobs.map(|job| (job.id.clone(), job.started_at_ms))
-                    .collect()
-            });
+            let listed: Option<BTreeSet<String>> = jobs
+                .as_ref()
+                .map(|jobs| jobs.iter().map(|job| job.id.clone()).collect());
             let mut jobs = jobs.unwrap_or_default();
             // The numbers follow the order they started in.
             jobs.sort_by_key(|job| job.started_at_ms);
             for job in jobs {
-                for (id, change) in self.apply(&namespace, job, asked, now_ms) {
-                    if change != Change::Output {
-                        changes.push((id, change));
-                    } else if let Some(known) = self.jobs.get_mut(&id) {
-                        known.untold = true;
+                match self.apply(&namespace, job, asked, now_ms) {
+                    Some((id, Change::Output)) => {
+                        if let Some(known) = self.jobs.get_mut(&id) {
+                            known.untold = true;
+                        }
                     }
+                    change => changes.extend(change),
                 }
             }
             for (id, known) in &mut self.jobs {
@@ -594,7 +562,7 @@ impl Conversation {
                         continue;
                     }
                     known.missing_since = None;
-                    if lost || jobs.contains(&(known.job.id.clone(), known.job.started_at_ms)) {
+                    if lost || jobs.contains(&known.job.id) {
                         continue;
                     }
                     // Its shell answers and has no such job: it restarted.
@@ -1261,7 +1229,8 @@ async fn on_job_changed(deps: &Deps, namespace: &str, event: Value) {
     let now_ms = now_ms();
     deps.background
         .change(&asked.root, asked.since, now_ms, |c| {
-            c.apply(namespace, job, heard, now_ms)
+            let change = c.apply(namespace, job, heard, now_ms);
+            change.into_iter().collect()
         });
 }
 

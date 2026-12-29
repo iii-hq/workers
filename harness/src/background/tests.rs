@@ -37,9 +37,9 @@ fn silence(ns: &str) -> Vec<(String, Option<Vec<Job>>)> {
     vec![(ns.into(), None)]
 }
 
-/// The one change of the item `id`.
-fn one(id: &str, change: Change) -> Vec<(String, Change)> {
-    vec![(id.into(), change)]
+/// The change of the item `id`.
+fn one(id: &str, change: Change) -> Option<(String, Change)> {
+    Some((id.into(), change))
 }
 
 fn states(c: &Conversation) -> Vec<(String, State, u64)> {
@@ -120,7 +120,7 @@ fn a_notice_out_of_order_changes_nothing() {
     );
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "running", 6)), at, NOW),
-        []
+        None
     );
     assert_eq!(
         c.apply("default", parsed(job("a", ROOT, "exited", 8)), at, NOW),
@@ -135,59 +135,8 @@ fn a_job_is_its_own_shell_s_to_speak_of() {
     let at = Instant::now();
     c.apply("default", parsed(job("a", ROOT, "running", 1)), at, NOW);
     let end = parsed(job("a", ROOT, "exited", 9));
-    assert_eq!(c.apply("other", end, at, NOW), []);
+    assert_eq!(c.apply("other", end, at, NOW), None);
     assert_eq!(states(&c), [("a".into(), State::Running, NOW)]);
-}
-
-/// An agent may name its job, and gives the name again once the shell worker
-/// restarted, or forgot the job that ended.
-#[test]
-fn a_name_given_again_is_another_job() {
-    let mut c = conversation();
-    let at = Instant::now();
-    let started = |state, rev, ms| {
-        let mut job = job("dev", ROOT, state, rev);
-        job["started_at_ms"] = json!(ms);
-        parsed(job)
-    };
-    let hear = |c: &mut Conversation, job| c.apply("default", job, at, NOW);
-    hear(&mut c, started("exited", 40, 1_000));
-    // An open app takes nothing that runs under the id of what ended.
-    assert_eq!(
-        hear(&mut c, started("running", 1, 3_000)),
-        one("dev~2", Change::Added)
-    );
-    let first = ("dev".into(), State::Exited, NOW);
-    let second = ("dev~2".into(), State::Running, NOW);
-    assert_eq!(states(&c), [first, second]);
-    assert_eq!(c.items(None)[1].n, 2);
-    // The shell answers for the name with the second.
-    assert!(!c.jobs["dev"].has_output() && c.jobs["dev~2"].has_output());
-    assert_eq!(
-        hear(&mut c, started("exited", 41, 1_000)),
-        one("dev", Change::Output)
-    );
-    assert!(!c.jobs["dev"].has_output());
-    let changes = c.compare(
-        &sessions(&[ROOT]),
-        vec![("default".into(), Some(vec![started("running", 1, 3_000)]))],
-        at + Duration::from_millis(1),
-        NOW,
-    );
-    assert!(changes.is_empty());
-    // Of one whose end nobody told: lost, as it had to end.
-    let changes = hear(&mut c, started("running", 1, 4_000));
-    let expected = [one("dev~2", Change::State), one("dev~3", Change::Added)].concat();
-    assert_eq!(changes, expected);
-    assert_eq!(states(&c)[1].1, State::Lost);
-    assert_eq!(hear(&mut c, started("running", 9, 500)), []);
-
-    // An app may still show what left the list.
-    c.jobs.clear();
-    assert_eq!(
-        hear(&mut c, started("running", 1, 5_000)),
-        one("dev~4", Change::Added)
-    );
 }
 
 #[test]
@@ -268,7 +217,7 @@ fn what_a_list_brings_first_is_told_once_by_the_shell_s_notice() {
     }
     let mut notice = |rev| c.apply("default", parsed(job("a", ROOT, "running", rev)), at, NOW);
     assert_eq!(notice(4), one("a", Change::Output));
-    assert_eq!(notice(5), []);
+    assert_eq!(notice(5), None);
     assert_eq!(states(&c), [("a".into(), State::Running, NOW + 4)]);
 }
 
@@ -339,7 +288,7 @@ fn a_shell_that_does_not_answer_has_a_moment_to_come_back() {
     // It was only away: the job is back, as another item, once.
     let lost = ("a".into(), State::Lost, 7_000);
     let changes = c.compare(&ids, answer("default", &running), at(80), 8_000);
-    assert_eq!(changes, one("a~2", Change::Added));
+    assert_eq!(changes, [("a~2".into(), Change::Added)]);
     let back = |rev| ("a~2".into(), State::Running, rev);
     assert_eq!(states(&c), [lost.clone(), back(8_000)]);
     let changes = c.compare(&ids, answer("default", &running), at(81), 8_000);
@@ -368,13 +317,13 @@ fn an_answer_from_before_the_loss_does_not_undo_it() {
     let at = |ms| first + Duration::from_millis(ms);
     c.compare(&ids, answer("default", &running), at(0), NOW);
     let changes = c.compare(&ids, answer("default", &[]), at(20), NOW + 1);
-    assert_eq!(changes, one("a", Change::State));
+    assert_eq!(changes, [("a".into(), Change::State)]);
     let lost = [("a".into(), State::Lost, NOW + 1)];
     let changes = c.compare(&ids, answer("default", &running), at(10), NOW + 2);
     assert_eq!((changes.len(), states(&c)), (0, lost.to_vec()));
     // Nor a notice its shell sent before, whose session took a while to find.
     let late = parsed(job("a", ROOT, "running", 5));
-    assert_eq!(c.apply("default", late, at(15), NOW + 2), []);
+    assert_eq!(c.apply("default", late, at(15), NOW + 2), None);
     assert_eq!(states(&c), lost);
 }
 
@@ -407,7 +356,7 @@ fn a_clock_that_went_back_takes_no_rev_back() {
             at,
             now_ms,
         );
-        assert_eq!(changes.len(), 1);
+        assert!(changes.is_some());
         c.reserve()
     };
     assert!(wrote(&mut c, 1, NOW), "never written down");
