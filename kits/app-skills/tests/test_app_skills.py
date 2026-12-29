@@ -1347,8 +1347,9 @@ class NativeUiTests(FakeEngineCase):
 
     def test_another_workspace_is_left_alone(self):
         for shell in SHELLS:
-            # The second has the app and would take an old SDK.
-            for n, has in enumerate(("packages:\n  - apps/*\n", "packages:\n  - native-ui\n")):
+            # The second has the app and would take an old SDK; the third takes the new one and leaves the app out.
+            for n, has in enumerate(("packages:\n  - apps/*\n", "packages:\n  - native-ui\n",
+                                     "packages:\n  - web\nminimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n")):
                 with self.subTest(shell=shell, has=has):
                     worker = self.work / f"m-{shell}-{n}"
                     worker.mkdir()
@@ -1357,6 +1358,16 @@ class NativeUiTests(FakeEngineCase):
                     self.assertEqual(code, 1, out)
                     self.assertTrue(out.startswith(f"stopped: {worker}/pnpm-workspace.yaml exists; add native-ui"), out)
                     self.assertEqual((worker / "pnpm-workspace.yaml").read_text(), has)
+
+    def test_a_workspace_that_has_the_app_and_the_sdk_is_used(self):
+        for shell in SHELLS:
+            for n, packages in enumerate(("\n  - web\n  - native-ui", '\n- "./native-ui"', " ['web', 'native-ui']")):
+                with self.subTest(shell=shell, packages=packages):
+                    worker = self.work / f"h-{shell}-{n}"
+                    worker.mkdir()
+                    ws = worker / "pnpm-workspace.yaml"
+                    ws.write_text(f"packages:{packages}\nminimumReleaseAgeExclude:\n  - '@iii-dev/native-ui'\n")
+                    self.assertEqual(self.run_block(shell, NUI_LAYOUT, WORKER=str(worker)), (0, f"workspace: {ws}\n"))
 
     def test_a_copy_of_the_sdk_is_named_and_kept(self):
         for shell in SHELLS:
