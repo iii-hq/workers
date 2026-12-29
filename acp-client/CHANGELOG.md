@@ -281,6 +281,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   name is. With more than one picture, each comes behind its name, for agents
   that take pictures. The prompt of a message without such a file is the same as
   before.
+- **Antigravity no longer updates itself when the worker starts it.** Kiro's
+  updater stays off for probes and session lists, which can interrupt an
+  install. An entry's `env` can override both defaults.
 - **Attached files of up to 200 MiB.** A file comes from session-manager in
   pieces of 8 MiB, straight to the disk, and is checked against its size and
   SHA-256; it was asked for whole, which one message carries up to 47 MiB. A

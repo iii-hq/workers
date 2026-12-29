@@ -295,7 +295,15 @@ fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
     let bare = [".exe", ".cmd"]
         .iter()
         .find_map(|end| program.strip_suffix(end));
-    let kilo = matches!(bare.unwrap_or(program), "kilo" | "kilocode")
+    let program = bare.unwrap_or(program);
+    match program {
+        // Antigravity checks for the word "true". Kiro can leave an
+        // installer half-written when a short check stops its process.
+        "agy" => return &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+        "kiro-cli" if spec.short => return &[("KIRO_NO_AUTO_UPDATE", "1")],
+        _ => {}
+    }
+    let kilo = matches!(program, "kilo" | "kilocode")
         // `npx`, or Node itself, runs the package named in its arguments.
         || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
     match kilo {
@@ -305,6 +313,8 @@ fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
 }
 
 pub struct SpawnSpec<'a> {
+    /// A probe or a session list. Sign-in also has no session, but can run for minutes.
+    pub short: bool,
     pub command: &'a str,
     pub args: &'a [String],
     pub env: &'a BTreeMap<String, String>,
@@ -656,6 +666,7 @@ mod tests {
             let mut words = line.split(' ').map(str::to_string);
             let command = words.next().unwrap();
             let env = env_of(&SpawnSpec {
+                short: false,
                 command: &command,
                 args: &words.collect::<Vec<_>>(),
                 env: &map(own),
@@ -791,6 +802,7 @@ mod tests {
         let path = std::env::var("PATH").ok();
         let printed = async |also: &[&str]| {
             let spec = SpawnSpec {
+                short: false,
                 command: "sh",
                 args: &args,
                 env: &env,
@@ -823,6 +835,7 @@ mod tests {
         let cwd = std::env::temp_dir();
         let path = std::env::var("PATH").ok();
         let spec = SpawnSpec {
+            short: false,
             command: "sh",
             args: &args,
             env: &env,

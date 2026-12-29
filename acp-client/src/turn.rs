@@ -685,6 +685,7 @@ impl Turn {
                 _ => Path::new(cwd),
             };
             let spec = SpawnSpec {
+                short: false,
                 command: &entry.command,
                 args: &entry.args,
                 env: &env,

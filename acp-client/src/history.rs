@@ -558,6 +558,7 @@ impl Manager {
         let deadline = Instant::now() + timings.history;
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(entry));
         let spec = SpawnSpec {
+            short: false,
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,
