@@ -204,6 +204,25 @@ describe('previous agents', () => {
   })
 })
 
+describe('the helpers summary', () => {
+  const summary = () => host.querySelector('p')?.textContent
+
+  it('counts folded helpers and updates while the row order is held', () => {
+    draw({ a1: 'working', a2: 'working', a3: 'done' })
+    expect(summary()).toBe('3 helpers: 2 at work, 1 done')
+    expect(ids()).toEqual(['a1', 'a2'])
+    pointer('pointerover', row('a1'))
+    draw({ a1: 'done', a2: 'working', a3: 'done', a4: 'working' })
+    expect(summary()).toBe('4 helpers: 2 at work, 2 done')
+    expect(ids()).toEqual(['a1', 'a2'])
+  })
+
+  it('shows no summary for one helper', () => {
+    draw({ a1: 'working' })
+    expect(host.querySelector('p')).toBeNull()
+  })
+})
+
 describe('opening a chat', () => {
   const main = vi.fn()
   let off = () => {}

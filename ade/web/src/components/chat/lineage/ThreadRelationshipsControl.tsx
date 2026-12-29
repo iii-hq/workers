@@ -22,6 +22,7 @@ import { useHarnessCatalog } from '@/lib/harnesses'
 import { openMentionSession } from '@/lib/mentions/open-session'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
+import { helperSummary } from './helper-summary'
 import { type LineageActions, LineageRow } from './LineageRow'
 import { type Lineage, lineageRowKind, lineageRows } from './lineage-tree'
 import { placeRows } from './places'
@@ -297,6 +298,7 @@ export function ThreadRelationshipsPanel({
   }
 
   const { current, previous } = placeRows(rows, places)
+  const summary = helperSummary(lineage)
   const arrived = lineageRows(rows).filter(
     ({ threadId }) => !places.has(threadId),
   ).length
@@ -304,6 +306,11 @@ export function ThreadRelationshipsPanel({
     current.filter((row) => kinds.includes(lineageRowKind(lineage, row)))
   return (
     <div ref={listRef} className="flex min-w-0 flex-col" {...holdProps}>
+      {summary ? (
+        <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
+          {summary}
+        </p>
+      ) : null}
       <ThreadLineageGroup
         label="Parent and forks"
         rows={ofKind('parent', 'fork')}
