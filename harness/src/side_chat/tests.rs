@@ -1141,6 +1141,9 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_knows_what_its_session_is_and_what_was_told_there() {
     let fake = Fake::with_conversation().await;
+    let mut main = main_record();
+    main.told_side_chat = true;
+    fake.put_turn(&main).await;
     let sid = fake.open().await.session_id;
     let session = fake.deps.session().await;
     let is_side_chat = async |id: &str| {
@@ -1168,8 +1171,10 @@ async fn a_turn_knows_what_its_session_is_and_what_was_told_there() {
     assert_eq!(is_side_chat(&sid).await, Some(false));
 
     // A copy of a pending decision names a conversation too.
-    let decision = MetaPatch::set(DECISION_KEY, json!("s_main/q_1"));
-    session.patch_meta(&sid, &decision).await.unwrap();
+    for (key, value) in [(SIDE_CHAT_OF, MAIN), (DECISION_KEY, "s_main/q_1")] {
+        let patch = MetaPatch::set(key, json!(value));
+        session.patch_meta(&sid, &patch).await.unwrap();
+    }
     assert_eq!(is_side_chat(&sid).await, None);
 }
 

@@ -15,8 +15,8 @@ pub const PLACE_NOTICE_KIND: &str = "side-chat";
 pub const PLACE_NOTICE: &str = "You are in a side chat that the person opened from another \
      conversation, which may still be running in the same folder. What was said before the side \
      chat was opened is there for you to know, not to go on with: leave that conversation's task \
-     alone unless the person asks you to work on it. What they ask for in this side chat, do as \
-     usual.";
+     alone unless the person asks you to work on it. Whatever they have asked for in this side \
+     chat is your task: do it, and carry on with it if you had already started.";
 /// Told once when the person kept the side chat as a conversation of its own.
 pub const KEPT_NOTICE: &str = "This is no longer a side chat: the person kept it as a \
      conversation of its own, so go on with whatever they ask here.";
