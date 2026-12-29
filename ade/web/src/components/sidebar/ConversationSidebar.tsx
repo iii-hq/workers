@@ -490,8 +490,8 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing, archive, (id, done) =>
-    onArchiving?.(id, done, awakeOrder()),
+  const undoable = useUndoableList(pins, filing, archive, (id, refused) =>
+    onArchiving?.(id, refused, awakeOrder()),
   )
   /* The Archived section holds the engine's archive and what this browser
      filed by itself. */
