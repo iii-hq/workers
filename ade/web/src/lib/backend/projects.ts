@@ -25,6 +25,7 @@ import {
   parseProjectClone,
   parseProjectRepository,
 } from '@/lib/backend/project-clone-status'
+import type { ProjectWorktree } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
@@ -142,6 +143,11 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /**
+   * Whether its new chats get a git worktree, as the engine sent it (read it
+   * with `parseProjectWorktree`; absent is `inherit`).
+   */
+  worktree?: unknown
   /** How far its clone is, while its repository is being cloned or could not be. */
   clone?: ProjectClone
   /** What there is to know about the repository it was cloned from. */
@@ -249,6 +255,7 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  if ('worktree' in record) project.worktree = record.worktree
   const clone = parseProjectClone(record.clone)
   if (clone) project.clone = clone
   const repository = parseProjectRepository(record.repository)
@@ -301,6 +308,8 @@ export async function createProject(input: {
   autocompact?: AutocompactSetting
   /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
   skip_permissions?: ProjectSkipPermissions
+  /** New chats in git worktrees; the harness stores `inherit` without it. */
+  worktree?: ProjectWorktree
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -316,6 +325,7 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  worktree?: ProjectWorktree
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -328,6 +338,7 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.worktree !== undefined) payload.worktree = input.worktree
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -480,6 +491,7 @@ export interface ProjectErrorDisplay {
     | 'account'
     | 'autocompact'
     | 'skipPermissions'
+    | 'worktree'
     | 'form'
   message: string
 }
@@ -559,6 +571,9 @@ export function describeProjectError(
       }
       if (parsed.field?.startsWith('skip_permissions')) {
         return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      if (parsed.field?.startsWith('worktree')) {
+        return { field: 'worktree', message: said ?? errText(err) }
       }
       return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':

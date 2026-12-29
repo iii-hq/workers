@@ -26,7 +26,12 @@ export interface NewChatPlace {
   folders: readonly string[]
   lastUsedAt: number
   searchTerms: readonly string[]
+  /** What taking it means, before its path: two rows can name one project. */
+  verb?: string
 }
+
+/** The folder a chat goes on in, as a row beside its project's own. */
+const KEPT_ID = 'own'
 
 export const NO_PROJECT_PLACE: NewChatPlace = {
   id: 'none',
@@ -104,11 +109,24 @@ export function newChatPlaces(
 
 /** Where this chat is now; null while it has no folder and nothing was said. */
 export function currentPlace(
-  chat: Pick<Conversation, 'workingDir' | 'projectId' | 'noProject'>,
+  chat: Pick<
+    Conversation,
+    'workingDir' | 'keepFolder' | 'projectId' | 'noProject'
+  >,
   projects: readonly ChatProject[],
   savedFolders: readonly SavedFolder[],
 ): NewChatPlace | null {
   if (chat.noProject) return NO_PROJECT_PLACE
+  const place = placeOf(chat, projects, savedFolders)
+  // A row of its own: the same project below it is a fresh start there.
+  return place && chat.keepFolder ? { ...place, id: KEPT_ID } : place
+}
+
+function placeOf(
+  chat: Pick<Conversation, 'workingDir' | 'projectId'>,
+  projects: readonly ChatProject[],
+  savedFolders: readonly SavedFolder[],
+): NewChatPlace | null {
   const dir = chat.workingDir
   const project =
     projects.find((p) => p.id === chat.projectId) ??
@@ -221,6 +239,49 @@ export function markedPlace(
     if (last && last.lastUsedAt > 0) return { place: last, own: false }
   }
   return own
+}
+
+/**
+ * The rows with the chat's own place among them, so a search finds it. A kept
+ * folder stands right before the project it belongs to, and each says what
+ * taking it means. Whatever finds the project finds the kept one first: Enter
+ * must not leave the kept folder by accident.
+ */
+export function withOwnPlace(
+  places: readonly NewChatPlace[],
+  marked: MarkedPlace | null,
+): { places: NewChatPlace[]; marked: MarkedPlace | null } {
+  if (!marked?.own) return { places: [...places], marked }
+  const own = marked.place
+  if (own.id !== KEPT_ID)
+    return {
+      places: places.map((place) => (place.id === own.id ? own : place)),
+      marked,
+    }
+  const isTwin = (place: NewChatPlace) =>
+    place.kind === own.kind &&
+    (own.projectId === undefined
+      ? place.folders[0] === own.folders[0]
+      : place.projectId === own.projectId)
+  const twin = places.find(isTwin)
+  const kept: NewChatPlace = {
+    ...own,
+    ...(twin ? { verb: 'Keep working in' } : {}),
+    searchTerms: [
+      ...(twin ?? own).searchTerms,
+      ...own.folders.slice(0, 1).map(tildePath),
+    ],
+  }
+  return {
+    places: twin
+      ? places.flatMap((place) =>
+          isTwin(place)
+            ? [kept, { ...place, verb: 'Start fresh from' }]
+            : place,
+        )
+      : [kept, ...places],
+    marked: { ...marked, place: kept },
+  }
 }
 
 /** The list as it is drawn. "No project" is always in it, whatever is typed. */

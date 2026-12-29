@@ -77,7 +77,13 @@ export function usePickedProject({
   useEffect(() => {
     if (!picked || (!left && !deleted)) return
     setPicked(null)
-    if (chat && picked.named && chat.projectId === projectId) {
+    // A worktree picked by hand lies outside its project all the same.
+    if (
+      chat &&
+      picked.named &&
+      !chat.keepFolder &&
+      chat.projectId === projectId
+    ) {
       const project = projectOf(chat.workingDir, projects)
       onMoveToProject(picked.chatId, project?.id ?? NO_PROJECT)
     }

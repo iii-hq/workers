@@ -174,6 +174,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 }
 
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
+const NEW_CHAT_DRAFT_OWNER_KEY = 'iii-chat-new-draft-owner'
 const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
 
 /** What was typed in the new chat: a local draft with no session yet, so
@@ -187,15 +188,32 @@ export function loadNewChatDraft(): string {
   }
 }
 
-/** `noProject`: that chat was set to "No project", and still is when its text
-    comes back. */
-export function saveNewChatDraft(text: string, noProject = false): void {
+/** The chat it was typed in. */
+export function loadNewChatDraftOwner(): string {
   try {
-    if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
-    else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
-    if (text)
-      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
-    else localStorage.removeItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
+    return localStorage.getItem(NEW_CHAT_DRAFT_OWNER_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** `chatId`: the chat it is typed in. `noProject`: that chat was set to "No
+    project", and still is when its text comes back. */
+export function saveNewChatDraft(
+  text: string,
+  {
+    chatId = '',
+    noProject = false,
+  }: { chatId?: string; noProject?: boolean } = {},
+): void {
+  const keep = (key: string, value: string) => {
+    if (text && value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  }
+  try {
+    keep(NEW_CHAT_DRAFT_KEY, text)
+    keep(NEW_CHAT_DRAFT_OWNER_KEY, chatId)
+    keep(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
   } catch {
     /* best-effort */
   }

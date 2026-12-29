@@ -218,6 +218,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** The chat's folder choice (see ChatContextPanel). */
   folder?: ChatFolderChoice
+  /** Open a new chat in this chat's folder (see ChatContextPanel). */
+  onNewChatHere?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -265,6 +267,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   folder,
+  onNewChatHere,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -1001,6 +1004,7 @@ export function ChatAside({
       folder={folder}
       branchAsked={branchAsked}
       onBranchAsked={setBranchAsked}
+      onNewChatHere={onNewChatHere}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

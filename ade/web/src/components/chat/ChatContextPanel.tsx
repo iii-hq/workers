@@ -245,6 +245,8 @@ interface ChatContextPanelProps {
   /** The palette asks for the branch, until the Project section has taken it. */
   branchAsked?: boolean
   onBranchAsked?: (asked: boolean) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -381,6 +383,7 @@ export function ChatContextPanel({
   folder,
   branchAsked = false,
   onBranchAsked,
+  onNewChatHere,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -1163,6 +1166,12 @@ export function ChatContextPanel({
                   />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
+                  {onNewChatHere ? (
+                    <DropdownMenuItem onSelect={onNewChatHere}>
+                      <Plus aria-hidden className="size-4 text-ink-faint" />
+                      New chat in this folder
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuItem
                     onSelect={() =>
                       requestPanelOpen({

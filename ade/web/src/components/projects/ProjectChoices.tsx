@@ -20,6 +20,7 @@ import { ProjectDot } from '@/components/projects/ProjectDot'
 import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyHint } from '@/components/ui/KeyHint'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { tildePath } from '@/lib/backend/projects'
 import { bindingsFor, matchDigitIndex } from '@/lib/keybindings/registry'
 import type { NewChatPlace } from '@/lib/new-chat-places'
@@ -322,11 +323,19 @@ function ChoiceRow({
         >
           {place.name}
         </span>
-        <span className="truncate text-xs text-muted-foreground">
-          {place.folders[0]
-            ? tildePath(place.folders[0])
-            : 'The chat isn’t part of a project'}
-        </span>
+        {place.verb && place.folders[0] ? (
+          // The words tell two rows of one project apart, so the path gives way.
+          <span className="flex min-w-0 gap-1 text-xs text-muted-foreground">
+            <span className="shrink-0">{place.verb} </span>
+            <MiddleTruncatePath path={tildePath(place.folders[0])} />
+          </span>
+        ) : (
+          <span className="truncate text-xs text-muted-foreground">
+            {place.folders[0]
+              ? tildePath(place.folders[0])
+              : 'The chat isn’t part of a project'}
+          </span>
+        )}
       </span>
       {number > 0 ? (
         <KeyHint

@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   activate: null as unknown as (dir: string) => Promise<unknown>,
   phone: false,
   gone: () => {},
+  start: async (): Promise<null> => null,
   controls: [
     {
       id: 'branch',
@@ -54,6 +55,11 @@ vi.mock('@/lib/backend/folders', async (importOriginal) => ({
     name: path,
     last_used_at: 2,
   }),
+}))
+// Where the chat works is decided here; the harness is not asked for a worktree.
+vi.mock('@/lib/chat-start', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  startNewChat: () => mocks.start(),
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -199,6 +205,7 @@ beforeEach(() => {
   picked = []
   mocks.phone = false
   mocks.gone = vi.fn()
+  mocks.start = async () => null
   mocks.activate = async (path) => ({ status: 'valid', path })
   let draftText: string | undefined
   mocks.ctx = {
@@ -277,6 +284,23 @@ describe('the folder row', () => {
     // The session is there, the message waits for the folder's check.
     expect(row()).toBeNull()
     await act(async () => checked({ status: 'valid', path: '/work/repo' }))
+    await settle()
+    expect(row()).toBeNull()
+  })
+
+  // Prevents: the row back on top of the box, with the branch of the folder,
+  // for as long as the chat's worktree is being made.
+  it('is not there while the chat gets its worktree', async () => {
+    let made = () => {}
+    mocks.start = () =>
+      new Promise((resolve) => {
+        made = () => resolve(null)
+      })
+    await open(newChat, { stream: async function* () {} })
+    await send('Hello')
+    expect(row()).toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
+    await act(async () => made())
     await settle()
     expect(row()).toBeNull()
   })

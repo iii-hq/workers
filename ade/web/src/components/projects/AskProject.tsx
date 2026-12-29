@@ -40,6 +40,7 @@ import {
   newChatPlaces,
   placeGroups,
   placeWasChosen,
+  withOwnPlace,
 } from '@/lib/new-chat-places'
 import {
   closeNewChatPage,
@@ -164,13 +165,7 @@ export function AskProject({
       lastWasNone: asked.lastWasNone,
       foldersRead: asked.foldersRead,
     })
-    return {
-      // Found by a search, it is still the place the chat is in.
-      places: all.map((place) =>
-        top?.own && place.id === top.place.id ? top.place : place,
-      ),
-      marked: top,
-    }
+    return withOwnPlace(all, top)
   }, [projects, asked])
   const { groups, matched } = useMemo(
     () => placeGroups(places, marked, query),
