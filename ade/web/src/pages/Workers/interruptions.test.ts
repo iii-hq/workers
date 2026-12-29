@@ -46,10 +46,10 @@ describe('what an update interrupts, in words', () => {
 
   it('names one chat, and says when it waits for an answer', () => {
     expect(said(found([chat('Read the logs')]))).toBe(
-      "“Read the logs” (Codex) is working. This ends it, and it doesn't go on by itself.",
+      "“Read the logs” (Codex) stops working and doesn't go on by itself.",
     )
     expect(said(found([chat('', { waiting: 'question' })]))).toBe(
-      "A chat without a name (Codex) waits for your answer. This ends it, and it doesn't go on by itself.",
+      "A chat without a name (Codex) waits for your answer. Its question goes away, and it doesn't go on by itself.",
     )
   })
 
@@ -58,7 +58,7 @@ describe('what an update interrupts, in words', () => {
       chat(title, i < 2 ? { waiting: 'question' } : {}),
     )
     expect(said(found(chats))).toBe(
-      "5 chats are working: “A” (Codex), “B” (Codex), “C” (Codex) and 2 more. This ends them, and they don't go on by themselves. 2 of them wait for your answer.",
+      "5 chats stop working and don't go on by themselves: “A” (Codex), “B” (Codex), “C” (Codex) and 2 more. 2 of them wait for your answer, and their questions go away.",
     )
   })
 
@@ -141,7 +141,7 @@ describe('reading it', () => {
   it('knows the worker of a container with another name', () => {
     const declared = [
       container('agents', { ref: 'iii-hq/acp-client' }),
-      container('ide'),
+      container('ide', { source: 'path', ref: '/w/ide/iii.toml' }),
       container('mine', { source: 'path', ref: '/w/other/' }),
     ]
     expect(workersOf(['agents', 'ide', 'mine', 'gone'], declared)).toEqual([

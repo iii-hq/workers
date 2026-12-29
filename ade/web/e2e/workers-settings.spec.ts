@@ -6738,9 +6738,12 @@ test('a restart says which chats and commands it interrupts, and asks only then'
   })
   await restart.click()
   await expect(dialog).toContainText('Restart agent?')
-  await expect(dialog).toContainText(
-    "“Read the logs” (Codex) waits for your answer. This ends it, and it doesn't go on by itself. 2 background commands end. 1 open terminal closes.",
-  )
+  for (const line of [
+    "“Read the logs” (Codex) waits for your answer. Its question goes away, and it doesn't go on by itself.",
+    '2 background commands end.',
+    '1 open terminal closes.',
+  ])
+    await expect(dialog.getByText(line, { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   expect(await restarts()).toBe(1)

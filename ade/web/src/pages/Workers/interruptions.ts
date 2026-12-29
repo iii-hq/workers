@@ -32,7 +32,10 @@ export function workersOf(
   declared: readonly DeclaredContainer[],
 ): string[] {
   const all = names.flatMap((name) => {
-    const reference = declared.find((c) => c.name === name)?.ref
+    // A path is the worker's folder, or the manifest in it.
+    const reference = declared
+      .find((c) => c.name === name)
+      ?.ref.replace(/\/[^/]+\.(toml|ya?ml|json)$/, '')
     const worker = reference?.split('/').filter(Boolean).pop()
     return worker ? [name, worker] : [name]
   })
@@ -105,7 +108,7 @@ function listed(chats: readonly Chat[]): string {
   return names.length ? `${names.join(', ')} and ${last}` : (last ?? '')
 }
 
-/** What a person reads before they agree: one sentence for each thing that happens. */
+/** What a person reads before they agree: one line for each thing that happens. */
 export function interruptionSentences(
   found: Interruptions,
   stop: boolean,
@@ -115,19 +118,21 @@ export function interruptionSentences(
   const sentences: string[] = []
 
   const ends = of('ends')
-  if (ends.length) {
-    const waiting = ends.filter((chat) => chat.waiting).length
+  const waiting = ends.filter((chat) => chat.waiting).length
+  if (ends.length === 1)
     sentences.push(
-      ends.length === 1
-        ? `${listed(ends)} ${waiting ? 'waits for your answer' : 'is working'}. This ends it, and it doesn't go on by itself.`
-        : `${ends.length} chats are working: ${listed(ends)}. This ends them, and they don't go on by themselves.`,
+      waiting
+        ? `${listed(ends)} waits for your answer. Its question goes away, and it doesn't go on by itself.`
+        : `${listed(ends)} stops working and doesn't go on by itself.`,
     )
-    if (ends.length > 1 && waiting)
-      sentences.push(
-        waiting === 1
-          ? '1 of them waits for your answer.'
-          : `${waiting} of them wait for your answer.`,
-      )
+  if (ends.length > 1) {
+    const questions =
+      waiting === 1
+        ? ' 1 of them waits for your answer, and its question goes away.'
+        : ` ${waiting} of them wait for your answer, and their questions go away.`
+    sentences.push(
+      `${ends.length} chats stop working and don't go on by themselves: ${listed(ends)}.${waiting ? questions : ''}`,
+    )
   }
   const mayEnd = of('may_end')
   if (mayEnd.length) sentences.push(`${listed(mayEnd)} may end with an error.`)

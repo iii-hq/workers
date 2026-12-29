@@ -365,9 +365,14 @@ function WorkersPage({
                 description: (
                   <>
                     {options.description}
-                    <span className="mt-2 block text-foreground">
-                      {sentences.join(' ')}
-                    </span>
+                    {sentences.map((sentence) => (
+                      <span
+                        key={sentence}
+                        className="mt-2 block text-foreground"
+                      >
+                        {sentence}
+                      </span>
+                    ))}
                   </>
                 ),
               }
