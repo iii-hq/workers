@@ -37,6 +37,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::answer_first;
 use crate::approvals::{APPROVALS_REF, APPROVALS_SECRET, Approvals, is_fingerprint};
 use crate::auth::{self, Minter, PendingLogins, token_request_body};
 use crate::config::{
@@ -44,7 +45,7 @@ use crate::config::{
     check_url_text, fingerprint,
 };
 use crate::credential_store::{SCOPE_REFUSED, SESSION_CHANGED, VaultCredentialStore};
-use crate::forms::{Account, Forms, Question, calling_session};
+use crate::forms::{Account, AnswerFirstStatus, Before, Forms, Question, calling_session};
 use crate::functions::SecretChange;
 use crate::host::{EventKind, Handler, Host, ServerEvent};
 use crate::managed::scopes::Ceiling;
@@ -2797,7 +2798,7 @@ impl Manager {
         });
         Arc::new(Manager {
             control: crate::managed::Control::new(policy),
-            forms: Forms::new(host.clone(), opts.timings.form),
+            forms: Forms::new(host.clone(), approvals.clone(), opts.timings.form),
             host,
             approvals,
             opts,
@@ -2904,7 +2905,22 @@ impl Manager {
             }
         };
         // Before the waits below: a function taken off the list answers no more.
-        self.forms.set_first(&raw.1);
+        let before = self.forms.set_first(&raw.1);
+        if matches!(before, Before::TakenAway | Before::NotKnown) {
+            let (host, approvals) = (self.host.clone(), self.approvals.clone());
+            let forget = tokio::spawn(async move {
+                let key = answer_first::APPROVAL_KEY;
+                if let Err(e) = approvals.forget(&*host, key).await {
+                    tracing::warn!(
+                        "forgetting the approval of a removed `answer_first` failed: {e}"
+                    );
+                }
+            });
+            // A start doesn't wait for a vault that may be away.
+            if before == Before::TakenAway {
+                let _ = forget.await;
+            }
+        }
         // Only one configuration writer runs at a time. Wait for sessions
         // on changed names before taking the map lock, so a queued edit of
         // one server cannot stall a callback on an unrelated server.
@@ -3039,6 +3055,32 @@ impl Manager {
             }
         }
         Ok(())
+    }
+
+    /// `answer_first` as it is now, with the fingerprint that approves it.
+    pub fn answer_first(&self) -> AnswerFirstStatus {
+        self.forms.first_status()
+    }
+
+    /// Approves exactly the list whose fingerprint the person was shown. One
+    /// that changed since is refused.
+    pub async fn approve_answer_first(&self, fingerprint: &str) -> Result<(), String> {
+        let now = self.answer_first();
+        if let Some(why) = now.problem {
+            return Err(format!("`answer_first` can't be used: {why}"));
+        }
+        if now.answer_first.as_array().is_none_or(Vec::is_empty) {
+            return Err("no `answer_first` is configured".into());
+        }
+        if now.fingerprint != fingerprint {
+            return Err(format!(
+                "`answer_first` is not the list with this fingerprint. Read it again with {}, then approve it",
+                crate::functions::ANSWER_FIRST_GET
+            ));
+        }
+        self.approvals
+            .approve(&*self.host, answer_first::APPROVAL_KEY, fingerprint)
+            .await
     }
 
     /// Starts the server again with a fresh backoff and budget. A disabled,

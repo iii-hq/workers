@@ -371,6 +371,15 @@ iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "c
 ]}
 ```
 
+**None of it counts until a person approved the list**, as with a server's entry: whoever may write the configuration must not name the function that says yes in your place. Read the list with its fingerprint, then approve exactly that one:
+
+```bash
+iii call mcp-client::answer-first::get
+iii call mcp-client::answer-first::approve --json '{"fingerprint": "<fingerprint>"}'
+```
+
+A changed list has to be approved again, and one that was taken out loses its approval. Until then every form waits for a person, and the worker's log says so. The approval stands with those of the servers in the vault secret `MCP_CLIENT_APPROVALS`.
+
 | Field | Meaning |
 |---|---|
 | `function_id` | The function to call, in this worker's namespace. Not an `mcp::*` or `mcp-client::*` function. |
@@ -388,7 +397,7 @@ All functions that match are called at the same time with `{server, tool, parts}
 
 When a function answers, no form opens, `mcp-client::on-forms-changed` is not raised, and the tool call returns what the server says to it, like any other call. A further form of the same call goes to the functions first too, also when a person answered the one before. If the server is not connected any more, an `accept` leaves the form to the person. If it turns the answer away unread, the call fails and nothing was done. The log has the same two lines as for a person's answer, with `function` and its id in place of `by`; a form that never opened has an id there that is listed nowhere.
 
-A list with a mistake in it, such as an unknown field, is not used at all: the worker logs an error and every form waits for a person. A change takes effect at once and reconnects nothing. The forms of managed accounts are never sent to these functions.
+A list with a mistake in it, such as an unknown field, is not used at all: the worker logs an error and every form waits for a person. Every other change takes effect once it is approved and reconnects nothing; a function taken off the list is asked no more at once. The forms of managed accounts are never sent to these functions.
 
 Name only functions of workers you run yourself: a function with `may_answer` answers in your place.
 
@@ -459,7 +468,7 @@ References are rewritten into the two forms this worker reads, because the confi
 
 - An entry runs only after an operator approved exactly that entry. A changed entry is `unapproved` until `mcp-client::servers::approve`: nothing connects and no secret is read. Turning `disabled` on or off needs no new approval. Approvals live in the vault secret `MCP_CLIENT_APPROVALS`.
 - Agents cannot call `mcp-client::*`: the harness, `fp::pipe`, `fp::batch` and `code-runner` refuse the prefix, so an agent cannot approve an entry. This is the protection. An external MCP client reaches these functions only as far as `mcp-server`'s access policy allows: keep `mcp-client::*` out of it.
-- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. And it can name a function in `answer_first` that answers forms in the person's place. Such a change takes effect at once, with no new approval and no warning.
+- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. Such a change takes effect at once, with no new approval and no warning. Only a function it names in `answer_first` is not asked before a person approved the list.
 - A change to `MCP_CLIENT_APPROVALS` that the worker did not make puts every server back to `unapproved` and logs a warning. This lasts until the worker restarts: at start it trusts what is stored.
 - Inside `fp::pipe`, `fp::batch` and code-runner guest code, the approval gate sees only the outer call. Approving it, or answering "always" for it, approves every MCP write in it.
 - `fp::pipe` and `fp::batch` check every `::` suffix of a step id, so an MCP tool is refused as a step when `<server>::<tool>` is itself an id `fp` refuses (the list is `forbidden_unprefixed_step` in [`fp/src/pipe.rs`](https://github.com/iii-hq/workers/blob/main/fp/src/pipe.rs)). Every tool of a server named `harness`, `configuration`, `oauth`, `router`, `provider`, `run`, `approval`, `stream`, `iii`, `hook-fanout`, `mesh-node` or `mcp-client` is refused, and every tool of `session` other than its reads. Single ids are refused too, among them `workflow::start`, `workflow-result::submit`, `state::claim-namespace`, `database` tools other than `query` while the approval gate runs, and any tool named `on-config-change`. Such a server works everywhere else: pick another name to use its tools as steps.

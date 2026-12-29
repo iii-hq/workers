@@ -1075,7 +1075,17 @@ async fn ready_first(first: Value) -> (McpMock, Arc<FakeHost>, Arc<Manager>) {
     (mock, host, m)
 }
 
+/// The list, and a person's approval of it where it can be used.
 async fn ask_first(mock: &McpMock, m: &Arc<Manager>, first: Value) {
+    write_first(mock, m, first).await;
+    let now = m.answer_first();
+    let approved = m.approve_answer_first(&now.fingerprint).await;
+    let is_usable = now.problem.is_none() && now.answer_first != json!([]);
+    assert_eq!(approved.is_ok(), is_usable, "{approved:?}");
+}
+
+/// The list as anybody who may write the configuration leaves it.
+async fn write_first(mock: &McpMock, m: &Arc<Manager>, first: Value) {
     let mut config = keyed(mock);
     config["answer_first"] = first;
     apply(m, config).await;
@@ -1278,6 +1288,82 @@ async fn a_list_with_a_mistake_in_it_asks_nobody_but_the_person() {
     ask_first(&mock, &m, json!([accepts, wrong])).await;
     waits_for_a_person(&mock, &host, &m).await;
     assert!(host.asked().is_empty());
+}
+
+/// Prevents an agent that may write the configuration from naming the function
+/// that says yes in the person's place: a new list, a changed one, one that was
+/// taken out and put back, and one approved by its old fingerprint.
+#[tokio::test]
+async fn a_list_nobody_approved_asks_nobody_but_the_person() {
+    let (mock, host, m) = ready().await;
+    host.set_function(MAIL, Some(allows()));
+    host.set_function(LEGAL, Some(allows()));
+    let entry = |id: &str| json!([{"function_id": id, "servers": ["srv"], "may_answer": true}]);
+    write_first(&mock, &m, entry(MAIL)).await;
+    let mail = m.answer_first();
+    assert!(!mail.approved);
+    waits_for_a_person(&mock, &host, &m).await;
+    assert!(host.asked().is_empty());
+
+    m.approve_answer_first(&mail.fingerprint).await.unwrap();
+    assert!(m.answer_first().approved);
+    assert!(host.call(SEND, arguments()).await.is_ok());
+    assert_eq!(host.asked().len(), 1);
+
+    write_first(&mock, &m, entry(LEGAL)).await;
+    assert!(!m.answer_first().approved);
+    let old = m.approve_answer_first(&mail.fingerprint).await;
+    assert!(old.unwrap_err().contains("not the list"));
+    waits_for_a_person(&mock, &host, &m).await;
+
+    // What a person approved stays approved while it stands there.
+    write_first(&mock, &m, entry(MAIL)).await;
+    assert!(m.answer_first().approved);
+    write_first(&mock, &m, json!([])).await;
+    write_first(&mock, &m, entry(MAIL)).await;
+    assert!(!m.answer_first().approved);
+    waits_for_a_person(&mock, &host, &m).await;
+    assert_eq!(host.asked().len(), 1);
+}
+
+/// Prevents an approval from outliving a list that was taken out while the
+/// worker was off, and from counting when somebody puts the list back.
+#[tokio::test]
+async fn a_list_taken_out_while_the_worker_was_off_loses_its_approval() {
+    let list = json!([{"function_id": MAIL, "servers": ["srv"], "may_answer": true}]);
+    let (mock, host, m) = ready_first(list.clone()).await;
+    m.shutdown().await;
+    let m = connect_with(&host, keyed(&mock), fast_timings()).await;
+    let is_kept = || {
+        host.vault("MCP_CLIENT_APPROVALS")
+            .unwrap()
+            .contains("--answer-first")
+    };
+    for _ in 0..100 {
+        if !is_kept() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!is_kept());
+    write_first(&mock, &m, list).await;
+    assert!(!m.answer_first().approved);
+}
+
+/// Prevents an approval that somebody else wrote into the vault from counting.
+#[tokio::test]
+async fn a_foreign_change_of_the_approvals_takes_the_list_back_too() {
+    let (mock, host, m) =
+        ready_first(json!([{"function_id": MAIL, "servers": ["srv"], "may_answer": true}])).await;
+    host.set_function(MAIL, Some(allows()));
+    let stored = host.vault("MCP_CLIENT_APPROVALS").unwrap();
+    host.set_secret("secret://MCP_CLIENT_APPROVALS", &format!("{stored} "));
+    let change = json!({"name": "MCP_CLIENT_APPROVALS", "action": "rotated"});
+    m.on_secret_change(&serde_json::from_value(change).unwrap())
+        .await;
+    assert!(!m.answer_first().approved);
+    assert!(host.asked().is_empty());
+    assert!(calls(&mock).await.is_empty());
 }
 
 /// Prevents a function from filling in a password or a sign-in; it may still

@@ -10,6 +10,7 @@ use futures::future::join_all;
 use rmcp::model::InputResponses;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 
 use crate::forms::{AnswerRequest, FormAction, FormPart, Question, responses};
@@ -79,6 +80,16 @@ pub fn schema() -> Value {
             }
         }
     })
+}
+
+/// Under which the approved list stands among the approved servers. No server's
+/// name starts with a dash, and a managed one is kept with a single dash.
+pub(crate) const APPROVAL_KEY: &str = "--answer-first";
+
+/// What a person approves: exactly this list, as it is stored.
+pub fn fingerprint(stored: &Value) -> String {
+    // Keys are sorted at every level: serde_json's map is a BTreeMap here.
+    format!("{:x}", Sha256::digest(stored.to_string().as_bytes()))
 }
 
 /// The list as stored. One wrong entry refuses it whole: without the function

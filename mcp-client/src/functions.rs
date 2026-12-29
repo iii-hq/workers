@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::auth;
 use crate::config::{Effects, Issue, check_entry};
-use crate::forms::{AnswerRequest, AnswerResponse, FormsList};
+use crate::forms::{AnswerFirstStatus, AnswerRequest, AnswerResponse, FormsList};
 use crate::host::{EventKind, FormEvent, Host, ServerEvent};
 use crate::managed;
 use crate::server::{LoginStart, Logs, Manager, ServersList, State};
@@ -26,6 +26,8 @@ pub const MANAGED_REMOVE: &str = "mcp-client::managed::remove";
 pub const MANAGED_LIST: &str = "mcp-client::managed::list";
 pub const SERVERS_LIST: &str = "mcp-client::servers::list";
 pub const SERVERS_APPROVE: &str = "mcp-client::servers::approve";
+pub const ANSWER_FIRST_GET: &str = "mcp-client::answer-first::get";
+pub const ANSWER_FIRST_APPROVE: &str = "mcp-client::answer-first::approve";
 pub const SERVERS_RECONNECT: &str = "mcp-client::servers::reconnect";
 pub const PROCESS_LOGS: &str = "mcp-client::process::logs";
 pub const CONFIG_VALIDATE: &str = "mcp-client::config::validate";
@@ -55,7 +57,7 @@ const OPERATOR: Flags = Flags {
 
 /// One row per function `register_all` registers. A function whose payloads
 /// carry a credential or a person's content is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 20] = [
+const FLAGS: [(&str, Flags); 22] = [
     (
         MANAGED_BINDING,
         Flags {
@@ -93,6 +95,8 @@ const FLAGS: [(&str, Flags); 20] = [
     ),
     (SERVERS_LIST, OPERATOR),
     (SERVERS_APPROVE, OPERATOR),
+    (ANSWER_FIRST_GET, OPERATOR),
+    (ANSWER_FIRST_APPROVE, OPERATOR),
     (SERVERS_RECONNECT, OPERATOR),
     (
         PROCESS_LOGS,
@@ -219,6 +223,12 @@ pub struct ApproveRequest {
     /// The fingerprint `config::validate` gave for the entry; without it, the
     /// entry as loaded.
     pub fingerprint: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ApproveFirstRequest {
+    /// The fingerprint `mcp-client::answer-first::get` gave for the list.
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -559,6 +569,16 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
             schema_value::<ApproveResponse>(),
         ),
         (
+            ANSWER_FIRST_GET,
+            schema_value::<EmptyRequest>(),
+            schema_value::<AnswerFirstStatus>(),
+        ),
+        (
+            ANSWER_FIRST_APPROVE,
+            schema_value::<ApproveFirstRequest>(),
+            schema_value::<ApproveResponse>(),
+        ),
+        (
             SERVERS_RECONNECT,
             schema_value::<SessionRequest>(),
             schema_value::<StateResponse>(),
@@ -733,6 +753,31 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
                     )
                     .await?;
                 m.approve(&request.server, request.fingerprint.as_deref())
+                    .await
+                    .map_err(Error::Handler)?;
+                Ok::<ApproveResponse, Error>(ApproveResponse { approved: true })
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        ANSWER_FIRST_GET,
+        "The functions that are asked about a server's form before a person is (`answer_first`), whether a person approved the list, and the fingerprint that approves it.",
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move { Ok::<AnswerFirstStatus, Error>(m.answer_first()) }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        ANSWER_FIRST_APPROVE,
+        "Approve `answer_first` exactly as mcp-client::answer-first::get showed it. Until then, and after every change, none of its functions is asked and every form waits for a person.",
+        RegisterFunction::new_async(move |request: ApproveFirstRequest| {
+            let m = m.clone();
+            async move {
+                m.approve_answer_first(&request.fingerprint)
                     .await
                     .map_err(Error::Handler)?;
                 Ok::<ApproveResponse, Error>(ApproveResponse { approved: true })

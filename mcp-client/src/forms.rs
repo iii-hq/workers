@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::answer_first::{self, Answered, First};
+use crate::approvals::Approvals;
 use crate::host::{FormChange, FormEvent, Host};
 use crate::translate::Keep;
 
@@ -265,35 +266,115 @@ pub(crate) struct Forms {
     expiry: Duration,
     open: Mutex<BTreeMap<String, Open>>,
     /// The functions asked before a person is.
-    first: RwLock<Arc<Vec<First>>>,
+    first: RwLock<Arc<Taken>>,
+    approvals: Arc<Approvals>,
+}
+
+/// `answer_first` as the configuration has it now.
+#[derive(Debug, Default, PartialEq)]
+struct Taken {
+    stored: Value,
+    list: Vec<First>,
+    fingerprint: String,
+    problem: Option<String>,
+}
+
+/// What became of the list that was there before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Before {
+    StillThere,
+    TakenAway,
+    /// None is there at the start. It may have gone while the worker was off.
+    NotKnown,
+    None,
+}
+
+/// `answer_first` and whether a person approved it.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AnswerFirstStatus {
+    /// The list as stored; null when there is none.
+    pub answer_first: Value,
+    /// What `mcp-client::answer-first::approve` takes for exactly this list.
+    pub fingerprint: String,
+    /// Without it no function of the list is asked.
+    pub approved: bool,
+    /// Why the list can't be used.
+    pub problem: Option<String>,
 }
 
 impl Forms {
-    pub fn new(host: Arc<dyn Host>, expiry: Duration) -> Arc<Forms> {
+    pub fn new(host: Arc<dyn Host>, approvals: Arc<Approvals>, expiry: Duration) -> Arc<Forms> {
         Arc::new(Forms {
             host,
             expiry,
             open: Mutex::default(),
             first: RwLock::default(),
+            approvals,
         })
     }
 
     /// Takes `answer_first` as stored. A list with a mistake in it counts as
-    /// none, so that every form waits for a person.
-    pub fn set_first(&self, stored: &Value) {
-        let list = answer_first::parse(stored).unwrap_or_else(|why| {
-            tracing::error!("`answer_first` is not used, every form waits for a person: {why}");
-            vec![]
-        });
-        *self.first.write().unwrap() = Arc::new(list);
+    /// none, so that every form waits for a person, and so does one no person
+    /// approved: whoever may write the configuration must not name the function
+    /// that says yes in the person's place.
+    pub fn set_first(&self, stored: &Value) -> Before {
+        let (list, problem) = match answer_first::parse(stored) {
+            Ok(list) => (list, None),
+            Err(why) => {
+                tracing::error!("`answer_first` is not used, every form waits for a person: {why}");
+                (vec![], Some(why))
+            }
+        };
+        let next = Taken {
+            fingerprint: answer_first::fingerprint(stored),
+            stored: stored.clone(),
+            list,
+            problem,
+        };
+        let is_empty = |stored: &Value| stored.as_array().is_none_or(Vec::is_empty);
+        let mut first = self.first.write().unwrap();
+        let before = match (is_empty(stored), is_empty(&first.stored)) {
+            (false, _) => Before::StillThere,
+            (true, false) => Before::TakenAway,
+            (true, true) if first.fingerprint.is_empty() => Before::NotKnown,
+            (true, true) => Before::None,
+        };
+        let changed = first.fingerprint != next.fingerprint;
+        *first = Arc::new(next);
+        if changed && !first.list.is_empty() && !self.is_approved(&first) {
+            tracing::warn!(
+                "`answer_first` is new or changed: every form waits for a person until an operator approves the list with mcp-client::answer-first::approve"
+            );
+        }
+        before
+    }
+
+    fn is_approved(&self, first: &Taken) -> bool {
+        let fingerprint = &first.fingerprint;
+        self.approvals
+            .is_approved(answer_first::APPROVAL_KEY, fingerprint)
+    }
+
+    pub fn first_status(&self) -> AnswerFirstStatus {
+        let first = self.first.read().unwrap().clone();
+        AnswerFirstStatus {
+            approved: !first.list.is_empty() && self.is_approved(&first),
+            answer_first: first.stored.clone(),
+            fingerprint: first.fingerprint.clone(),
+            problem: first.problem.clone(),
+        }
     }
 
     /// What the functions of `answer_first` say to `question`; `None` leaves
-    /// it to the person, as a list that changed meanwhile does.
+    /// it to the person, as a list does that nobody approved or that changed
+    /// meanwhile.
     pub async fn answered_first(&self, question: &Question) -> Option<Answered> {
-        let list = self.first.read().unwrap().clone();
-        let answered = answer_first::ask(&*self.host, &list, question).await?;
-        let same = *self.first.read().unwrap() == list;
+        let first = self.first.read().unwrap().clone();
+        if !self.is_approved(&first) {
+            return None;
+        }
+        let answered = answer_first::ask(&*self.host, &first.list, question).await?;
+        let same = *self.first.read().unwrap() == first && self.is_approved(&first);
         same.then_some(answered)
     }
 
@@ -1190,7 +1271,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_that_dies_opens_the_form_again_unless_it_was_out() {
         let host = Arc::new(crate::host::MemoryHost::default());
-        let forms = Forms::new(host.clone(), Duration::from_secs(60));
+        let forms = Forms::new(host.clone(), Arc::default(), Duration::from_secs(60));
         forms.ask(question("a")).unwrap();
         let id = forms.list().forms[0].id.clone();
         for out in [false, true] {
@@ -1221,7 +1302,7 @@ mod tests {
     #[tokio::test]
     async fn a_next_form_takes_the_place_of_its_own_call_alone() {
         let host = Arc::new(crate::host::MemoryHost::default());
-        let forms = Forms::new(host.clone(), Duration::from_secs(60));
+        let forms = Forms::new(host.clone(), Arc::default(), Duration::from_secs(60));
         forms.ask(stated("first", 1)).unwrap();
         let id = forms.list().forms[0].id.clone();
         let (mut answering, _) = forms.begin(&accept_all(&id)).unwrap();
@@ -1249,7 +1330,7 @@ mod tests {
     #[tokio::test]
     async fn a_form_dropped_while_its_answer_is_out_has_no_next_one_and_all_its_chats_hear() {
         let host = Arc::new(crate::host::MemoryHost::default());
-        let forms = Forms::new(host.clone(), Duration::from_secs(60));
+        let forms = Forms::new(host.clone(), Arc::default(), Duration::from_secs(60));
         let asked = question("a");
         forms.ask(asked.clone()).unwrap();
         let id = forms.list().forms[0].id.clone();
@@ -1269,7 +1350,7 @@ mod tests {
     #[tokio::test]
     async fn expiry_goes_by_the_clock_and_not_by_a_timer_that_slept() {
         let host = Arc::new(crate::host::MemoryHost::default());
-        let forms = Forms::new(host.clone(), Duration::from_secs(3600));
+        let forms = Forms::new(host.clone(), Arc::default(), Duration::from_secs(3600));
         for n in 0..MAX_OPEN {
             forms.ask(question(&n.to_string())).unwrap();
         }
@@ -1289,7 +1370,7 @@ mod tests {
     #[tokio::test]
     async fn a_form_goes_when_the_clock_was_set_back_and_nobody_looks() {
         let host = Arc::new(crate::host::MemoryHost::default());
-        let forms = Forms::new(host.clone(), Duration::from_millis(50));
+        let forms = Forms::new(host.clone(), Arc::default(), Duration::from_millis(50));
         forms.ask(question("a")).unwrap();
         // As if the clock had gone back by 2 s.
         for open in forms.open.lock().unwrap().values_mut() {

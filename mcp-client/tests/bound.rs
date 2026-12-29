@@ -231,6 +231,8 @@ async fn a_managed_accounts_forms_are_its_managers_alone() {
     m.approve(NAME, Some(&fingerprint)).await.unwrap();
     assert!(m.wait_for(NAME, State::NeedsLogin, WAIT).await);
     login(&m, &host, &issuer).await;
+    let first = m.answer_first();
+    m.approve_answer_first(&first.fingerprint).await.unwrap();
     let id = format!("mcp::{NAME}::echo");
     let waits = host.call(&id, json!({"text": "x"})).await.unwrap_err();
     assert!(
