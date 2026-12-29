@@ -376,16 +376,20 @@ impl Manager {
             let manager = self.clone();
             tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
         }
-        let wanted = {
+        let entries: Vec<_> = {
             let inner = self.lock();
             inner
                 .settings
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                .flat_map(|e| agent_functions(self, e))
+                .cloned()
                 .collect()
         };
+        let wanted = entries
+            .iter()
+            .flat_map(|e| agent_functions(self, e))
+            .collect();
         // The cache reads above are engine calls: shutdown may have started meanwhile.
         if self.is_closing() {
             return vec![];

@@ -96,6 +96,7 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     s.host.answer("approval::get-settings", mode("manual"));
     send(&s, "first", "hello").await;
     let session = completed(&s, "first").await;
+    assert!(s.manager.cache("fake").await.unwrap().direct);
     assert!(json!(s.host.transcript("s")).to_string().contains("Done."));
     println!("turn completed");
     send(&s, "no", "run: touch denied").await;
