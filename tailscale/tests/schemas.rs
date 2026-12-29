@@ -73,6 +73,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::devices::routes::set",
             "tailscale::devices::key-expiry::set",
             "tailscale::devices::ip::set",
+            "tailscale::keys::list",
+            "tailscale::keys::get",
+            "tailscale::keys::create",
+            "tailscale::keys::delete",
         ]
     );
 }
