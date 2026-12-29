@@ -149,6 +149,7 @@ pub struct RbacConfig {
     #[serde(default)] pub on_function_registration_function_id: Option<String>,
     #[serde(default)] pub on_observer_registration_function_id: Option<String>,
     #[serde(default)] pub session_max_age_ms: Option<u64>,         // unset or 0: no bound; else at least 1000
+    #[serde(default)] pub direct_calls_only: bool,                 // refuse queued calls of every function
 }
 ```
 
@@ -281,8 +282,8 @@ the boundary it draws, configured by the operator, never by an agent.
   worker code against the existing `Message` protocol and the `engine::*` request/
   response shapes.
 - Does **not** persist state or run agent logic. The only state it holds is
-  per-connection `ProxySession`s, a short-TTL function-catalog cache, and the
-  pending-override map — all transient.
+  per-connection `ProxySession`s and a short-TTL function-catalog cache, both
+  transient.
 - Does **not** replace the engine's RBAC; it is an alternative *home* for it.
   An engine can run `worker-gateway`, `rbac-proxy`, or both
   ([README § coexistence](README.md#why-this-exists-and-how-it-relates-to-the-engines-worker-gateway)).
