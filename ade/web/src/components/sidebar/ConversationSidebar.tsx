@@ -191,6 +191,7 @@ interface ConversationSidebarProps {
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
   /** "Move to project…" in a row's menu, and a chat dragged to another. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
+  workingDirEnabled?: boolean
   /** Show the details' "Let the agent keep it up to date" switch. */
   agentSwitch?: boolean
   /** "New project", next to New chat. */
@@ -379,6 +380,7 @@ export function ConversationSidebar({
   defaultFolder,
   onSaveDetails,
   onMoveToProject,
+  workingDirEnabled,
   agentSwitch = false,
   onNewProject,
   onEditProject,
@@ -857,6 +859,7 @@ export function ConversationSidebar({
     projects: chatProjects,
     archived: (id) => archivedGroups.has(CHAT_PROJECT_KEY_PREFIX + id),
     onMove: onMoveToProject,
+    openChat: workingDirEnabled ? onSelect : undefined,
   })
   const listGroups = useListGroups({
     actions: groups,

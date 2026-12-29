@@ -56,6 +56,8 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** iii's harness doesn't yet forward this flag from the agent. */
+  follows_folder?: boolean
 }
 
 export interface HarnessEntry {
@@ -149,6 +151,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    ...(typeof row.follows_folder === 'boolean'
+      ? { follows_folder: row.follows_folder }
+      : {}),
   }
 }
 

@@ -1,0 +1,51 @@
+import { upsertSavedFolder } from '@/lib/backend/folders'
+import {
+  DEFAULT_HARNESS_ID,
+  getHarnessCatalog,
+  harnessEntry,
+  sessionHarnessId,
+} from '@/lib/harnesses'
+import { getSession } from '@/lib/sessions/api'
+import { validateWorkspaceDir } from '@/lib/working-dir'
+import type { Conversation } from '@/types/chat'
+
+const held = (meta?: Record<string, unknown>) =>
+  meta?.read_only === true || Object.hasOwn(meta ?? {}, 'held_to_folder')
+
+export function canChangeProjectFolder(chat?: Conversation): boolean {
+  const metadata = chat?.sessionMetadata
+  if (!chat?.workingDir || held(metadata)) return false
+  if (
+    chat.draft ||
+    (chat.started === false &&
+      chat.status !== 'working' &&
+      !metadata?.external_source &&
+      chat.messages.every((message) => message.role === 'system'))
+  )
+    return true
+  const id =
+    sessionHarnessId({ harness: chat.harness, metadata }) ?? DEFAULT_HARNESS_ID
+  return (
+    id === DEFAULT_HARNESS_ID ||
+    id.startsWith('acp-') ||
+    harnessEntry(getHarnessCatalog(), id).capabilities.follows_folder === true
+  )
+}
+
+export async function checkedFolder(folder: string, chat?: Conversation) {
+  if (!chat || !canChangeProjectFolder(chat))
+    throw new Error("This chat can't change folders.")
+  const result = await validateWorkspaceDir(folder)
+  if (!result.ok) throw new Error(result.error)
+  // Another client may have picked a folder or the session gained a hold.
+  if (!chat.draft) {
+    const session = await getSession(chat.id)
+    if (!session || held(session.metadata))
+      throw new Error("This chat can't change folders.")
+    const scope = session.metadata?.fs_scope as { root?: string } | undefined
+    if (scope?.root && scope.root !== chat.workingDir)
+      throw new Error("The chat's folder changed. Open it to check.")
+  }
+  await upsertSavedFolder(result.path)
+  return result.path
+}

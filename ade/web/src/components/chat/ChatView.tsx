@@ -176,6 +176,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { canChangeProjectFolder } from '@/lib/project-folder'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -4319,14 +4320,17 @@ export function ChatView({
     ],
   )
 
+  const canMoveFolder = canChangeProjectFolder(conversation)
   useEffect(
     () =>
-      onWorkingDirectoryChangeRequest(({ sessionId, path }) => {
+      onWorkingDirectoryChangeRequest(({ sessionId, path, from }) => {
         if (!workingDirEnabled || sessionId !== conversation.id) return false
+        if (from && (!canMoveFolder || workingDirRef.current !== from))
+          return false
         handleWorkingDirChange(path)
         return true
       }),
-    [conversation.id, handleWorkingDirChange, workingDirEnabled],
+    [conversation.id, handleWorkingDirChange, workingDirEnabled, canMoveFolder],
   )
 
   /* Same shape as the working-directory request above: the page asks, the

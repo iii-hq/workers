@@ -3,13 +3,13 @@
  * d211b7cfafa).
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: only the move to a project, which leaves the chat's folder
- * as it is. Choosing one moves the chat at once, as "Move to group" does; the
- * list offers an undo.
+ * Changed for iii: choosing a project moves the chat at once. Its folder
+ * stays the same unless the person asks to change it too.
  */
 import { useRef, useState } from 'react'
 import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
 import { Dialog } from '@/components/shadcn/dialog'
+import { Checkbox } from '@/components/ui/Checkbox'
 import {
   FormDialogContent,
   FormDialogDescription,
@@ -33,6 +33,7 @@ export function MoveToProjectDialog({
   onClose,
   projects,
   from,
+  canChangeFolder,
   onMove,
 }: {
   open: boolean
@@ -40,9 +41,12 @@ export function MoveToProjectDialog({
   projects: readonly ChatProject[]
   /** Where the chat is now. */
   from: string
-  onMove: (to: string) => Promise<{ error?: string }>
+  canChangeFolder: boolean
+  onMove: (to: string, withFolder: boolean) => Promise<{ error?: string }>
 }) {
   const [search, setSearch] = useState('')
+  const [checked, setChecked] = useState(false)
+  const withFolder = canChangeFolder && checked
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /* Done with the keyboard: it goes on from Undo, once the dialog is gone. */
@@ -62,14 +66,14 @@ export function MoveToProjectDialog({
           )
         : project.folders[0]
     return !query || folder || folded(project.name).includes(query)
-      ? [{ project, folder }]
+      ? [{ project, folder: withFolder ? project.folders[0] : folder }]
       : []
   })
   const none = start !== NO_PROJECT && folded('No project').includes(query)
   const run = async (to: string, keyboard: boolean) => {
     setBusy(true)
     setError(null)
-    const { error: failed } = await onMove(to)
+    const { error: failed } = await onMove(to, withFolder)
     setBusy(false)
     if (failed !== undefined) return setError(failed)
     toUndo.current = keyboard
@@ -97,7 +101,9 @@ export function MoveToProjectDialog({
           <div className="flex flex-col gap-1.5 pr-8">
             <FormDialogTitle>Move to project</FormDialogTitle>
             <FormDialogDescription>
-              The chat goes on in the folder it is in.
+              {withFolder
+                ? "Use the first folder if needed."
+                : 'The chat goes on in the folder it is in.'}
             </FormDialogDescription>
           </div>
           <SearchField
@@ -115,6 +121,24 @@ export function MoveToProjectDialog({
               if (query && only !== undefined && !busy) void run(only, true)
             }}
           />
+          {canChangeFolder ? (
+            <Checkbox
+              checked={checked}
+              disabled={busy}
+              onChange={(event) => {
+                setChecked(event.currentTarget.checked)
+                setError(null)
+              }}
+              label={
+                <>
+                  Also work in the project's folder
+                  <span className="block text-xs text-ink-faint">
+                    From the next message on. Opens the chat.
+                  </span>
+                </>
+              }
+            />
+          ) : null}
           {error ? (
             <p role="alert" className="text-sm break-words text-destructive">
               {error}
