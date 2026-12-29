@@ -447,11 +447,12 @@ describe('back after a lost connection', () => {
   it('keeps the messages of a chat that is read while another is read again', async () => {
     await act(async () => void api.watchConversation('c1'))
     const answerAs = call.getMockImplementation()
+    if (!answerAs) throw new Error('nobody answers')
     let answer = () => {}
     call.mockImplementation(async (fn, input) => {
       if (fn === 'session::messages-tail' && input.session_id === 'c2')
         await new Promise<void>((resolve) => (answer = resolve))
-      return answerAs?.(fn, input)
+      return answerAs(fn, input)
     })
     await act(async () => connection('disconnected'))
     change('c1', { updated_at: 500 })
@@ -461,7 +462,7 @@ describe('back after a lost connection', () => {
     const isRead = (id: string) =>
       api.conversations.find((c) => c.id === id)?.hydrated
     expect([isRead('c1'), isRead('c2')]).toEqual([true, true])
-    if (answerAs) call.mockImplementation(answerAs)
+    call.mockImplementation(answerAs)
   })
 
   it('compares the draft of a chat that opens while the list could not be read', async () => {
