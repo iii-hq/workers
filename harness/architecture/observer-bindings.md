@@ -259,7 +259,7 @@ id, the observed function, its args and filters, the target, the label and
 action, the outcome, the fire count and any retirement. Transcripts written
 before 0.26 carry the same record as `trigger_fired`, which readers accept.
 `harness::on-observers-changed` rings whenever a session's observers or their
-fire counts change; consumers then read `harness::observers::list`.
+fire counts or progress change; consumers then read `harness::observers::list`.
 
 Entry ids are distinct by construction: `e_fire_<id>_<n>` (the notification message),
 `e_obsfired_<id>_<n>` (its record), `e_obsskip_*`, `e_obsexpired_<id>`,
