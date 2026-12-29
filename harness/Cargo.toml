@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "harness"
-version = "1.28.1"
+version = "1.29.2"
 edition = "2024"
 publish = false
 
@@ -34,6 +34,8 @@ iii-harness-accounts = { path = "../crates/harness-accounts", default-features =
 iii-console-ui = { path = "../crates/console-ui" }
 # Compose-aware path resolution (III_COMPOSE_DIR, `~/`, absolute) for configured files.
 iii-worker-paths = { path = "../crates/worker-paths" }
+# How the name of a file reads where a message has its token.
+iii-attachment-names = { path = "../crates/attachment-names" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

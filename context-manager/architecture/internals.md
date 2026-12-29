@@ -313,11 +313,18 @@ it is pure and the most invariant-sensitive code in the worker.
 
 - **Turns** partition the history: a turn starts at each `user` message and
   runs to the next one. Messages before the first user message belong to no
-  turn and are always head material.
-- **`select(messages, budget, tail_turns, estimator)`** keeps up to the last
+  turn and are always head material. A caller's own user messages
+  (`options.notice_indices`) begin no turn: each belongs to the turn it is in,
+  so the tail keeps the question that a notice came after.
+- **`select(messages, sizes, budget, tail_turns, notices, ceiling)`** keeps up to the last
   `tail_turns` whole turns that fit `budget`, newest-first; when a whole turn
   won't fit, it falls back to a **safe partial cut** inside that turn via
   `split_turn`. Everything before the kept tail is the head to summarise.
+  When no part of the last turn fits (a forced compaction's budget is 0), the
+  turn stays whole. With notices in the history, a tail over `ceiling` is
+  selected again as without `notice_indices`: half the input budget for
+  `context::compact`, half of what the prompt, the tools and the overhead
+  leave for an inline compaction.
 - **The safe-cut invariant** is the whole point. A `function_call` and its
   `function_result` must land on the same side of the boundary, or providers
   reject the orphaned result. So the tail may only *start* at:
@@ -446,7 +453,7 @@ The four ports in [ports.rs](../src/ports.rs), production adapters in
 
 | Port | Production adapter | Backed by | Failure posture |
 |---|---|---|---|
-| `ModelResolver` | `RouterModelResolver` | `router::models::budget` (5s timeout; `models::get` compatibility fallback) | `Ok(None)` = router up but model unknown; `Err` = router absent/unreachable. Both → fallback when allowed. |
+| `ModelResolver` | `RouterModelResolver` | `router::models::budget` (5s timeout; `models::get` compatibility fallback) | `Ok(None)` = router up but model unknown; `Err` = router absent/unreachable. Both → the limits remembered for the model (§11), else the fallback when allowed. |
 | `Summarizer` | `RouterSummarizer` | `router::chat` over an SDK channel, with the caller's `provider_options` | `Unavailable` (router not routable) vs `Failed(Failure)` (provider/stream error, timeout, or a history too large to split, with its kind and the router's `error_details`) vs `ContextOverflow` (retried with less history) vs `Empty`; `SummarizeError::failure()` is what callers see. |
 | `LeaseStore` | `FsLeaseStore` | one JSON file per key under `lease_dir` (atomic `tmp + rename`; process-local `Mutex` for `swap`) | Errors surface as busy via `core::lease`. |
 | `Clock` | `SystemClock` | wall clock (ms since epoch) | — |
@@ -492,14 +499,20 @@ I/O is synchronous and never crosses an `.await` while the guard is held.
 2. else `router::models::budget(provider, id)`:
    - `Ok(Some(model))` → `from_router` (`"router"`), carrying the model's
      `thinking_budgets`.
-   - `Ok(None)` (unknown) or `Err` (router down/absent) → fall through.
+   - `Ok(None)` (unknown) or `Err` (router down/absent) → the budget the
+     router last gave this worker for the model (`adapters/cache.rs`), as
+     `"remembered"`; none → fall through. An `Ok(None)` for a plain id sent
+     without a provider always falls through: two providers may list the id by
+     now, and the turn may run on the other one. Such a conversation can still be
+     shortened to the guessed window while its provider restarts.
 3. fallback: if `allow_fallback_limits` (default true), `fallback_model()`
    (8192/1024, `"fallback"`, logged with the reason). Else
    `ContextError::ModelUnresolved` → `context/model_unresolved: could not
    resolve model limits (...)`.
 
 A dead router and an unknown model are deliberately indistinguishable to the
-caller — both yield the same detectable `fallback`. Inline limits never carry
+caller — for a model without a last known budget both yield the same
+detectable `fallback`. Inline limits never carry
 `thinking_budgets`, so inline callers can't accidentally pay a thinking tax.
 
 ## 12. Error model

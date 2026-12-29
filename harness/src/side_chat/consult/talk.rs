@@ -455,7 +455,7 @@ pub async fn take_back(
         )
         .await?;
     if let Some(AgentMessage::User(words)) = &path[at].message {
-        let words = ContentBlock::join_text(&words.content);
+        let words = crate::types::attachment_names::words(&words.content);
         unname_after(deps, &session, &req.session_id, &words).await;
     }
     Ok(TakeBackResponse { taken: true })
