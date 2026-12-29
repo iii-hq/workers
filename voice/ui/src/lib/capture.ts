@@ -194,7 +194,9 @@ export interface StartCaptureOptions {
   onChunk: (chunk: CaptureChunk) => void
 }
 
-const FLUSH_TIMEOUT_MS = 300
+/** How long the last sound may take to come, in turns: a page that is stuck when one is over still gets what waits before the next. */
+const FLUSH_TURNS = 3
+const FLUSH_TURN_MS = 100
 
 export interface CaptureHandle {
   /** A tap on the microphone for meters such as the dictation waveform; it feeds nothing else. */
@@ -264,7 +266,11 @@ async function wireNodes(
     source.connect(node)
     flush = () =>
       new Promise<void>((resolve) => {
-        const timer = window.setTimeout(resolve, FLUSH_TIMEOUT_MS)
+        let timer: number
+        const wait = (turns: number) => {
+          timer = window.setTimeout(() => (turns > 1 ? wait(turns - 1) : resolve()), FLUSH_TURN_MS)
+        }
+        wait(FLUSH_TURNS)
         flushed = () => {
           window.clearTimeout(timer)
           resolve()
