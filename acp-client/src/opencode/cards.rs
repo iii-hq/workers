@@ -142,6 +142,34 @@ impl Cards {
     }
 }
 
+/// A background command can start a new execution without a worker turn.
+/// There is then no turn to hold a question card.
+pub(super) async fn decline_between(
+    server: &Server,
+    out: &mut Out,
+    data: &Value,
+    form: bool,
+) -> Result<(), Refusal> {
+    let session = id(&data["sessionID"])?;
+    let card = Card {
+        session: session.into(),
+        key: id(&data["id"])?.into(),
+        form: form.then_some(Value::Null),
+    };
+    card.answer(server, &Value::Null).await?;
+    let title = if form {
+        "OpenCode asked a question between turns, so it was cancelled."
+    } else {
+        "OpenCode asked for permission between turns, so it was declined."
+    };
+    out.update(
+        session,
+        json!({"sessionUpdate":"notice","severity":"warning","title":title}),
+    )
+    .await;
+    Ok(())
+}
+
 pub(super) async fn clear_leftovers(server: &Server, session: &str) -> Result<(), Refusal> {
     for kind in ["permission", "form"] {
         let list = server.get(&format!("session/{session}/{kind}")).await?;

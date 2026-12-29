@@ -73,6 +73,53 @@ async fn started(s: &Started, turn: &str, file: &str) {
     );
 }
 
+async fn permission(s: &Started, turn: &str, command: &str, choice: &str) {
+    let card = || {
+        s.host
+            .calls()
+            .into_iter()
+            .find(|(id, p)| id == "harness::ask::open" && p["turn_id"] == turn)
+    };
+    eventually("a permission card", || async { card().is_some() }).await;
+    let (_, card) = card().unwrap();
+    assert!(card["request"].to_string().contains(command));
+    let answer = json!({"session_id":"s","turn_id":turn,"question_id":card["question_id"],
+        "answers":[{"header":"Permission","choice":choice}],"dismissed":false,"_caller_worker_id":"w"});
+    s.host
+        .invoke("acp-fake::harness::answer", answer)
+        .await
+        .unwrap();
+}
+
+/// OpenCode can call the model again when a background command ends.
+/// The reply belongs in the chat, and the new command needs its own answer.
+async fn between_turns(s: &Started, session: &str) {
+    send(s, "background", "run: sleep 4 && touch background-done").await;
+    permission(s, "background", "touch background-done", "Allow once").await;
+    assert_eq!(completed(s, "background").await, session);
+    let marker = s.folder.path().join("background-done");
+    assert!(!marker.exists(), "the command should still be running");
+    let cancel = json!({"session_id":"s","turn_id":"background","_caller_worker_id":"w"});
+    let stopped = s
+        .host
+        .invoke("acp-fake::harness::cancel", cancel)
+        .await
+        .unwrap();
+    assert_eq!(stopped["cancelling"], false);
+    eventually("a new reply after the background command", || async {
+        let log = json!(s.host.transcript("s")).to_string();
+        marker.exists() && log.contains("Background report received.")
+    })
+    .await;
+    let transcript = json!(s.host.transcript("s")).to_string();
+    assert!(
+        transcript.contains("permission between turns"),
+        "{transcript}"
+    );
+    assert!(!s.folder.path().join("unexpected").exists());
+    println!("background reply written and second command declined");
+}
+
 /// Prevents a green run through the ACP fallback: the server must take a
 /// message while a command runs, and the model must act on that message.
 #[tokio::test]
@@ -100,21 +147,7 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     assert!(json!(s.host.transcript("s")).to_string().contains("Done."));
     println!("turn completed");
     send(&s, "no", "run: touch denied").await;
-    let card = || {
-        s.host
-            .calls()
-            .into_iter()
-            .find(|(id, p)| id == "harness::ask::open" && p["turn_id"] == "no")
-    };
-    eventually("a permission card", || async { card().is_some() }).await;
-    let (_, card) = card().unwrap();
-    assert!(card["request"].to_string().contains("touch denied"));
-    let answer = json!({"session_id":"s","turn_id":"no","question_id":card["question_id"],
-        "answers":[{"header":"Permission","choice":"Reject"}],"dismissed":false,"_caller_worker_id":"w"});
-    s.host
-        .invoke("acp-fake::harness::answer", answer)
-        .await
-        .unwrap();
+    permission(&s, "no", "touch denied", "Reject").await;
     assert_eq!(completed(&s, "no").await, session);
     assert!(!s.folder.path().join("denied").exists());
     println!("permission declined");
@@ -186,19 +219,7 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     assert!(!s.folder.path().join("finished").exists());
     println!("resumed after idle and restart");
 
-    // Leave the server alone after the launch. A further call of the
-    // made-up model shows whether the CLI itself continues an idle chat.
-    send(&s, "background", "run: sleep 4 && touch background-done").await;
-    assert_eq!(completed(&s, "background").await, session);
-    let marker = s.folder.path().join("background-done");
-    println!(
-        "Background experiment: turn ended, file present = {}",
-        marker.exists()
-    );
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    println!(
-        "Background experiment: after eight seconds, file present = {}",
-        marker.exists()
-    );
+    s.host.answer("approval::get-settings", mode("manual"));
+    between_turns(&s, &session).await;
     s.manager.shutdown().await;
 }

@@ -362,3 +362,29 @@ async fn a_command_that_never_calls_the_model_can_end() {
     );
     s.manager.shutdown().await;
 }
+
+/// Activity after the first end still belongs in the chat. A second end
+/// from the background execution must not consume the next message.
+#[tokio::test]
+async fn a_new_message_can_join_an_execution_that_started_between_turns() {
+    let (_dir, s) = start(true, "2.6.7").await;
+    s.turn("s", "first", json!({"message":message("background")}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s", "first").await["status"], "completed");
+    let path = "/api/session/ses_chat/permission/per_bg/reply";
+    eventually("a reply between turns", || async {
+        !calls(&s, path).is_empty()
+            && json!(s.host.transcript("s"))
+                .to_string()
+                .contains("Background result")
+    })
+    .await;
+    assert_eq!(calls(&s, path)[0]["decision"], "reject");
+    s.turn("s", "next", json!({"message":message("join")}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s", "next").await["status"], "completed");
+    assert!(json!(s.host.transcript("s")).to_string().contains("Done"));
+    s.manager.shutdown().await;
+}

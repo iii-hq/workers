@@ -109,10 +109,27 @@ pub(super) fn serve() {
                 let s = events.as_mut().unwrap();
                 send(s, "session.execution.succeeded", json!({}));
                 send(s, "session.inbox.enqueued", json!({"inboxID":key}));
+                if body["text"] == "join" {
+                    send(s, "session.execution.succeeded", json!({}));
+                }
                 if body["text"] != "queued" {
                     send(s, "session.inbox.delivered", json!({"inboxID":key}));
                 }
                 match body["text"].as_str().unwrap() {
+                    "background" => {
+                        send(s, "session.execution.succeeded", json!({}));
+                        send(s, "session.execution.started", json!({}));
+                        send(
+                            s,
+                            "session.text.ended",
+                            json!({"assistantMessageID":"bg","ordinal":0,"text":"Background result"}),
+                        );
+                        send(
+                            s,
+                            "permission.asked",
+                            json!({"id":"per_bg","action":"shell","resources":["echo test"]}),
+                        );
+                    }
                     "queued" => {}
                     "duplicate" | "many" => {
                         let duplicate = body["text"] == "duplicate";
@@ -235,6 +252,7 @@ pub(super) fn serve() {
             }
             "/api/session/ses_chat/interrupt" => json!({"interrupted":true}),
             "/api/session/ses_chat/inbox/msg_2" => json!({}),
+            "/api/session/ses_chat/permission/per_bg/reply" => json!({}),
             "/api/session/ses_chat/form/frm_1/reply"
             | "/api/session/ses_chat/permission/per_1/reply" => {
                 send(

@@ -59,7 +59,7 @@ pub(super) async fn run(
                 _ => return,
             },
             event = events.next(&server) => match event {
-                Ok(event) => chat.event(&event).await,
+                Ok(event) => chat.event(&server, &event).await,
                 Err(error) => Err(error),
             },
             command = chat.session.commands.join_next(), if !chat.session.commands.is_empty() => {
@@ -189,7 +189,7 @@ impl Chat {
         self.out.update(&self.session.key, state).await;
     }
 
-    async fn event(&mut self, event: &Value) -> Result<(), Refusal> {
+    async fn event(&mut self, server: &Server, event: &Value) -> Result<(), Refusal> {
         let name = event["type"].as_str().ok_or_else(lost)?;
         let data = &event["data"];
         let data = if name == "form.created" {
@@ -261,6 +261,15 @@ impl Chat {
                 }
             }
             "permission.asked" | "form.created" => {
+                if !self.active && own {
+                    return super::cards::decline_between(
+                        server,
+                        &mut self.out,
+                        data,
+                        name == "form.created",
+                    )
+                    .await;
+                }
                 return self
                     .cards
                     .ask(&mut self.out, data, name == "form.created")
@@ -277,9 +286,9 @@ impl Chat {
                     .await;
                 return Ok(());
             }
-            // A late end from an earlier execution can still be in the
-            // stream. Wait for our own inbox item before accepting an end.
-            "session.inbox.enqueued" | "session.inbox.delivered"
+            // An earlier execution can end with the new message still in
+            // the inbox. Its end doesn't settle a prompt not yet read.
+            "session.inbox.delivered"
                 if own
                     && self.awaiting.is_some()
                     && data["inboxID"].as_str() == self.awaiting.as_deref() =>
@@ -289,15 +298,16 @@ impl Chat {
             }
             _ => {}
         }
-        if own
-            && name != "session.renamed"
-            && (!self.active || self.awaiting.is_some() && events::terminal(name, data).is_some())
-        {
-            return Ok(());
-        }
         if let Some(state) = events::terminal(name, data) {
             if own {
-                self.finish(state).await;
+                if !self.active {
+                    self.items.remove(session);
+                    if let Some(title) = state["error"]["message"].as_str() {
+                        self.out.update(session, json!({"sessionUpdate":"notice","severity":"warning","title":title})).await;
+                    }
+                } else if self.awaiting.is_none() {
+                    self.finish(state).await;
+                }
             } else if let Some(parent) = self.children.remove(session) {
                 self.cards.withdraw(&mut self.out, session, None).await;
                 self.items.remove(session);

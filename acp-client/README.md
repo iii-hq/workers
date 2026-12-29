@@ -481,7 +481,9 @@ The switch applies at the next turn to the built-in OpenCode and entries that ru
 - If the event stream breaks or goes silent for 45 seconds, the turn fails. The worker never resends a prompt on its own. Check what finished before asking it to continue.
 - OpenCode's step counts and cost travel in ACP usage updates. The chat's progress report shows the context count and size only.
 
-The switch doesn't add rewind, fork, controls for background commands or a way to give OpenCode the app's MCP servers.
+OpenCode can answer again when a background command finishes. Its reply goes into the chat. A request for permission between turns is declined. Stop applies to a running chat turn. A new message can join the work in the same session.
+
+The switch does not add rewind, fork, controls for background commands or a way to give OpenCode the app's MCP servers.
 
 ## omp
 

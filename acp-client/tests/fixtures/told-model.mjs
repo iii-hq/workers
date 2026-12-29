@@ -5,6 +5,8 @@ import { createServer } from 'node:http'
 
 const text = (content) => (typeof content === 'string' ? content : (content ?? []).map((part) => part.text ?? '').join('\n'))
 
+let backgroundStep = 0
+
 function reply({ messages, tools = [] }) {
   const at = messages.findLastIndex((message) => message.role === 'user')
   const said = text(messages[at]?.content)
@@ -15,11 +17,20 @@ function reply({ messages, tools = [] }) {
   if (said.includes('check the return trip') && saw('check the earlier marker')) {
     return { role: 'assistant', content: 'Saw the ACP marker.' }
   }
-  const command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
+  let command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
   const done = messages.slice(at + 1).some((message) => message.role === 'tool')
-  if (!command || done) return { role: 'assistant', content: 'Done.' }
   const names = tools.map((tool) => tool.function?.name)
   const shell = names.find((name) => ['bash', 'shell'].includes(name))
+  // The first two calls launch a background command and finish the turn.
+  // The next pair happens only if OpenCode continues on its own.
+  if (shell && (said.includes('touch background-done') || saw('touch background-done'))) {
+    switch (++backgroundStep) {
+      case 1: break
+      case 2: return { role: 'assistant', content: 'Running in the background.' }
+      case 3: command = 'touch unexpected'; break
+      default: return { role: 'assistant', content: 'Background report received.' }
+    }
+  } else if (!command || done) return { role: 'assistant', content: 'Done.' }
   const helper = names.find((name) => ['task', 'subagent'].includes(name))
   // Without such a tool it does nothing, so that the test sees it.
   const call = said.includes('sub-agent')
@@ -33,10 +44,6 @@ function reply({ messages, tools = [] }) {
 const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
 
 function answer(response, asked) {
-  // Count model calls after the worker's turn ended, without printing any prompt.
-  if (asked.messages.some((m) => m.role === 'user' && text(m.content).includes('touch background-done'))) {
-    console.log('Background experiment: OpenCode called the model', new Date().toISOString())
-  }
   const message = reply(asked)
   const finish_reason = message.tool_calls ? 'tool_calls' : 'stop'
   const base = { id: 'told', created: 1, model: 'm' }
