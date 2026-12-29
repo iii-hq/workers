@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::follow::interrupted;
@@ -29,8 +30,20 @@ fn notes(dir: &Path) -> impl Iterator<Item = PathBuf> {
     notes.filter(|path| path.extension().is_some_and(|end| end == "json"))
 }
 
+/// What a note says. An error only names the place: the parser's own words can
+/// quote what is there, such as an address.
+pub fn parsed<T: DeserializeOwned>(note: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(note).map_err(|e| {
+        let place = format!("line {}, column {}", e.line(), e.column());
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("not readable at {place}"),
+        )
+    })
+}
+
 fn read(note: &Path) -> io::Result<Record> {
-    Ok(serde_json::from_slice(&fs::read(note)?)?)
+    parsed(&fs::read(note)?)
 }
 
 /// Every record in `dir` that can be read.
