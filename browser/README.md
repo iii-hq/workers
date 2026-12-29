@@ -1390,9 +1390,12 @@ four calls of `browser::frame` waiting, each of them room for one picture.
   phone at density 2), and 250 ms after the last movement the page is
   captured once at the viewer's own scale. A small change of a page at rest
   (a caret, a typed letter) comes as the next such capture, so the text never
-  blurs and sharpens under it. The cast is one for the tab: it stays sharp
-  while anyone else (an observer, a viewer with a faster network) wants it
-  so. `width` and `height` are the page's either way.
+  blurs and sharpens under it. The cast is one for the tab, at what its
+  named viewers' networks take: it stays sharp while one with a faster
+  network wants it so, and two that pull share one density. Observers of
+  `browser::on-frame-event` and viewers without a `viewer_id` get the cast as
+  it is, and never make it sharper. `width` and `height` are the page's
+  either way.
 - To know the way there and back, one of a viewer's first two calls may come
   back at once without a picture.
 - At most four calls wait per viewer; a fifth sends the oldest home without a
@@ -1430,9 +1433,13 @@ answers `moved: false` at once.
 ## Video live view (WebRTC)
 
 The live view is video wherever the tab can be captured, and JPEG frames
-where it can't or with `live_video: false`. (`live_video` took the place of
-`live_view: screencast | webrtc`; a stored `live_view` is accepted and no
-longer read.) Chromium does every expensive step itself: a small extension the worker
+where it can't. To have pictures only, set `live_video: false` ("Show the page
+as video" in the settings); it applies when the browser next launches.
+`live_video` took the place of `live_view: screencast | webrtc`: a stored
+`live_view` is accepted and no longer read, so a worker that was set to
+`screencast` shows video until `live_video` is off.
+
+Chromium does every expensive step itself: a small extension the worker
 loads into its own Chromium (`live-view/`, loaded over CDP
 `Extensions.loadUnpacked`, nothing installed in a profile of yours) captures
 the tab with `chrome.tabCapture` straight from the compositor, encodes it

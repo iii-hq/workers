@@ -1185,7 +1185,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field="live_video"
                   label="Show the page as video"
-                  hint="Scrolling is smooth and what you do reaches the page at once. The video goes straight from this machine to the one that watches, not through iii. Incognito tabs, attached browsers and the Lightpanda and Obscura engines show pictures instead. Applies when the browser next launches."
+                  hint="Scrolling is smooth and what you do reaches the page at once. The video goes straight from this machine to the one that watches, not through iii. Turned off, every page shows as pictures. Incognito tabs, attached browsers and the Lightpanda and Obscura engines show pictures instead. Applies when the browser next launches."
                   value={value.live_video}
                   fallback={DEFAULTS.live_video}
                   error={fieldError(errors, 'live_video')}
