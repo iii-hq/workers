@@ -2008,6 +2008,7 @@ async fn a_conversation_another_device_went_on_with_is_not_compacted() {
             json!({ "timestamp": now - minute, "usage": null }),
             true,
         ),
+        ("nothing stored", json!({}), false),
         (
             "refused, with an empty usage",
             json!({ "timestamp": now - minute, "usage": {} }),
@@ -2021,6 +2022,9 @@ async fn a_conversation_another_device_went_on_with_is_not_compacted() {
             snap[key] = value.clone();
         }
         world.put("harness_context", S, snap);
+        if case == "nothing stored" {
+            world.put("harness_context", S, Value::Null);
+        }
         let stack = Stack::new(world, projects(), global(None)).await;
         send_back(&stack, Some(true)).await;
         stack.run(S, 0).await;
