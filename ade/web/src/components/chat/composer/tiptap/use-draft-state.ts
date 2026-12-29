@@ -307,8 +307,11 @@ export function useDraftState(
     (picked: File[], folders: readonly string[] = []): Promise<void> => {
       const left = foldersNotice(folders)
       if (picked.length === 0) {
-        if (left !== null) setNotice(left)
-        return Promise.resolve()
+        if (left === null) return Promise.resolve()
+        // In turn as well, or the files before it would take its notice away.
+        const say = () => setNotice(left)
+        lastAttach.current = lastAttach.current.then(say, say)
+        return lastAttach.current
       }
       const read = attachmentsFromFiles(picked).catch(() => [null])
       const inTurn = lastAttach.current.then(

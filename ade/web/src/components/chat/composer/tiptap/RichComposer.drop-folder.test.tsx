@@ -95,6 +95,12 @@ const attached = () =>
   onAttachmentsChange.mock.lastCall?.[0].map(
     ({ name }: { name: string }) => name,
   )
+/** Until these files are read and attached, however busy the machine is. */
+const attaches = (names: string[]) =>
+  vi.waitFor(async () => {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 5)))
+    expect(attached()).toEqual(names)
+  })
 
 it.each(['drop', 'paste'] as const)(
   'says that a folder is not attached, on a %s',
@@ -109,10 +115,10 @@ it.each(['drop', 'paste'] as const)(
 
 it('attaches the files that come with a folder', async () => {
   await bring('drop', [file('plan.txt')], [folder('notes'), folder('old')])
-  expect(attached()).toEqual(['plan.txt'])
+  await attaches(['plan.txt'])
   expect(notice()).toContain('2 folders were not attached: notes, old.')
   await bring('drop', [file('more.txt')], [])
-  expect(attached()).toEqual(['plan.txt', 'more.txt'])
+  await attaches(['plan.txt', 'more.txt'])
   expect(notice()).toBeUndefined()
 })
 
@@ -130,12 +136,34 @@ it('does not send without a folder that was dropped with a file', async () => {
   document.querySelector<HTMLElement>('[aria-label="send message"]')?.click()
   await add
   expect(onSubmit).not.toHaveBeenCalled()
-  expect(attached()).toEqual(['plan.txt'])
+  await attaches(['plan.txt'])
   expect(notice()).toMatch(/^notes is a folder,/)
 })
 
 it('takes files as before where the browser does not say what they are', async () => {
   await bring('drop', [file('plan.txt')], [], false)
-  expect(attached()).toEqual(['plan.txt'])
+  await attaches(['plan.txt'])
   expect(notice()).toBeUndefined()
+})
+
+// Prevents: a file that is read slowly bringing back the notice of its drop.
+it('keeps the notice of the last drop when an earlier file is read late', async () => {
+  const reads: FileReader[] = []
+  vi.stubGlobal(
+    'FileReader',
+    class {
+      constructor() {
+        reads.push(this as unknown as FileReader)
+      }
+      readAsDataURL() {}
+    },
+  )
+  await bring('drop', [file('plan.txt')], [folder('old')])
+  await bring('drop', [], [folder('new')])
+  await act(async () => {
+    for (const read of reads) read.onload?.({} as ProgressEvent<FileReader>)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  await attaches(['plan.txt'])
+  expect(notice()).toMatch(/^new is a folder,/)
 })
