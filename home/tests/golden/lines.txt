@@ -275,6 +275,7 @@ github::pr::recover  asks
 github::pr::reply  each time
 github::pr::revert  each time
 github::pr::review  each time
+github::pr::stack  each time
 github::pr::unwatch  each time
 github::pr::view  read
 github::pr::viewed  act

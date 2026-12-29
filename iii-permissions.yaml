@@ -953,7 +953,7 @@ rules:
   - fp::groupBy
   - fp::countBy
   # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
+  # are safe reads. Mutations (create/edit/merge/stack/comment/reply/review/close/
   # rerun/cancel/workflow run/release create/branch create/commit create) and
   # the escape hatches
   # (github::exec — arbitrary gh commands; github::api — any REST endpoint

@@ -12,6 +12,7 @@ pub mod pr;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod stack;
 pub mod writes;
 
 use std::future::Future;
@@ -756,6 +757,14 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         writes::REVERT_DESC,
         writes::revert_args,
     );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (stack::ID, stack::DESC),
+        |r: &stack::StackRequest| (format!("#{}", r.number), r.repo.as_str().into()),
+        |cfg, r| async move { stack::link(&cfg, &r).await },
+    );
     register_viewed(iii, cell, emitter);
     register_write(
         iii,
@@ -941,6 +950,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             writes::DISABLE_AUTO_DESC,
         ),
         spec::<writes::RevertRequest, TextResponse>(writes::REVERT_ID, writes::REVERT_DESC),
+        spec::<stack::StackRequest, stack::StackResponse>(stack::ID, stack::DESC),
         spec::<writes::ViewedRequest, TextResponse>(writes::VIEWED_ID, writes::VIEWED_DESC),
         spec::<commits::BranchRequest, commits::BranchResponse>(
             commits::BRANCH_ID,

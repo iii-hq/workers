@@ -368,6 +368,7 @@ const EACH_TIME: &[&str] = &[
     "github::pr::merge",
     "github::pr::disable-auto-merge",
     "github::pr::revert",
+    "github::pr::stack",
     "github::issue::create",
     "github::issue::edit",
     "github::issue::comment",

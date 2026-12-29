@@ -85,6 +85,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::dismiss-review",
             "github::pr::disable-auto-merge",
             "github::pr::revert",
+            "github::pr::stack",
             "github::pr::viewed",
             "github::branch::create",
             "github::commit::create",
