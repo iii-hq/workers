@@ -19,6 +19,7 @@
 - **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
+- The line between the editor and the panel docked at it, the terminal or Git, is easier to see.
 - **Terminals belong to their chat.** A terminal remembers the chat it was
   opened from: the one the harness made the call for, else `conversation_id` on
   `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
