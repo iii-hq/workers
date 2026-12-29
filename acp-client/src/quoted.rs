@@ -83,6 +83,15 @@ impl Quoted {
         out
     }
 
+    /// [`Quoted::quiet`] for a message: the command it starts with is what it
+    /// was sent for, and stays one.
+    pub(crate) fn quiet_after(&self, text: &str) -> String {
+        match text.strip_prefix('/') {
+            Some(rest) if self.starts(rest) => format!("/{}", self.quiet(rest)),
+            _ => self.quiet(text),
+        }
+    }
+
     /// Whether `rest`, what follows a slash, is a command's name and no longer
     /// word.
     fn starts(&self, rest: &str) -> bool {
@@ -279,6 +288,21 @@ mod tests {
         }
         for command in ["opencode", "codex-acp", "agy-other", "/agy/opencode"] {
             assert!(quoted(command, &[]).is_none(), "{command}");
+        }
+    }
+
+    #[test]
+    fn only_the_command_a_message_starts_with_stays_one() {
+        for (text, sent) in [
+            ("/goal then /plan", "/goal then /!plan"),
+            ("/goal", "/goal"),
+            ("/goal,/plan", "/goal,/!plan"),
+            ("/srv/app: I ran /plan", "/srv/app: I ran /!plan"),
+            ("/other /plan", "/other /!plan"),
+            (" /goal", " /!goal"),
+            ("then /goal", "then /!goal"),
+        ] {
+            assert_eq!(agy().quiet_after(text), joined(sent), "{text}");
         }
     }
 

@@ -213,7 +213,18 @@ async fn a_message_no_person_wrote_only_quotes_a_command_to_antigravity() {
         (1, "They said /goal", json!(false), QUOTED),
         (2, "They said /goal", json!(true), "They said /goal"),
         (3, "They said /goal", Value::Null, "They said /goal"),
-        (4, "/goal then /plan", json!(false), "/goal then /plan"),
+        (
+            4,
+            "/goal then /plan",
+            json!(false),
+            "/goal then /\u{2060}plan",
+        ),
+        (
+            5,
+            "/srv/app: I ran /plan",
+            json!(false),
+            "/srv/app: I ran /\u{2060}plan",
+        ),
     ] {
         let turn = format!("t{n}");
         let mut extra = says_text(text);

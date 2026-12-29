@@ -1458,15 +1458,17 @@ impl Turn {
             Some(quoted) => json!({"type": "text", "text": quoted.quiet(&text)}),
             None => json!({"type": "text", "text": text}),
         };
-        // A message no person wrote only quotes a command, unless it starts
-        // with one: that is what it was sent for.
-        if let Some(quoted) = &quoted
-            && self.req.person == Some(false)
-            && !slash
-        {
-            for block in prompt.iter_mut().filter(|block| block["type"] == "text") {
-                let text = quoted.quiet(block["text"].as_str().unwrap_or_default());
-                block["text"] = json!(text);
+        // A message no person wrote only quotes a command, but for one at its
+        // start: that is what it was sent for.
+        if let Some(quoted) = quoted.as_ref().filter(|_| self.req.person == Some(false)) {
+            let mut texts = prompt.iter_mut().filter(|block| block["type"] == "text");
+            if let Some(first) = texts.next() {
+                let text = first["text"].as_str().unwrap_or_default();
+                first["text"] = json!(quoted.quiet_after(text));
+            }
+            for block in texts {
+                let text = block["text"].as_str().unwrap_or_default();
+                block["text"] = json!(quoted.quiet(text));
             }
         }
         prompt.extend(self.req.said.clone().map(from_iii));
