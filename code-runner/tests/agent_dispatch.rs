@@ -81,6 +81,7 @@ const FORBIDDEN: &[&str] = &[
     "web::state::get",
     "web::state::list",
     "web::state::compare-and-set",
+    "palette::picked",
     "home::import",
     "home::here",
     "home::on-engine-change",
