@@ -42,7 +42,8 @@
   }
 }
 
-/* In a very narrow list the title needs the room more than the minutes do. */
+/* In a very narrow list the name beside them needs the room more than the
+   minutes do. */
 .conversation-list-scroll {
   container: conversation-list / inline-size;
 }

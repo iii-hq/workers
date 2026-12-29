@@ -17,6 +17,7 @@ export function sidebarRowContent(
     SidebarThreadRowProps,
     | 'thread'
     | 'project'
+    | 'underProject'
     | 'providerEntryByInstanceId'
     | 'environmentLabel'
     | 'terminals'
@@ -25,13 +26,15 @@ export function sidebarRowContent(
   >,
 ): SidebarRowContent {
   const { thread } = row
+  // Its header names it already.
+  const project = row.underProject ? null : row.project
   const provider = resolveThreadProviderStack(thread).at(-1) ?? ''
   const has: Partial<Record<SidebarRowItemId, unknown>> = {
     title: true,
     time: true,
     spacer: true,
-    projectIcon: row.project,
-    projectName: row.project,
+    projectIcon: project,
+    projectName: project,
     environment: row.environmentLabel,
     terminals: row.terminals,
     subagents: thread.runningSubagentCount > 0,

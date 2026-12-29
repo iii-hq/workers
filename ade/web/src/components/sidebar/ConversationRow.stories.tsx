@@ -6,9 +6,12 @@ import { ConversationRow } from './ConversationRow'
 import {
   COMPACT_ROW_VIEW,
   type ConversationRowView,
+  conversationThread,
 } from './conversation-thread'
 import { EVERY_STATUS, STORY_LONG_TITLE, storyChat } from './row-story-data'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
+import { sidebarRowContent } from './thread-row/sidebarRowContent'
+import { cardLayout } from './thread-row/sidebarRowLines'
 import './conversation-tree.css'
 
 const meta = {
@@ -31,6 +34,20 @@ const CARD: ConversationRowView = {
   providers: new Map(HARNESSES.map((harness) => [harness.id, harness])),
 }
 
+/** The layout as the list would give it to this chat. */
+function ownView(view: ConversationRowView, conversation: Conversation) {
+  if (view.variant !== 'card') return view
+  const content = sidebarRowContent({
+    thread: conversationThread(conversation, {
+      runningSubagentCount: view.runningSubagentCount,
+    }),
+    project: view.project,
+    underProject: view.underProject,
+    providerEntryByInstanceId: view.providers,
+  })
+  return { ...view, layout: cardLayout(view.layout, content) }
+}
+
 function Row({
   view,
   unsentText,
@@ -44,12 +61,13 @@ function Row({
   finishedUnseen?: boolean
   depth?: number
 }) {
+  const run = { harness: 'claude-code', ...conversation }
   return (
     <ConversationRow
-      view={view}
+      view={view && ownView(view, run)}
       unsentText={unsentText}
       onDiscardDraft={unsentText ? fn() : undefined}
-      conversation={{ harness: 'claude-code', ...conversation }}
+      conversation={run}
       active={false}
       finishedUnseen={finishedUnseen}
       depth={depth}
@@ -110,10 +128,10 @@ function List({
   )
 }
 
-/** One line per chat: the title and the status in words. */
+/** One line per chat: the title and the sign of its status. */
 export const OneLine: Story = { render: () => <List width={280} /> }
 
-/** The same on a phone, where the menu stays beside the words. */
+/** The same on a phone, where the menu stays beside the sign. */
 export const OneLineNarrow: Story = {
   render: () => <List width={375} narrow />,
 }
@@ -129,7 +147,7 @@ export const CardNarrow: Story = {
 export const UnderProject: Story = {
   render: () => (
     <div className="conversation-project-rows">
-      <List width={280} view={{ ...CARD, variant: 'folder-multiline' }} />
+      <List width={280} view={{ ...CARD, underProject: true }} />
     </div>
   ),
 }

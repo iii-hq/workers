@@ -209,151 +209,113 @@ it('opens the next chat once the open one sleeps, else a new one', async () => {
 
 describe('archiving the open chat', () => {
   const order = ['a', 'b', 'c']
-  /** Archive these from the list; answer each call by hand. */
-  const archive = (...ids: string[]) =>
-    ids.map((id) => {
-      let there = false
-      let answer = () => {}
-      const done = new Promise<() => boolean>((resolve) => {
-        answer = () => resolve(() => there)
-      })
-      list().onArchiving?.(id, done, order)
-      const set = (archived: boolean) => {
-        there = archived
-        return act(async () => answer())
-      }
-      return Object.assign(set, {
-        undo: () => {
-          there = false
-        },
-      })
-    })
-  const three = () =>
-    render([chat('a'), chat('b', { updatedAt: 9 }), chat('c')], 'b')
-  /** The engine has it now: it left the list for the archive. */
-  const gone = (...ids: string[]) =>
+  /** Archive these with one click; answer each call by hand. */
+  const archive = async (ids: string[], from: readonly string[] = order) => {
+    const answers = ids.map(() => (_refused: boolean) => {})
+    await act(async () =>
+      ids.forEach((id, i) => {
+        const refused = new Promise<boolean>((resolve) => {
+          answers[i] = resolve
+        })
+        list().onArchiving?.(id, refused, from)
+      }),
+    )
+    return answers.map(
+      (answer) => (refused: boolean) => act(async () => answer(refused)),
+    )
+  }
+  /** The list without those in the archive, and the chat that is open. */
+  const shows = (open: string, ...away: string[]) =>
     render(
-      order.filter((id) => !ids.includes(id)).map((id) => chat(id)),
-      'b',
+      order.filter((id) => !away.includes(id)).map((id) => chat(id)),
+      open,
       {
+        active: chat(open),
         archivedConversations: {
-          available: true,
-          chats: ids.map((id) => chat(id)),
+          chats: away.map((id) => chat(id)),
           below: [chat('b-1', { parentId: 'b' })],
         },
       },
     )
+  const went = () => calls.select.mock.calls.map(([id]) => id)
 
-  it('opens the next one of the list, once the call went through', async () => {
-    await three()
-    const [answer] = archive('b')
-    await gone('b')
-    expect(calls.select).not.toHaveBeenCalled()
-    await answer(true)
-    expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
+  it('opens the next one of the list before the engine answers', async () => {
+    await shows('b')
+    const [answer] = await archive(['b'])
+    expect(went()).toEqual(['c'])
+    await shows('c', 'b')
+    await answer(false)
+    expect(went()).toEqual(['c'])
   })
 
-  it('stays when the call failed or was undone', async () => {
-    await three()
-    await archive('b')[0](false)
-    expect(calls.select).not.toHaveBeenCalled()
+  it('opens it again when the engine refuses', async () => {
+    await shows('b')
+    const [answer] = await archive(['b'])
+    await shows('c', 'b')
+    await answer(true)
+    expect(went()).toEqual(['c', 'b'])
+  })
+
+  it('stays where the person has gone meanwhile, also back to the next', async () => {
+    await shows('b')
+    const [answer] = await archive(['b'])
+    await shows('c', 'b')
+    await shows('a', 'b')
+    await shows('c', 'b')
+    await answer(true)
+    expect(went()).toEqual(['c'])
+  })
+
+  it('goes on from each of two in quick succession, whatever comes back first', async () => {
+    await shows('a')
+    const [a] = await archive(['a'])
+    await shows('b', 'a')
+    const [b] = await archive(['b'], ['b', 'c'])
+    await shows('c', 'a', 'b')
+    expect(went()).toEqual(['b', 'c'])
+    // The first is not the one the person came from any more.
+    await a(true)
+    expect(went()).toEqual(['b', 'c'])
+    await b(true)
+    expect(went()).toEqual(['b', 'c', 'b'])
+  })
+
+  it('stays when another chat was archived, or refused', async () => {
+    await shows('b')
+    const [answer] = await archive(['a'])
+    await answer(true)
+    expect(went()).toEqual([])
     expect(calls.createNew).not.toHaveBeenCalled()
   })
 
-  it('stays when another chat was archived', async () => {
-    await three()
-    const [answer] = archive('a')
-    await gone('a')
-    await answer(true)
-    expect(calls.select).not.toHaveBeenCalled()
-  })
-
-  it('goes on once for several, past all that went', async () => {
-    await three()
-    const [b, c] = archive('b', 'c')
-    await gone('b', 'c')
-    await b(true)
-    expect(calls.select).not.toHaveBeenCalled()
+  it('goes on once for several, past all that go', async () => {
+    await shows('b')
+    const [b, c] = await archive(['b', 'c'])
+    expect(went()).toEqual(['a'])
+    await shows('a', 'b', 'c')
+    // Only the one that was open matters.
     await c(true)
-    expect(calls.select).toHaveBeenCalledExactlyOnceWith('a')
-  })
-
-  it('stays when the open one of several was undone before the last call', async () => {
-    await three()
-    const [b, c] = archive('b', 'c')
-    await gone('c')
+    expect(went()).toEqual(['a'])
     await b(true)
-    b.undo()
-    await c(true)
-    expect(calls.select).not.toHaveBeenCalled()
-    expect(calls.createNew).not.toHaveBeenCalled()
-  })
-
-  it('stays with a chat that was brought back before the last call', async () => {
-    await three()
-    const [b, c] = archive('b', 'c')
-    await gone('b', 'c')
-    await b(true)
-    // A message was sent in it: it is in the list again.
-    await gone('c')
-    await c(true)
-    expect(calls.select).not.toHaveBeenCalled()
+    expect(went()).toEqual(['a', 'b'])
   })
 
   it('goes on from the open one, not from the first that went', async () => {
     await render([chat('a'), chat('b'), chat('c'), chat('d')], 'c')
-    const [a, c] = ['a', 'c'].map((id) => {
-      let answer = () => {}
-      const done = new Promise<() => boolean>((resolve) => {
-        answer = () => resolve(() => true)
-      })
-      list().onArchiving?.(id, done, ['a', 'b', 'c', 'd'])
-      return () => act(async () => answer())
-    })
-    await render([chat('b'), chat('d')], 'c', {
-      active: chat('c'),
-      archivedConversations: {
-        available: true,
-        chats: [chat('a'), chat('c')],
-        below: [],
-      },
-    })
-    await a()
-    await c()
-    expect(calls.select).toHaveBeenCalledExactlyOnceWith('d')
+    await archive(['a', 'c'], ['a', 'b', 'c', 'd'])
+    expect(went()).toEqual(['d'])
   })
 
   it('moves nothing once the pane is gone', async () => {
-    await three()
-    const [answer] = archive('b')
+    await shows('b')
+    const [answer] = await archive(['b'])
     await act(async () => root.unmount())
     await answer(true)
-    expect(calls.select).not.toHaveBeenCalled()
+    expect(went()).toEqual(['c'])
     root = createRoot(host)
   })
 
-  it('waits for no other click, whose call may hang', async () => {
-    await three()
-    archive('a')
-    await act(async () => {})
-    const [b] = archive('b')
-    await gone('a', 'b')
-    await b(true)
-    expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
-  })
-
-  it('stays when the open one of several failed', async () => {
-    await three()
-    const [b, c] = archive('b', 'c')
-    await gone('c')
-    await b(false)
-    await c(true)
-    expect(calls.select).not.toHaveBeenCalled()
-  })
-
   it('goes on from a sub-agent of the archived chat, past a sleeping one', async () => {
-    await three()
-    const [answer] = archive('b')
     await render([chat('a'), chat('c', { snoozed: { at: 1 } })], 'b-1', {
       active: chat('b-1', { parentId: 'b' }),
       archivedConversations: {
@@ -361,20 +323,23 @@ describe('archiving the open chat', () => {
         below: [chat('b-1', { parentId: 'b' })],
       },
     })
+    const [answer] = await archive(['b'])
+    expect(went()).toEqual(['a'])
+    await shows('a', 'b')
     await answer(true)
-    expect(calls.select).toHaveBeenCalledExactlyOnceWith('a')
+    expect(went()).toEqual(['a', 'b-1'])
   })
 
-  it('opens a new chat when none is left', async () => {
+  it('opens a new chat when none is left, and comes back from it too', async () => {
     await render([chat('b')], 'b')
-    const [answer] = archive('b')
-    await render([], 'b', {
-      active: chat('b'),
+    const [answer] = await archive(['b'])
+    expect(went()).toEqual([])
+    expect(calls.createNew).toHaveBeenCalledOnce()
+    await render([chat('new', { draft: true })], 'new', {
       archivedConversations: { chats: [chat('b')], below: [] },
     })
     await answer(true)
-    expect(calls.select).not.toHaveBeenCalled()
-    expect(calls.createNew).toHaveBeenCalledOnce()
+    expect(went()).toEqual(['b'])
   })
 })
 

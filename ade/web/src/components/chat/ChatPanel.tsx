@@ -761,8 +761,10 @@ export function ChatPanel({
   const goOnTo = (next: string | undefined) => {
     // A phone stays on its list, as after a discarded draft.
     stayOnListRef.current = narrowView === 'list'
-    showInPane(next ?? createNew())
+    const to = next ?? createNew()
+    showInPane(to)
     if (next) select(next)
+    return to
   }
   const snooze = useSnoozeActions({
     snoozing,
@@ -776,7 +778,6 @@ export function ChatPanel({
       () => [...archivedConversations.chats, ...archivedConversations.below],
       [archivedConversations],
     ),
-    inEngine: archivedConversations.available === true,
     openId: pinned ? null : (displayedId ?? null),
     onLeave: goOnTo,
   })
