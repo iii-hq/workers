@@ -85,7 +85,7 @@ export async function toWav(
   const refuse = (seconds: number) => {
     if (seconds <= most) return
     throw new Error(
-      `longer than the ${Math.floor(most / 60)} minutes that can be written down at once`,
+      `longer than the ${Math.floor(most / 60)} minutes that can be written down at once: send it in shorter parts`,
     )
   }
   const bytes = new Uint8Array(await file.arrayBuffer())

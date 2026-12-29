@@ -180,7 +180,7 @@ describe('toWav', () => {
 
   it('refuses what is longer than can be written down at once', async () => {
     browser(16000, [new Array(1000).fill(0)])
-    await expect(toWav(memo, 1000)).rejects.toThrow('longer than')
+    await expect(toWav(memo, 1000)).rejects.toThrow('send it in shorter parts')
   })
 
   it('makes a big WAV smaller rather than refusing it', async () => {
