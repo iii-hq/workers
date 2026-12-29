@@ -7,6 +7,7 @@ import {
   nextEffort,
   optionDescriptorsOf,
   pickerModels,
+  steppedEffort,
   toggledFast,
 } from './iii-models'
 import type { ProviderOptionDescriptor } from './types'
@@ -264,6 +265,59 @@ describe('what a chat chose, as choices of the model', () => {
     expect(nextEffort(agent, 'default')).toBe('max')
     expect(nextEffort(agent, 'max')).toBe('low')
     expect(nextEffort({ id: 'x', label: 'X' }, 'default')).toBeNull()
+  })
+
+  it('goes one level up or down, round at the ends', () => {
+    const walk = (option: ModelOption, from: string, step: 1 | -1, n = 5) => {
+      const seen: (string | null)[] = []
+      let level: string | null = from
+      while (level && seen.length < n) {
+        level = steppedEffort(option, level, step)
+        seen.push(level)
+      }
+      return seen
+    }
+    const levels = [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }]
+    const router = { ...field, reasoningEfforts: levels }
+    expect(walk(router, 'low', 1)).toEqual([
+      'medium',
+      'high',
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(walk(router, 'high', -1, 3)).toEqual(['medium', 'low', 'high'])
+    const withOff = { ...router, supportsThinkingOff: true }
+    expect(walk(withOff, 'low', -1, 2)).toEqual(['off', 'high'])
+
+    // Default (High) is High.
+    const known = {
+      ...field,
+      reasoningEfforts: [
+        { effort: 'low' },
+        { effort: 'medium' },
+        { effort: 'high', default: true },
+        { effort: 'max' },
+      ],
+    }
+    expect(steppedEffort(known, 'default', 1)).toBe('max')
+    expect(steppedEffort(known, 'default', -1)).toBe('medium')
+    // A level the model doesn't have counts as Default.
+    expect(steppedEffort(known, 'xhigh', -1)).toBe('medium')
+    // Where nobody knows it, either key begins in the middle.
+    expect(steppedEffort(withOff, 'default', 1)).toBe('medium')
+    expect(steppedEffort(withOff, 'default', -1)).toBe('medium')
+
+    // Persistent has a note: never gone to, but left from its place.
+    const persistent = {
+      ...field,
+      reasoningEfforts: [...levels, { effort: 'persistent' }],
+    }
+    expect(steppedEffort(persistent, 'high', 1)).toBe('low')
+    expect(steppedEffort(persistent, 'persistent', -1)).toBe('high')
+    expect(steppedEffort(persistent, 'persistent', 1)).toBe('low')
+
+    expect(steppedEffort({ id: 'x', label: 'X' }, 'default', 1)).toBeNull()
   })
 
   it('flips Fast where the model keeps it', () => {

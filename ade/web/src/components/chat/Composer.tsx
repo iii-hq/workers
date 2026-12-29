@@ -32,6 +32,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
+import { isTyping } from '@/hooks/use-keybindings'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
@@ -124,7 +125,11 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { nextEffort, toggledFast } from './model-picker/lib/iii-models'
+import {
+  nextEffort,
+  steppedEffort,
+  toggledFast,
+} from './model-picker/lib/iii-models'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
@@ -132,7 +137,7 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { CYCLE_EFFORT_BINDING, TOGGLE_FAST_BINDING } from './speed'
+import { CYCLE_EFFORT_BINDING, effortStep, TOGGLE_FAST_BINDING } from './speed'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -1315,30 +1320,35 @@ export function Composer({
     [attachments],
   )
 
-  // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
-  // picker's effort column names the chord.
+  // ⌘⇧/ steps the effort to the next level the model offers, wrapping. ⌃⇧.
+  // and ⌃⇧, go one level up and down, round at the ends too.
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
   const modelFixed = Boolean(
     modelLocked || modelSwitching || lockedModel || modelLockedReason,
   )
-  const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelFixed) return
-    const next = nextEffort(selectedOption, thinkingLevel)
-    if (next) onThinkingLevelChange(next)
-  }, [
-    takesEffort,
-    optionsDisabled,
-    modelFixed,
-    selectedOption,
-    thinkingLevel,
-    onThinkingLevelChange,
-  ])
+  const changeEffort = useCallback(
+    (step?: 1 | -1) => {
+      if (!takesEffort || optionsDisabled || modelFixed) return
+      const next = step
+        ? steppedEffort(selectedOption, thinkingLevel, step)
+        : nextEffort(selectedOption, thinkingLevel)
+      if (next) onThinkingLevelChange(next)
+    },
+    [
+      takesEffort,
+      optionsDisabled,
+      modelFixed,
+      selectedOption,
+      thinkingLevel,
+      onThinkingLevelChange,
+    ],
+  )
 
   // Listened for on the shell, so the chord works from the editor and from
   // any picker inside the card alike.
-  const cycleEffortRef = useRef(cycleEffort)
-  cycleEffortRef.current = cycleEffort
+  const changeEffortRef = useRef(changeEffort)
+  changeEffortRef.current = changeEffort
   // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
   // True when it did: only then does the chord claim the key.
   const toggleFast = (): boolean => {
@@ -1356,7 +1366,7 @@ export function Composer({
   }
   const toggleFastRef = useRef(toggleFast)
   toggleFastRef.current = toggleFast
-  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // These chords reach the whole chat pane, not just the editor: pressed with
   // the transcript focused (a click in the message area focuses the pane) they
   // still apply. In a split each pane answers only for itself; a composer
   // outside a workspace pane (an aside) keeps to its own card. The model menu
@@ -1375,9 +1385,18 @@ export function Composer({
         if (toggleFastRef.current()) event.preventDefault()
         return
       }
+      const step = effortStep(event)
+      if (step) {
+        // Another field in the pane keeps its keys; so does a terminal.
+        if (!node.contains(event.target) && isTyping(event.target)) return
+        event.preventDefault()
+        // A held key is one step.
+        if (!event.repeat) changeEffortRef.current(step)
+        return
+      }
       if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
       event.preventDefault()
-      cycleEffortRef.current()
+      changeEffortRef.current()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)

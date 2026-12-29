@@ -9,6 +9,28 @@ import {
 /** The chord the composer listens for: the next level of the model. */
 export const CYCLE_EFFORT_BINDING = 'Mod+Shift+/'
 
+/**
+ * T3 Code's two chords for the effort: Ctrl+Shift+. is a step up,
+ * Ctrl+Shift+, a step down, with Control on a Mac too. Told apart by hand,
+ * because layouts move these two keys: French AZERTY types `.` on
+ * Shift+Comma, Dvorak has `<` and `>` on letter keys, and V and W, which mean
+ * something else, where these two are.
+ */
+export function effortStep(
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'
+  >,
+): 1 | -1 | null {
+  if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey)
+    return null
+  if (/^[a-z]$/i.test(event.key)) return null
+  if (event.code === 'Comma') return -1
+  if (event.code === 'Period') return 1
+  if (!event.code.startsWith('Key')) return null
+  return event.key === '<' ? -1 : event.key === '>' ? 1 : null
+}
+
 /** Toggles Fast from anywhere in the composer, like the effort chord. */
 export const TOGGLE_FAST_BINDING = 'Mod+Shift+E'
 

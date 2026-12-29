@@ -2,9 +2,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ModelOption } from '@/types/chat'
+import type { ModelOption, ThinkingLevel } from '@/types/chat'
 import { Composer } from './Composer'
-import { CYCLE_EFFORT_BINDING } from './speed'
+import { CYCLE_EFFORT_BINDING, effortStep } from './speed'
 
 const OPUS = 'claude-code::claude-code/claude-opus-5-5'
 const SONNET = 'claude-code::claude-code/claude-sonnet-5-5'
@@ -14,7 +14,11 @@ const OPTIONS: ModelOption[] = [
     label: 'claude opus 5.5',
     speeds: [{ speed: 'fast' }],
     supportsThinking: true,
-    reasoningEfforts: [{ effort: 'low' }, { effort: 'high' }],
+    reasoningEfforts: [
+      { effort: 'low' },
+      { effort: 'medium' },
+      { effort: 'high' },
+    ],
   },
   { id: SONNET, label: 'claude sonnet 5.5' },
 ]
@@ -49,6 +53,7 @@ async function pane(
   model: string,
   onSpeedChange = vi.fn(),
   modelLockedReason?: string,
+  thinkingLevel: ThinkingLevel = 'default',
 ) {
   const onThinkingLevelChange = vi.fn()
   const section = document.createElement('section')
@@ -67,7 +72,7 @@ async function pane(
         model={model}
         modelOptions={OPTIONS}
         permissionMode="manual"
-        thinkingLevel="default"
+        thinkingLevel={thinkingLevel}
         speed="standard"
         onSpeedChange={onSpeedChange}
         onModelChange={vi.fn()}
@@ -134,5 +139,75 @@ describe('⌘⇧E toggles Fast', () => {
     const outside = document.body.appendChild(document.createElement('div'))
     chord(outside)
     expect(onSpeedChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('⌃⇧. and ⌃⇧, step the effort', () => {
+  function step(target: Element, up: boolean, more: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent('keydown', {
+      key: up ? '>' : '<',
+      code: up ? 'Period' : 'Comma',
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...more,
+    })
+    target.dispatchEvent(event)
+    return event
+  }
+  const at = (level: ThinkingLevel, locked?: string) =>
+    pane(`p-${level}`, OPUS, vi.fn(), locked, level)
+
+  it('goes one level up and one down', async () => {
+    const { transcript, onThinkingLevelChange } = await at('medium')
+    expect(step(transcript, true).defaultPrevented).toBe(true)
+    expect(onThinkingLevelChange).toHaveBeenLastCalledWith('high')
+    expect(step(transcript, false).defaultPrevented).toBe(true)
+    expect(onThinkingLevelChange).toHaveBeenLastCalledWith('low')
+  })
+
+  it('goes round at the ends, and a held key is one step', async () => {
+    const { transcript, onThinkingLevelChange } = await at('high')
+    step(transcript, true)
+    expect(onThinkingLevelChange).toHaveBeenLastCalledWith('low')
+    expect(step(transcript, true, { repeat: true }).defaultPrevented).toBe(true)
+    expect(onThinkingLevelChange).toHaveBeenCalledOnce()
+  })
+
+  it('leaves the keys to another field in the pane', async () => {
+    const { section, onThinkingLevelChange } = await at('medium')
+    const field = section.appendChild(document.createElement('textarea'))
+    expect(step(field, true).defaultPrevented).toBe(false)
+    // French AZERTY types the slash of ⌃⇧/ there.
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Linux x86_64')
+    const slash = step(field, true, { key: '/' })
+    expect(slash.defaultPrevented).toBe(false)
+    expect(onThinkingLevelChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves the effort alone where a profile sets the model', async () => {
+    const locked = await at('medium', 'A profile sets it.')
+    step(locked.transcript, true)
+    expect(locked.onThinkingLevelChange).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['US comma', 'Comma', '<', -1],
+    ['US period', 'Period', '>', 1],
+    ['AZERTY, where Shift+Comma types a dot', 'Comma', '.', -1],
+    ['AZERTY, where Shift+Period types a slash', 'Period', '/', 1],
+    ['Dvorak <', 'KeyW', '<', -1],
+    ['Dvorak >', 'KeyE', '>', 1],
+    ['the key beside a German Shift', 'IntlBackslash', '>', null],
+    ['Dvorak V, where US has the period', 'Period', 'V', null],
+    ['Russian, on the same two keys', 'Comma', 'Б', -1],
+    ['another key', 'KeyE', 'E', null],
+  ])('%s', (_, code, key, expected) => {
+    const event = { code, key, ctrlKey: true, shiftKey: true }
+    const none = { altKey: false, metaKey: false }
+    expect(effortStep({ ...event, ...none })).toBe(expected)
+    expect(effortStep({ ...event, ...none, metaKey: true })).toBeNull()
+    expect(effortStep({ ...event, ...none, shiftKey: false })).toBeNull()
   })
 })
