@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { briefCall } from '@/lib/sessions/brief-call.fixtures'
 import { outputs } from '@/lib/sessions/brief-rows.fixtures'
 import { registerExtRenderer } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
@@ -175,6 +175,7 @@ describe('historical call details hydration', () => {
   })
 
   it.each([
+    'desk::shell::exec',
     'shell::exec',
     'database::query',
     'fp::pipe',
@@ -192,27 +193,47 @@ describe('historical call details hydration', () => {
     'directory::search_functions',
     'pdf::extract-text',
   ])(
-    'keeps the words of %s and loads only on opening its row',
-    async (functionId) => {
+    'keeps the folded group and the words of %s through opening and closing',
+    async (calledAs) => {
       const load = vi.fn()
-      const details = outputs[functionId][0]
-      const output = {
-        content: [{ type: 'text', text: JSON.stringify(details) }],
-        details,
+      const name = calledAs.replace(/^desk::/, '')
+      const { whole, closed, opened } = briefCall(
+        name,
+        outputs[name][0],
+        calledAs,
+      )
+      const earlier = {
+        ...hydrated,
+        id: 'e_previous:0',
+        resultEntryId: 'e_previous_result',
+        output: { error: 'failed' },
       }
-      const brief = briefOf(output)
-      if (!brief) throw new Error('expected a long result')
-      const call = { ...hydrated, functionId, output }
-      const closed = { ...call, unloaded: true, output: undefined, brief }
-      const words = () => container.querySelector(title)?.textContent
-      await render([call], load)
-      const whole = words()
-      expect(whole).toContain('10ms')
-      await render([closed], load)
-      expect(words()).toBe(whole)
-      expect(load).not.toHaveBeenCalled()
+      const words = () => ({
+        title: container.querySelector('.chat-tool-row__title')?.textContent,
+        subtitle: container.querySelector('.chat-tool-row__subtitle')
+          ?.textContent,
+        fact: container.querySelector('.chat-tool-row__meta')?.textContent,
+        status: container
+          .querySelector(card)
+          ?.getAttribute('data-function-status'),
+        group: container.querySelector('.chat-tool-group__head')?.textContent,
+      })
+      await render([earlier, whole], load)
+      const expected = words()
+      expect(expected.status).toBe('done')
+      expect(expected.group).toContain('1 failed')
+      expect(container.querySelectorAll(card)).toHaveLength(1)
+      if (name !== calledAs) expect(expected.title).toContain(calledAs)
+      await render([earlier, closed], load)
+      expect(words()).toEqual(expected)
+      // Names outside the exact list are fetched as soon as they appear.
+      if (name === calledAs) expect(load).not.toHaveBeenCalled()
       await click(title)
-      expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
+      expect(load).toHaveBeenLastCalledWith(['e_assistant', 'e_result'])
+      if (name === calledAs) expect(load).toHaveBeenCalledTimes(1)
+      await render([earlier, opened], load)
+      await click(title)
+      expect(words()).toEqual(expected)
     },
   )
 

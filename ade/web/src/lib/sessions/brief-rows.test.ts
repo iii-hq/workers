@@ -1,7 +1,9 @@
 import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { describe, expect, it } from 'vitest'
 import { resultSummary } from '@/components/function-call/row-summary'
+import { collectChatImageSources } from '@/lib/chat-aside'
 import type { FunctionCallRenderer } from '@/types/injectable-ui'
+import { briefCall } from './brief-call.fixtures'
 import { briefFunctions, briefOutput, OWN_BRIEF_ROWS } from './brief-rows'
 import { outputs } from './brief-rows.fixtures'
 
@@ -23,16 +25,34 @@ describe('the calls the console words itself', () => {
     Object.entries(outputs).flatMap(([name, all]) =>
       all.map((details) => ({ name, details })),
     ),
-  )('says the same of $name from a brief', ({ details }) => {
-    const whole = {
-      content: [{ type: 'text', text: JSON.stringify(details) }],
-      details,
-    }
-    const brief = briefOf(whole)
-    expect(brief).not.toBeNull()
-    expect(resultSummary(briefOutput(brief ?? undefined))).toBe(
-      resultSummary(whole),
+  )('says the same of $name from a brief', ({ name, details }) => {
+    expect(briefFunctions([])).toContain(name)
+    const { whole, closed, opened } = briefCall(name, details)
+    expect(closed.brief).toBeDefined()
+    expect(closed).toMatchObject({
+      functionId: whole.functionId,
+      input: whole.input,
+      running: false,
+      unloaded: true,
+    })
+    expect(resultSummary(briefOutput(closed.brief))).toBe(
+      resultSummary(whole.output),
     )
+    expect(opened.output).toEqual(whole.output)
+  })
+
+  it('shows a picture from content in the Images panel before opening', () => {
+    const data = 'A'.repeat(4000)
+    const { closed } = briefCall(
+      'shell::exec',
+      { exit_code: 0 },
+      'shell::exec',
+      [{ type: 'image', mime: 'image/png', data }],
+    )
+    expect(collectChatImageSources([closed])).toMatchObject([
+      { image: { dataUrl: `data:image/png;base64,${data}` } },
+    ])
+    expect(closed.brief).toBeUndefined()
   })
 
   it('keeps short, empty and failed answers whole', () => {

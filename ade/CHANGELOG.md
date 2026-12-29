@@ -23,7 +23,8 @@
   and so does everything from an older `session-manager`.
 - **More long results wait until you open the row.** Shell commands, database queries, browser
   snapshots, GitHub diffs, memory searches, batches and other long lists now join file reads.
-  The closed row still shows the same exit code or count.
+  The closed row still shows the same exit code or count. Update `session-manager` first so
+  results with pictures stay whole, including pictures inside a batch.
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.

@@ -268,7 +268,10 @@ export const outputs: Record<string, unknown[]> = {
   'harness::status': [{ status: 'completed', children: jobs }],
   'workflow::status': [{ status: 'completed', node_details: entries }],
   'workflow::node-result': [{ result: entries }],
-  'state::get': [{ files: entries }],
+  'state::get': [
+    { files: entries },
+    { type: 'image', data: Array(2000).fill(123456), tags: ['cover'] },
+  ],
   'state::list': [entries],
   'state::list_keys': [{ keys: links }],
   'state::list_groups': [{ groups: links }],

@@ -1498,7 +1498,8 @@ export function applyEntryUpsert(
         ...(row.output === undefined ? {} : { output: undefined }),
         unloaded: true,
         brief: brief ?? (changed || result.is_error ? undefined : row.brief),
-        functionId: result.function_id,
+        // A concrete call may name the machine as well as the function.
+        functionId: row.unresolvedTarget ? result.function_id : row.functionId,
         unresolvedTarget: false,
       }
     }
