@@ -23,9 +23,10 @@ pub fn rule_applies_in_mode(rule: &compile::CompiledRule, mode: PermissionMode) 
     }
 }
 
-/// Globs from allow rules explicitly scoped to auto mode: those with `args`
-/// when `limited`, else those without. Only the latter seed per-session
-/// `always_allow`; one with `args` is checked on every call.
+/// Globs from allow rules explicitly scoped to auto mode that have no `args`:
+/// they seed per-session `always_allow`. When `limited`, those with `args`
+/// instead, which are checked on every call; one without `modes` applies in
+/// auto mode as well, so it is among them.
 pub fn auto_allow_patterns(specs: &[RuleSpec], limited: bool) -> Vec<String> {
     specs
         .iter()
@@ -33,10 +34,14 @@ pub fn auto_allow_patterns(specs: &[RuleSpec], limited: bool) -> Vec<String> {
             RuleSpec::Structured {
                 function,
                 action: Action::Allow,
-                modes: Some(modes),
+                modes,
                 args,
                 ..
-            } if modes.contains(&PermissionMode::Auto) && args.is_empty() != limited => {
+            } if args.is_empty() != limited
+                && modes
+                    .as_ref()
+                    .map_or(limited, |modes| modes.contains(&PermissionMode::Auto)) =>
+            {
                 Some(function.clone())
             }
             _ => None,

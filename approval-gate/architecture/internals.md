@@ -227,8 +227,9 @@ turn/session cleanup collects it; a decision is never lost.
 are computed in memory from the live `WorkerConfig` (`default_mode` + the
 `allow` rules scoped to `auto` that have no `args`; their entries carry
 `granted_by: "seed"`). Of a stored record, a `seed` entry does not count
-while the configuration has an auto-mode `allow` with `args` for exactly its
-pattern, or an unreadable rule for it, and no auto-mode `allow` without `args`
+while the configuration has an `allow` with `args` that applies in auto mode
+(scoped to `auto`, or with no `modes`) for exactly its pattern, or an
+unreadable rule for it, and no `allow` scoped to `auto` without `args`
 (`WorkerConfig::auto_allow_limited`): the rule is checked on every call
 instead. `user_click` entries always count. Reads — including the gate's hot path and
 `get_settings` — never write. The first mutation materializes the record

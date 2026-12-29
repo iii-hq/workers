@@ -58,7 +58,7 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
 }
 
 /// What the session runs on. In a stored record a seed does not count while
-/// the auto-mode rule for its pattern has `args`
+/// the rule that allows its pattern in auto mode has `args`
 /// ([`WorkerConfig::auto_allow_limited`]); a person's own entry always does.
 pub fn effective(
     stored: Option<ApprovalSettings>,
@@ -304,6 +304,24 @@ mod tests {
             honoured(&clicked, vec![limited_allow("shell::exec")]),
             clicked
         );
+    }
+
+    /// A rule without `modes` applies in auto mode as well; one for the other
+    /// modes alone does not.
+    #[test]
+    fn a_stored_seed_yields_to_a_rule_with_args_and_no_modes() {
+        let stored = [entry("shell::exec", GrantedBy::Seed)];
+        let with_modes = |modes: Value| {
+            let mut rule = limited_allow("shell::exec");
+            rule["modes"] = modes;
+            rule
+        };
+        assert_eq!(honoured(&stored, vec![with_modes(Value::Null)]), []);
+        let manual = with_modes(json!(["manual"]));
+        assert_eq!(honoured(&stored, vec![manual]), stored);
+        // It counts beside an auto-mode rule without `args`, as above.
+        let any = vec![with_modes(Value::Null), auto_allow("shell::exec")];
+        assert_eq!(honoured(&stored, any), stored);
     }
 
     /// A rule the gate cannot read may be one that limits the arguments.

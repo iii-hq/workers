@@ -371,8 +371,8 @@ between resolve and delete — which is why no delete path needs to be transacti
   the record is initialized from the current defaults — seed entries carry
   `granted_by: "seed"` — and the mutation is applied; from then on the stored record wins (a later
   seed change does not retroactively edit it, except that a `seed` entry does not count while the
-  rules have an auto-mode `allow` with `args` for exactly its pattern, or an unreadable rule for it,
-  and none without `args`).
+  rules have an `allow` with `args` that applies in auto mode for exactly its pattern, or an
+  unreadable rule for it, and none scoped to `auto` without `args`).
 - **Deleted** on `session::deleted` (the trigger binding replaces the prior deployment's unwired
   console-side cleanup), or explicitly via `approval::clear-settings`.
 

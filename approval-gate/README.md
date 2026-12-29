@@ -315,11 +315,19 @@ read. One with `args` stays a rule, checked on every call, so in auto mode:
 
 The rule decides in chats that stored trust in its function from an earlier
 configuration too. An `always_allow` entry marked `seed` does not count while
-`rules` has an auto-mode `allow` with `args` for exactly that pattern, or an
-entry for it the gate cannot read, and no auto-mode `allow` without `args`; the
-next change to that chat's settings removes it. What a person added with
-`approval::add-always-allow` counts as before. The ADE reads these rules too:
-update it before the gate, or with it.
+`rules` has an `allow` with `args` for exactly that pattern that applies in auto
+mode (`"modes": ["auto"]`, or no `modes`), or an entry for it the gate cannot
+read, and no `allow` with `"modes": ["auto"]` and no `args`; the next change to
+that chat's settings removes it. Until then it counts again once that rule is
+deleted or becomes a `deny`: to end the trust itself, use
+`approval::remove-always-allow` or `approval::clear-settings` for the chat, or
+put the function in `never`.
+
+An entry marked `user_click` (from `approval::add-always-allow`) counts as
+before. The ADE reads these rules too: update it before the gate, or with it. An
+earlier ADE could add such an entry for a rule with `args`, or save the rule
+without them, so after the update check `rules` and the `always_allow` lists of
+existing chats for a function you meant to limit.
 
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.

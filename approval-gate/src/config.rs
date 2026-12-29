@@ -406,9 +406,10 @@ impl WorkerConfig {
         auto_allow_patterns(&self.rule_specs(), false)
     }
 
-    /// Globs with an allow rule scoped to `auto` that has `args` and none
-    /// without: a session's stored seed for one does not count. An entry that
-    /// cannot be read may be a rule with `args`, so it is taken for one.
+    /// Globs with an allow rule that has `args` and applies in auto mode, and
+    /// none scoped to `auto` without: a session's stored seed for one does not
+    /// count. An entry that cannot be read may be a rule with `args`, so it is
+    /// taken for one.
     pub fn auto_allow_limited(&self) -> Vec<String> {
         let specs = self.rule_specs();
         let any_args = auto_allow_patterns(&specs, false);
