@@ -553,7 +553,7 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work", "follow_folder": true
         })]
     );
     assert_eq!(
@@ -577,9 +577,12 @@ async fn only_the_persons_own_message_picks_another_folder() {
             "session": elsewhere, "idempotency_key": key }),
         )
     };
+    // Where its agent goes on.
     let went = || {
         let turns = stack.calls("acp-fake::harness::turn");
-        turns.last().unwrap()["cwd"].clone()
+        let turn = turns.last().unwrap();
+        assert_eq!(turn["follow_folder"], true);
+        turn["cwd"].clone()
     };
     let done = async || {
         let turn = stack.record("s1").await.turn_id;
@@ -1075,6 +1078,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -1213,6 +1217,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -2042,6 +2047,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,

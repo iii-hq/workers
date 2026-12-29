@@ -164,6 +164,7 @@
   the next message that finds it idle starts it again there, with everything said
   before, and asks first whether to trust the folder. Until then the chat says that
   it still works in the old one.
+  Needs a harness that names the folder (`follow_folder`).
 - **The message after a stopped one is read alone.** Claude Code puts a message
   that was stopped before Claude answered back in its prompt, and a `!` command
   that was not over, still for the shell. The next message was typed behind it:

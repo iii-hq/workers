@@ -12,7 +12,7 @@ fn a_turn_names_the_folder() {
     let mut s = Sess::new("c1", "/w/shop");
     let mut named = |cwd: Value, delegated: bool| {
         s.delegated = delegated;
-        from_turn(&mut s, &json!({ "cwd": cwd }));
+        from_turn(&mut s, &json!({ "cwd": cwd, "follow_folder": true }));
         s.goes_to.clone()
     };
     let there = Some("/w/shop.fix".to_string());
@@ -25,6 +25,21 @@ fn a_turn_names_the_folder() {
     // Back before it went.
     assert_eq!(named(json!("/w/shop/"), false), None);
     assert_eq!(named(json!("/w/shop.fix"), true), None);
+}
+
+// Prevents: a folder that another chat's agent named, which an older harness
+// hands on as it came.
+#[test]
+fn it_stays_where_the_harness_does_not_say_that_the_folder_is_its_own() {
+    let mut s = Sess::new("c1", "/w/shop");
+    for says in [json!({}), json!({ "follow_folder": false })] {
+        let mut turn = json!({ "cwd": "/w/elsewhere" });
+        turn.as_object_mut()
+            .unwrap()
+            .extend(says.as_object().unwrap().clone());
+        from_turn(&mut s, &turn);
+        assert_eq!(s.goes_to, None);
+    }
 }
 
 struct Yard {
@@ -100,7 +115,7 @@ esac
     async fn send(&self, n: usize, folder: &str, text: &str) {
         let turn = json!({
             "session_id": "c1", "turn_id": format!("t{n}"), "harness": "claude-code",
-            "cwd": self.at(folder).to_string_lossy(),
+            "cwd": self.at(folder).to_string_lossy(), "follow_folder": true,
             "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
             "user_entry_id": format!("e{n}"),
         });

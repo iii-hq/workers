@@ -81,6 +81,11 @@ pub struct TurnOpts {
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `cwd` is the conversation's own folder: its agent goes on there, also
+    /// when it started in another one. Not said of a default, nor of a sub-agent's
+    /// folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     /// The iii session an agent started this conversation from
     /// (`harness::spawn { harness }`, chat-harnesses H32): the turn's end
     /// reports to it, and the worker runs the turn as a delegated one, never
@@ -190,6 +195,9 @@ pub struct ExtTurnRecord {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// [`TurnOpts::follow_folder`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -285,6 +293,7 @@ impl ExtTurnRecord {
             provider: self.provider.clone(),
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
+            follow_folder: self.follow_folder,
             parent_session_id: self.parent_session_id.clone(),
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
@@ -724,18 +733,21 @@ pub async fn send(
     let named = sent_root
         .or(init_root)
         .filter(|_| person || stored.is_none());
-    let last_root = || last.as_ref().and_then(|last| last.cwd.clone());
+    let own = named.or_else(stored_root);
+    let last_turns = last.as_ref().filter(|_| own.is_none());
+    let follow_folder =
+        own.is_some() || last_turns.is_some_and(|last| last.cwd.is_some() && last.follow_folder);
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
-    let cwd = named
-        .or_else(stored_root)
-        .or_else(last_root)
+    let cwd = own
+        .or_else(|| last_turns.and_then(|last| last.cwd.clone()))
         .or_else(|| cfg.resolved_default_filesystem_root());
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
+        follow_folder,
         parent_session_id: None,
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
@@ -1411,6 +1423,7 @@ async fn launch(
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
         cwd: opts.cwd.clone(),
+        follow_folder: opts.follow_folder,
         reason: None,
         result_error: None,
         accounts: target.accounts,

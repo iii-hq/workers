@@ -16,10 +16,13 @@ use crate::cli::folder::{Shared, carry_session};
 use crate::cli::sess::Sess;
 use crate::cli::worker::{Worker, slug_for};
 
-/// Takes the folder a turn names. Not for an agent's sub-agent: it works where
-/// the harness checked. A turn that names none changes nothing.
+/// Takes the folder a turn names, where the harness says that it is the
+/// conversation's own (`follow_folder`): an older one hands on whatever folder a
+/// message named, an agent's too. Not for an agent's sub-agent: it works where the
+/// harness checked. Any other turn changes nothing.
 pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
-    let named = payload["cwd"].as_str().filter(|_| !s.delegated);
+    let follows = payload["follow_folder"] == true && !s.delegated;
+    let named = payload["cwd"].as_str().filter(|_| follows);
     let Some(to) = named.filter(|to| Path::new(to).is_absolute()) else {
         return;
     };

@@ -239,7 +239,9 @@ sub-agents' copied to the new folder's place under `projects`. Its background
 shells and monitors end with it. While it works or waits for the person, the
 message goes to it where it is, the Chat says so once, and it moves later. A new folder's trust is asked
 as above, and a folder that is not there fails the turn before anything ends. An
-iii agent's sub-agent never moves. The description declares `follows_folder`.
+iii agent's sub-agent never moves. That needs a
+harness that says whose folder it is (`follow_folder` in the turn): with an older one a
+conversation stays where it started. The description declares `follows_folder`.
 
 What the Chat gets:
 

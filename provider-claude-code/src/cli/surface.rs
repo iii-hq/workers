@@ -509,6 +509,10 @@ pub struct TurnRequest {
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Claude Code goes on in `cwd`, also when it started elsewhere. Without it
+    /// the conversation stays where it is (`cli/goes_to.rs`).
+    #[serde(default)]
+    pub follow_folder: bool,
     /// The Claude Code account the harness resolved for the turn.
     #[serde(default)]
     pub account: Option<SessAccount>,
