@@ -59,8 +59,9 @@ function withoutScpQuery(path: string): string {
   return query ? query[1] : path.replace(/\?[^/]*\/*$/, '')
 }
 
+// The name of a GitHub Enterprise managed user has an underscore: `ada_acme`.
 const REPOSITORY_SHORTHAND =
-  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/
+  /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?\/[A-Za-z0-9._-]+(?:\.git)?$/
 
 const GITHUB_REPOSITORY_PAGE_PATH =
   /^\/(?!(?:orgs|enterprises|settings|marketplace|sponsors|apps|topics|collections|users|pulls|issues)\/)([^/]+\/[^/]+)(?:\/?$|\/(?:tree|blob|blame|raw|pulls?|issues|commits?|compare|releases|tags|branches|actions|discussions|wiki)(?:\/|$))/u
