@@ -213,7 +213,7 @@ function Notes() {
                 dividers
                 source={lines}
                 templates={[(row) => (
-                  <ListRow title={row.text} titleLines={2} selected={row.selected} onPress={(r: Line) => openNote(r.id)} />
+                  <ListRow title={row.text} selected={row.selected} onPress={(r: Line) => openNote(r.id)} />
                 )]}
                 empty={<EmptyState icon="notebook-pen" title="No notes yet" description="Type one below and tap Add." />}
               />
@@ -255,7 +255,7 @@ It is long: search it with `coder::search` for the part you need (**Lists**, **T
   "clock": "2026-12-28T20:00:00Z",
   "calls": {
     "demo-notes::list": { "return": { "notes": [
-      { "id": "2", "text": "Call the dentist about the appointment on Thursday", "at": 1798484400000 },
+      { "id": "2", "text": "Call the dentist on Thursday", "at": 1798484400000 },
       { "id": "1", "text": "Milk", "at": 1798398000000 }
     ] } }
   },
@@ -388,7 +388,7 @@ What goes wrong most in a first version, and only the pictures show:
 - What matters is below what doesn't; a page opens on a title, a count and a paragraph before the first thing to use.
 - The same thing said twice: a page's title and a heading under it, a count in words and in a badge.
 - An empty, a slow and a failed page that look alike. Each says what it is, and the failed one has a way out.
-- A row cut where its difference is (`invoice-2026-0…`): give it two lines (`titleLines`) or cut the middle.
+- A row cut where its difference is (`invoice-2026-0…`): give it two lines (`titleLines`, catalogue 6) or cut the middle.
 
 ## Every width
 
