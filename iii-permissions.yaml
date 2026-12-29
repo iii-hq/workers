@@ -81,6 +81,19 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # atlassian: reading Jira runs. What comes back is other people's text, so
+  # where issues are confidential let the reads ask (atlassian/README.md). What
+  # changes something has no line on purpose: others see it, so it asks.
+  - atlassian::status
+  - atlassian::jira::issues::search
+  - atlassian::jira::issues::get
+  - atlassian::jira::comments::list
+  - atlassian::jira::users::find
+  - atlassian::jira::projects::list
+  - atlassian::jira::fields::list
+  - atlassian::jira::boards::list
+  - atlassian::jira::sprints::list
+  - '!atlassian::on-config-change'
   # identity: who comes into a team and who goes is the person's to say, and an
   # invite or a token opens the team to whoever reads it. The two reads name
   # people and servers, no token and no code.

@@ -1,5 +1,7 @@
 //! An Atlassian on this machine, and a vault in memory.
 #![allow(dead_code)]
+pub mod live;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
