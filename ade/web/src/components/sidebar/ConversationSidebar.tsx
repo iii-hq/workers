@@ -77,7 +77,7 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
-import { useSteadyOrder } from './use-steady-order'
+import { useHeldOrder, useIsPicking } from './use-steady-order'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -142,6 +142,9 @@ const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
 const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
 const LIST_VIEW_KEY = 'iii-chat-list-view'
+const rootKey = ({ conversation }: ConvNode) => conversation.id
+const groupKey = ({ key }: { key: string }) => key
+const always = () => true
 /** The drag payload of a pinned chat being rearranged. */
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
@@ -607,9 +610,15 @@ export function ConversationSidebar({
     () => sortConversationRoots(buildConversationTree(visible), view.sort),
     [visible, view.sort],
   )
-  const { roots, holdProps } = useSteadyOrder(sortedRoots, {
-    sort: view.sort,
-    openId: activeId,
+  /* While somebody is about to pick a row, neither the chats nor the sections
+ move: sorted by activity, the row would go from under the pointer. */
+  const { picking, pickProps } = useIsPicking()
+  const roots = useHeldOrder(sortedRoots, {
+    held: picking,
+    by: useMemo(() => [view.sort], [view.sort]),
+    keyOf: rootKey,
+    // The open chat that is new is one the person just made.
+    placed: useCallback((id: string) => id === activeId, [activeId]),
   })
 
   /* What the Archived header counts: its chats and its projects. */
@@ -633,7 +642,7 @@ export function ConversationSidebar({
  falls into is only ever read beside its own relative timestamp, which the
  row computes the same way, and both refresh on the next conversation
  update. */
-  const sections = useMemo(
+  const sortedGroups = useMemo(
     () =>
       groupConversationRoots(
         roots,
@@ -642,7 +651,21 @@ export function ConversationSidebar({
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
-      )
+      ),
+    [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement],
+  )
+  const groups = useHeldOrder(sortedGroups, {
+    held: picking,
+    by: useMemo(
+      () => [grouping, shownArrangement],
+      [grouping, shownArrangement],
+    ),
+    keyOf: groupKey,
+    placed: always,
+  })
+  const sections = useMemo(
+    () =>
+      groups
         // An archived project shows only inside an opened Archived section.
         .filter(
           (group) =>
@@ -681,18 +704,13 @@ export function ConversationSidebar({
           }
         }),
     [
-      roots,
-      grouping,
-      projectsMode,
-      chatProjects,
+      groups,
       projectsExpanded,
       isFolded,
-      shownArrangement,
       archivedCount,
       collapsedNodes,
       inactiveShown,
       activeId,
-      pinned,
     ],
   )
   /* The flat list has one section and no header to collapse it by — unless
@@ -1234,7 +1252,7 @@ export function ConversationSidebar({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
-        {...holdProps}
+        {...pickProps}
         onDragOver={onListDragOver}
         onDrop={onListDrop}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"

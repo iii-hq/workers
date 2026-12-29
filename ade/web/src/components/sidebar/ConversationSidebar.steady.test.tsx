@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { ChatProject } from '@/lib/backend/projects'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -36,12 +37,24 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const sortBy = (sort: string) =>
+const sortBy = (sort: string, grouping = 'none') =>
   window.localStorage.setItem(
     'iii-chat-list-view',
-    JSON.stringify({ kinds: ['user'], sort, grouping: 'none' }),
+    JSON.stringify({ kinds: ['user'], sort, grouping }),
   )
-const show = (conversations: Conversation[], activeId: string | null = null) =>
+const project = (id: string): ChatProject => ({
+  id,
+  name: id,
+  color: 'teal',
+  folders: [],
+  created_at_ms: 0,
+  updated_at_ms: 0,
+})
+const show = (
+  conversations: Conversation[],
+  activeId: string | null = null,
+  props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
+) =>
   act(() =>
     root.render(
       <TooltipProvider>
@@ -51,6 +64,7 @@ const show = (conversations: Conversation[], activeId: string | null = null) =>
           onSelect={vi.fn()}
           onRename={vi.fn()}
           onRemove={vi.fn()}
+          {...props}
         />
       </TooltipProvider>,
     ),
@@ -119,12 +133,36 @@ describe('the order of the list while somebody picks a chat', () => {
     expect(titles()).toEqual(['renamed', 'c'])
   })
 
-  it('puts a chat that arrives below, and one the person made in its place', () => {
+  it('puts a chat that arrives below, where it stays when it is opened', () => {
     show(before)
     pointer('pointermove', row('b'))
-    show([...before, chat('new', 50)])
+    const more = [...before, chat('new', 50)]
+    show(more)
     expect(titles()).toEqual(['a', 'b', 'c', 'new'])
+    show(more, 'new')
+    expect(titles()).toEqual(['a', 'b', 'c', 'new'])
+    show(more, 'a')
+    expect(titles()).toEqual(['a', 'b', 'c', 'new'])
+  })
+
+  it('puts one the person just made where it belongs', () => {
+    show(before)
+    pointer('pointermove', row('b'))
     show([...before, chat('new', 50)], 'new')
     expect(titles()).toEqual(['new', 'a', 'b', 'c'])
+  })
+
+  it('keeps the projects in place too', () => {
+    sortBy('activity', 'project')
+    const inProject = (list: Conversation[]) =>
+      list.map((c) => ({ ...c, projectId: c.id === 'c' ? 'two' : 'one' }))
+    const props = { chatProjects: [project('one'), project('two')] }
+    show(inProject(before), null, props)
+    expect(titles()).toEqual(['a', 'b', 'c'])
+    pointer('pointermove', row('b'))
+    show(inProject(after), null, props)
+    expect(titles()).toEqual(['a', 'b', 'c'])
+    pass(5_100)
+    expect(titles()).toEqual(['c', 'a', 'b'])
   })
 })

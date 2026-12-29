@@ -1,65 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConvNode } from '@/lib/conversation-tree'
 
 /** Long enough to cross into a row's menu, too short to notice. */
 const LEFT_MS = 200
 /** A pointer that lies still this long isn't on its way to a row. */
 const STILL_MS = 5_000
 
-type Places = ReadonlyMap<string, number>
-
-const placesOf = (roots: readonly ConvNode[]): Places =>
-  new Map(roots.map(({ conversation }, place) => [conversation.id, place]))
-
 /**
- * The rows in the places they had. A chat that came since stands below them,
- * where it moves none; the open one, which the person just made, stands where
- * the list wants it.
- */
-export function inHeldPlaces(
-  roots: readonly ConvNode[],
-  held: Places,
-  openId: string | null,
-): ConvNode[] {
-  const placed = roots.map((root, index) => {
-    const { id } = root.conversation
-    const own = held.get(id)
-    if (own !== undefined) return { root, place: own }
-    if (id !== openId) return { root, place: Number.POSITIVE_INFINITY }
-    const next = roots
-      .slice(index + 1)
-      .find(({ conversation }) => held.has(conversation.id))
-    return {
-      root,
-      place: next
-        ? (held.get(next.conversation.id) as number) - 0.5
-        : Number.POSITIVE_INFINITY,
-    }
-  })
-  return placed
-    .sort((a, b) => (a.place === b.place ? 0 : a.place - b.place))
-    .map(({ root }) => root)
-}
-
-/**
- * Keeps the order of the list's main rows while somebody is about to pick one.
- * Sorted by activity, a row would otherwise move away under the pointer, and
- * the click opens its neighbor. The rows stay live, only their order waits:
- * until the pointer leaves, or lies still, or no key was pressed for a while.
- * Another `sort` is the person's own wish and shows at once.
+ * Whether somebody is about to pick a row: the pointer moves in the list, or a
+ * key is pressed there. It ends when the pointer has left, or when neither
+ * happened for a while.
  *
  * React's events follow the component tree, so a row's open menu, drawn
  * elsewhere on the page, counts as part of the list.
  */
-export function useSteadyOrder(
-  roots: ConvNode[],
-  { sort, openId }: { sort: string; openId: string | null },
-) {
-  const [held, setHeld] = useState<{ places: Places; sort: string } | null>(
-    null,
-  )
-  const latest = useRef({ roots, sort })
-  latest.current = { roots, sort }
+export function useIsPicking() {
+  const [picking, setPicking] = useState(false)
   const until = useRef(0)
   const timer = useRef<number | undefined>(undefined)
 
@@ -69,17 +24,16 @@ export function useSteadyOrder(
       const left = until.current - Date.now()
       if (left > 0) return wait(left)
       timer.current = undefined
-      setHeld(null)
+      setPicking(false)
     }, ms)
   }, [])
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  const hold = useCallback(() => {
+  const start = useCallback(() => {
     // Every move of the pointer comes here: a running timer only learns of it.
     until.current = Date.now() + STILL_MS
     if (timer.current !== undefined) return
-    const { roots, sort } = latest.current
-    setHeld({ places: placesOf(roots), sort })
+    setPicking(true)
     wait(STILL_MS)
   }, [wait])
   const leave = useCallback(() => {
@@ -88,18 +42,70 @@ export function useSteadyOrder(
     wait(LEFT_MS)
   }, [wait])
 
-  const places = held?.sort === sort ? held.places : undefined
   return {
-    roots: useMemo(
-      () => (places ? inHeldPlaces(roots, places, openId) : roots),
-      [roots, places, openId],
-    ),
-    holdProps: {
-      onPointerMove: hold,
-      onPointerDown: hold,
+    picking,
+    pickProps: {
+      onPointerMove: start,
+      onPointerDown: start,
       onPointerLeave: leave,
       onPointerCancel: leave,
-      onKeyDown: hold,
+      onKeyDown: start,
     },
   }
+}
+
+const same = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
+
+/**
+ * `items` in the places they were shown at, while `held`. Something new goes
+ * where the list wants it if `placed` says so, else below the rest, where it
+ * moves nothing; from then on that is its place.
+ *
+ * `by` is what the person orders the list by: when it changes, the new order
+ * shows at once.
+ */
+export function useHeldOrder<T>(
+  items: T[],
+  {
+    held,
+    by,
+    keyOf,
+    placed,
+  }: {
+    held: boolean
+    by: readonly unknown[]
+    keyOf: (item: T) => string
+    placed: (key: string) => boolean
+  },
+): T[] {
+  const last = useRef<{ keys: readonly string[]; by: readonly unknown[] }>({
+    keys: [],
+    by: [],
+  })
+  const shown = useMemo(() => {
+    if (!held || !same(last.current.by, by)) return items
+    const places = new Map(last.current.keys.map((key, place) => [key, place]))
+    const order = items.map((item) => ({
+      item,
+      place: Number.POSITIVE_INFINITY,
+    }))
+    // From the end, so that something new knows the place of what follows it.
+    let next = Number.POSITIVE_INFINITY
+    for (const entry of [...order].reverse()) {
+      const key = keyOf(entry.item)
+      const own = places.get(key)
+      if (own !== undefined) next = own
+      if (own !== undefined || placed(key)) entry.place = own ?? next - 0.5
+    }
+    const inPlace = order
+      .sort((a, b) => (a.place === b.place ? 0 : a.place - b.place))
+      .map(({ item }) => item)
+    return same(inPlace, items) ? items : inPlace
+  }, [items, held, by, keyOf, placed])
+  // What a hold begins with is what was on screen.
+  useEffect(() => {
+    last.current = { keys: shown.map(keyOf), by }
+  }, [shown, by, keyOf])
+  return shown
 }
