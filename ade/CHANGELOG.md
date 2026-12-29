@@ -90,6 +90,20 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
+- **A call that waits for your approval shows the function and the request that will run.** The card
+  writes the function id under the title, also when it is collapsed, and marks the agent's description
+  with "Agent says:". The function and the request are the approval gate's: where they differ from what
+  the agent wrote, the card shows what the gate holds and says that long values may be cut and secrets
+  masked. The end of a cut value comes from the transcript only when it stands in the same place there.
+  What the agent wrote is a click away, under that name. "Show raw" has the whole request behind a
+  preview, also the folder scope the harness adds and the values a worker's own card hides, long lines
+  wrap, a JSON text stays as it is sent, and a preview that draws nothing gives way to the request. A
+  line above the buttons says which function "approve always" allows, and in which chat.
+- A call whose arguments the agent wrote beside `function` shows them. The card said the request was
+  empty.
+- "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
+  It was stored in the open chat. In any chat, if it can't be stored, the card says so and the call
+  keeps waiting. A call of the open chat was approved once and announced as approved always.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

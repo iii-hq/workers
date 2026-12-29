@@ -112,6 +112,7 @@ import {
 } from '@/lib/sessions/delete-tree'
 import {
   applyEntryUpsert,
+  applyMessagePatch,
   belongsToEntry,
   clearTransientFlags,
   entryIdOfMessage,
@@ -1952,7 +1953,11 @@ export interface ConversationsApi {
    */
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
-  updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  updateMessage: (
+    id: string,
+    messageId: string,
+    patch: MessagePatch | ((message: Message) => MessagePatch),
+  ) => void
   /**
    * This message's send failed: the chat stops waiting for its turn, and its
    * row leaves the thread unless the message may have arrived (`keepRow`).
@@ -4517,12 +4522,14 @@ export function useConversations(
   )
 
   const updateMessage = useCallback(
-    (id: string, messageId: string, patch: MessagePatch) =>
+    (
+      id: string,
+      messageId: string,
+      patch: MessagePatch | ((message: Message) => MessagePatch),
+    ) =>
       patchConversation(id, (c) => ({
         ...c,
-        messages: c.messages.map((m) =>
-          m.id === messageId ? ({ ...m, ...patch } as Message) : m,
-        ),
+        messages: applyMessagePatch(c.messages, messageId, patch),
         updatedAt: Date.now(),
       })),
     [patchConversation],
