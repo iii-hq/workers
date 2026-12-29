@@ -161,7 +161,7 @@ impl Carried {
             (false, _) => (limit, Reason::Limit),
             (true, false) => {
                 let reason = Reason::named(&provider["reason"]);
-                (provider, reason.unwrap_or(Reason::ProviderAway))
+                (provider, reason.unwrap_or(Reason::Unknown))
             }
             (true, true) => return None,
         };
@@ -1741,7 +1741,7 @@ mod tests {
                 Some((Reason::ProviderAway, Some(0), false)),
                 Some((Reason::ProviderAway, Some(1), false)),
                 Some((Reason::SignedOut, Some(2), false)),
-                Some((Reason::ProviderAway, Some(2), false)),
+                Some((Reason::Unknown, Some(2), false)),
                 Some((Reason::Limit, None, true)),
                 None,
             ]
