@@ -25,6 +25,7 @@ import {
   CHIP_MARK,
   looksLikeComposerMarkdown,
 } from './composer-markdown'
+import { $opensNoMenu } from './pasted-trigger'
 
 /** What a chip pasted ahead of its bytes is drawn from once they arrive. */
 interface PastedChip {
@@ -82,6 +83,7 @@ export function $insertPromptWithChips(
         swapMarks(mark as TextNode, () => chip(chips[next++].index))
       }
       last.selectEnd()
+      $opensNoMenu()
       return true
     }
   }
@@ -91,6 +93,7 @@ export function $insertPromptWithChips(
     if (piece.kind === 'text') current.insertRawText(piece.text)
     else current.insertNodes([chip(piece.index)])
   }
+  $opensNoMenu()
   return true
 }
 

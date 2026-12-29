@@ -77,6 +77,7 @@ import { MentionsPlugin } from './lexical/MentionsPlugin'
 import { ComposerMentionContext } from './lexical/mention-context'
 import { PillArrowNavPlugin } from './lexical/PillArrowNavPlugin'
 import { $attachmentIdsInDraft } from './lexical/paste-prompt'
+import { $opensNoMenu } from './lexical/pasted-trigger'
 import { SlashCommandNode } from './lexical/SlashCommandNode'
 import { SlashCommandsPlugin } from './lexical/SlashCommandsPlugin'
 import { SlashCommandTransformPlugin } from './lexical/SlashCommandTransformPlugin'
@@ -430,9 +431,11 @@ function ComposerPastePlugin() {
           }
           block.remove()
           last.selectEnd()
+          $opensNoMenu()
           return true
         }
         selection.insertRawText(text)
+        $opensNoMenu()
         return true
       },
       COMMAND_PRIORITY_HIGH,
@@ -446,6 +449,7 @@ export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()
+    $opensNoMenu()
   })
 }
 
@@ -589,7 +593,9 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
         const paragraph = $createParagraphNode()
         paragraph.append($createTextNode(text))
         root.append(paragraph)
-        if (focus !== false) paragraph.selectEnd()
+        if (focus === false) return
+        paragraph.selectEnd()
+        $opensNoMenu()
       })
       if (focus !== false) editor.focus()
     }, composerId)
