@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check;
 use super::page::{Page, Program, Way, without_query};
-use super::record::Version;
+use super::record::{Version, Yes};
 use super::unpack::Form;
 use super::{Platform, Registry};
 use crate::manager::Manager;
@@ -17,6 +17,8 @@ pub(super) const DAY: i64 = 86_400_000;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Updates {
     pub enabled: bool,
+    #[serde(default)]
+    pub agreed: Option<Yes>,
     pub note: Option<String>,
     candidate: Option<Candidate>,
 }

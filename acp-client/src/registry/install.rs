@@ -31,6 +31,7 @@ use crate::probe::probe;
 use crate::writer::now_ms;
 
 mod automatic;
+mod priority;
 pub use automatic::UpdatesRequest;
 
 /// The second yes is waited for this long; then the download goes.
@@ -157,6 +158,8 @@ pub struct InstalledAgent {
     /// installed any more, so it doesn't: it has to be installed again.
     pub changed: bool,
     pub update_by_itself: bool,
+    /// Who last turned automatic updates on. None when off or unknown.
+    pub updates_agreed: Option<Yes>,
     pub update_note: Option<String>,
 }
 
@@ -171,7 +174,7 @@ pub struct InstalledVersion {
     pub signed: Option<String>,
     pub installed_at_ms: i64,
     pub updated_from: Option<String>,
-    /// Who said yes to its page, and to its use in chats.
+    /// Who agreed to the page or to automatic updates, and to its use in chats.
     pub agreed: Option<Yes>,
     pub taken: Option<Yes>,
 }
@@ -197,7 +200,7 @@ impl InstalledVersion {
 pub(crate) struct Installs {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     /// Manual installs can run together. A background check needs the worker to itself.
-    manual: Arc<tokio::sync::RwLock<()>>,
+    priority: priority::Priority,
     starts: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     last_check: Mutex<Option<i64>>,
     /// Held while old folders go, and while an install begins: none loses its
@@ -268,12 +271,9 @@ impl Run {
         &self,
         work: impl Future<Output = Result<T, String>>,
     ) -> Result<T, String> {
-        let mut stopped = self.stopped.subscribe();
-        tokio::select! {
-            biased;
-            _ = stopped.wait_for(|stopped| *stopped) => Err(STOPPED.into()),
-            done = work => done,
-        }
+        priority::interruptible(&self.stopped, work)
+            .await
+            .unwrap_or_else(|| Err(STOPPED.into()))
     }
 }
 
@@ -318,7 +318,7 @@ impl Manager {
         req: InstallRequest,
     ) -> Result<Progress, String> {
         persons(&req.session_id)?;
-        let manual = self.installs.by_hand()?;
+        let manual = self.installs.priority.by_hand().await?;
         let yes = Yes::now();
         let page = self.registry_show(ShowRequest { id: req.id }).await?;
         if let Some(refusal) = &page.refusal {
@@ -346,7 +346,7 @@ impl Manager {
                 tracing::warn!(agent = %page.id, %why, "an agent was not installed");
             }
             // Before it counts as ended: the next one can begin right after.
-            manager.sweep(&page.id, true).await;
+            manager.sweep(&page.id, true, None).await;
             run.change(|p| {
                 p.step = if ended.is_ok() {
                     Step::Done
@@ -605,6 +605,7 @@ impl Manager {
             agents.push(InstalledAgent {
                 changed: matches!(self.damaged(&id, &versions).await, Ok(Some(_))),
                 update_by_itself: versions.updates.enabled,
+                updates_agreed: versions.updates.agreed.clone(),
                 update_note: versions.updates.note.clone(),
                 agent: key(&id),
                 now: of(&versions.now),
@@ -627,7 +628,7 @@ impl Manager {
     /// The person saw the entry of this version: it takes over.
     pub async fn registry_seen(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
-        let _manual = self.installs.by_hand()?;
+        let _manual = self.installs.priority.by_hand().await?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
         let yes = Yes::now();
@@ -695,7 +696,7 @@ impl Manager {
     /// Back to this version, the one before, which was started once already.
     pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
-        let _manual = self.installs.by_hand()?;
+        let _manual = self.installs.priority.by_hand().await?;
         // Both stay when nobody can tell: nothing is lost with that.
         let damaged = self.damaged_now(&req.id).await.unwrap_or_default();
         self.change_installed(&req.id, |versions| {
@@ -718,7 +719,7 @@ impl Manager {
     /// What the agent keeps itself, its settings and its sign-in, stays.
     pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
         persons(&req.session_id)?;
-        let _manual = self.installs.by_hand()?;
+        let _manual = self.installs.priority.by_hand().await?;
         let run = {
             let mut runs = lock(&self.installs.runs);
             let run = runs.get(&req.id).filter(|run| !run.ended()).cloned();
@@ -738,7 +739,7 @@ impl Manager {
         let removed = removed.await;
         if removed.is_err() {
             // What an install left that the worker didn't live to end.
-            self.sweep(&req.id, false).await;
+            self.sweep(&req.id, false, None).await;
         }
         match removed {
             // There was only the install, and that one is gone.
@@ -758,13 +759,13 @@ impl Manager {
             .await?;
         // Ends what ran and is no more, and offers what is new.
         self.reapply().await;
-        self.sweep(id, false).await;
+        self.sweep(id, false, None).await;
         Ok(())
     }
 
-    /// Removes the agent's folders no record names, unless it runs: the next
-    /// change of it does then. `own`: for the install that is about to end.
-    async fn sweep(&self, id: &str, own: bool) {
+    /// While a chat runs, only the unused trial folder can go. `own` is
+    /// for the install that is about to end.
+    async fn sweep(&self, id: &str, own: bool, trial: Option<String>) {
         let agents = self.options.registry.folder.as_deref();
         let Some(agent) = agents.and_then(|agents| folder_of(agents, id)) else {
             return;
@@ -773,7 +774,8 @@ impl Manager {
         let installing = lock(&self.installs.runs)
             .get(id)
             .is_some_and(|run| !run.ended());
-        if (installing && !own) || self.runs.live_sessions(&key(id)) > 0 {
+        let live = self.runs.live_sessions(&key(id)) > 0;
+        if (installing && !own) || (live && trial.is_none()) {
             return;
         }
         // Unread, or not surely what the state has, it may name them all.
@@ -787,7 +789,9 @@ impl Manager {
             Some(versions) => versions.all().map(|v| v.folder.clone()).collect(),
             None => Vec::new(),
         };
-        let swept = tokio::task::spawn_blocking(move || sweep(&agent, &named)).await;
+        let only = trial.filter(|_| live);
+        let swept =
+            tokio::task::spawn_blocking(move || sweep(&agent, &named, only.as_deref())).await;
         if let Ok(Err(error)) = swept {
             tracing::warn!(agent = %id, %error, "could not remove all old files of an agent");
         }
@@ -803,7 +807,7 @@ fn is_script(program: &Path) -> bool {
 /// Removes everything in `agent` but the folders `named`, and `agent` itself
 /// when none is. Goes on after an error, and gives the last one. A link in its
 /// place is somebody else's: what it leads to stays.
-fn sweep(agent: &Path, named: &[String]) -> io::Result<()> {
+fn sweep(agent: &Path, named: &[String], only: Option<&str>) -> io::Result<()> {
     let about = match agent.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         about => about?,
@@ -815,12 +819,15 @@ fn sweep(agent: &Path, named: &[String]) -> io::Result<()> {
     let mut done = Ok(());
     for entry in entries {
         let entry = entry?;
+        if only.is_some_and(|name| entry.file_name() != name) {
+            continue;
+        }
         let kept = named.iter().any(|name| entry.file_name() == name.as_str());
         if !kept && let Err(error) = unpack::remove(&entry.path()) {
             done = Err(error);
         }
     }
-    if named.is_empty() && done.is_ok() {
+    if only.is_none() && named.is_empty() && done.is_ok() {
         fs::remove_dir(agent)?;
     }
     done

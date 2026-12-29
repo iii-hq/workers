@@ -3,6 +3,11 @@
 use super::*;
 use acp_client::registry::install::InstalledAgent;
 
+#[path = "updates/priority.rs"]
+mod priority;
+#[path = "updates/record.rs"]
+mod record;
+
 const DAY: i64 = 86_400_000;
 
 async fn row(worker: &Manager) -> InstalledAgent {
@@ -91,7 +96,9 @@ async fn three_days_for_the_same_checksum_then_back_stays_off() {
     assert_eq!(now.version, "1.1.0");
     assert_eq!(now.updated_from, some("1.0.0"));
     assert_eq!(now.installed_at_ms, 6 * DAY);
-    assert!(now.taken.is_none() && now.agreed.is_none());
+    assert!(now.taken.is_none());
+    assert!(current.updates_agreed.is_some());
+    assert_eq!(now.agreed, current.updates_agreed);
     assert_eq!(current.before.unwrap().version, "1.0.0");
     assert_eq!(current.update_note, None);
     go_back(&worker).await;
@@ -211,6 +218,7 @@ async fn a_chat_wins_both_before_and_during_a_download() {
     turn(&desk, "t1").await;
     barrier.wait().await;
     task.await.unwrap();
+    assert_eq!(desk.folders().len(), 1);
     assert_eq!(row(&worker).await.now.unwrap().version, "1.0.0");
     worker.check_updates_at(4 * DAY).await;
     turn(&desk, "t2").await;

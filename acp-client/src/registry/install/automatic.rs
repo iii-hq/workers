@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
-use super::{ANOTHER, Installs, Run, UNKNOWN, lock, persons};
+use super::priority::interruptible;
+use super::{ANOTHER, Installs, Run, UNKNOWN, Yes, lock, persons};
 use crate::manager::Manager;
 use crate::registry::record::{PREFIX, Version, Versions, key};
 use crate::registry::updates::{self, DAY, Updates};
@@ -25,13 +26,6 @@ pub struct UpdatesRequest {
 }
 
 impl Installs {
-    pub(super) fn by_hand(&self) -> Result<OwnedRwLockReadGuard<()>, String> {
-        self.manual
-            .clone()
-            .try_read_owned()
-            .map_err(|_| "iii is checking for updates. Try again in a moment.".to_string())
-    }
-
     fn starts(&self, key: &str) -> Arc<RwLock<()>> {
         let mut starts = lock(&self.starts);
         starts.retain(|_, gate| Arc::strong_count(gate) > 1);
@@ -51,6 +45,7 @@ impl Installs {
 impl Manager {
     pub async fn registry_updates(&self, req: UpdatesRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let agreed = req.enabled.then(Yes::now);
         self.installed
             .change(self.host().as_ref(), |all| {
                 let versions = all.get_mut(&req.id).ok_or(UNKNOWN)?;
@@ -66,6 +61,7 @@ impl Manager {
                 if versions.updates.enabled != req.enabled {
                     versions.updates = Updates::default();
                     versions.updates.enabled = req.enabled;
+                    versions.updates.agreed = agreed;
                 }
                 Ok(())
             })
@@ -97,7 +93,7 @@ impl Manager {
     }
 
     async fn check_updates(self: &Arc<Self>, clock: impl Fn() -> i64) {
-        let Ok(_alone) = self.installs.manual.try_write() else {
+        let Some((_alone, stop)) = self.installs.priority.begin() else {
             return;
         };
         let Ok(all) = self.installed.all(self.host().as_ref()).await else {
@@ -115,17 +111,23 @@ impl Manager {
             }
             *last = Some(now);
         }
-        let Some(list) = self.shelf.current(&self.options.registry).await else {
+        let current = self.shelf.current(&self.options.registry);
+        let Some(Some(list)) = interruptible(&stop, current).await else {
             return;
         };
         for (id, versions) in all {
-            if !watching(&versions) || self.is_closing() {
+            if *stop.borrow() || self.is_closing() {
+                break;
+            }
+            if !watching(&versions) {
                 continue;
             }
             let Some(agent) = list.agent(&id) else {
                 continue;
             };
-            if let Err(error) = self.update_one(agent, &versions, &clock).await {
+            if let Err(error) = self.update_one(agent, &versions, &clock, &stop).await
+                && error != super::STOPPED
+            {
                 tracing::warn!(%id, %error, "could not save the update");
             }
         }
@@ -147,6 +149,7 @@ impl Manager {
         agent: &Agent,
         versions: &Versions,
         clock: &impl Fn() -> i64,
+        stop: &tokio::sync::watch::Sender<bool>,
     ) -> Result<(), String> {
         let id = &agent.id;
         let Some(old) = &versions.now else {
@@ -160,7 +163,9 @@ impl Manager {
         if !self.still_wanted(id, old, &state).await? {
             return Ok(());
         }
-        let page = self.update_page(agent).await;
+        let Some(page) = interruptible(stop, self.update_page(agent)).await else {
+            return Ok(());
+        };
         let Some(program) = page.program.as_ref() else {
             return Ok(());
         };
@@ -183,21 +188,29 @@ impl Manager {
         if !self.still_wanted(id, old, &state).await? {
             return Ok(());
         }
-        let run = Run::new(&page, program);
+        let run = Run {
+            stopped: stop.clone(),
+            ..Run::new(&page, program)
+        };
         let Ok(mut version) = self
             .prepare(&run, &page, program.clone(), Some(source))
             .await
         else {
+            self.sweep(id, false, None).await;
             return Ok(());
         };
+        let trial = version.folder.clone();
         let result = async {
             if !self.still_wanted(id, old, &state).await? || self.idle(id).is_none() {
                 return Ok(());
             }
             if self.try_start(&run, id, &version).await.is_err() {
-                if !self.is_closing() {
+                if !self.is_closing() && !*stop.borrow() {
                     self.installed.change(self.host().as_ref(), |all| {
                         let v = all.get_mut(id).ok_or(UNKNOWN)?;
+                        if *stop.borrow() {
+                            return Err(super::STOPPED.into());
+                        }
                         if v.updates.enabled && v.now.as_ref() == Some(old) {
                             v.updates = Updates::default();
                             v.updates.note = Some(format!(
@@ -210,14 +223,21 @@ impl Manager {
                 }
                 return Ok(());
             }
+            if *stop.borrow() {
+                return Ok(());
+            }
             if !matches!(self.damaged(id, versions).await, Ok(None)) {
                 return Ok(());
             }
             let Some(_idle) = self.idle(id) else { return Ok(()) };
             version.updated_from = Some(old.version.clone());
+            version.agreed = state.agreed.clone();
             version.installed_at_ms = clock();
             self.installed.change(self.host().as_ref(), |all| {
                 let v = all.get_mut(id).ok_or(UNKNOWN)?;
+                if *stop.borrow() {
+                    return Err(super::STOPPED.into());
+                }
                 if v.updates != state
                     || v.now.as_ref() != Some(old)
                     || v.new.is_some()
@@ -232,7 +252,7 @@ impl Manager {
             self.reapply().await;
             Ok(())
         }.await;
-        self.sweep(id, false).await;
+        self.sweep(id, false, Some(trial)).await;
         result
     }
 

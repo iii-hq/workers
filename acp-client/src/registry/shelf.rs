@@ -153,7 +153,7 @@ impl Manager {
     pub async fn registry_list(&self, req: ListRequest) -> Result<List, String> {
         let (held, problem) = self.shelf.list(&self.options.registry).await?;
         if problem.is_none() && held.live {
-            self.observe_updates(&held.registry, None).await?;
+            self.note_updates(&held.registry, None).await;
         }
         let limit = req.limit.unwrap_or(50).clamp(1, MAX_ROWS);
         let found = held.registry.search(&req.search, limit);
@@ -183,16 +183,22 @@ impl Manager {
         let agent = agent.ok_or("The registry has no such agent, or not any more.")?;
         let page = self.page_for(agent, false).await;
         if problem.is_none() && held.live {
-            self.observe_updates(&held.registry, Some(&page)).await?;
+            self.note_updates(&held.registry, Some(&page)).await;
         }
         Ok(page)
+    }
+
+    async fn note_updates(&self, list: &Registry, page: Option<&Page>) {
+        if let Err(error) = self.observe_updates(list, page).await {
+            tracing::warn!(%error, "could not save when an agent update was seen");
+        }
     }
 
     pub(super) async fn update_page(&self, agent: &Agent) -> Page {
         self.page_for(agent, true).await
     }
 
-    async fn page_for(&self, agent: &Agent, refresh: bool) -> Page {
+    async fn page_for(&self, agent: &Agent, automatic: bool) -> Page {
         let place = &self.options.registry;
         let here = Platform::here();
         let asked = match (agent.way(here), &place.fetch) {
@@ -200,12 +206,12 @@ impl Manager {
                 Some(Asked::Publisher(fetch.look(&download.address).await))
             }
             (Ok(Way::Npm(package)), _) => {
-                Some(Asked::Npm(self.locked(&agent.id, package, refresh).await))
+                Some(Asked::Npm(self.locked(&agent.id, package, automatic).await))
             }
             _ => None,
         };
         let folder = place.folder.as_deref().unwrap_or(Path::new(""));
-        page(agent, here, asked.as_ref(), folder, computer())
+        page(agent, here, asked.as_ref(), folder, computer(), automatic)
     }
 
     /// The npm of this computer.

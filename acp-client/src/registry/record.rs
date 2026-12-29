@@ -60,7 +60,7 @@ pub(super) struct Version {
     /// Who signed it, on a Mac.
     pub(super) signed: Option<String>,
     pub(super) installed_at_ms: i64,
-    /// The yes to its page, which `fingerprint` names. None in an older record.
+    /// The yes to its page or, for an automatic update, to the switch.
     #[serde(default)]
     pub(super) agreed: Option<Yes>,
     /// The yes to its use in chats.
