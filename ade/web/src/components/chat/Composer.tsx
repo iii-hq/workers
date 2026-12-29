@@ -299,6 +299,8 @@ interface PendingSubmit {
   text: string
   /** The person's Enter; false for an insert that asked to be sent. */
   own: boolean
+  /** How many texts of pages waited already: they go first. */
+  behind?: number
 }
 
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
@@ -397,9 +399,9 @@ interface ComposerProps {
    * a chat that has just opened, where an Enter would otherwise do nothing.
    */
   holdSubmit?: boolean
-  /** The only block is a message before this one that is still on its way. A
-   *  text a page asks to send waits beside the draft then, not in the editor,
-   *  where typing would call it off. */
+  /** A message before this one is still on its way. A text a page asks to send
+   *  waits beside the draft then, not in the editor, where typing would call it
+   *  off. */
   insertsWait?: boolean
   /**
    * Where inserts that send themselves wait beside a draft while the
@@ -728,6 +730,9 @@ export function Composer({
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // Texts of pages that wait beside the draft.
+  const ownHeldSendsRef = useRef<string[]>([])
+  const heldSendsRef = heldSends ?? ownHeldSendsRef
   // The person's own send that waits, for the button to show it.
   const [waits, setWaits] = useState(false)
   const setPending = useCallback((next: PendingSubmit | null) => {
@@ -786,6 +791,8 @@ export function Composer({
   // Bumped on every browse change, so a reservation answer is matched to the
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
+  // The browsed message as it was put into the editor.
+  const loadedRef = useRef<HistoryTarget | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
@@ -802,9 +809,14 @@ export function Composer({
   // whose Enter waits is the host's to keep, as if it had gone right away.
   const dropBrowsed = useCallback(() => {
     const id = browseIdRef.current
-    if (id !== null && pendingSubmitRef.current?.own) {
-      const text = textRef.current.trim()
-      const files = attachmentsRef.current
+    const text = textRef.current.trim()
+    const files = attachmentsRef.current
+    const loaded = loadedRef.current
+    const changed =
+      text !== loaded?.text.trim() ||
+      files.length !== loaded.attachments.length ||
+      files.some((file, i) => file.id !== loaded.attachments[i].id)
+    if (id !== null && changed && pendingSubmitRef.current?.own) {
       const placed = chipsPlacedIn(lexicalEditorRef.current, files, text)
       onEditQueued?.(
         id,
@@ -867,6 +879,7 @@ export function Composer({
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
       setBrowse(target)
+      loadedRef.current = next
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
@@ -982,6 +995,7 @@ export function Composer({
             lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
             textRef.current,
           own: true,
+          behind: heldSendsRef.current.length,
         })
       }
       return
@@ -1323,8 +1337,6 @@ export function Composer({
   // is nobody's draft. While the composer cannot send, it waits in an empty
   // editor, where the person sees it, or beside the draft they are writing.
   // Behind a message that is on its way it always waits beside the draft.
-  const ownHeldSendsRef = useRef<string[]>([])
-  const heldSendsRef = heldSends ?? ownHeldSendsRef
   const insertsWaitRef = useRef(insertsWait)
   insertsWaitRef.current = insertsWait
   const sendNowRef = useRef<((text: string) => void) | null>(null)
@@ -1376,14 +1388,17 @@ export function Composer({
   useEffect(() => {
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
+    const held = model ? heldSendsRef.current.splice(0) : []
+    for (const text of held.splice(0, pending?.behind ?? 0)) {
+      onSubmit({ text, attachments: [] })
+    }
     // Without a model the person's own goes too: the chat says what is
     // missing, as for any Enter then.
     if (pending !== null && (model || pending.own)) {
       setPending(null)
       handleSubmit()
     }
-    if (!model) return
-    for (const text of heldSendsRef.current.splice(0)) {
+    for (const text of held) {
       onSubmit({ text, attachments: [] })
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])

@@ -1980,8 +1980,8 @@ export function ChatView({
   // Sends that are not with the harness yet: their folder is checked, their
   // files go up. The next one waits, or it could overtake them.
   const [preparing, setPreparing] = useState(0)
-  const cannotSend = submitBlocked || switching || startingModelComing
-  const composerBlocked = cannotSend || preparing > 0
+  const composerBlocked =
+    submitBlocked || switching || startingModelComing || preparing > 0
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3822,6 +3822,15 @@ export function ChatView({
     // A queued message the composer is releasing unchanged must not start
     // a turn after this Stop; it goes to the draft instead.
     queuedEdits.stopped()
+    // Nor may a text that waits beside the draft until the chat can send.
+    const held = conversationsCtx ? heldSendsRef.current.splice(0) : []
+    if (held.length > 0) {
+      putBack(
+        conversation.id,
+        held.map((text, i) => ({ id: `held-${i}`, text })),
+      )
+      setComposerGeneration((generation) => generation + 1)
+    }
     // Re-enable the button if the stop RPC fails while the server still
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
@@ -5508,7 +5517,7 @@ export function ChatView({
                   startingModelComing ||
                   preparing > 0
                 }
-                insertsWait={!cannotSend && preparing > 0}
+                insertsWait={preparing > 0}
                 dropHeld={failedSwitches}
                 onHeldDropped={tellNotSent}
                 heldSends={heldSendsRef}

@@ -179,6 +179,26 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('an Enter on an unchanged message that went brings nothing back', async () => {
+    const onEditQueued = vi.fn()
+    let answer = (_reserved: boolean) => {}
+    const queue = {
+      onEditQueued,
+      onReserveQueued: () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve
+        }),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(vi.fn(), queue)
+    await edit('')
+    await press('ArrowUp')
+    await render(vi.fn(), { ...queue, ...loading })
+    await press('Enter')
+    await act(async () => answer(false))
+    expect(onEditQueued).not.toHaveBeenCalled()
+  })
+
   it('without an Enter, an edit of a message that went is not sent', async () => {
     const onEditQueued = vi.fn()
     const queue = {
@@ -306,6 +326,24 @@ describe('an Enter while the chat cannot send yet', () => {
       attachments: [],
     })
     expect(document.body.textContent).toContain('W')
+  })
+
+  it('an insert goes before the message that was sent after it', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, insertsWait: true })
+    await edit('')
+    const insert = (text: string) =>
+      act(async () => insertIntoComposer(text, { submit: true }))
+    await insert('one')
+    await edit('mine')
+    await pressEnter()
+    await insert('two')
+    await render(onSubmit)
+    expect(onSubmit.mock.calls.map(([sent]) => sent.text)).toEqual([
+      'one',
+      'mine',
+      'two',
+    ])
   })
 
   it('an insert that sends itself goes when the chat has loaded', async () => {

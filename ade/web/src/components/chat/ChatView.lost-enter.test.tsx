@@ -444,3 +444,26 @@ it('nor does a text a page sends, and typing does not call it off', async () => 
   )
   expect(editor().textContent).toBe('mine')
 })
+
+it('a Stop puts such a text into the draft instead of sending it', async () => {
+  mocks.draft.attachments = [plan]
+  const queueMessage = vi.fn(async (_text: string) => {})
+  await show(working, { queueMessage, abortRun: async () => {} })
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  await act(async () => insertIntoComposer('first', { focus: false }))
+  await pressEnter()
+  await act(async () => insertIntoComposer('next step', { submit: true }))
+  const stop = host.querySelector<HTMLElement>('[aria-label="stop generating"]')
+  expect(stop).not.toBeNull()
+  await act(async () => stop?.click())
+  await act(async () => stored())
+  await settle()
+  await settle()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('next step')
+})
