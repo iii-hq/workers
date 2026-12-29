@@ -120,7 +120,7 @@ async fn an_agent_is_told_how_an_item_stands_when_it_could_ask_itself() {
         assert_eq!(standing(&items), sees, "{allow:?}");
         // The chat has all of it, and so has the person's console.
         assert_eq!(standing(&listed(&fixture).await), both);
-        let console = call_with("browser:1", Some(json!({})));
+        let console = call_with("browser:387093df", Some(json!({})));
         let console = iii_sdk::scope(console, listed(&fixture)).await;
         assert_eq!(standing(&console), both);
     }
