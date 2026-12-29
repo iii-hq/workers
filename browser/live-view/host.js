@@ -548,7 +548,9 @@ function inputPump(stream) {
     })
   }
   /** Fingers (see `takeHand`): every message names those still on the page,
-   * and Chromium works out from the list which one went down, moved or left. */
+   * and Chromium works out from the list which one went down, moved or left.
+   * No `kick` here: a tap after a finger's scroll shows as soon as one at
+   * rest does (74 ms), and the pulse only made it later (131 ms). */
   const touch = ({ k: kind, p, ts }) => {
     const points = touchPoints(p)
     const hand = takeHand(stream, kind === 's' && points.length > 0)
