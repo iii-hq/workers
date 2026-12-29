@@ -422,6 +422,7 @@ export interface SystemMessage extends BaseMessage {
     | 'skills'
     | 'model-note'
     | 'harness-switch'
+    | 'went-back'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -452,6 +453,12 @@ export interface SystemMessage extends BaseMessage {
   observer?: ObserverFiredData
   /** Present on kind: 'harness-switch'. */
   harnessSwitch?: { from: string; to: string }
+  /**
+   * Present on `kind: 'went-back'`: the chat was taken on from here, or this part
+   * was brought back. `messages` were left, and `leadsBack` says whether this
+   * chat still has them (a fork doesn't).
+   */
+  wentBack?: { messages: number; broughtBack: boolean; leadsBack: boolean }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -838,6 +845,11 @@ export interface Conversation {
    * `oldestEntryId` while `hasMore` holds. Absent until the first page lands
    * (and on backends that never page).
    */
+  /**
+   * The chat went back, or a part of it was brought back: what is held of its
+   * messages is no longer its way, and the next read replaces all of them.
+   */
+  wayChanged?: boolean
   history?: {
     hasMore: boolean
     /** The first entry held — the exclusive anchor for the next page up. */

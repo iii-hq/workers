@@ -1013,7 +1013,7 @@ pub(super) struct Generation {
     ordinal: u64,
     request: Option<Request>,
     response: Option<Response>,
-    parked_message: Option<String>,
+    parked_message: Option<SteerSendV1>,
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
@@ -1063,8 +1063,24 @@ impl Generation {
     /// generation's outcome — streamed frames or a scripted failure —
     /// proceeds.
     pub(super) fn parked_message(mut self, text: &str) -> Self {
-        self.parked_message = Some(text.to_string());
+        self.parked_message = Some(SteerSendV1 {
+            session_id: "{{session_id}}".to_string(),
+            message: text.to_string(),
+            idempotency_key: None,
+            hold_on_restart: false,
+        });
         self
+    }
+
+    /// [`Generation::parked_message`] as a person's client sends it that shows
+    /// held messages: it is held when the harness starts again.
+    pub(super) fn parked_message_held_on_restart(self, text: &str, idempotency_key: &str) -> Self {
+        let mut generation = self.parked_message(text);
+        if let Some(steer) = &mut generation.parked_message {
+            steer.idempotency_key = Some(idempotency_key.to_string());
+            steer.hold_on_restart = true;
+        }
+        generation
     }
 
     /// Instead of streaming, fail this generation with a handler error. The
@@ -1106,12 +1122,7 @@ impl Generation {
                 .collect(),
             frames,
             response,
-            on_serve: self.parked_message.map(|message| ServeEffectV1 {
-                steer: SteerSendV1 {
-                    session_id: "{{session_id}}".to_string(),
-                    message,
-                },
-            }),
+            on_serve: self.parked_message.map(|steer| ServeEffectV1 { steer }),
             gate: self.gate.map(|name| ServeGateV1 { name }),
             failure: self.failure,
         }

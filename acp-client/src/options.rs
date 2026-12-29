@@ -359,6 +359,20 @@ impl Manager {
         next
     }
 
+    /// The chat's next agent session has been told none of what was picked: all of
+    /// it waits for the next message again.
+    pub(crate) async fn options_wait(&self, session_id: &str, key: &str) -> Result<(), String> {
+        self.settle_options(session_id).await;
+        self.load_options(session_id).await?;
+        if self.chat_record(session_id, key).values.is_empty() {
+            return Ok(());
+        }
+        let wait = self.write_options(key, session_id, |record| {
+            record.waiting = record.values.keys().cloned().collect();
+        });
+        wait.await.map(|_| ())
+    }
+
     /// Empties the chat's record, if it has one, and tells the windows of
     /// the agent it belongs to; `rev` goes on. Leaves what the chat picked
     /// since the release began: a record no longer at `rev`, or one of a

@@ -293,6 +293,10 @@ const STEER_WAIT: Duration = Duration::from_millis(1500);
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReleaseRequest {
     pub session_id: String,
+    /// The chat stays with this agent (the person went back in it): what was
+    /// picked for it holds for its next agent session too.
+    #[serde(default)]
+    pub keep_options: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -761,8 +765,12 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
-        // A chat that comes back to this agent starts from the settings.
-        self.release_options(&req.session_id, key, rev).await?;
+        if req.keep_options {
+            self.options_wait(&req.session_id, key).await?;
+        } else {
+            // A chat that comes back to this agent starts from the settings.
+            self.release_options(&req.session_id, key, rev).await?;
+        }
         Ok(ReleaseResponse::Released)
     }
 

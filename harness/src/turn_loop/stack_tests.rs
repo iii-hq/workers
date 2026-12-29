@@ -2245,6 +2245,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
         run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
             let cfg = deps.cfg().await;
             let notice = crate::state::QueuedMessage {
+                alone: None,
                 id: "q_notice".into(),
                 session_id: "s".into(),
                 message: AgentMessage::user_text("[notification] fired"),
@@ -2255,6 +2256,9 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 turn_opts: None,
                 voice: None,
                 queued_at: 1,
+                hold_on_restart: false,
+                held: false,
+                left_behind: false,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -2723,6 +2727,7 @@ async fn queue_three_messages(deps: &Deps) {
     let cfg = deps.cfg().await;
     for queued_at in 1..=3 {
         let row = crate::state::QueuedMessage {
+            alone: None,
             id: format!("q_{queued_at}"),
             session_id: "s".into(),
             message: AgentMessage::user_text("hi"),
@@ -2733,6 +2738,9 @@ async fn queue_three_messages(deps: &Deps) {
             turn_opts: None,
             voice: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            left_behind: false,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -2814,6 +2822,7 @@ async fn queue_notification_then_message(deps: &Deps) {
     ];
     for (queued_at, (id, entry_id, origin)) in (1..).zip(rows) {
         let row = crate::state::QueuedMessage {
+            alone: None,
             id: id.into(),
             session_id: "s".into(),
             message: AgentMessage::user_text(entry_id),
@@ -2824,6 +2833,9 @@ async fn queue_notification_then_message(deps: &Deps) {
             turn_opts: None,
             voice: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            left_behind: false,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -3707,6 +3719,7 @@ async fn finalize_t1_after_queueing_a_notification(
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let notice = crate::state::QueuedMessage {
+        alone: None,
         id: "q_notice".into(),
         session_id: "s".into(),
         message: AgentMessage::user_text("[notification] fired"),
@@ -3717,6 +3730,9 @@ async fn finalize_t1_after_queueing_a_notification(
         channel: None,
         written_at: None,
         turn_opts: None,
+        hold_on_restart: false,
+        held: false,
+        left_behind: false,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await

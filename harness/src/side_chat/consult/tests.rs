@@ -24,6 +24,8 @@ fn target(side_chats: bool) -> ForeignTarget {
         account_family: Some("claude-code".into()),
         retry: true,
         compact: true,
+        clear: true,
+        go_back: true,
         steer: true,
         said: false,
         effort: true,

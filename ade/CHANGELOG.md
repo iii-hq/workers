@@ -6,6 +6,8 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The copy button of your own message stands under the bubble.** It lay over the upper edge of
+  the bubble, and on a message of one line it covered the last words. It still shows on hover.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -22,6 +24,13 @@
 
 ### Added
 
+- **"Edit from here" on your own messages.** The chat goes back to before that message, and its text
+  and files return to the composer. What came after isn't lost: a line at that place brings it back,
+  and then leads to the other part. Files on your computer stay as they are. Offered where the engine
+  and the chat's agent can go back (`harness::go-back`), not while a turn runs.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

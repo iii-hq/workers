@@ -97,6 +97,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::messages-range",
             "session::fork",
             "session::set-active-leaf",
+            "session::go-back",
             "session::put-attachment",
             "session::upload-start",
             "session::upload-chunk",

@@ -549,10 +549,13 @@ interface ComposerProps {
   /**
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
+   * `delivered`: the chat has the message already, only a change is worth
+   * keeping.
    */
   onAbandonQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] },
+    delivered?: boolean,
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
@@ -772,15 +775,6 @@ export function Composer({
     setClearToken((t) => t + 1)
   }, [setAttachments, setBrowse])
 
-  // The message being browsed left the queue without this composer sending
-  // it: it drained into the chat. The host keeps a browsed message's row
-  // until its edit settles, so leaving means delivered.
-  useEffect(() => {
-    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      dropBrowsed()
-    }
-  }, [queuedForEdit, browseId, dropBrowsed])
-
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.
   const onAbandonQueuedRef = useRef(onAbandonQueued)
@@ -796,6 +790,24 @@ export function Composer({
     },
     [],
   )
+
+  // The message being browsed left the queue without this composer sending
+  // it: it drained into the chat. The host keeps a browsed message's row
+  // until its edit settles, so leaving means delivered; what was changed in
+  // it goes to the host first.
+  useEffect(() => {
+    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
+      onAbandonQueuedRef.current?.(
+        browseId,
+        {
+          text: textRef.current.trim(),
+          attachments: attachmentsRef.current,
+        },
+        true,
+      )
+      dropBrowsed()
+    }
+  }, [queuedForEdit, browseId, dropBrowsed])
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the

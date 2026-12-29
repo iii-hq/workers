@@ -1,0 +1,58 @@
+{
+  "function_id": "harness::go-back",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "before_entry_id": {
+        "description": "Go on from before this message of the person, which the chat shows. Exactly one of `before_entry_id` / `marker_id`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "idempotency_key": {
+        "description": "The same key goes back once.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "marker_id": {
+        "description": "Bring back what this `went_back` entry left.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "GoBackRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "The `went_back` entry the chat ends with now. As `marker_id` it undoes this.",
+        "type": "string"
+      },
+      "messages": {
+        "description": "How many messages the way that was left has from there on.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "entry_id",
+      "messages"
+    ],
+    "title": "GoBackResponse",
+    "type": "object"
+  }
+}

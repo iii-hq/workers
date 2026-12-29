@@ -150,6 +150,19 @@
         ],
         "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
       },
+      "Alone": {
+        "properties": {
+          "command": {
+            "description": "Only the command (`/clear`): no turn follows from it.",
+            "type": "boolean"
+          },
+          "fresh_session": {
+            "description": "The agent starts a fresh session before it reads the message.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "AssistantMessage": {
         "properties": {
           "content": {
@@ -913,6 +926,17 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "alone": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Alone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It starts a fresh session, so no turn reads past it ([`crate::stands_alone`]). Absent on an ordinary message."
+          },
           "channel": {
             "anyOf": [
               {
@@ -928,8 +952,20 @@
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
           },
+          "held": {
+            "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
+            "type": "boolean"
+          },
+          "hold_on_restart": {
+            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
+          },
+          "left_behind": {
+            "description": "Held, and written for a part of the chat that the person left (`harness::go-back`): only `harness::resume_queued` releases it, not their next message.",
+            "type": "boolean"
           },
           "message": {
             "$ref": "#/definitions/AgentMessage"
@@ -965,7 +1001,7 @@
             "description": "The person said it aloud, in a side chat: what its send said of it."
           },
           "written_at": {
-            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "description": "When a person's own message was queued, in ms, or released after it was held; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
             "format": "int64",
             "type": [
               "integer",

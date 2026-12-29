@@ -923,7 +923,7 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      the parent is notified again when the retried turn ends (`report_to_parent`, default true). A \
      conversation in another harness is retried by its worker when that harness declares `retry` \
      (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
-     with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
+     with `nothing_to_retry` when the last turn did not fail or a fresh session began since, and `busy` while a turn runs. Returns \
      the new turn's id.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -993,6 +993,7 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
     let failed = failed.expect("the gate refuses a missing turn");
+    crate::fresh::refuse_turn_before_line(deps, session_id, failed.created_at).await?;
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).

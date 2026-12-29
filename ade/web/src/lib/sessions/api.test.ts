@@ -36,40 +36,75 @@ describe('listSessions', () => {
 
 describe('setSessionDraft', () => {
   const call = vi.fn()
+  /** The next save waits for it: not for the usual five minutes. */
+  const IN_TIME = { timeoutMs: 5_000 }
+  let change: (state: string) => void
+  let connection: string
 
   beforeEach(() => {
     call.mockReset()
     call.mockResolvedValue({ draft: null, attachments: [] })
-    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    connection = 'connected'
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call,
+      addConnectionStateListener: (listener: typeof change) => {
+        change = listener
+        listener(connection)
+        return () => {}
+      },
+    } as never)
+  })
+
+  it('waits for the connection, and only then its time runs', async () => {
+    connection = 'reconnecting'
+    const saved = setSessionDraft('s-1', 'half a thought')
+    await vi.waitFor(() => expect(change).toBeDefined())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(call).not.toHaveBeenCalled()
+    change('connected')
+    await saved
+    expect(call).toHaveBeenCalledOnce()
   })
 
   /* A keystroke save must leave the parked attachments alone: the server
      treats an OMITTED list as "unchanged" and an empty one as "clear". */
   it('omits attachment_ids on a text-only save', async () => {
     await setSessionDraft('s-1', 'half a thought')
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'half a thought',
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'half a thought',
+      },
+      IN_TIME,
+    )
   })
 
   it('sends the parked list in chip order when given', async () => {
     await setSessionDraft('s-1', 'see attached', ['a_2', 'a_1'])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'see attached',
-      attachment_ids: ['a_2', 'a_1'],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'see attached',
+        attachment_ids: ['a_2', 'a_1'],
+      },
+      IN_TIME,
+    )
   })
 
   /* The post-send clear: no text AND an explicit empty list, so the server
      draft is fully emptied in one write. */
   it('sends an explicit empty list when clearing', async () => {
     await setSessionDraft('s-1', null, [])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      attachment_ids: [],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        attachment_ids: [],
+      },
+      IN_TIME,
+    )
   })
 
   it('returns what the server now holds', async () => {

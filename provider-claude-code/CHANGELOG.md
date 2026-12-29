@@ -4,6 +4,24 @@
 
 ### Added
 
+- **The person can go back in a chat.** The harness declares the capability
+  `go_back`: `claude-code::harness::release` ends Claude Code's session, and the
+  next one hears the earlier messages of the way the chat is on.
+- **Claude Code can let go of a conversation**, so that its next turn starts a
+  new session: `claude-code::harness::release`, internal, for the harness. It
+  answers busy while a turn, a sub-agent, a background command, a card or a
+  waiting message still needs the session, and deletes nothing on disk.
+- **`/clear`, `/reset` and `/new` never reach Claude Code.** It would start a
+  session in its own window that the chat doesn't follow. Alone they are
+  refused, with what to do instead; with words behind them they arrive as the
+  sentence they are.
+- **A new Claude Code session hears of the conversation it starts in.** The
+  first message it gets in a chat that has earlier ones comes with them, as the
+  harness renders them (`harness::handoff::render`): after a fresh start, only
+  what still runs. A first message that is a command goes alone, and the next
+  one brings them. When the harness can't render them, the chat says so and the
+  next message tries again. A message that is stopped before an answer, which
+  Claude Code takes out again, leaves them owed.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -176,6 +194,10 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

@@ -1,0 +1,97 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getIiiClient } from '@/lib/iii-client'
+import { realBackend } from './real'
+
+vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+
+const call = vi.fn()
+let connection: (state: string) => void
+const offConnection = vi.fn()
+
+beforeEach(() => {
+  call.mockReset()
+  offConnection.mockReset()
+  vi.mocked(getIiiClient).mockResolvedValue({
+    browserId: 'test',
+    call,
+    on: () => () => {},
+    observe: () => () => {},
+    addConnectionStateListener: (listener: typeof connection) => {
+      connection = listener
+      return offConnection
+    },
+  } as never)
+})
+
+it('a queue that could not be read is not an empty one', async () => {
+  call.mockRejectedValue({ code: 'connection_lost', message: 'lost' })
+  await expect(realBackend.listQueued?.('s')).rejects.toMatchObject({
+    code: 'connection_lost',
+  })
+  call.mockResolvedValue(null)
+  await expect(realBackend.listQueued?.('s')).resolves.toEqual([])
+})
+
+it('asks for the queue again after a reconnect, until it is let go', async () => {
+  const onEvent = vi.fn()
+  const off = realBackend.onQueuedMessage?.('s', onEvent)
+  await vi.waitFor(() => expect(connection).toBeDefined())
+  connection('reconnecting')
+  expect(onEvent).not.toHaveBeenCalled()
+  connection('connected')
+  expect(onEvent).toHaveBeenCalledOnce()
+  off?.()
+  expect(offConnection).toHaveBeenCalledOnce()
+})
+
+it('says which queued messages are held', async () => {
+  const row = (entry_id: string, more = {}) => ({
+    entry_id,
+    message: { role: 'user', content: [{ type: 'text', text: entry_id }] },
+    queued_at: 1,
+    ...more,
+  })
+  call.mockResolvedValue({ queued: [row('a', { held: true }), row('b')] })
+  const rows = await realBackend.listQueued?.('s')
+  expect(rows?.map(({ id, held }) => [id, held])).toEqual([
+    ['a', true],
+    ['b', undefined],
+  ])
+})
+
+it('resumes what is held', async () => {
+  call.mockResolvedValue({ resumed: 2 })
+  await expect(realBackend.resumeQueued?.('s')).resolves.toBe(2)
+  expect(call).toHaveBeenCalledWith(
+    'harness::resume_queued',
+    { session_id: 's' },
+    expect.anything(),
+  )
+})
+
+describe('an edit whose answer is lost', () => {
+  const edit = () => realBackend.editQueued?.('s', 'e', 'new words')
+  const lost = new Error('invocation timed out')
+
+  it.each([
+    ['is saved once more, and was there', [lost, { updated: true }], true],
+    ['is not asked for twice when it answers', [{ updated: false }], false],
+  ])('%s', async (_name, answers, expected) => {
+    for (const answer of answers) {
+      if (answer instanceof Error) call.mockRejectedValueOnce(answer)
+      else call.mockResolvedValueOnce(answer)
+    }
+    await expect(edit()).resolves.toBe(expected)
+    expect(call).toHaveBeenCalledTimes(answers.length)
+  })
+
+  it.each([
+    ['the message is gone by then', { updated: false }],
+    ['the second answer is lost too', lost],
+  ])('is unclear when %s', async (_name, second) => {
+    call.mockRejectedValueOnce(lost)
+    if (second instanceof Error) call.mockRejectedValueOnce(second)
+    else call.mockResolvedValueOnce(second)
+    await expect(edit()).rejects.toThrow()
+  })
+})

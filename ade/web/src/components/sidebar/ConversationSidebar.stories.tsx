@@ -221,6 +221,7 @@ const HARNESS_CAPS = {
   attachments: true,
   compact: true,
   stop: true,
+  go_back: false,
   switch_from: false,
   switch_to: false,
   background: false,

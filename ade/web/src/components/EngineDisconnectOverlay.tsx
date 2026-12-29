@@ -22,6 +22,7 @@ import {
   type IIIConnectionState,
   type IiiClient,
 } from '@/lib/iii-client'
+import { reloadReady } from '@/lib/reload-hold'
 
 /** A drop shorter than this heals on its own: no overlay, no reload. */
 export const ENGINE_LOST_GRACE_MS = 1_000
@@ -85,9 +86,13 @@ export function EngineDisconnectOverlay({
     const reloadSoon = () => {
       window.clearTimeout(reloadTimer)
       if (switching()) return
-      reloadTimer = window.setTimeout(() => {
+      const timer = window.setTimeout(async () => {
+        await reloadReady()
+        // The engine may have gone and come back meanwhile.
+        if (timer !== reloadTimer) return
         if (!cancelled && recovered && !switching()) reloadRef.current()
       }, ENGINE_BACK_RELOAD_MS)
+      reloadTimer = timer
     }
     const offSwitch = subscribeSwitch(() => {
       if (switching()) window.clearTimeout(reloadTimer)

@@ -9,6 +9,46 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A chat can go back to before one of your messages.** `harness::go-back`,
+  internal, takes a chat on from before a message of the person. What came after
+  stays and can be brought back, and so can the new way. The agent forgets what
+  was left, in iii's own loop and in the harnesses that declare `go_back`; queued
+  messages are held, and files stay as they are.
+- **What a person queued no longer sends itself after a restart.** A message
+  sent with `options.hold_on_restart` that still waits in the queue when the
+  harness starts again is held (`harness::status` → `queued[].held`): no turn
+  reads it until `harness::resume_queued { session_id }`, new and internal, or
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
+- **A Stop can leave the queue where it is.** `harness::stop_and_hold
+  {session_id, on_their_way?}`, internal, holds those messages the same way and
+  then stops the turn. `harness::stop` and a parent's stop of its sub-agent hold
+  those messages too, instead of writing them into the chat unanswered. In a chat
+  another harness runs, every stop holds all that waits: its end used to start the
+  next message, so the agent went on. An agent that somebody stops in its own
+  terminal counts when its worker says so (`harness::turn::report` →
+  `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
+  before. Words said aloud that can be given back (`options.voice.returnable`) are
+  (`harness::on-message-returned`), not held. What the other harness's own worker
+  queued goes on. An older harness does not know held messages: after going back to
+  one it sends them like any other.
+  A client without a Resume needs no change if it sends the person's
+  messages with an `idempotency_key`: the next one sends what is held. A parent that
+  stopped its sub-agent sends a task again that is still wanted; what a caller wants
+  to run after a stop, it sends after the stop.
+- **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
+  or moving one does, so that every view of a chat stops showing it.
+- **`/clear` starts a fresh session in the same chat.** The history stays on
+  screen, and the agent starts with nothing from before. It works from every
+  client, in iii's own loop and in the harnesses that declare `clear`. Before,
+  the model got the word as a sentence, and Claude Code started a session the
+  chat didn't follow.
+- **`/clear` waits its turn.** While the chat works or messages wait, it takes its
+  place in the queue (`harness::status` → `queued[].alone`): what stands before
+  it runs in the old session, what stands behind it in the new one. It can be
+  moved, edited and removed, and an edit to `/clear` makes a queued message the
+  command. A Stop holds it with all behind it, and so does a refusal, which the
+  chat explains. Before, `/clear` was refused then.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

@@ -7,6 +7,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The person can go back in a chat.** Every agent declares the capability
+  `go_back`. `release` takes `keep_options: true`: the agent's session ends and
+  the options picked in the chat stay for the next one.
+- **`/clear` starts a fresh session in the same chat.** Every agent declares the
+  capability `clear`. The harness ends the agent's session with the same
+  `release` as before a switch, and the next message opens one that gets nothing
+  from before. The command itself never reaches the agent.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

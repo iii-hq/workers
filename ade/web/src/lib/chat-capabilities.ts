@@ -13,6 +13,7 @@
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
@@ -58,6 +59,10 @@ export interface ChatCapabilities {
   contextItems: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
+  stopAndHold: boolean
+  /** `harness::go-back`: a chat goes on from before one of its messages. */
+  goBack: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -119,6 +124,8 @@ export const CAPABILITY_FUNCTIONS = {
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  stopAndHold: 'harness::stop_and_hold',
+  goBack: 'harness::go-back',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -138,6 +145,8 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   contextItems: false,
   chatSettings: false,
   sideChats: false,
+  stopAndHold: false,
+  goBack: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -228,6 +237,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
+    goBack: ids.has(CAPABILITY_FUNCTIONS.goBack),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

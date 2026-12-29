@@ -25,7 +25,7 @@ use crate::events::{
 };
 use crate::functions::{
     append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
+    fork, get, get_attachment, get_message, go_back, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
     unarchive, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
@@ -148,6 +148,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<set_active_leaf::SetActiveLeafRequest, set_active_leaf::SetActiveLeafResponse>(
             "session::set-active-leaf",
         ),
+        spec::<go_back::GoBackRequest, go_back::GoBackResponse>("session::go-back"),
         spec::<put_attachment::PutAttachmentRequest, put_attachment::PutAttachmentResponse>(
             "session::put-attachment",
         ),

@@ -1,0 +1,92 @@
+import { expect, it } from 'vitest'
+import type { QueuedMessagePreview } from '@/lib/backend/types'
+import type { UserMessage } from '@/types/chat'
+import {
+  editableRows,
+  editsInPlace,
+  heldRows,
+  orderAfterRead,
+  queuedStripRows,
+} from './held-queue'
+
+const server = (id: string, held?: true): QueuedMessagePreview => ({
+  id,
+  text: id,
+  queuedAt: 1,
+  held,
+})
+const draft = (id: string): UserMessage => ({
+  id,
+  role: 'user',
+  content: id,
+  createdAt: 1,
+})
+const ids = (rows: { id: string }[]) => rows.map((row) => row.id)
+
+it('an idle chat keeps the held rows, and those released but not taken', () => {
+  const rows = [server('a', true), server('b'), server('c')]
+  expect(ids(heldRows(rows))).toEqual(['a'])
+  expect(ids(heldRows(rows, [server('b', true)]))).toEqual(['a', 'b'])
+  // Nothing dropped: the same list, so nothing renders again.
+  const held = [server('a', true)]
+  expect(heldRows(held)).toBe(held)
+})
+
+it('the strip shows the drafts of this tab first, each row once', () => {
+  const rows = [server('other'), server('mine'), server('arrived')]
+  expect(
+    ids(queuedStripRows([draft('mine')], rows, [draft('arrived')], [])),
+  ).toEqual(['mine', 'other'])
+})
+
+it('in the order of the queue, what is written now comes last', () => {
+  const rows = [server('a', true), server('b', true)]
+  expect(
+    queuedStripRows([draft('new'), draft('b')], rows, [], ['a', 'b']),
+  ).toEqual([
+    { id: 'a', text: 'a', held: true },
+    { id: 'b', text: 'b', held: true },
+    { id: 'new', text: 'new' },
+  ])
+})
+
+it('a row keeps its place while others are delivered', () => {
+  expect(orderAfterRead([], [server('a')])).toEqual([])
+  const order = orderAfterRead([], [server('a', true), server('b', true)])
+  expect(order).toEqual(['a', 'b'])
+  expect(orderAfterRead(order, [server('b'), server('new')])).toEqual([
+    'a',
+    'b',
+    'new',
+  ])
+  // Moved while held.
+  expect(orderAfterRead(order, [server('b', true), server('a', true)])).toEqual(
+    ['b', 'a'],
+  )
+})
+
+it.each([
+  ['words only', 'plums', 'red plums', true],
+  ['emptied', 'plums', '', false],
+  ['a skill before', '/skill:cook plums', 'plums', false],
+  ['a skill now', 'plums', '/skill:cook plums', false],
+  ['a mention now', 'plums', 'plums #file(a.md)', false],
+])('saves an edit in place: %s', (_name, content, text, expected) => {
+  expect(editsInPlace({ content }, { text, attachments: [] })).toBe(expected)
+  expect(editsInPlace({ content }, { text, attachments: [{}] })).toBe(false)
+})
+
+it('drafts can be edited, and held rows that are text alone', () => {
+  const stored = [
+    { ...server('a', true), plain: true },
+    { ...server('file', true), plain: false },
+    { ...server('skill', true), plain: true, text: '/skill:plan it' },
+    { ...server('waits'), plain: true },
+    server('mine', true),
+  ]
+  const strip = queuedStripRows([draft('mine')], stored, [], ids(stored))
+  expect(editableRows(strip, [draft('mine')], stored)).toEqual([
+    { id: 'a', text: 'a', attachments: [] },
+    { id: 'mine', text: 'mine', attachments: [] },
+  ])
+})

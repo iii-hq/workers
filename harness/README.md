@@ -440,6 +440,42 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
+`options.hold_on_restart: true` holds a person's own message instead of sending
+it when the harness starts again while the message still waits in the queue: it
+was written for the moment before the restart. A held message keeps its place
+(`harness::status` verbose → `queued[].held: true`, and `harness::unqueue`,
+`harness::edit_queued` and `harness::move_queued` still take it), and no turn
+reads it: not the one the restart cut, which goes on by itself, and not the
+next one an agent or an observer starts. `harness::resume_queued { session_id }`
+(internal, for a client's Resume button) releases the held messages and answers
+`{ resumed }`: a running turn reads them like any queued message, an idle
+session starts a turn with them. So does the person's next typed message. iii's
+loop reads the held ones first and the new one last, in one turn; another
+harness takes one message per turn, so there the new one starts at once when no
+turn runs, and the held ones follow. The answer to an open card releases
+nothing, whether it comes through `harness::ask::answer` or as a message of one
+`Header: answer` line per question. The field
+is ignored on words said aloud and on any send that is not a person's (no
+`idempotency_key`, or an agent's). `harness::stop_and_hold { session_id,
+on_their_way? }` (internal) is a person's Stop that holds the same messages
+instead of writing them to the transcript, also when the turn had already ended;
+`on_their_way` names the entry ids of sends that have not answered yet, which
+are held when they arrive (for ten minutes). A message that had already reached
+the harness needs no naming when it was sent to a running turn: a Stop from
+another tab or device holds it too. It answers `{ stopping, held }`; `held` is
+false when not all of the queue could be held. What was held still waits then,
+and the rest may stand in the transcript without an answer, so read both. A call that
+fails can have done part of it: the turn may be stopping, and what it had held by then
+stays held until `harness::resume_queued` or the person's next message. So read
+`harness::status` and the transcript then.
+A plain `harness::stop` holds those messages too, in the whole tree it stops,
+unless the turn only compacts at its end; it cannot name what is on its way, and
+does not say whether the queue is held. In a chat [another harness
+runs](#harnesses) every stop holds all that waits, with or without the option,
+except what that harness's own worker queued. Send the option only from a client
+that shows held messages and can release them; without it a message goes on
+after a restart by itself, as before.
+
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
 side chat a `side-chat-voice` notice, told once while it stays in the window,
@@ -2023,7 +2059,7 @@ whose parent still exists and already heard it end, gets a new once report on
 the parent before the retried turn is seeded, so the parent is notified again when
 it ends; `report_to_parent: false` skips it, and an unfired report already on
 the child reports the retried end itself. Refusals: `nothing_to_retry` (no
-turn, or the last one did not fail) and `busy` (a turn is running). A
+turn, the last one did not fail, or the person started a fresh session since) and `busy` (a turn is running). A
 conversation in another harness is retried by its worker when the harness
 declares `retry`: a new turn with `retry: true` and no message, on the failed
 turn's model, provider, effort and folder and a newly resolved account,
@@ -2644,7 +2680,17 @@ error or a timeout queues it as before. A turn being stopped, a message
 queued before this one, a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
-when the session's next turn ends. The contract is in
+when the session's next turn ends. Every stop of such a turn holds what waits then,
+also `harness::stop` and a parent's, and whether or not the sender set
+`hold_on_restart`: a stop that starts the next message has not stopped the agent. So
+does an agent that somebody stops in its own terminal, when its worker reports
+`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on.
+What the harness's own worker queued always goes on, work its agent already runs. Words
+said aloud (`options.voice.returnable`) are given back instead, as when something waits
+for a tap: a "yes" from before the stop must not go out with what is typed later. The
+person's next typed message (with an `idempotency_key`) takes it along, and so does
+`harness::resume_queued`. A message from an agent does not: a parent that stopped its
+sub-agent sends a task again that is still wanted. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
@@ -2863,6 +2909,73 @@ stays the one it started in. A spawn of this kind is refused,
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
 
+### A fresh session in the same chat (`/clear`)
+
+A message that is `/clear` and nothing else, in any case, starts no turn. The
+chat's next turn starts a fresh session, and everything stays on screen:
+`harness::send` answers `cleared: true`, or `false` when nothing was said since
+the last time. The entry that draws the line is a `compaction` record with an
+empty summary and `cleared: true`; the agent gets nothing from above it: no
+message, no summary, no to-do list, and no failed turn from before is run
+again. The model, the folder, the title, memory and the money spent stay.
+Sub-agents and observers from before go on and report into the fresh session; a
+notice below the line says so once, in the chat and to the agent.
+
+In another harness (`capabilities.clear`) its worker first lets go of its agent
+session (`<namespace>::harness::release`), and never sees the command. A worker
+that answers busy with its last turn is asked again for five seconds: it gets
+the call right behind the answer to that turn's report.
+
+While a turn runs or messages wait, the command takes its place in the queue
+(`queued: true`; `harness::status` verbose → `queued[].alone`). No turn reads
+past it: what stands before it runs in the old session, and when that turn has
+ended, the fresh session starts and what stands behind it follows. A held
+message before it holds it too, and so does a Stop. Refused when its turn comes,
+it is held with all behind it, and a notice in the chat says why. The answer to
+a card is for the session that asked, so it goes before the command.
+
+Refused with `clear_refused { reason, session_id }`, with nothing written:
+
+- `turn_running`, `queued_messages`, `compacting`: something began just then.
+- `has_files`: the command came with a file.
+- `open_card`: a question or a permission waits for the person.
+- `agent_busy`: the agent's worker still needs its session.
+- `release_failed`: it did not let go.
+- `not_clearable`: a read-only or a sub-agent's chat, or a harness without the
+  capability.
+
+### Going back in a chat
+
+`harness::go-back { session_id, before_entry_id }` (internal, for the person)
+lets a chat go on from before one of the person's messages, to say it another
+way. Nothing is deleted: what came after leaves the chat's way, and an entry of
+the type `went_back` stands in its place (`session::go-back` in session-manager).
+It answers `{ entry_id, messages }`: that entry, and how many messages were left.
+`harness::go-back { session_id, marker_id: <that entry> }` brings them back, and
+puts such an entry at their end, which leads to the way that was left for them.
+So each way can always be brought back. An `idempotency_key` makes a repeated
+call go back once.
+
+The agent no longer knows what was left. iii's own loop reads the way the chat is
+on, without its to-do list. In another harness (`capabilities.go_back`) its worker
+lets go of its agent session (`<namespace>::harness::release` with
+`keep_options: true`, so what the person picked for the agent stays), and the next
+message starts a session that gets the messages of this way as text. What was
+queued is held (`queued[].left_behind`), since it was written for the other way: only
+`harness::resume_queued` sends it, not the person's next message. A failed turn from before
+is not run again. Sub-agents, observers and forks from the part that was left go
+on; a notice says once what still reports. Files stay as they are.
+
+Refused with `go_back_refused { reason, session_id }`, with nothing changed:
+
+- `turn_running`: the person stops the turn first.
+- `open_card`: a question or a permission waits for the person.
+- `compacting`: the chat is being compacted.
+- `not_found`: the message, or the entry, is not on the chat's way any more.
+- `agent_busy`, `release_failed`: the agent's worker didn't let go.
+- `not_here`: a read-only chat, one that belongs to another (a sub-agent's, a side
+  chat), or a harness without the capability.
+
 ### Switching a chat's harness
 
 `harness::switch { session_id, harness }` (internal) answers
@@ -2884,13 +2997,16 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `source_cannot_switch`: the chat's harness does not advertise
   `switch_from`.
 - `turn_running`: a turn is running.
-- `queued_messages`: messages wait in the queue.
+- `queued_messages`: messages wait in the queue. A notification that a stop held is
+  not in the way.
 - `open_card`: a question card is open.
 - `observing`: an observer (one that notifies the chat, one that calls a
   function, or a child report) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
 - `subagent_working`: a sub-agent of the chat is still working.
-- `agent_busy`: the old agent's worker answered busy.
+- `agent_busy`: the old agent's worker answered busy: its `reason` is `turn`,
+  `subagent`, `background`, `card` or `message`, and anything else reads as
+  `turn`.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
   in the old harness, and the switch can be tried again.
@@ -2928,8 +3044,8 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
-| `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
-| `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
+| `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams, or one there was edited, moved, held, released or taken out: read `harness::status` → `queued` again. |
+| `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first, or because another harness's turn was stopped. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |

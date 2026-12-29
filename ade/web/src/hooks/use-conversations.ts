@@ -47,6 +47,7 @@ import {
   type DraftAttachmentChange,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
@@ -114,6 +115,7 @@ import {
   prependTranscript,
   timeThought,
   transcriptToMessages,
+  WENT_BACK_CUSTOM_TYPE,
 } from '@/lib/sessions/entry-mapper'
 import {
   subscribeSessionDirectory,
@@ -1984,6 +1986,15 @@ export interface ConversationsApi {
    */
   setDraftText: (id: string, text: string) => void
   /**
+   * Save the draft now, not a moment later; answers whether it is saved.
+   * `next`: what it is about to become, so that it is safe before the
+   * composer shows it.
+   */
+  saveDraftNow: (
+    id: string,
+    next?: { text: string; attachments: Attachment[] },
+  ) => Promise<boolean>
+  /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
    * `SessionMeta.draft`. `undefined` when there is nothing to restore.
@@ -2244,6 +2255,23 @@ export function rehydrateTranscript(
   return { messages, history }
 }
 
+/** Whether the chat went back while this window didn't listen: the page has the entry
+ * of it, and the window doesn't. Its other messages may be of the way that was left. */
+function wentBackMeanwhile(
+  conversation: Conversation,
+  items: TranscriptItem[],
+): boolean {
+  const customType = ({ custom, message }: TranscriptItem) =>
+    custom?.custom_type ??
+    (message?.role === 'custom' ? message.custom_type : undefined)
+  return items.some(
+    (item) =>
+      customType(item) === WENT_BACK_CUSTOM_TYPE &&
+      !conversation.messages.some((m) => m.id === item.entry_id) &&
+      conversation.messages.some((m) => m.id.startsWith('e_')),
+  )
+}
+
 /**
  * @param page Where the read ended at the top. Absent for a full read (the
  *   fallback against a session-manager without `session::messages-tail`),
@@ -2255,6 +2283,17 @@ export function mergeHydratedConversation(
   upserts: HydrationUpsert[],
   page: HydrationPage = { hasMore: false },
 ): Conversation {
+  if (conversation.wayChanged || wentBackMeanwhile(conversation, items)) {
+    const { wayChanged: _, history: __, ...rest } = conversation
+    // Only what this window says itself stays, such as a notice.
+    const messages = rest.messages.filter((m) => !m.id.startsWith('e_'))
+    return mergeHydratedConversation(
+      { ...rest, messages },
+      items,
+      upserts,
+      page,
+    )
+  }
   const working = conversation.status === 'working'
   const started =
     conversation.started === true || items.length > 0 || upserts.length > 0
@@ -3460,6 +3499,26 @@ export function useConversations(
         const handlers = {
           onMessageAdded: (event: MessageAddedEvent) => {
             if (!stillWatched()) return
+            if (event.custom?.custom_type === WENT_BACK_CUSTOM_TYPE) {
+              // Another way than the one held here, in whichever window it was
+              // asked for. A read already on its way may still answer the old one.
+              cancelHydrationRunsForSessions(
+                [sessionId],
+                hydrationRunsRef.current,
+                hydrationBuffersRef.current,
+              )
+              const timer = hydrationRetryTimersRef.current.get(sessionId)
+              if (timer) clearTimeout(timer)
+              hydrationRetryTimersRef.current.delete(sessionId)
+              patchConversation(sessionId, (conversation) => ({
+                ...conversation,
+                hydrated: false,
+                wayChanged: true,
+              }))
+              hydrationEpochRef.current += 1
+              setHydrationEpoch(hydrationEpochRef.current)
+              return
+            }
             if (event.parent_id) parents.set(event.entry_id, event.parent_id)
             const item = {
               entry_id: event.entry_id,
@@ -4751,11 +4810,13 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    const chain = draftSaveChainRef.current
+    // Not while another save is out: that one may be about to change it.
     if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
       return
-    const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4775,6 +4836,8 @@ export function useConversations(
         })
       })
       .catch((err) => {
+        // Written or not, nobody knows: the next save is not needless.
+        lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4948,6 +5011,51 @@ export function useConversations(
     [],
   )
 
+  const saveDraftNow = useCallback(
+    async (id: string, next?: { text: string; attachments: Attachment[] }) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!serverEnabled || !conv || conv.draft) return true
+      const save = async () => {
+        const text = getDraftText(id) ?? ''
+        const live = getDraftAttachments(id) ?? []
+        // This tab's own from here on: a session read would bring `next` back
+        // as the draft, before the composer has it.
+        draftTextsRef.current.set(id, text)
+        draftAttachmentsRef.current.set(id, live)
+        const files = next?.attachments ?? live
+        const draft = {
+          text: next ? next.text : text,
+          attachmentIds: draftAttachmentIds(files),
+        }
+        queueDraftSave(id, draft)
+        flushDraft()
+        await draftSaveChainRef.current.get(id)
+        const saved = lastSavedDraftRef.current.get(id)
+        return {
+          saved: draftSaveIsRedundant(saved, { id, ...draft }),
+          whole: !hasUnstoredDraftAttachments(files),
+        }
+      }
+      let result = await save()
+      // What there is has gone, and a file follows once it is stored. Not for
+      // `next`: it is out of date by then.
+      if (!next && !result.whole) {
+        if (!draftUploadChainRef.current.has(id)) storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)?.catch(() => {})
+        result = await save()
+      }
+      return result.saved && result.whole
+    },
+    [
+      serverEnabled,
+      queueDraftSave,
+      flushDraft,
+      getDraftText,
+      getDraftAttachments,
+      storeDraftAttachments,
+    ],
+  )
+
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
   useEffect(() => {
@@ -5003,6 +5111,7 @@ export function useConversations(
     loadActivityEntries,
     ensureSession,
     setDraftText,
+    saveDraftNow,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

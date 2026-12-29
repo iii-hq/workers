@@ -105,6 +105,13 @@ impl Entry {
             revision: event.get("revision").and_then(Value::as_u64).unwrap_or(0),
         })
     }
+
+    /// Whether the chat went back here, or a part of it was brought back
+    /// (`session::go-back`).
+    pub fn is_went_back(&self) -> bool {
+        let custom = self.custom.as_ref();
+        custom.is_some_and(|custom| str_of(custom, "custom_type") == "went_back")
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -766,6 +773,10 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
             (format!("note to the model · {label}"), Tone::Info)
         }
         "compaction" => ("conversation compacted".to_string(), Tone::Info),
+        "went_back" if data.get("brought_back").and_then(Value::as_bool) == Some(true) => {
+            ("this part was brought back".to_string(), Tone::Info)
+        }
+        "went_back" => ("went back here".to_string(), Tone::Info),
         "error" => (join_label("the turn failed", detail), Tone::Error),
         "notice" => (join_label("notice", detail), Tone::Warn),
         other => (join_label(other, detail), Tone::Info),

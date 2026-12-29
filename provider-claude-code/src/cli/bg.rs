@@ -104,6 +104,11 @@ impl AgentRow {
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
     }
 
+    /// Whether a command or a monitor runs in it, and nothing else.
+    pub fn runs_shell(&self) -> bool {
+        self.running() && self.status.as_deref() == Some(SHELL)
+    }
+
     /// What it waits on is a permission prompt: Claude Code 2.1.348 lists
     /// one as `waitingFor: "permission prompt"` (a dialog such as its login
     /// choice as `"dialog open"`; a process that refused its sign-in, idle

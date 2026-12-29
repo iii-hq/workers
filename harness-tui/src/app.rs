@@ -3363,6 +3363,15 @@ impl App {
                     return;
                 }
                 if let Some(entry) = Entry::from_event(event) {
+                    if entry.is_went_back() {
+                        // The chat goes on another way: what is shown here isn't it.
+                        self.browse.tail_generation += 1;
+                        self.browse.jump = None;
+                        self.transcript = Transcript::new(&session_id);
+                        self.items_version = u64::MAX;
+                        self.load_tail(false);
+                        return;
+                    }
                     if self
                         .pending_user
                         .as_ref()

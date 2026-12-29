@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { EditFromHere, WentBackLine } from './go-back'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -303,6 +304,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.kind === 'went-back' && message.wentBack ? (
+        <WentBackLine id={message.id} {...message.wentBack} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -715,21 +718,23 @@ function UserMessage({
                 </Markdown>
               ) : null}
             </div>
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
+            {/* Under the bubble, where they cover none of its words. They show
+                on hover; the bubble's shape already says who spoke. */}
+            <div className="chat-user-actions">
+              <EditFromHere message={message} />
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <CopyMessageButton
+                      text={message.content}
+                      attachments={chips}
+                      sessionId={sessionId}
+                    />
+                  }
+                />
+                <TooltipContent side="bottom">Copy message</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         </div>
       ) : null}
