@@ -5,6 +5,7 @@ pub mod configuration;
 pub mod draft;
 pub mod draft_prompt;
 pub mod error;
+pub mod everyday;
 #[cfg(test)]
 mod fake_router;
 pub mod kinds;

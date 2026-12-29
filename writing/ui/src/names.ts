@@ -33,7 +33,10 @@ export const kindLabel = (kind: Kind) => TITLES[kind.id]?.label ?? kind.label
 
 /** What a kind's texts are for, or why there are none now. */
 export function kindNote(kind: Kind): string {
-  if (kind.running) return TITLES[kind.id]?.note ?? `Used by the ${kind.worker} worker.`
+  if (kind.running) {
+    const everyday = kind.worker === 'writing' ? 'For every worker that sends or saves one.' : undefined
+    return TITLES[kind.id]?.note ?? everyday ?? `Used by the ${kind.worker} worker.`
+  }
   const why = kind.refused ? `Its worker describes it wrongly: ${kind.refused}.` : 'Its worker is stopped.'
   return `${why} Your settings are kept.`
 }

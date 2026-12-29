@@ -87,9 +87,12 @@ pub async fn write(
 ) -> Result<DraftResponse, WritingError> {
     let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
     let mut listed = registry.running(router, Some(&request.kind)).await;
+    // An everyday kind of this worker stands in only when nobody brings a
+    // better one, and that isn't known while the engine is silent.
     let kind = listed
         .kinds
         .remove(&request.kind)
+        .filter(|running| listed.complete || !running.is_everyday())
         .map(|running| running.kind);
     // The person must not take a draft without the kind's rules for one that
     // has them, so a caller says itself what an unknown kind is.

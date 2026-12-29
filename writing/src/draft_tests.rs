@@ -60,6 +60,22 @@ async fn the_persons_settings_win_over_the_kind() {
 }
 
 #[tokio::test]
+async fn an_everyday_kind_needs_no_other_worker() {
+    let answer = "<draft>Meeting at 3 pm\n\nHello Ada</draft>";
+    let mut router = Fake::new([says(answer)]);
+    let call = json!({ "kind": "email", "text": "tell Ada the meeting moves to 3 pm" });
+    let (written, asked) = draft(&router, json!({}), call.clone()).await.unwrap();
+    assert_eq!(written.text, "Meeting at 3 pm\n\nHello Ada");
+    let system = asked["system_prompt"].as_str().unwrap();
+    assert!(system.contains("The kind of text: Email.") && system.contains("the subject alone"));
+
+    // A worker may bring better rules, which a silent engine can't name.
+    router.down = vec![FUNCTIONS_ID];
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "writing/no_model");
+}
+
+#[tokio::test]
 async fn a_kind_nobody_brings_needs_instructions() {
     let router = Fake::new([says("<draft>Hi</draft>")]);
     let call = json!({ "kind": "greeting", "text": "say hi", "instructions": "Be brief" });

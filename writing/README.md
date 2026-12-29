@@ -57,6 +57,18 @@ With `previous_title`, the title a conversation has now, `text` is that conversa
 
 `previous` is a draft to change. `change` says how: `shorter`, or `again` for another version. Without `change`, the draft is changed to follow `instructions`.
 
+### Everyday kinds
+
+Five kinds belong to no single worker, so this one brings them: `email`, `message` (one for a chat such as Slack), `invitation` (for a calendar), `ticket` and `release-notes`.
+
+```bash
+iii call writing::draft kind=message text="tell the team the release waits until Thursday, one test is still red"
+```
+
+`text` is the person's note of what to say. To answer somebody, send one JSON object instead, with their text in `answering` and the note in `my_words`, the last field: only `my_words` counts as the person speaking. An `email` starts with its subject and an `invitation` or `ticket` with its title, alone in the first line and with a blank line after it; an `email` that answers one has no subject. This worker sends nothing: the text goes back to whoever asked.
+
+A worker that knows better, such as one for a single mail service, brings a kind with the same id, and that one counts while it runs.
+
 ### Add a kind of text
 
 A worker adds a kind by putting `writing_kind` into the metadata of a function it registers anyway:
@@ -74,7 +86,7 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 
 `id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut. A field that doesn't exist is refused, so that a misspelled limit isn't missing without a word: `writing::kinds` names such a declaration under `refused` with what is wrong. Unless another function brings the kind, a draft of it fails with `writing/unknown_kind` and the same reason, also with `instructions`.
 
-For a draft, this worker lists the functions at most every 15 seconds, and sooner when it needs a kind it doesn't know yet. `writing::kinds` lists them on every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced. A declaration that loses is under `refused` too, with what holds its id.
+For a draft, this worker lists the functions at most every 15 seconds, and sooner when it needs a kind it doesn't know yet. `writing::kinds` lists them on every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced; the [everyday kinds](#everyday-kinds) can. A declaration that loses is under `refused` too, with what holds its id.
 
 In `writing::kinds`, `defaults` is what the worker says about its kind: `instructions`, `template` and `max_chars`. `settings` is what the person saved for it. `asks` names every model that may get a text of this kind, as `provider::model` and in the order they are asked: the settings of the kind and of `scope` count, and the next model gets the text only when the one before can't write. It is empty when nothing can write now, and `null` when the router doesn't say. A page that tells a person where their text goes names all of them. `automatic_model` is the model that writes now while none is chosen, or `null`. `chosen_model` is the one chosen for all texts, always as `provider::model`, also when a shorter name such as `gpt-6-luna` was saved: then the first provider that has it and can write now, the one this worker asks first too. It is `null` when none is chosen, and when a shorter name can't be told now because no such provider can write or the router doesn't answer. `model_chosen` keeps the two apart: `true` whenever a model is saved for all texts. A worker that sends texts to the chosen model sends them to nobody while `model_chosen` is `true` and `chosen_model` is `null`, or when `model_chosen` is missing (an older `writing`).
 

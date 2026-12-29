@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::ask::Named;
 use crate::config::{KindSettings, WritingConfig};
+use crate::everyday;
 use crate::router::{FUNCTIONS_ID, Router, reason};
 use crate::title_prompt;
 
@@ -54,6 +55,13 @@ pub struct Running {
     pub function: String,
 }
 
+impl Running {
+    /// One of the kinds this worker brings while no other does.
+    pub fn is_everyday(&self) -> bool {
+        self.function.is_empty() && everyday::is_everyday(&self.kind.id)
+    }
+}
+
 pub type RunningKinds = BTreeMap<String, Running>;
 
 /// A `writing_kind` that doesn't count, for the worker's author.
@@ -78,7 +86,8 @@ pub fn is_kind(id: &str) -> bool {
 }
 
 /// The kinds in an `engine::functions::list` answer. Of two functions with the
-/// same kind, the first by id counts; the built-in ones can't be taken.
+/// same kind, the first by id counts. Those for titles can't be taken; an
+/// everyday kind is this worker's own until another one brings it.
 fn parse(response: &Value) -> Listed {
     let mut rows: Vec<&Value> = response["functions"]
         .as_array()
@@ -88,6 +97,7 @@ fn parse(response: &Value) -> Listed {
     rows.sort_by_key(|row| row["function_id"].as_str());
     let mut kinds: RunningKinds = title_prompt::built_in()
         .into_iter()
+        .chain(everyday::kinds())
         .map(|kind| {
             let built_in = Running {
                 worker: "writing".into(),
@@ -108,6 +118,14 @@ fn parse(response: &Value) -> Listed {
             Ok(kind) if is_kind(&kind.id) => match kinds.entry(kind.id.clone()) {
                 Entry::Vacant(free) => {
                     free.insert(Running {
+                        kind,
+                        worker,
+                        function,
+                    });
+                    continue;
+                }
+                Entry::Occupied(mut taken) if taken.get().is_everyday() => {
+                    taken.insert(Running {
                         kind,
                         worker,
                         function,
