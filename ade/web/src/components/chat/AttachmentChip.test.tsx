@@ -63,6 +63,28 @@ class FakeObserver {
   }
 }
 
+describe('a recording that was sent', () => {
+  const memo: Attachment = {
+    id: 'a_2',
+    name: 'memo.m4a · 1:03 · 214 chars',
+    size: 4096,
+    type: 'audio/x-m4a',
+    attachmentId: 'a_2',
+  }
+
+  it('has a button that plays it, once its original is stored', () => {
+    const { attachmentId, ...unsent } = memo
+    void attachmentId
+    const html = (attachment: Attachment, sessionId?: string) =>
+      renderToStaticMarkup(
+        <AttachmentChip attachment={attachment} sessionId={sessionId} />,
+      )
+    expect(html(memo, 's-1')).toContain('aria-label="Play memo.m4a')
+    expect(html(unsent, 's-1')).not.toContain('aria-label="Play')
+    expect(html(lazyShot, 's-1')).not.toContain('aria-label="Play')
+  })
+})
+
 describe('isLazyImage', () => {
   it('is a picture with a stored id and no bytes here, in a session', () => {
     expect(isLazyImage(lazyShot, 's-1')).toBe(true)

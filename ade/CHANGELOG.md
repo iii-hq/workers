@@ -24,6 +24,11 @@
 
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A recording can be sent in a message.** A voice memo (M4A, MP3, OGG, WAV) stays with the
+  message and its chip plays it, also after a reload. The chat's model gets the words, not the
+  sound: the `voice` worker writes them down with whoever is chosen to listen there, a model on
+  this machine or a service. Up to about five minutes at once. Without the worker the message
+  says so.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
