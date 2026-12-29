@@ -166,6 +166,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `usageLimitExceeded` with the time in its sentence, and Qwen Code's field
   for used-up subscription credits. Without a reset, as for a missing plan or
   an empty balance, the turn fails with the agent's sentence alone.
+- **A failed turn can be tried again.** `describe` says `retry: true`. The
+  agent gets the failed turn's message again when it had written nothing
+  after it, else "continue", and nothing is added to the transcript. A chat
+  that waits for its usage limit carries on the same way.
 - **The probe deletes its session.** After it closes the empty session it
   opened to learn the agent's options, the probe deletes it when the agent
   can delete sessions, so it no longer stays in the agent's history. A

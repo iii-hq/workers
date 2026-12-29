@@ -1322,6 +1322,29 @@ async fn a_steer_mid_turn_reaches_the_agent_and_splits_the_reply_around_it() {
     assert_eq!(completed_reports(&s), 1);
 }
 
+// Prevents: a message sent alone again, after the one that corrected it.
+#[tokio::test]
+async fn a_retry_goes_on_after_a_steer_the_agent_took() {
+    let limit =
+        json!({"code": -32003, "message": "Limit.", "data": {"resetsAt": "2026-10-06T18:00:00Z"}});
+    let steps = json!([{"steer": {}, "idle_error": limit}, {"updates": [msg("Done")]}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    // Refused until the agent has the turn's own message.
+    eventually("the steer is taken", || async {
+        steer(&s, "t1", says("rather this")).await["accepted"] == true
+    })
+    .await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+
+    let again = json!({"message": null, "user_entry_id": "", "retry": true});
+    assert_eq!(run_turn(&s, "t2", again).await["status"], "completed");
+
+    let prompts = logged(&s, "session/prompt");
+    let go_on = json!([{"type": "text", "text": "continue"}]);
+    assert_eq!((prompts.len(), &prompts[2]["prompt"]), (3, &go_on));
+}
+
 #[tokio::test]
 async fn a_steer_takes_what_was_said_aloud_beside_the_message() {
     let steps = json!([{"updates": [msg("before")], "steer": {"after": [msg("after")]}}]);

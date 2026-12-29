@@ -71,6 +71,10 @@ pub struct Report {
     /// again: `harness::status` answers it as the turn's `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// For a `failed` end: the agent never got the turn's message, so the
+    /// harness's retry hands it over again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undelivered: bool,
     /// The account the turn runs on, when it isn't the turn's: the family's
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,7 @@ impl Report {
             error_kind: None,
             context: Some(context),
             failure: None,
+            undelivered: false,
             account: None,
         }
     }
@@ -136,6 +141,7 @@ impl Report {
             error_kind,
             context,
             failure: None,
+            undelivered: false,
             account: None,
         }
     }
@@ -143,6 +149,13 @@ impl Report {
     /// The report with `failure`.
     pub fn failing(self, failure: Option<Failure>) -> Report {
         Report { failure, ..self }
+    }
+
+    pub fn undelivered(self, undelivered: bool) -> Report {
+        Report {
+            undelivered,
+            ..self
+        }
     }
 
     /// The report with the account the turn runs on, when not its own.
