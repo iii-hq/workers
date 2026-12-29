@@ -132,7 +132,7 @@ impl Ide {
             return Err(("S211", format!("{parent}: not found")));
         }
         if self.here.contains(path) {
-            return Err(("S226", format!("{path} is this repository already")));
+            return Err(("S228", format!("{path} is this repository already")));
         }
         if self.full.contains(path) {
             return Err((

@@ -35,8 +35,8 @@ pub const NOT_FREE: &str = "S213";
 /// No such clone, or no such folder.
 pub const UNKNOWN: &str = "S211";
 /// The folder is a clone of this very repository already.
-pub const HERE_ALREADY: &str = "S226";
-const NO_ROOM: &str = "S225";
+pub const HERE_ALREADY: &str = "S228";
+const NO_ROOM: &str = "S227";
 /// Git is missing or too old.
 const NO_GIT: &str = "S223";
 
@@ -385,11 +385,11 @@ mod tests {
         assert_eq!(remote("function_not_found"), IdeError::Missing);
         assert_eq!(remote("invocation_stopped"), IdeError::Silent);
         assert_eq!(why(Error::Timeout), IdeError::Silent);
-        assert!(remote("S226").is(HERE_ALREADY));
+        assert!(remote("S228").is(HERE_ALREADY));
         for (code, ours) in [
             ("S213", "folder_not_free"),
             ("S223", "git_needed"),
-            ("S225", "no_room"),
+            ("S227", "no_room"),
             ("S210", "ide_refused"),
         ] {
             let told = remote(code).told("Cloning");
