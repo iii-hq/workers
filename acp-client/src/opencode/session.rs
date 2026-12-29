@@ -142,15 +142,34 @@ impl Session {
 /// attached files. What is done in them is asked about all the same.
 fn allows_more(session: &Value) -> bool {
     let one_folder = |rule: &Value| {
-        let folder = rule["resource"].as_str().unwrap_or_default();
-        let folder = folder.strip_suffix("/*").or(folder.strip_suffix("\\*"));
-        rule["action"] == "external_directory"
-            && folder.is_some_and(|f| !f.is_empty() && !f.contains(['*', '?']))
+        rule["action"] == "external_directory" && rule["resource"].as_str().is_some_and(is_folder)
     };
     let rules = session["permissions"].as_array().into_iter().flatten();
     rules
         .filter(|rule| rule["effect"] == "allow")
         .any(|rule| !one_folder(rule))
+}
+
+/// Everything in one folder: an absolute path with a name in it. A whole
+/// disk, or a share on the network, is more than that.
+fn is_folder(resource: &str) -> bool {
+    let inside = resource.strip_suffix("/*");
+    let Some(folder) = inside.or(resource.strip_suffix("\\*")) else {
+        return false;
+    };
+    let path = match folder.as_bytes() {
+        [disk, b':', ..] if disk.is_ascii_alphabetic() => &folder[2..],
+        _ => folder,
+    };
+    let names: Vec<&str> = path.split(['/', '\\']).filter(|n| !n.is_empty()).collect();
+    let share = match path.starts_with("//") || path.starts_with("\\\\") {
+        true => 2,
+        false => 0,
+    };
+    path.starts_with(['/', '\\'])
+        && names.len() > share
+        && !path.contains(['*', '?'])
+        && !names.iter().any(|name| matches!(*name, "." | ".."))
 }
 
 fn prompt(blocks: &Value) -> Result<Value, Refusal> {
@@ -185,12 +204,21 @@ mod tests {
         assert!(!more(json!([
             rule("external_directory", "/home/a/uploads/*", "allow"),
             rule("external_directory", "C:\\a\\uploads\\*", "allow"),
+            rule("external_directory", "C:/a/*", "allow"),
+            rule("external_directory", "//server/share/a/*", "allow"),
             rule("bash", "*", "deny"),
             rule("edit", "*", "ask"),
         ])));
         for (action, resource) in [
             ("external_directory", "*"),
             ("external_directory", "/*"),
+            ("external_directory", "//*"),
+            ("external_directory", "C:\\*"),
+            ("external_directory", "C:/*"),
+            ("external_directory", "\\\\*"),
+            ("external_directory", "\\\\server\\share\\*"),
+            ("external_directory", "/home/../*"),
+            ("external_directory", "a/*"),
             ("external_directory", "/home/*/*"),
             ("external_directory", "/home/a"),
             ("*", "/home/a/*"),
