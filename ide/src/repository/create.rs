@@ -148,7 +148,7 @@ async fn claim(name: &str, parent: &str, cfg: &ShellConfig, own: &Path) -> Resul
             "parent has to be the absolute path of a folder, without `..`",
         ));
     }
-    let folder = real(parent);
+    let folder = place::plain(real(parent));
     let plain = folder_name(name);
     place::may_go(&folder.join(&plain), cfg, own)?;
     let there = folder.ancestors().find(|dir| dir.is_dir());
@@ -192,7 +192,7 @@ async fn claim(name: &str, parent: &str, cfg: &ShellConfig, own: &Path) -> Resul
 /// Its parent can have become a link between the look and the making.
 fn still_there(made: Made) -> Result<Made, FsError> {
     let real = made.place.canonicalize();
-    if real.is_ok_and(|real| real == made.place) {
+    if real.is_ok_and(|real| place::plain(real) == made.place) {
         return Ok(made);
     }
     // Only takes an empty folder.

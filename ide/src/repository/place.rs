@@ -11,11 +11,16 @@ use super::address::Address;
 use super::follow::room;
 use super::process::Process;
 use super::text::is_unseen;
+#[cfg(windows)]
+use super::windows::on_disk;
+#[cfg(windows)]
+pub use super::windows::plain;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::worktree::create::allowed;
 use crate::worktree::git::{At, QUICK, git};
 use crate::worktree::list::{gone, real, refuse};
+#[cfg(not(windows))]
 use crate::worktree::usage::OnDisk;
 
 /// What this worker gives a folder git fills, and [`crate::worktree`] one it
@@ -34,6 +39,7 @@ pub fn target(path: &str, cfg: &ShellConfig, own: &Path) -> Result<PathBuf, FsEr
     };
     let folder = parent.canonicalize();
     let folder = folder.map_err(|e| FsError::from_io(&parent.to_string_lossy(), e))?;
+    let folder = plain(folder);
     let target = folder.join(name);
     may_go(&target, cfg, own)?;
     Ok(target)
@@ -58,7 +64,7 @@ pub fn may_go(target: &Path, cfg: &ShellConfig, own: &Path) -> Result<(), FsErro
              for its own: choose a folder outside of it",
         ));
     }
-    if target.starts_with(real(own)) {
+    if target.starts_with(plain(real(own))) {
         return Err(refuse("this folder is the worker's own"));
     }
     Ok(())
@@ -145,6 +151,12 @@ pub struct Made {
     pub git: Option<Process>,
 }
 
+#[cfg(not(windows))]
+pub fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(not(windows))]
 fn on_disk(path: &Path) -> Option<(u64, u64)> {
     let meta = path.symlink_metadata().ok().filter(|meta| meta.is_dir())?;
     let on_disk = OnDisk::of(&meta);
@@ -186,7 +198,7 @@ impl Made {
     pub fn finish(&self, target: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
         let same = target.parent().is_some_and(|parent| {
             let real = parent.canonicalize();
-            real.is_ok_and(|real| real == parent)
+            real.is_ok_and(|real| plain(real) == parent)
         });
         if !same || !self.is_at(&self.place) {
             return Err(refuse("the folder it was to go to was moved meanwhile"));

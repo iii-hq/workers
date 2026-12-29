@@ -26,6 +26,8 @@ mod status;
 #[cfg(test)]
 mod testing;
 mod text;
+#[cfg(windows)]
+mod windows;
 mod work;
 
 use iii_sdk::errors::Error;
@@ -35,9 +37,9 @@ use serde_json::json;
 #[allow(unused_imports)]
 pub use clones::Clones;
 #[allow(unused_imports)]
-pub use create::{CommitFailure, CreateRequest, CreateResponse, NoCommit};
+pub use create::{CommitFailure, CreateRequest, CreateResponse, NoCommit, create};
 #[allow(unused_imports)]
-pub use event::{ChangedArgs, ON_CHANGED_FN_ID};
+pub use event::{ChangedArgs, Feed, ON_CHANGED_FN_ID};
 #[allow(unused_imports)]
 pub use failure::{Failure, Reason};
 #[allow(unused_imports)]
