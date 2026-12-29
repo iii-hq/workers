@@ -291,11 +291,14 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
-- **Stop** presses Escape. A `!` command it stops is put back in the prompt by
+- **Stop** presses Escape. The turn ends when Claude Code says so in its
+  transcript, or once it sits idle at its prompt for a second: it says nothing
+  about a Stop before its first word or right after its last. After 8 seconds
+  the turn ends anyway. A `!` command it stops is put back in the prompt by
   Claude Code, still for the shell: the worker erases it there, so the next
-  message is not run behind it. Slash commands Claude Code runs from a prompt work
-  from the Chat; a command that only opens a screen (such as `/status`) comes
-  back as that screen's text.
+  message is not run behind it. Slash commands Claude Code runs from a prompt
+  work from the Chat; a command that only opens a screen (such as `/status`)
+  comes back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very

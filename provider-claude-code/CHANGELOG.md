@@ -163,6 +163,11 @@
   Code puts a command that was stopped back in its prompt, still for the shell,
   and the next message was typed behind it and ran with it. The worker now
   erases the command there.
+- **A Stop is over once Claude Code is idle.** Stopped before its first word, or
+  in the seconds after its last, Claude Code writes no end, and the Chat showed
+  the turn as running for 8 more seconds. In a background session those seconds
+  are common: it asks the model once more then what became of the work. The turn
+  now ends after a second at the free prompt.
 - **A `/command` with a long text runs.** One of four lines or more, or of more
   than some 800 characters, reached Claude Code as text: it read the command's
   name as a word of the message, and the command did not run.

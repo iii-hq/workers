@@ -44,7 +44,7 @@ const ALIVE_CHECK_MS: u64 = if cfg!(test) { 1 } else { 30_000 };
 /// What a retried turn types: Claude Code goes on from its own transcript,
 /// where the failed request's prompt still is.
 pub const RETRY_PROMPT: &str = "continue";
-const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
+pub(crate) const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -2858,7 +2858,11 @@ impl Worker {
             tokio::spawn(async move { me.notice(&id, crate::cli::behind::STOPPED).await });
         }
         tokio::spawn(async move {
-            sleep_ms(CANCEL_GRACE_MS).await;
+            if pressed {
+                me.stop_shows(&id, &turn_id, CANCEL_GRACE_MS).await;
+            } else {
+                sleep_ms(CANCEL_GRACE_MS).await;
+            }
             if me.turn_is(&id, &turn_id) {
                 if pressed {
                     me.erase_stopped_command(&id, &turn_id);
