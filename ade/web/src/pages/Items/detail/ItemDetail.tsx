@@ -173,6 +173,7 @@ export function ItemDetail({
     onRefresh: () => {
       void lookAgain(queries, itemKey(worker, id))
       void lookAgain(queries, ['items', 'threads', worker, now])
+      void lookAgain(queries, ['items', 'reports', worker])
     },
     onLoad: load,
     onClose,
@@ -186,6 +187,7 @@ export function ItemDetail({
             answer={answer}
             latest={latest}
             service={service}
+            hasReports={here.some(({ reports }) => reports)}
             // With two accounts at one host nobody knows which one wrote.
             me={here.length === 1 ? here[0].me : null}
             moved={moved}

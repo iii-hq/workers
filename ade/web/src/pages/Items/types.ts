@@ -164,7 +164,45 @@ export interface Source {
    * or `/issue/{key}` where the scope is in the key (`SHOP-7`).
    */
   paths?: Partial<Record<ItemKind, string[]>> | null
+  /** Its worker reads the reports attached to a pull request. */
+  reports?: boolean | null
   problem?: Problem | null
+}
+
+/** Something attached to a pull request besides its code: an artifact. */
+export interface ReportCard {
+  report: string
+  name: string
+  /** `page` is HTML: the service shows it, the console doesn't. */
+  kind: 'report' | 'page'
+  url: string
+  by: Person
+  updated_at: string
+  /** The commit it was made for, and how many came after it. */
+  commit?: string | null
+  behind?: number | null
+  pictures?: number | null
+  videos?: number | null
+  excerpt?: string | null
+}
+
+export interface ReportsAnswer {
+  /** The service has none here, or not yet: `why` in its words. */
+  available: boolean
+  why?: string | null
+  reports: ReportCard[]
+  problems: Problem[]
+  read_at: string
+  /** An older answer, when the service gave no new one. */
+  late?: Late | null
+}
+
+export interface ReportAnswer {
+  report: string
+  text?: ItemText | null
+  read_at: string
+  /** It is what the worker still had, since the service didn't answer. */
+  late?: Late | null
 }
 
 export interface ListRequest {

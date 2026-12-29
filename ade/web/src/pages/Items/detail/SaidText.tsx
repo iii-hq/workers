@@ -74,9 +74,12 @@ export const isBlank = ({ markup, value }: ItemText): boolean =>
  */
 export function SaidText({
   text,
+  url,
   className,
 }: {
   text: ItemText
+  /** Where all of it stands, if not on the item's own page. */
+  url?: string
   className?: string
 }) {
   const { answer } = useItemActions()
@@ -114,7 +117,7 @@ export function SaidText({
       {cut ? (
         <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-ink-faint">
           This is only the start of a long text.
-          <ServiceLink variant="link" size="xs">
+          <ServiceLink url={url} variant="link" size="xs">
             Read all of it
           </ServiceLink>
         </p>

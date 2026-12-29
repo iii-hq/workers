@@ -35,6 +35,8 @@ vi.mock('./files/FilesTab', () => ({ FilesTab: () => null }))
 let root: Root
 let queries: QueryClient
 let answer: ItemAnswer | Error
+/** What a worker answers beside it: its accounts, its reports. */
+let others: Record<string, object>
 
 const text = () => document.body.textContent ?? ''
 const button = (name: string | RegExp) => {
@@ -87,9 +89,10 @@ async function open(first: ItemAnswer) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
+  others = { sources: { sources: [] } }
   calls.runAction.mockReset().mockResolvedValue({})
   calls.callWorker.mockReset().mockImplementation(async (_, name: string) => {
-    if (name === 'sources') return { sources: [] }
+    if (others[name]) return others[name]
     if (answer instanceof Error) throw answer
     return answer
   })
@@ -972,4 +975,145 @@ it('opens an issue as an issue, whatever it was asked as', async () => {
   await open(answerWith({ can }, { kind: 'issue', branch: null }))
   expect(document.querySelector('[role=tablist]')).toBeNull()
   expect(document.querySelector('textarea')).not.toBeNull()
+})
+
+const WITH_REPORTS = {
+  id: '1',
+  provider: 'made-up',
+  name: 'Harbor',
+  host: 'code.example',
+  kinds: ['pull_request'],
+  states: [],
+  filters: [],
+  sorts: [],
+  reports: true,
+}
+const attached = (more: object = {}) => ({
+  available: true,
+  reports: [
+    {
+      report: '3',
+      name: 'Before and after',
+      kind: 'report',
+      url: 'https://code.example/harbor/ferry/pull/12/artifacts/3',
+      by: { id: 'mira', name: 'Mira Holt' },
+      updated_at: '2026-12-01T10:00:00Z',
+      behind: 2,
+      pictures: 1,
+      excerpt: 'The quay is wider now',
+    },
+  ],
+  problems: [],
+  read_at: '2026-12-01T10:00:00Z',
+  ...more,
+})
+const asked = (name: string) =>
+  calls.callWorker.mock.calls.filter(([, one]) => one === name)
+
+it('shows what is attached to a pull request, and reads the text of one that is opened', async () => {
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached(),
+    report: {
+      report: '3',
+      text: { markup: 'markdown', value: 'All **six** boats.' },
+      read_at: '2026-12-01T10:00:00Z',
+    },
+  }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  expect(text()).toContain('2 commits since')
+  expect(text()).toContain('1 picture')
+  expect(asked('report')).toEqual([])
+  await press(/^Before and after/)
+  expect(text()).toContain('All six boats.')
+  expect(asked('report')).toEqual([
+    [
+      'made-up',
+      'report',
+      { id: 'pull_request:code.example/harbor/ferry#12', report: '3' },
+    ],
+  ])
+  expect(button('Open on Harbor').getAttribute('href')).toBe(
+    'https://code.example/harbor/ferry/pull/12/artifacts/3',
+  )
+})
+
+it('says that the text of a report is old, and asks again for it', async () => {
+  const report = (value: string, more: object = {}) => ({
+    report: '3',
+    text: { markup: 'markdown', value },
+    read_at: '2026-12-01T10:00:00Z',
+    ...more,
+  })
+  const problem = { code: 'unavailable', message: 'The service is away.' }
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached(),
+    report: report('Five boats.', {
+      late: { since: '2026-12-01T09:00:00Z', problem },
+    }),
+  }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  await press(/^Before and after/)
+  expect(text()).toContain('Five boats.')
+  expect(text()).toContain('This may be old: The service is away.')
+  // Folded and opened again it isn't taken for the newest.
+  others.report = report('Six boats.')
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(text()).toContain('Six boats.')
+  expect(text()).not.toContain('This may be old')
+  // Now it is, and stays.
+  const before = asked('report').length
+  await press(/^Before and after/)
+  await press(/^Before and after/)
+  expect(asked('report')).toHaveLength(before)
+})
+
+it('has no tab for them where the service has none, and says when they can’t be read', async () => {
+  await open(answerWith())
+  // A worker that doesn't know them is never asked.
+  expect(asked('reports')).toEqual([])
+  expect(() => button(/^Artifacts/)).toThrow()
+
+  others = {
+    sources: { sources: [WITH_REPORTS] },
+    reports: attached({ available: false, why: 'Not here.', reports: [] }),
+  }
+  await settle(() => queries.resetQueries())
+  await wait()
+  expect(asked('reports')).toHaveLength(1)
+  expect(() => button(/^Artifacts/)).toThrow()
+
+  others.reports = attached({
+    reports: [],
+    problems: [{ code: 'timeout', message: 'It took too long.' }],
+  })
+  await settle(() =>
+    queries.invalidateQueries({ queryKey: ['items', 'reports'] }),
+  )
+  await wait()
+  await press('Artifacts')
+  expect(text()).toContain('It took too long.')
+})
+
+it('keeps the list of what is attached until the one for a new commit is there', async () => {
+  others = { sources: { sources: [WITH_REPORTS] }, reports: attached() }
+  await open(answerWith())
+  await press('Artifacts (1)')
+  calls.callWorker.mockImplementation(async (_, name: string) => {
+    if (name === 'reports') throw new Error('It is away.')
+    return others[name] ?? answer
+  })
+  answer = answerWith(
+    {},
+    { branch: { head: 'w', base: 'main', head_sha: NEWER } },
+  )
+  await readAgain()
+  await press('Load new commits')
+  expect(asked('reports')).toHaveLength(2)
+  expect(text()).toContain('Before and after')
+  expect(text()).toContain('This may be old: It is away.')
 })

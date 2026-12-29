@@ -36,6 +36,8 @@ const NEEDS = {
   files: ['head_sha', 'files[]', 'threads[]', 'problems[]', 'read_at'],
   file: ['kind'],
   choices: ['choices[]', 'problems[]'],
+  reports: ['reports[]', 'problems[]', 'read_at'],
+  report: ['report', 'read_at'],
 }
 
 export async function callWorker<Answer>(

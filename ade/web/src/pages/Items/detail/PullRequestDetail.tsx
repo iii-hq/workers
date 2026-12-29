@@ -4,6 +4,7 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
+import { useReports } from '../api/reports'
 import type { Problem } from '../types'
 import { ChecksList, ChecksPopover } from './ChecksList'
 import { Composer, type ComposerMode } from './Composer'
@@ -18,6 +19,7 @@ import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
 import { MergeNote, useMethod } from './merging'
 import { News, Notices } from './Notices'
+import { ReportsTab } from './ReportsTab'
 import { Section } from './Section'
 import { TimelineTab } from './TimelineTab'
 import { TitleEditor } from './TitleEditor'
@@ -28,7 +30,7 @@ const FilesTab = lazy(() =>
   import('./files/FilesTab').then((module) => ({ default: module.FilesTab })),
 )
 
-type Tab = 'summary' | 'timeline' | 'code'
+type Tab = 'summary' | 'timeline' | 'code' | 'reports'
 
 export interface DetailProps {
   failed: Problem | null
@@ -50,7 +52,7 @@ export function PullRequestDetail({
   onLoad,
   onClose,
 }: DetailProps) {
-  const { worker, answer, drafts } = useItemActions()
+  const { worker, answer, drafts, hasReports } = useItemActions()
   const { comments } = useDrafts(drafts)
   const { item, checks } = answer
   const [tab, setTab] = useState<Tab>('summary')
@@ -62,6 +64,13 @@ export function PullRequestDetail({
   const method = useMethod()
   const [frame, narrow] = useContainerNarrow(NARROW)
   const files = item.size?.files
+  const { reports, trouble } = useReports(
+    worker,
+    item.id,
+    item.branch?.head_sha,
+    visible && hasReports,
+  )
+  const hasTab = reports.length > 0 || trouble !== null || tab === 'reports'
 
   return (
     <Tabs
@@ -125,6 +134,13 @@ export function PullRequestDetail({
               <TabsTrigger value="code" icon={false}>
                 {files === undefined ? 'Code' : `Code (${files})`}
               </TabsTrigger>
+              {hasTab ? (
+                <TabsTrigger value="reports" icon={false}>
+                  {reports.length > 0
+                    ? `Artifacts (${reports.length})`
+                    : 'Artifacts'}
+                </TabsTrigger>
+              ) : null}
             </TabsList>
             {tab === 'timeline' ? (
               <OrderButton />
@@ -194,6 +210,19 @@ export function PullRequestDetail({
                 />
               </Suspense>
             </ErrorBoundary>
+          </TabsContent>
+          <TabsContent
+            value="reports"
+            data-item-scroll=""
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="pb-16">
+              <ReportsTab
+                reports={reports}
+                trouble={trouble}
+                visible={visible && tab === 'reports'}
+              />
+            </div>
           </TabsContent>
         </div>
         {/* The code has a bar of its own there for comments that wait. */}
