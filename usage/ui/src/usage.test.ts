@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { amount, atLeast, chart, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
+import { amount, atLeast, chart, costOf, type ModelUsed, OTHER, period, type Report, rows, shown, takes, top } from './usage'
 
 const used = (model: string, cost: number, input = 10): ModelUsed => ({
   model,
@@ -108,6 +108,13 @@ describe('what is written', () => {
     expect(amount(0.004, 'cost')).toBe('<$0.01')
     expect(amount(7_120_400, 'tokens')).toBe('7.1M')
     expect(amount(9_999, 'calls')).toBe('9,999')
+  })
+
+  it('says of a cost nobody reported that it is not known', () => {
+    const row = { name: 'acp-codex', turns: 1, tokens: 5, cost: 0, complete: false }
+    expect(costOf(row)).toBe('Not known')
+    expect(costOf({ ...row, complete: true })).toBe('$0.00')
+    expect(costOf({ ...row, cost: 1 })).toBe('≥ $1.00')
   })
 
   it('says how many days and calls are thrown away', () => {

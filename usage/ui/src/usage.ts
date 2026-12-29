@@ -188,6 +188,11 @@ export function atLeast(value: number, view: View, complete: boolean): string {
   return complete ? amount(value, view) : `≥ ${amount(value, view)}`
 }
 
+/** Tokens at no cost, and something not reported: nobody knows what they cost. */
+export function costOf(row: Row): string {
+  return row.cost === 0 && row.tokens > 0 && !row.complete ? 'Not known' : atLeast(row.cost, 'cost', row.complete)
+}
+
 /** What throwing away takes, for a question. */
 export function takes(report: Report): string {
   const { days, total } = report.calls

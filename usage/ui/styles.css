@@ -120,7 +120,6 @@
 }
 
 [data-iii-ui='usage'] .usage-ui-plot {
-  position: relative;
   display: flex;
   align-items: stretch;
   height: 200px;
@@ -129,12 +128,10 @@
 }
 
 [data-iii-ui='usage'] .usage-ui-top {
-  position: absolute;
-  top: 2px;
-  left: 0;
+  margin-bottom: -4px;
   color: var(--color-ink-faint);
   font-size: 11px;
-  pointer-events: none;
+  font-variant-numeric: tabular-nums;
 }
 
 /* The whole height takes the pointer; the bar in it stands at the bottom. */
@@ -202,13 +199,20 @@
 
 /* ── tables ─────────────────────────────────────────────────────────── */
 
+/* The numbers take what they need, a long name goes on in the next line. */
+[data-iii-ui='usage'] .usage-ui-table {
+  min-width: 0;
+}
+
 [data-iii-ui='usage'] .usage-ui-number {
+  width: 1%;
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 [data-iii-ui='usage'] .usage-ui-name {
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -218,6 +222,9 @@
 }
 
 [data-iii-ui='usage'] .usage-ui-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: none;
@@ -229,4 +236,15 @@
 
 [data-iii-ui='usage'] .usage-ui-group:hover {
   text-decoration: underline;
+}
+
+[data-iii-ui='usage'] .usage-ui-group > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='usage'] .usage-ui-group[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
 }

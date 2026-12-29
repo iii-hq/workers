@@ -22,8 +22,8 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ChartColumn, RefreshCw } from '@iii-workers/icons'
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Activity, Bot, Box, Calendar, ChartColumn, ChevronRight, DollarSign, Hash, RefreshCw } from '@iii-workers/icons'
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { DayChart } from './chart'
 import { type Choice, DAYS, type Days, readChoice, saveChoice } from './choice'
 import {
@@ -31,6 +31,7 @@ import {
   atLeast,
   type By,
   chart,
+  costOf,
   type Models,
   period,
   type Report,
@@ -41,15 +42,15 @@ import {
   type View,
 } from './usage'
 
-const VIEWS: { value: View; label: string }[] = [
-  { value: 'cost', label: 'Cost' },
-  { value: 'tokens', label: 'Tokens' },
-  { value: 'calls', label: 'Calls' },
+const VIEWS: { value: View; label: string; icon: ReactNode }[] = [
+  { value: 'cost', label: 'Cost', icon: <DollarSign /> },
+  { value: 'tokens', label: 'Tokens', icon: <Hash /> },
+  { value: 'calls', label: 'Calls', icon: <Activity /> },
 ]
-const BY: { value: By; label: string }[] = [
-  { value: 'model', label: 'Model' },
-  { value: 'agent', label: 'Agent' },
-  { value: 'day', label: 'Day' },
+const BY: { value: By; label: string; icon: ReactNode }[] = [
+  { value: 'model', label: 'Model', icon: <Box /> },
+  { value: 'agent', label: 'Agent', icon: <Bot /> },
+  { value: 'day', label: 'Day', icon: <Calendar /> },
 ]
 
 export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: Host } & Partial<PageRenderProps>) {
@@ -191,7 +192,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
       {drawn ? (
         <DayChart chart={drawn} view={view} />
       ) : (
-        <StatusPanel headline="Numbers by day need a newer harness worker" detail="The totals and the table are right." />
+        <StatusPanel headline="Numbers by day need a newer harness worker" detail="The totals and the table work without." />
       )}
       <section className="usage-ui-section">
         <SegmentedControl
@@ -201,7 +202,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
           onChange={setBy}
         />
         <TableViewport>
-          <Table density="compact">
+          <Table density="compact" className="usage-ui-table">
             <TableHeader>
               <TableRow>
                 <TableHead>{BY.find((option) => option.value === by)?.label}</TableHead>
@@ -214,7 +215,7 @@ function ModelsView({ report, view }: { report: Report; view: 'cost' | 'tokens' 
               {table.map((row) => (
                 <TableRow key={row.name}>
                   <TableCell className="usage-ui-name">{shown(row.name)}</TableCell>
-                  <TableCell className="usage-ui-number">{atLeast(row.cost, 'cost', row.complete)}</TableCell>
+                  <TableCell className="usage-ui-number">{costOf(row)}</TableCell>
                   <TableCell className="usage-ui-number">{atLeast(row.tokens, 'tokens', row.complete)}</TableCell>
                   <TableCell className="usage-ui-number">{amount(row.turns, 'calls')}</TableCell>
                 </TableRow>
@@ -262,6 +263,7 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
   const [open, setOpen] = useState<string | null>(null)
   const { calls } = report
   const drawn = chart(report, 'calls')
+  const since = calls.days[0]?.day
   if (calls.days.length === 0) {
     return (
       <EmptyState icon={ChartColumn} title="Nothing counted yet" description="Calls are counted from now on, every five minutes." />
@@ -272,13 +274,14 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
       <section className="usage-ui-totals">
         <strong>{atLeast(calls.total, 'calls', calls.complete)}</strong>
         <p className="usage-ui-note">
-          Calls of functions, also those that workers make among themselves. Counted since {calls.days[0]?.day}.
+          Calls of functions, also those that workers make among themselves.
+          {since && since > report.from ? ` Counted since ${since}.` : null}
         </p>
       </section>
       {drawn ? <DayChart chart={drawn} view="calls" /> : null}
       <section className="usage-ui-section">
         <TableViewport>
-          <Table density="compact">
+          <Table density="compact" className="usage-ui-table">
             <TableHeader>
               <TableRow>
                 <TableHead>Group</TableHead>
@@ -299,6 +302,7 @@ function CallsView({ report, onThrowAway }: { report: Report; onThrowAway: () =>
                           aria-expanded={expanded}
                           onClick={() => setOpen(expanded ? null : group)}
                         >
+                          <ChevronRight aria-hidden />
                           {shown(group)}
                         </button>
                       </TableCell>

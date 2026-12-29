@@ -34,11 +34,14 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
                 <span key={name} className="usage-ui-key">
                   <i data-tone={tone(name, names)} aria-hidden />
                   {shown(name)}
-                  {value === undefined ? null : ` ${amount(value, view)}`}
+                  {value ? ` ${amount(value, view)}` : null}
                 </span>
               )
             })}
       </figcaption>
+      <div className="usage-ui-top" aria-hidden>
+        {amount(max, view)}
+      </div>
       <div
         className="usage-ui-plot"
         role="img"
@@ -47,9 +50,6 @@ export function DayChart({ chart, view }: { chart: Chart; view: View }) {
           if (event.pointerType === 'mouse') setPicked(null)
         }}
       >
-        <span className="usage-ui-top" aria-hidden>
-          {amount(max, view)}
-        </span>
         {columns.map((column) => (
           <div
             key={column.day}
