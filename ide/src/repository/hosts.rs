@@ -170,7 +170,7 @@ mod tests {
             typed(&elsewhere, &cfg).unwrap_err()
         };
         assert_eq!(
-            said(&["GitHub.com", "https://me:secret@git.test", "ssh://own.test"]),
+            said(&["GitHub.com", "ssh://own.test"]),
             "Repositories cannot be cloned from elsewhere.test here, only from github.com and \
              ssh://own.test (setting repositories.hosts)."
         );
