@@ -77,7 +77,7 @@ describe('the chart', () => {
     const many = report()
     // One of them has the name the rest is shown under.
     const by_model = Array.from({ length: 9 }, (_, n) => used(`${n ? `agent${n}` : 'Other'}::m`, 9 - n, 90 - n))
-    if (many.models) many.models.days = [{ day: '2026-12-28', complete: true, by_model }]
+    if (many.models) Object.assign(many.models, { by_model, days: [{ day: '2026-12-28', complete: true, by_model }] })
     const drawn = chart(many, 'cost')
     expect(drawn?.names).toHaveLength(7)
     expect(drawn?.columns[2].bands?.at(-1)).toEqual({ name: OTHER, value: 3 + 2 + 1 })
@@ -88,7 +88,7 @@ describe('the chart', () => {
   it('keeps the order of the agents, and so their colours, in every view', () => {
     const cheap = report()
     const by_model = [used('dear::m', 9, 10), used('acp-codex::m', 0, 9000)]
-    if (cheap.models) cheap.models.days = [{ day: '2026-12-28', complete: true, by_model }]
+    if (cheap.models) Object.assign(cheap.models, { by_model, days: [{ day: '2026-12-28', complete: true, by_model }] })
     expect(chart(cheap, 'cost')?.names).toEqual(['acp-codex', 'dear'])
     expect(chart(cheap, 'tokens')?.names).toEqual(['acp-codex', 'dear'])
   })
