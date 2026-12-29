@@ -12,6 +12,8 @@ const VAULT_REMEMBERED_MS = 10 * 60_000;
 export const OK_LASTS_MS = 10 * 60_000;
 /** How soon 1Password is looked at again after it did not work. */
 export const LOOK_AGAIN_MS = 60_000;
+/** How long a status waits for 1Password. The SDK's calls cannot be cancelled, and some never end. */
+export const LOOK_WITHIN_MS = 10_000;
 /**
  * Each look for a status is one of the requests 1Password allows the account in
  * a day. A status looks at most this often at once, and one more time every
@@ -55,8 +57,10 @@ export class Backend {
     { name, value }: { name: string; value: string },
     startBy = this.store.startBy(),
   ): Promise<{ reference: string }> {
+    const key = this.key();
     const vaultId = await this.vaultId(startBy);
     const itemId = await this.noticing(
+      key,
       this.store.create(vaultId, name, value, startBy),
       'vault_not_found',
     );
@@ -77,8 +81,9 @@ export class Backend {
     // harm, while one that is given up leaves the old value in the vault.
     const startBy = this.now() + STUCK_AFTER_MS;
     try {
+      const key = this.key();
       const { vaultId, itemId } = await this.own(input.name, input.reference, startBy);
-      await this.noticing(this.store.remove(vaultId, itemId, startBy));
+      await this.noticing(key, this.store.remove(vaultId, itemId, startBy));
       return { deleted: true };
     } catch (error) {
       if (problemOf(error) === 'not_found') return { deleted: false };
@@ -136,11 +141,15 @@ export class Backend {
   }
 
   private async look(): Promise<StatusReason> {
+    let timer: NodeJS.Timeout | undefined;
+    const tooLate = new Promise<StatusReason>((resolve) => {
+      timer = setTimeout(() => resolve('unreachable'), LOOK_WITHIN_MS);
+    });
+    const found = this.findVault(this.store.startBy()).then((): StatusReason => 'ok', problemOf);
     try {
-      await this.findVault(this.store.startBy());
-      return 'ok';
-    } catch (error) {
-      return problemOf(error);
+      return await Promise.race([found, tooLate]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -148,9 +157,10 @@ export class Backend {
   private async own(name: string, reference: string, startBy: number) {
     const [, vaultId, itemId] = REFERENCE.exec(reference) ?? [];
     if (!vaultId || !itemId) throw new Refused('reference_invalid');
+    const key = this.key();
     // Without this, a reference could reach any vault the service account sees.
     if (vaultId !== (await this.vaultId(startBy))) throw new Refused('reference_invalid');
-    const item = await this.noticing(this.store.read(vaultId, itemId, startBy));
+    const item = await this.noticing(key, this.store.read(vaultId, itemId, startBy));
     if (!item.tags.includes(TAG) || item.title !== name) throw new Refused('other_item');
     return { vaultId, itemId, item };
   }
@@ -162,7 +172,7 @@ export class Backend {
     if (this.vault?.for === key && this.now() - this.vault.at < VAULT_REMEMBERED_MS) {
       return this.vault.value;
     }
-    return this.noticing(this.findVault(startBy), 'vault_not_found');
+    return this.noticing(key, this.findVault(startBy), 'vault_not_found');
   }
 
   private async findVault(startBy: number): Promise<string> {
@@ -181,26 +191,35 @@ export class Backend {
   /**
    * What a call for a secret says about 1Password is the status, for free. A
    * refusal also makes the remembered vault wrong. `missing` is what "not
-   * found" means for this call.
+   * found" means for this call. `key` is the token and vault it began with: it
+   * says nothing about others that were set meanwhile.
    */
-  private async noticing<T>(answer: Promise<T>, missing: Problem = 'not_found'): Promise<T> {
+  private async noticing<T>(
+    key: string,
+    answer: Promise<T>,
+    missing: Problem = 'not_found',
+  ): Promise<T> {
+    const forgetVault = () => {
+      if (this.vault?.for === key) this.vault = undefined;
+    };
     try {
       const found = await answer;
-      this.learned('ok');
+      this.learned(key, 'ok');
       return found;
     } catch (error) {
       const problem = problemOf(error);
       if (['auth_failed', 'permission_denied', 'rate_limited'].includes(problem)) {
-        this.vault = undefined;
-        this.learned(problem);
+        forgetVault();
+        this.learned(key, problem);
       }
-      if (problem === 'not_found' && missing === 'vault_not_found') this.vault = undefined;
+      if (problem === 'not_found' && missing === 'vault_not_found') forgetVault();
       throw new Refused(problem === 'not_found' ? missing : problem);
     }
   }
 
-  private learned(reason: StatusReason): void {
-    this.status = { for: this.key(), at: this.now(), value: Promise.resolve(reason) };
+  private learned(key: string, reason: StatusReason): void {
+    if (key !== this.key()) return;
+    this.status = { for: key, at: this.now(), value: Promise.resolve(reason) };
   }
 
   private key(): string {

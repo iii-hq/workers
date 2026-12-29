@@ -112,6 +112,19 @@ it('goes on after a sign-in that never ended', async () => {
   await expect(store.read('v1', 'a')).resolves.toMatchObject({ title: 'A' });
 });
 
+it('leaves a newer client alone when an old call never ended', async () => {
+  op.holds.get = new Promise(() => {});
+  void settled(store.read('v1', 'a'));
+  await vi.advanceTimersByTimeAsync(0);
+  delete op.holds.get;
+  op.tokens.add('ops_new');
+  token = { value: 'ops_new', tag: 'new' };
+  await store.read('v1', 'a');
+  await vi.advanceTimersByTimeAsync(STUCK_AFTER_MS);
+  await store.read('v1', 'a');
+  expect(count('signIn')).toBe(2);
+});
+
 describe('limits', () => {
   it('stops asking for a minute, and only for that kind of call', async () => {
     op.fail('get', new RateLimitExceededError('any words'));

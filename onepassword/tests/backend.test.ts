@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   Backend,
   LOOK_AGAIN_MS,
+  LOOK_WITHIN_MS,
   LOOKS_AT_ONCE,
   OK_LASTS_MS,
   ONE_MORE_LOOK_MS,
@@ -281,6 +282,38 @@ describe('check', () => {
     const before = op.calls.length;
     expect(await backend.check()).toMatchObject({ reason: 'ok' });
     expect(op.calls).toHaveLength(before);
+  });
+
+  it('answers everybody when 1Password never does, and looks again later', async () => {
+    vi.useFakeTimers();
+    try {
+      op.holds.vaults = new Promise(() => {});
+      const asked = [backend.check(), backend.check()];
+      await vi.advanceTimersByTimeAsync(LOOK_WITHIN_MS);
+      for (const status of await Promise.all(asked)) {
+        expect(status).toMatchObject({ reachable: false, reason: 'unreachable' });
+      }
+      expect(op.calls.filter((call) => call === 'vaults')).toHaveLength(1);
+      delete op.holds.vaults;
+      now += LOOK_AGAIN_MS;
+      expect(await backend.check()).toMatchObject({ reachable: true, reason: 'ok' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says nothing of a new vault from a write into the one before', async () => {
+    await backend.put({ name: 'A', value: '1' });
+    let goOn = () => {};
+    op.holds.create = new Promise((resolve) => {
+      goOn = resolve;
+    });
+    const writing = backend.put({ name: 'B', value: '2' });
+    await vi.waitFor(() => expect(op.calls.filter((call) => call === 'create')).toHaveLength(2));
+    wanted = 'no such vault';
+    goOn();
+    await writing;
+    expect(await backend.check()).toMatchObject({ reachable: false, reason: 'vault_not_found' });
   });
 
   it('looks again for a new token or another vault', async () => {

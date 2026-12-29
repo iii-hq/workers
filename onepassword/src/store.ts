@@ -56,6 +56,17 @@ interface Session {
   client: Promise<OnePasswordClient> | undefined;
 }
 
+/** The client a call uses, for whoever has to give up on that call. */
+interface InUse {
+  session?: Session;
+  client?: Promise<OnePasswordClient>;
+}
+
+/** The next call signs in again, unless that happened already. */
+function forget({ session, client }: InUse): void {
+  if (session && session.client === client) session.client = undefined;
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** 1Password as a service account: sign-in, limits, and one write at a time. */
@@ -122,15 +133,16 @@ export class Store {
     this.usable(operation);
     const release = await this.slots[operation].take(Math.max(0, startBy - this.now()));
     if (!release) throw new Refused('unreachable');
+    const inUse: InUse = {};
     const stuck = setTimeout(() => {
       // A sign-in that never ends would hold up every later call too.
-      if (this.session) this.session.client = undefined;
+      forget(inUse);
       release();
     }, STUCK_AFTER_MS);
     try {
       for (const pause of [...CONFLICT_PAUSES_MS, undefined]) {
         try {
-          return await this.attempt(operation, startBy, work);
+          return await this.attempt(operation, startBy, work, inUse);
         } catch (error) {
           const again = problemOf(error) === 'conflict' && pause !== undefined;
           if (!again || this.now() + pause > startBy) throw new Refused(problemOf(error));
@@ -148,12 +160,14 @@ export class Store {
     operation: Operation,
     startBy: number,
     work: (client: OnePasswordClient) => Promise<T>,
+    inUse: InUse,
   ): Promise<T> {
     // Read again for every try, so nothing waiting is sent with a token that was replaced.
     const { session, token } = this.usable(operation);
     let signedIn = false;
     try {
       session.client ??= this.signIn(token);
+      Object.assign(inUse, { session, client: session.client });
       const client = await session.client;
       signedIn = true;
       if (this.now() > startBy) throw new Refused('unreachable');
@@ -163,7 +177,7 @@ export class Store {
     } catch (error) {
       const problem = problemOf(error);
       // The next call signs in again, with whatever token is there by then.
-      if (!signedIn || problem === 'auth_failed') session.client = undefined;
+      if (!signedIn || problem === 'auth_failed') forget(inUse);
       if (problem === 'rate_limited') session.limits.refused(operation);
       throw error;
     }

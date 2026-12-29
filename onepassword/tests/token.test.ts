@@ -1,8 +1,21 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readToken } from '../src/token.js';
+
+/** Runs once, right after the worker looked at the file. */
+let afterLook: (() => void) | undefined;
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  const fstatSync = (open: number) => {
+    const seen = fs.fstatSync(open);
+    afterLook?.();
+    afterLook = undefined;
+    return seen;
+  };
+  return { ...fs, fstatSync };
+});
 
 let folder: string;
 let file: string;
@@ -28,8 +41,9 @@ it('takes the variable first, then the first line of the file', () => {
 it('has a tag that changes with the token and does not hold it', () => {
   const one = readToken({ OP_SERVICE_ACCOUNT_TOKEN: 'ops_one' });
   const two = readToken({ OP_SERVICE_ACCOUNT_TOKEN: 'ops_two' });
-  expect(one).not.toEqual(two);
-  expect('tag' in one && one.tag).not.toContain('ops');
+  if (!('tag' in one && 'tag' in two)) throw new Error('a token is missing');
+  expect(one.tag).not.toBe(two.tag);
+  expect(one.tag).not.toContain('ops');
 });
 
 it('is missing without either, and with an empty or absent file', () => {
@@ -54,4 +68,17 @@ it.skipIf(process.platform === 'win32')('refuses a file others could read or rep
   expect(readToken({ OP_SERVICE_ACCOUNT_TOKEN_FILE: link })).toEqual({
     problem: 'token_file_exposed',
   });
+});
+
+it.skipIf(process.platform === 'win32')('reads the file it looked at, and no other', () => {
+  const other = join(folder, 'other');
+  writeFileSync(other, 'ops_somebody_elses\n');
+  afterLook = () => renameSync(other, file);
+  expect(fromFile()).toMatchObject({ value: 'ops_file' });
+  expect(afterLook).toBeUndefined();
+});
+
+it.skipIf(!process.getuid?.())('says when it may not open the file', () => {
+  chmodSync(file, 0o000);
+  expect(fromFile()).toEqual({ problem: 'token_file_exposed' });
 });

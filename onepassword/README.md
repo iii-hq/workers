@@ -46,7 +46,7 @@ A change applies to the next call. The worker reads and deletes items only in th
 | Environment | |
 | --- | --- |
 | `OP_SERVICE_ACCOUNT_TOKEN` | The service account's token |
-| `OP_SERVICE_ACCOUNT_TOKEN_FILE` | A file with the token on its first line, used when the variable above is empty. It must belong to the worker's user with mode `600`, in a folder nobody else may write to |
+| `OP_SERVICE_ACCOUNT_TOKEN_FILE` | A file with the token on its first line, used when the variable above is empty. The file, with mode `600`, and the folder it is in must belong to the worker's user, and nobody else may write to that folder |
 
 Both are read again for every call, so a new token needs no restart when it comes from the file. The token can't be a `secret://` reference: it opens the vault those are kept in.
 
@@ -64,7 +64,7 @@ Each value is a Password item. Its title is the secret's name, and it carries th
 
 | `reason` | What to do |
 | --- | --- |
-| `token_missing`, `token_file_exposed` | Set the token, or fix the file's owner and mode |
+| `token_missing`, `token_file_exposed` | Set the token, or fix the owner and mode of the file and of the folder it is in |
 | `auth_failed` | 1Password refused the token. Make a new one |
 | `vault_not_set`, `vault_not_found`, `vault_ambiguous` | Set the vault. With two vaults of one name, use the id |
 | `permission_denied` | Give the service account read and write access to the vault |
