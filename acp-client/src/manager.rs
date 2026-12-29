@@ -15,7 +15,9 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect_with, iii_cli_env, merge, missing_adapter};
+use crate::builtin::{
+    Builtin, Found, declared_files, detect_with, iii_cli_env, merge, missing_adapter,
+};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;

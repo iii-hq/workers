@@ -3,20 +3,30 @@
 
 use serde_json::{Value, json};
 
+use crate::cache::AgentCache;
+
 const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 fn name(model: &Value) -> Option<String> {
-    Some(format!("{}/{}", model["provider"].as_str()?, model["id"].as_str()?))
+    Some(format!(
+        "{}/{}",
+        model["provider"].as_str()?,
+        model["id"].as_str()?
+    ))
 }
 
 fn levels(model: &Value) -> Vec<&'static str> {
     let map = &model["thinkingLevelMap"];
-    LEVELS.into_iter().filter(|level| {
-        model["reasoning"] == true && match map.get(*level) {
-            Some(value) => !value.is_null(),
-            None => !matches!(*level, "xhigh" | "max"),
-        }
-    }).collect()
+    LEVELS
+        .into_iter()
+        .filter(|level| {
+            model["reasoning"] == true
+                && match map.get(*level) {
+                    Some(value) => !value.is_null(),
+                    None => !matches!(*level, "xhigh" | "max"),
+                }
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -28,15 +38,20 @@ pub(super) struct Models {
 }
 
 impl Models {
-    pub fn read(&mut self, mut data: Value) -> Result<(), &'static str> {
-        let Value::Array(list) = data["models"].take() else {
+    pub fn read(&mut self, data: &Value) -> Result<(), &'static str> {
+        let Some(list) = data["models"].as_array() else {
             return Err("pi did not return a model list.");
         };
-        self.list = list.into_iter().filter(|m| name(m).is_some()).collect();
+        self.list = list.iter().filter(|m| name(m).is_some()).cloned().collect();
         if self.list.is_empty() {
             return Err("pi has no signed-in provider. Run pi and use /login.");
         }
         Ok(())
+    }
+
+    pub fn changed(&self, state: &Value) -> bool {
+        name(&state["model"]).as_deref() != Some(self.current.as_str())
+            || state["thinkingLevel"] != self.thinking
     }
 
     pub fn state(&mut self, state: &Value) {
@@ -46,26 +61,28 @@ impl Models {
     }
 
     pub fn options(&self) -> Value {
-        let choices: Vec<Value> = self.list.iter().map(|model| {
-            let id = name(model).unwrap_or_default();
-            let label = model["name"].as_str().unwrap_or(&id);
-            json!({"value":id, "name":label})
-        }).collect();
-        let mut options = vec![json!({"id":"model", "category":"model", "type":"select",
-            "name":"Model", "currentValue":self.current, "options":choices})];
-        let levels = self.levels();
-        if !levels.is_empty() {
-            let choices: Vec<Value> = levels.iter().map(|level| {
-                json!({"value":level, "name":level})
-            }).collect();
-            options.push(json!({"id":"thought_level", "category":"thought_level", "type":"select",
-                "name":"Thinking", "currentValue":self.thinking, "options":choices}));
+        let choices: Vec<Value> = self
+            .list
+            .iter()
+            .map(|model| {
+                let id = name(model).unwrap_or_default();
+                let label = model["name"].as_str().unwrap_or(&id);
+                json!({"value": id, "name": label, "_meta": {"levels": levels(model)}})
+            })
+            .collect();
+        let mut options = vec![json!({"id": "model", "category": "model", "type": "select",
+            "name": "Model", "currentValue": self.current, "options": choices})];
+        if let Some(mut effort) = thinking(&self.levels()) {
+            effort["currentValue"] = json!(self.thinking);
+            options.push(effort);
         }
         json!(options)
     }
 
     fn find(&self, id: &str) -> Option<&Value> {
-        self.list.iter().find(|model| name(model).as_deref() == Some(id))
+        self.list
+            .iter()
+            .find(|model| name(model).as_deref() == Some(id))
     }
 
     fn levels(&self) -> Vec<&'static str> {
@@ -77,13 +94,55 @@ impl Models {
         match params["configId"].as_str()? {
             "model" => {
                 let model = self.find(value)?;
-                Some(json!({"type":"set_model", "provider":model["provider"], "modelId":model["id"]}))
+                Some(
+                    json!({"type": "set_model", "provider": model["provider"], "modelId": model["id"]}),
+                )
             }
             "thought_level" if self.levels().contains(&value) => {
-                Some(json!({"type":"set_thinking_level", "level":value}))
+                Some(json!({"type": "set_thinking_level", "level": value}))
             }
             _ => None,
         }
+    }
+}
+
+fn thinking(levels: &[&str]) -> Option<Value> {
+    let choices: Vec<Value> = levels
+        .iter()
+        .map(|level| json!({"value": level, "name": level}))
+        .collect();
+    (!choices.is_empty()).then(|| {
+        json!({"id": "thought_level", "category": "thought_level",
+        "type": "select", "name": "Thinking", "options": choices})
+    })
+}
+
+/// Learn the other models without setting any of them in the probe.
+/// An unvisited model has no known default.
+pub(crate) fn learn(cache: &mut AgentCache) {
+    let Some(models) = cache
+        .config_options
+        .iter()
+        .find(|o| o["category"] == "model")
+    else {
+        return;
+    };
+    for model in models["options"].as_array().into_iter().flatten() {
+        let Some(id) = model["value"].as_str() else {
+            continue;
+        };
+        if models["currentValue"] == id {
+            continue;
+        }
+        let levels: Vec<_> = model["_meta"]["levels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        cache
+            .model_lists
+            .insert(id.into(), thinking(&levels).into_iter().collect());
     }
 }
 
@@ -95,14 +154,20 @@ mod tests {
     #[test]
     fn picks_use_the_listed_pair_and_only_the_levels_it_supports() {
         let mut models = Models::default();
-        let model = json!({"id":"b/c", "provider":"a/b", "reasoning":true,
-            "thinkingLevelMap":{"minimal":null, "max":"max"}});
-        models.read(json!({"models":[model]})).unwrap();
-        models.state(&json!({"model":model, "thinkingLevel":"high"}));
-        assert_eq!(models.levels(), ["off","low","medium","high","max"]);
-        let picked = models.pick(&json!({"configId":"model", "value":"a/b/b/c"}));
-        assert_eq!(picked, Some(json!({"type":"set_model", "provider":"a/b", "modelId":"b/c"})));
-        assert_eq!(models.pick(&json!({"configId":"thought_level", "value":"xhigh"})), None);
-        assert!(levels(&json!({"reasoning":false})).is_empty());
+        let model = json!({"id": "b/c", "provider": "a/b", "reasoning": true,
+            "thinkingLevelMap": {"minimal": null, "max": "max"}});
+        models.read(&json!({"models": [model]})).unwrap();
+        models.state(&json!({"model": model, "thinkingLevel": "high"}));
+        assert_eq!(models.levels(), ["off", "low", "medium", "high", "max"]);
+        let picked = models.pick(&json!({"configId": "model", "value": "a/b/b/c"}));
+        assert_eq!(
+            picked,
+            Some(json!({"type": "set_model", "provider": "a/b", "modelId": "b/c"}))
+        );
+        assert_eq!(
+            models.pick(&json!({"configId": "thought_level", "value": "xhigh"})),
+            None
+        );
+        assert!(levels(&json!({"reasoning": false})).is_empty());
     }
 }

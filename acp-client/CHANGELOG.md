@@ -55,6 +55,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `"edits"` in every chat. A chat nobody watches, such as a delegated one,
   waits at the first card. If you saved `iii-approval.ts`, delete it, or each
   call asks twice.
+- **pi can run without its adapter.** Set `"pi_rpc": true` to use the
+  installed pi directly, including for the probe. You can steer an answer
+  while pi works and use `/compact`. Switching this on or off starts a new
+  pi session with the earlier messages as text. The default stays off.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
   0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro

@@ -721,7 +721,7 @@ impl Turn {
                 once_only = given.once_only;
             }
             Some(AsksBy::Extension) => {
-                let asks = if pi_rpc { pi::Asks::write(&mut env) } else { pi::Asks::prepare(&mut env) };
+                let asks = pi::Asks::for_entry(&self.entry, &mut env);
                 pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
             }
             None => {}

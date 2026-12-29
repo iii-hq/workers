@@ -15,6 +15,7 @@ pub const WORKER: &str = "acp-client";
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());
     let description = match info {
+        _ if crate::pi::direct(entry) => "pi, over RPC".to_string(),
         Some(info) => {
             let name = info.title.as_deref().unwrap_or(&info.name);
             match &info.version {
@@ -106,7 +107,7 @@ fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
 pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let provider = entry.harness_id();
     let model = cache.and_then(AgentCache::model);
-    let efforts = efforts(cache);
+    let defaults = efforts(cache);
     let current_model = model.as_ref().and_then(|m| m.current.as_ref());
     let mut group = Map::new();
     group.insert("id".into(), json!(provider));
@@ -117,25 +118,30 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let current_effort = cache
         .and_then(AgentCache::effort)
         .and_then(|e| e.current)
-        .filter(|current| efforts.iter().any(|level| level.value == *current));
+        .filter(|current| defaults.iter().any(|level| level.value == *current));
     if let Some(effort) = current_effort {
         group.insert("default_thinking_level".into(), json!(effort));
     }
 
-    let reasoning_efforts: Vec<Value> = efforts
-        .iter()
-        .map(|level| {
-            let text = level.description.as_ref().unwrap_or(&level.name);
-            json!({"effort": level.value, "description": text})
-        })
-        .collect();
-    let thinking_off = efforts.iter().any(|level| level.value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
     let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
         .iter()
         .flat_map(|m| &m.values)
         .map(|(value, name)| {
+            let own = cache
+                .filter(|_| crate::pi::direct(entry))
+                .map(|c| c.in_model(value));
+            let efforts = own.as_ref().map(|c| efforts(Some(c)));
+            let efforts = efforts.as_ref().unwrap_or(&defaults);
+            let reasoning_efforts: Vec<Value> = efforts
+                .iter()
+                .map(|level| {
+                    let text = level.description.as_ref().unwrap_or(&level.name);
+                    json!({"effort": level.value, "description": text})
+                })
+                .collect();
+            let thinking_off = efforts.iter().any(|level| level.value == "off");
             let mut row = json!({
                 "id": value,
                 "provider": provider,

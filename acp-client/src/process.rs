@@ -312,6 +312,8 @@ pub struct ExitInfo {
 
 pub struct AgentProcess {
     pub rpc: RpcClient,
+    /// pi exits immediately at EOF, even in the middle of cleanup.
+    signal_first: bool,
     child: ChildGuard,
     stderr: Arc<Mutex<StderrRing>>,
     /// `None` once `wait` has drained it.
@@ -336,8 +338,13 @@ pub(crate) fn spawn_entry(
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     if crate::pi::direct(entry) {
         let args = crate::pi::args(spec);
-        let spec = SpawnSpec { args: &args, ..*spec };
-        return start(&spec, crate::pi::bridge::connect);
+        let spec = SpawnSpec {
+            args: &args,
+            ..*spec
+        };
+        let (mut agent, inbound) = start(&spec, crate::pi::bridge::connect)?;
+        agent.signal_first = cfg!(unix);
+        return Ok((agent, inbound));
     }
     spawn(spec)
 }
@@ -407,6 +414,7 @@ fn start(
     let (rpc, inbound) = connect(stdout, stdin);
     let process = AgentProcess {
         rpc,
+        signal_first: false,
         child: ChildGuard {
             child,
             exited: false,
@@ -442,7 +450,9 @@ impl AgentProcess {
     /// Closes stdin, then SIGTERM to the group, `grace` to exit, then SIGKILL
     /// to the group: the order of `provider-antigravity/src/acp.rs`.
     pub async fn stop(self, grace: Duration) -> ExitInfo {
-        self.rpc.close_input();
+        if !self.signal_first {
+            self.rpc.close_input();
+        }
         self.child.stop(grace).await
     }
 }

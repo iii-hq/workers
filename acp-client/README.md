@@ -75,7 +75,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "auto_detect": true,
   "login_shell_path": true,
   "protocol_v2": true,
-  "codex_app_server": false
+  "codex_app_server": false,
+  "pi_rpc": false
 }
 ```
 
@@ -98,6 +99,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `protocol_v2` | `true` offers ACP version 2 to the built-in `codex`, which it needs for the parts of [ACP version 2](#acp-version-2) below; `false` speaks version 1 with every agent. Default `true`. A value that is not `true` or `false` reads as `true`. Your own entries always speak version 1. |
 | `codex_app_server` | `true` runs the turns of the built-in `codex` through Codex's own app server; see [Codex without the adapter](#codex-without-the-adapter). Default `false`. A value that is not `true` or `false` reads as `false`. |
+| `pi_rpc` | `true` runs the built-in [pi without the adapter](#pi-without-the-adapter), including its probe. Default `false`. Only `true` turns it on. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on (and, for the built-in `codex`, `CODEX_CONFIG`: see [Codex](#codex)), and, in a conversation's process, `III_SESSION_ID` and `III_HARNESS_ID` (see [iii functions for the agent](#iii-functions-for-the-agent)). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
@@ -109,7 +111,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ## Built-in agents
 
-**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. By default an agent's permission requests show as cards, except in a chat on Full. What an agent does without asking runs with no approval from iii: its own mode decides that. [pi](#pi) has no approvals of its own, so wherever a request would show as a card the worker starts it with an extension that asks. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. With the default `"pi_rpc": false`, the same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
 
 Nothing is downloaded, with two exceptions: [Codex](#codex) and [pi](#pi) through `npx` (below). pi-acp asks npm for pi's latest version at each new session, the probe's included (see [pi](#pi) › Tips). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
 
@@ -121,7 +123,7 @@ To avoid the download, install the adapter, turn the `codex` built-in off with `
 
 **Codex without its adapter and without `npx`.** With `codex` on the agent PATH and neither `codex-acp` nor `npx`, Codex still shows, as `soon`, with a `detail` that says to install the adapter with `npm install -g @agentclientprotocol/codex-acp`, or to install Node.js so that `npx` can run it. Nothing is downloaded or started, not even by the recheck, and a turn, a sign-in or a sign-out sent to it ends with the same `detail`. Once the adapter is on the agent PATH, the next recheck runs it and probes it (when `npx` appears instead, it runs the adapter through `npx`); the same entries and settings that hide the other forms hide this one.
 
-**pi through `npx`.** pi speaks ACP through its adapter, `pi-acp`, and the three paragraphs above hold for it, with `pi` for `codex` and `pi-acp` for the adapter. With `pi` and `npx` on the agent PATH and no `pi-acp`, the worker runs `npx --prefix=<prefix> -y pi-acp@0.0.36`. With `pi` alone, pi shows as `soon`, with a `detail` that says to install the adapter with `npm install -g pi-acp`, or to install Node.js. Two things differ from Codex. The adapter bundles no pi: it runs your `pi`, the file the worker found on the agent PATH, which the worker names to it in `PI_ACP_PI_COMMAND`. And `pi-acp` is a community package, not one of pi's own or of the ACP project's: npm installs the pinned version, with the newest versions of its three dependencies that its ranges allow. An entry that runs the adapter another way hides the `pi` built-in, as for Codex: its `args` name the package `pi-acp` (under a scope too, such as a fork `@you/pi-acp`, with or without a version), its file lies in the adapter's package folder, or its `env` sets `PI_ACP_PI_COMMAND`.
+**pi through `npx`.** With `pi_rpc` off, pi speaks ACP through its adapter, `pi-acp`, and the three paragraphs above hold for it, with `pi` for `codex` and `pi-acp` for the adapter. With `pi` and `npx` on the agent PATH and no `pi-acp`, the worker runs `npx --prefix=<prefix> -y pi-acp@0.0.36`. With `pi` alone, pi shows as `soon`, with a `detail` that says to install the adapter with `npm install -g pi-acp`, or to install Node.js. Two things differ from Codex. The adapter bundles no pi: it runs your `pi`, the file the worker found on the agent PATH, which the worker names to it in `PI_ACP_PI_COMMAND`. And `pi-acp` is a community package, not one of pi's own or of the ACP project's: npm installs the pinned version, with the newest versions of its three dependencies that its ranges allow. An entry that runs the adapter another way hides the `pi` built-in, as for Codex: its `args` name the package `pi-acp` (under a scope too, such as a fork `@you/pi-acp`, with or without a version), its file lies in the adapter's package folder, or its `env` sets `PI_ACP_PI_COMMAND`.
 
 - **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
 - **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the Codex adapter another way hides the `codex` built-in in the same way: its `args` name the adapter's package, `@agentclientprotocol/codex-acp` or the earlier `@zed-industries/codex-acp` (with or without a version, after an `=` such as `--package=`, as an `npm:` alias, or as a folder in a path), whatever its command (`npx`, `bunx`, `node`, …); its file lies in the adapter's package folder; or its `env` sets `CODEX_PATH`. For Codex through `npx`, the command that counts is `codex-acp`, not `npx`: another `npx` entry does not hide it. Any other wrapper script that runs the adapter is not recognized: give it the key `codex`, or Codex gets a second harness, which downloads the adapter at its first start when only `codex` and `npx` are installed.
@@ -159,7 +161,7 @@ The agent CLIs the worker knows:
 | `kimi` | Kimi Code | `kimi acp` | ACP registry |
 | `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
 | `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
-| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry |
+| `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found. With `pi_rpc` on, `pi --mode rpc` | ACP registry |
 | `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
 | `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
@@ -486,11 +488,11 @@ A message sent while omp works waits for the turn to end. Run live with omp 19.8
 
 ## pi
 
-The `pi` [built-in](#built-in-agents) runs pi, the pi coding agent, through `pi-acp`, a community ACP adapter that speaks ACP version 1.
+By default the `pi` [built-in](#built-in-agents) runs the pi coding agent through `pi-acp`, a community adapter that speaks ACP version 1. To use just `pi`, see [pi without the adapter](#pi-without-the-adapter).
 
 **Warning:** pi has no approval mode: by itself it runs its tools, shell commands and file writes and edits included, without asking. In a chat on Manual or Auto the worker starts it with an extension that asks; on Full it runs them with no card (see [Approving pi's tools](#approving-pis-tools)).
 
-**What it needs.** `pi` and its adapter `pi-acp`, both on the agent PATH:
+**What it needs by default.** `pi` and its adapter `pi-acp`, both on the agent PATH:
 
 ```bash
 npm install -g @earendil-works/pi-coding-agent pi-acp
@@ -508,11 +510,20 @@ iii call acp-client::agents::probe --json '{"agent":"pi"}'
 
 **Command output** shows in the tool card and as the result, live and in a session's earlier messages, with a limit on long output (see **Chat cards** under [Conversations](#conversations)).
 
+### pi without the adapter
+
+Set `"pi_rpc": true` in the worker's [configuration](#configuration) and put `pi` on the agent PATH. To install pi alone, run `npm install -g @earendil-works/pi-coding-agent`. With this setting the worker starts `pi --mode rpc` directly. It needs neither `pi-acp` nor `npx`. An entry of your own still wins.
+
+- **Sign-in and models.** The probe runs offline in an empty folder. It lists pi's available models without changing any settings. If pi lists none, the app offers **Sign in** as above. Pick a model and, where it offers them, a thinking level. The chat can take text and pictures and shows thinking, tool output and the diffs pi sends. A line at the end gives the tokens and cost pi reports for the turn.
+- **While pi answers**, send another text to steer it. As for other chats that take a steer, a message with files, a slash command or a message sent while a card is open waits for its own turn. Stop clears pi's queue before it interrupts the answer. To shorten the conversation send `/compact`, optionally followed by what to keep.
+- **Continuing the chat.** The next message after an idle stop, Stop or a worker restart opens the same pi session file. When the file cannot be reopened, the chat starts a new session with the earlier messages as text and says so. Switching `pi_rpc` on or off also starts a new session with those messages. The chat stays under `acp-pi`.
+- **Limits.** Use a recent pi with `agent_settled` and `clear_queue`. To go back to the adapter, set `"pi_rpc": false`. Direct mode has no import of terminal sessions, rewind or fork from a point. It shows [the permission card](#approving-pis-tools) and cancels other extension dialogs.
+
 ### Approving pi's tools
 
 Wherever a permission request would show as a card, the worker starts pi with an extension of its own ([asks.ts](src/pi/asks.ts)) that asks before each tool call that can change something: by default in a chat that is not on Full, and with `"auto_allow"` `false` or `"edits"` in every chat (see [Configuration](#configuration)). In a chat on Full, and with `"auto_allow": true`, pi starts without it and runs its tools without asking.
 
-- **How.** pi-acp takes no arguments for pi, so the worker gives it a small program to start in pi's place (`PI_ACP_PI_COMMAND`), which starts pi with `--extension`. Both files are in a temporary folder and go with the process. Nothing is written to pi's own settings, and pi in a terminal is left alone. A `PI_ACP_PI_COMMAND` of yours in the entry's `env` is what that program starts.
+- **How.** With `pi_rpc` on, the worker passes `--extension` to pi itself. With it off, pi-acp takes no arguments for pi, so the worker gives it a small program to start in pi's place (`PI_ACP_PI_COMMAND`), which starts pi with `--extension`. Both files are in a temporary folder and go with the process. Nothing is written to pi's own settings, and pi in a terminal is left alone. A `PI_ACP_PI_COMMAND` of yours in the entry's `env` is what that program starts.
 - **When it doesn't load,** the message fails and says so, and pi gets nothing to do: it would ask nobody.
 - A change of the chat's mode between Full and the others starts pi anew with the next message, in the same conversation. When it changes to one that asks before pi has the message, because pi is still starting, say, that message fails and says so.
 - **If you saved `~/.pi/agent/extensions/iii-approval.ts`** from an earlier version of this page, delete it: with both, each call asks twice.
@@ -530,7 +541,7 @@ Limits:
 ### Tips
 
 - pi-acp writes a startup message (`pi vX` and what it loaded) into the chat at the start of each new pi session. `"quietStartup": true` in pi's settings (`~/.pi/agent/settings.json`) removes it; only a notice that a newer pi exists can still show.
-- Each new pi session runs `pi --version` and asks npm for pi's latest version. To skip the npm request, write your own `pi` entry with `PI_SKIP_VERSION_CHECK` in its `env`. An entry with the key `pi` replaces the built-in and keeps its harness `acp-pi` and its chats; the one below runs `pi-acp` by name, so it needs the adapter installed. As for any entry whose command or `env` changes, the next turn in an existing pi conversation starts a new agent session, which gets the earlier messages as text (see **The earlier messages**):
+- With pi-acp each new pi session runs `pi --version` and asks npm for pi's latest version. To skip the npm request, write your own `pi` entry with `PI_SKIP_VERSION_CHECK` in its `env`. An entry with the key `pi` replaces the built-in and keeps its harness `acp-pi` and its chats; the one below runs `pi-acp` by name, so it needs the adapter installed. As for any entry whose command or `env` changes, the next turn in an existing pi conversation starts a new agent session, which gets the earlier messages as text (see **The earlier messages**):
 
 ```json
 { "agents": { "pi": { "name": "pi", "command": "pi-acp", "env": { "PI_SKIP_VERSION_CHECK": "1" } } } }

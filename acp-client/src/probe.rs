@@ -151,6 +151,9 @@ async fn run(
             offer = Wire::V1;
             continue;
         }
+        if crate::pi::direct(entry) && outcome.is_ok() {
+            crate::pi::learn(cache);
+        }
         let result = match outcome {
             Ok(()) => (ProbeStatus::Ready, None),
             Err(Failure::SignIn) => (

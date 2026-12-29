@@ -13,8 +13,10 @@ use crate::config::AgentEntry;
 use crate::probe;
 
 pub(crate) mod bridge;
+mod dialog;
 mod events;
 mod models;
+pub(crate) use models::learn;
 mod turn;
 
 /// Only a detected entry. A person's own command always speaks ACP.
@@ -26,7 +28,7 @@ pub(crate) fn direct(entry: &AgentEntry) -> bool {
 pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>) -> Vec<String> {
     let mut args = vec!["--mode".into(), "rpc".into()];
     if spec.session.is_none() {
-        args.push("--offline".into());
+        args.extend(["--offline".into(), "--no-session".into()]);
     }
     if let Some(file) = spec.env.get(ASKS) {
         args.extend(["--extension".into(), file.clone()]);
@@ -63,8 +65,19 @@ pub(crate) struct Asks {
 }
 
 impl Asks {
+    pub(crate) fn for_entry(
+        entry: &AgentEntry,
+        env: &mut BTreeMap<String, String>,
+    ) -> std::io::Result<Asks> {
+        if direct(entry) {
+            Self::write(env)
+        } else {
+            Self::prepare(env)
+        }
+    }
+
     /// Writes the files and points `env` at them.
-    pub(crate) fn prepare(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
+    fn prepare(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
         let asks = Self::write(env)?;
         let starter = asks.folder.path().join(starter::NAME);
         std::fs::write(&starter, starter::TEXT)?;
@@ -79,7 +92,7 @@ impl Asks {
         Ok(asks)
     }
 
-    pub(crate) fn write(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
+    fn write(env: &mut BTreeMap<String, String>) -> std::io::Result<Asks> {
         let asks = Asks {
             folder: probe::temp_folder()?,
         };

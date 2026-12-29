@@ -264,7 +264,10 @@ pub fn parse(raw: &RawConfig) -> Settings {
         None => false,
         Some(Value::Bool(on)) => *on,
         Some(_) => {
-            issues.push(issue("pi_rpc", "Talk to pi without its adapter must be true or false."));
+            issues.push(issue(
+                "pi_rpc",
+                "Talk to pi without its adapter must be true or false.",
+            ));
             false
         }
     };

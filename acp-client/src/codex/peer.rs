@@ -231,8 +231,8 @@ fn route(mut message: Map<String, Value>, shared: &Shared, events: &UnboundedSen
 
 #[cfg(test)]
 pub(super) mod tests {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
     use crate::bridge::MAX_BAD_LINES;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
     use super::*;
 

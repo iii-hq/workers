@@ -8,13 +8,13 @@ const text = (content) => (typeof content === 'string' ? content : (content ?? [
 function reply({ messages, tools = [] }) {
   const at = messages.findLastIndex((message) => message.role === 'user')
   const said = text(messages[at]?.content)
-  if (said === 'remember the marker') return { role: 'assistant', content: 'Marker saved.' }
-  if (said === 'which marker?') {
+  if (said.includes('remember the marker')) return { role: 'assistant', content: 'Marker saved.' }
+  if (said.includes('which marker?')) {
     const remembered = messages.some((m) => m.role === 'assistant' && text(m.content) === 'Marker saved.')
     return { role: 'assistant', content: remembered ? 'Marker found.' : 'Forgot.' }
   }
-  if (said === 'hold the stream') return { role: 'assistant', content: 'Still working.' }
-  if (said === 'change course') return { role: 'assistant', content: 'Changed course.' }
+  if (said.includes('hold the stream')) return { role: 'assistant', content: 'Still working.' }
+  if (said.includes('change course')) return { role: 'assistant', content: 'Changed course.' }
   const command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
   const done = messages.slice(at + 1).some((message) => message.role === 'tool')
   if (!command || done) return { role: 'assistant', content: 'Done.' }

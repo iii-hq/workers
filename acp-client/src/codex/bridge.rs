@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, DuplexStream,
-};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, DuplexStream};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
@@ -215,17 +213,19 @@ impl Bridge {
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
                 let begun = method == "session/prompt" && answer.is_ok();
-                self.out.send(match answer {
-                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                    Err(refusal) => {
-                        let mut error = json!({"code": refusal.code, "message": refusal.message});
-                        if let Some(data) = refusal.data {
-                            error["data"] = data;
+                self.out
+                    .send(match answer {
+                        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                        Err(refusal) => {
+                            let mut error =
+                                json!({"code": refusal.code, "message": refusal.message});
+                            if let Some(data) = refusal.data {
+                                error["data"] = data;
+                            }
+                            json!({"jsonrpc": "2.0", "id": id, "error": error})
                         }
-                        json!({"jsonrpc": "2.0", "id": id, "error": error})
-                    }
-                })
-                .await;
+                    })
+                    .await;
                 if begun {
                     self.running().await;
                 }
@@ -598,7 +598,8 @@ impl Bridge {
         let number = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(number, (id, ask));
-        self.out.send(json!({"jsonrpc": "2.0", "id": number,
+        self.out
+            .send(json!({"jsonrpc": "2.0", "id": number,
             "method": "session/request_permission", "params": request}))
             .await;
     }
@@ -614,7 +615,8 @@ impl Bridge {
 
     async fn withdraw(&mut self, number: u64) {
         self.asks.remove(&number);
-        self.out.send(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+        self.out
+            .send(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
             "params": {"requestId": number}}))
             .await;
     }

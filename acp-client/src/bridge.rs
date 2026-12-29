@@ -2,8 +2,8 @@
 
 use serde_json::{Map, Value, json};
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-    DuplexStream, WriteHalf,
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    WriteHalf,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -31,11 +31,15 @@ impl Acp {
 
     pub async fn update(&mut self, session: &str, update: Value) {
         let params = json!({"sessionId": session, "update": update});
-        self.send(json!({"jsonrpc":"2.0", "method":"session/update", "params":params})).await;
+        self.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
+            .await;
     }
 }
 
-pub async fn write_lines<W: AsyncWrite + Unpin>(mut writer: W, mut queue: UnboundedReceiver<String>) {
+pub async fn write_lines<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut queue: UnboundedReceiver<String>,
+) {
     while let Some(line) = queue.recv().await {
         if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
             return;
@@ -60,7 +64,10 @@ pub async fn read_lines<R: AsyncRead + Unpin>(
         match chunk.read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) if line.len() > limit => {
-                tracing::error!(limit, "agent wrote a line over the limit, so its connection ends");
+                tracing::error!(
+                    limit,
+                    "agent wrote a line over the limit, so its connection ends"
+                );
                 break;
             }
             Ok(_) => {}
@@ -75,7 +82,10 @@ pub async fn read_lines<R: AsyncRead + Unpin>(
             }
             _ => {
                 bad += 1;
-                tracing::warn!(bytes = line.len(), "skipped an agent line that is no message");
+                tracing::warn!(
+                    bytes = line.len(),
+                    "skipped an agent line that is no message"
+                );
             }
         }
     }
