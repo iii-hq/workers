@@ -63,12 +63,7 @@ export function WorkerPill({
   onClick: () => void
 }) {
   return (
-    <Button
-      variant="muted"
-      size="sm"
-      onClick={onClick}
-      className="gap-2"
-    >
+    <Button variant="muted" size="sm" onClick={onClick} className="gap-2">
       <span
         aria-hidden
         className={cn('size-2 rounded-full', DOT[toneFor(state).dot])}
@@ -300,10 +295,7 @@ export function ProjectView({
             <Square data-icon="inline-start" />
             Stop all
           </Button>
-          <Button
-            variant="outline"
-            onClick={() => void validate()}
-          >
+          <Button variant="outline" onClick={() => void validate()}>
             <ShieldCheck data-icon="inline-start" />
             Validate file
           </Button>

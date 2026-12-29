@@ -665,10 +665,7 @@ function LogTab({
           headline="The log is unavailable"
           detail={error}
           action={
-            <Button
-              variant="outline"
-              onClick={() => setAttempt((n) => n + 1)}
-            >
+            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
               Retry
             </Button>
           }

@@ -470,10 +470,7 @@ function PathSource({
                       headline="The run command is not built here"
                       detail={`${declared.run} does not exist in this checkout, so ${declared.name} will not start until it is.`}
                       action={
-                        <Button
-                          variant="outline"
-                          onClick={onOpenSettings}
-                        >
+                        <Button variant="outline" onClick={onOpenSettings}>
                           Change it
                         </Button>
                       }
@@ -504,10 +501,7 @@ function PathSource({
                   : 'Nothing else depends on it.'}
               </p>
               <div className="wk-buttons">
-                <Button
-                  variant="ghost"
-                  onClick={() => setPath(declared.ref)}
-                >
+                <Button variant="ghost" onClick={() => setPath(declared.ref)}>
                   Cancel
                 </Button>
                 <Button
@@ -583,9 +577,7 @@ function CheckoutPicker({
             />
           ) : null}
           {checkout.path === current ? (
-            <Badge variant="secondary">
-              current
-            </Badge>
+            <Badge variant="secondary">current</Badge>
           ) : null}
           {checkout.committed_at ? (
             <span className="wk-mono wk-faint" title="Last commit">

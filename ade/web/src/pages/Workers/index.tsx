@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -632,10 +632,7 @@ function WorkersPage({
                   headline="Workers are unavailable"
                   detail={live.error}
                   action={
-                    <Button
-                      variant="outline"
-                      onClick={live.refresh}
-                    >
+                    <Button variant="outline" onClick={live.refresh}>
                       Retry
                     </Button>
                   }

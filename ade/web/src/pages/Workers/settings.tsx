@@ -852,11 +852,7 @@ function SettingsForm({
                 {previewVisible ? 'Hide' : 'Preview'}
               </span>
             </Button>
-            <Button
-              variant="ghost"
-              disabled={!dirty || busy}
-              onClick={discard}
-            >
+            <Button variant="ghost" disabled={!dirty || busy} onClick={discard}>
               Discard
             </Button>
             <Button
@@ -948,11 +944,7 @@ function SettingsForm({
                     </Button>
                   ) : null}
                   {notice.retry === 'restart' ? (
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={onOpenLog}
-                    >
+                    <Button variant="ghost" disabled={busy} onClick={onOpenLog}>
                       <FileText />
                       Open Log
                     </Button>
