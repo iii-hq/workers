@@ -48,6 +48,15 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
   switch (event.kind) {
     case 'approval-created': {
       const { record } = event
+      if (record.approved)
+        return [
+          {
+            kind: 'fcall-approval-cleared',
+            functionCallId: record.function_call_id,
+            sessionId: record.session_id,
+            running: true,
+          },
+        ]
       const accessRequest =
         record.kind === 'filesystem_access' &&
         record.access_request?.requested_root
@@ -66,6 +75,8 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
           pendingApproval: true,
           functionCallId: record.function_call_id,
           sessionId: record.session_id,
+          turnId: record.turn_id,
+          pendingAt: record.pending_at,
           ...(record.namespace ? { namespace: record.namespace } : {}),
           ...(elsewhere ? { calledNamespace: elsewhere } : {}),
           ...(accessRequest
@@ -91,6 +102,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
         {
           kind: 'fcall-approval-cleared',
           functionCallId: event.event.function_call_id,
+          sessionId: event.event.session_id,
           running: event.event.outcome === 'allow',
         },
       ]

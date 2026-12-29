@@ -276,6 +276,6 @@ export function createCloudRenderer(host: Host): FunctionCallRenderer {
     isMatch: (fid) => CALL_IDS.includes(fid),
     tryRender: (m) => render(host, m),
     tryRenderDisplay: (m) => render(host, m),
-    metadata: { display: true },
+    metadata: { display: true, asksPerson: true },
   }
 }

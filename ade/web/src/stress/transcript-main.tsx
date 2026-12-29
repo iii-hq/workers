@@ -284,11 +284,19 @@ function App() {
   )
 }
 
-const HOUR_MS = 3_600_000
+const CHATS_A_DAY = 12
+
+/** Newest first, and as many each day whatever the time is now: all of a day's
+ *  chats are from right after midnight. */
+function chatTime(index: number): number {
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  day.setDate(day.getDate() - Math.floor(index / CHATS_A_DAY))
+  return day.getTime() + CHATS_A_DAY - (index % CHATS_A_DAY)
+}
 
 /** Mostly plain chats, a parent with live and finished sub-agents every tenth. */
 function sidebarChats(count: number): Conversation[] {
-  const now = Date.now()
   return Array.from({ length: count }, (_, index) => {
     const base: Conversation = {
       id: `chat-${index}`,
@@ -297,8 +305,8 @@ function sidebarChats(count: number): Conversation[] {
       messages: [],
       hydrated: true,
       workingDir: `/work/project-${index % 7}`,
-      createdAt: now - index * HOUR_MS,
-      updatedAt: now - index * HOUR_MS,
+      createdAt: chatTime(index),
+      updatedAt: chatTime(index),
     }
     if (index % 10 !== 9 || index === 0) return [base]
     return [

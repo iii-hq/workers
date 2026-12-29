@@ -113,6 +113,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
+- Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so observe it as below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the observer's notification.
 - To be notified when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `observing` is false; otherwise observe the same way again, then read it once more. When a read right after observing is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
@@ -226,6 +227,8 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// What stays out of the chat's folder, still to be said.
+    folder_notice: Option<String>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -287,6 +290,7 @@ pub(crate) async fn run(
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        folder_notice: None,
         failure: None,
         manager,
         entry,
@@ -487,6 +491,17 @@ impl Turn {
         let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
         let writes = self.mapper.notice("account_fallback", data);
         self.writer.apply(writes).await;
+    }
+
+    /// Says what stays out of the chat's folder, once for a folder.
+    async fn write_folder(&mut self) {
+        let Some(message) = self.folder_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "folder_not_trusted", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("folder_not_trusted", data);
+        self.writer.apply(writes).await;
+        self.row.left_out = Some(self.row.cwd.clone());
     }
 
     /// A stale turn writes and saves nothing more.
@@ -799,6 +814,8 @@ impl Turn {
                 }
             })
             .await;
+        let left_out = process.check_folder(values.agent_info.as_ref());
+        let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
             // Never offered to an agent started another way.
@@ -908,6 +925,7 @@ impl Turn {
             self.row.cwd = cwd.to_string();
             self.save().await;
         }
+        self.folder_notice = left_out.filter(|_| self.row.left_out.as_deref() != Some(cwd));
         Ok((id, values, new.is_some()))
     }
 
@@ -1413,6 +1431,7 @@ impl Turn {
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
+        self.write_folder().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1605,6 +1624,7 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
+                            self.mapper.forget_notice();
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2052,7 +2072,11 @@ impl Turn {
                 let refusal = reject.as_deref().map(permission::selected);
                 let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
                 let what = permission::title(&params).unwrap_or("a command");
-                let message = format!("{name} may not run “{what}” here. {why}");
+                let verb = match limits::asks_for_access(&params) {
+                    true => "have",
+                    false => "run",
+                };
+                let message = format!("{name} may not {verb} “{what}” here. {why}");
                 let data =
                     json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
                 let writes = self.mapper.notice(&format!("refused_{n}"), data);
@@ -2322,6 +2346,7 @@ impl Turn {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
         self.write_fallback().await;
+        self.write_folder().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;

@@ -73,6 +73,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { ChatDetailRow } from './ChatDetailRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -554,6 +555,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ChatDetailRow />
         </SettingsList>
       </SettingsSection>
 

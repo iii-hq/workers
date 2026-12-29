@@ -347,10 +347,10 @@ export interface FunctionCallRowSummary {
   /**
    * One plain sentence for what happened, in the tense of the call's state
    * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
-   * replaces the agent's description, which moves to the line under it.
+   * replaces the agent's description, which then follows it on the line.
    */
   title: string
-  /** Replaces the line under the title, including a failed call's error digest. */
+  /** What follows the title, in place of a failed call's error too. */
   subtitle?: string
   /**
    * The settled call failed though its output is no `{ error }` envelope (a
@@ -395,6 +395,12 @@ export interface FunctionCallRenderer {
     display?: boolean
     /** Keep the display as the card header and expand details underneath it. */
     displayAction?: 'expand'
+    /** The display asks the person for something: a sign-in, a secret, a yes.
+     *  It then shows at every level of detail a chat can have. */
+    asksPerson?: boolean
+    /** A call that succeeded can still tell of a failure, by `failed` in its
+     *  `rowSummary`. The console then reads results a page left out. */
+    reportsFailure?: boolean
   }
   /**
    * Redact the raw request/response before the card DISPLAYS OR COPIES it —
@@ -403,6 +409,10 @@ export interface FunctionCallRenderer {
    * cannot contain. The console applies this to both exits (see
    * `rawRedactor` in components/function-call/renderer-registry.tsx);
    * what counts as secret stays the worker's to declare, never the host's.
+   *
+   * A call that waits for approval is decided on its whole request, so its
+   * "Show raw" shows, on a click, what this hides. Until then it is not in
+   * the page.
    *
    * Consulted only for messages this renderer's `isMatch` claims (first
    * claiming renderer that declares it wins), once for the request and once
@@ -417,7 +427,7 @@ export interface FunctionCallRenderer {
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
    * replaces the function id and the agent's own `description`, which moves
-   * to the line under it; `subtitle` replaces that line, a failed call's
+   * behind it; `subtitle` takes that place, a failed call's
    * error digest included (a pending approval and a gate denial keep theirs).
    * Plain text: the host makes both one line and clips them. Receives the
    * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.

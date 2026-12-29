@@ -18,13 +18,7 @@ import {
   flattenTimelineRows,
   rowEntryIds,
 } from './transcript-window'
-import {
-  commandFailed,
-  createTurnFolds,
-  type Fold,
-  foldRows,
-  foldView,
-} from './turn-folds'
+import { createTurnFolds, type Fold, foldRows, foldView } from './turn-folds'
 
 const ask = (
   id: string,
@@ -249,25 +243,6 @@ describe('a finished turn', () => {
     expect(drawn(messages)).toEqual(rowsOf(messages).map(words))
   })
 
-  it('has no line above a message that came into the middle of its work', () => {
-    const older = [
-      ask('ask'),
-      call('c1'),
-      step('words', 4),
-      call('c2'),
-      ask('next'),
-    ]
-    for (const idle of [true, false]) {
-      expect(drawn(older, { idle })).toEqual(rowsOf(older).map(words))
-    }
-    const goesOn = [...older, call('c3'), say('answer', 9)]
-    expect(drawn(goesOn)).toEqual([
-      ...rowsOf(older).map(words),
-      '[Worked for 9s]',
-      'answer',
-    ])
-  })
-
   it('folds an older one that does not say how its reply ended', () => {
     const old = say('answer', 9, { stopReason: undefined })
     expect(drawn([ask('ask'), call('c1'), old, ask('next')])).toEqual([
@@ -291,6 +266,159 @@ describe('a finished turn', () => {
     expect(
       drawn([ask('ask'), call('c1'), compact, call('c2'), say('answer', 9)]),
     ).toEqual(['ask', '[Worked for 9s]', 'compact', 'answer'])
+  })
+})
+
+describe('work that a message came into the middle of', () => {
+  const cut = [
+    ask('ask'),
+    call('c1'),
+    step('note', 2),
+    call('c2'),
+    step('last note', 4),
+    call('c3', { createdAt: 6000 }),
+    ask('next', 7),
+  ]
+  const answered = [...cut, call('c4'), say('answer', 16)]
+  /** Counts the lines of a chat as it grows, in one list. */
+  const counting = () => {
+    const folds = createTurnFolds()
+    return (chat: Message[], idle: boolean) =>
+      folds(rowsOf(chat), { idle, keepsInSight: () => false }).length
+  }
+
+  it('folds with the next answer, all but its last note', () => {
+    expect(drawn(answered)).toEqual([
+      'ask',
+      '[Worked for 6s so far]',
+      'last note',
+      'next',
+      '[Worked for 9s]',
+      'answer',
+    ])
+  })
+
+  it('is open until that answer is there', () => {
+    for (const idle of [true, false]) {
+      expect(drawn(cut, { idle })).toEqual(rowsOf(cut).map(words))
+      const atWork = [...cut, call('c4'), step('on it', 9), call('c5')]
+      expect(drawn(atWork, { idle })).toEqual(rowsOf(atWork).map(words))
+    }
+    const all = rowsOf(answered).map(words)
+    expect(drawn(answered, { idle: false })).toEqual(all)
+    const failed = notice('failure', { kind: 'turn-failure' })
+    expect(drawn([...answered, failed])).toEqual([...all, 'failure'])
+    // Neither is a turn that was stopped.
+    const stopped = [...cut, call('c4'), notice('e_t1_0_stopped'), ask('go on')]
+    expect(drawn(stopped)).toEqual([
+      ...rowsOf(cut).map(words),
+      '[Stopped]',
+      'go on',
+    ])
+  })
+
+  it('folds every piece above the answer, also one without a word', () => {
+    const chat = [
+      ...cut,
+      call('c4', { createdAt: 9000 }),
+      ask('third', 10),
+      ask('fourth', 11),
+      call('c5'),
+      say('answer', 16),
+    ]
+    expect(drawn(chat)).toEqual([
+      'ask',
+      '[Worked for 6s so far]',
+      'last note',
+      'next',
+      '[Worked for 2s so far]',
+      'third',
+      'fourth',
+      '[Worked for 5s]',
+      'answer',
+    ])
+  })
+
+  it('has no line where the agent had not begun', () => {
+    const told = notice('told', { kind: 'model-note' })
+    const chat = [ask('ask'), told, ask('next', 7), say('answer', 9)]
+    expect(drawn(chat)).toEqual(['ask', 'told', 'next', 'answer'])
+    // Unless it was stopped before it could.
+    chat[1] = notice('e_t1_0_stopped')
+    expect(drawn(chat)).toEqual(['ask', '[Stopped]', 'next', 'answer'])
+  })
+
+  it('stays folded once it was, whatever comes below', () => {
+    const count = counting()
+    expect(count(cut, false)).toBe(0)
+    expect(count(answered, true)).toBe(2)
+    // The chat is busy a moment before the new message is there.
+    expect(count(answered, false)).toBe(1)
+    // The answer was none after all.
+    expect(count([...answered, call('c5')], false)).toBe(1)
+  })
+
+  it('does not fold at once what went on after its answer', () => {
+    const count = counting()
+    const done = [ask('ask'), call('c1'), say('answer', 3)]
+    expect(count(done, true)).toBe(1)
+    expect(count([...done, call('c2'), ask('next')], false)).toBe(0)
+  })
+
+  it('keeps what needs the person, and every answer in it', () => {
+    const chat = [
+      ask('ask'),
+      say('cc_1:0', 1),
+      call('cc_2:0'),
+      call('waits', { pendingApproval: true }),
+      call('runs', { running: true }),
+      call('asks', { functionId: 'harness::ask' }),
+      step('last note', 4),
+      call('failed'),
+      call('c1'),
+      ask('next', 7),
+      say('answer', 9),
+    ]
+    const rows = rowsOf(chat)
+    const [fold] = turnFolds(rows, {
+      keepsInSight: ({ id }) => id === 'failed',
+    })
+    expect([...fold.hidden]).toEqual(['cc_2:0', 'c1'])
+  })
+
+  it('keeps a step whose call never came, which is its last note', () => {
+    const chat = [ask('ask'), call('c1'), step('note', 4), ask('next', 5)]
+    expect(drawn([...chat, say('answer', 9)])).toEqual([
+      'ask',
+      '[Worked for 4s so far]',
+      'note',
+      'next',
+      'answer',
+    ])
+  })
+
+  it('says "so far" once in a turn of several parts', () => {
+    const chat = [
+      ask('ask'),
+      call(of('t1', 0)),
+      ask('into it', 3),
+      call(of('t1', 1), { createdAt: 5000 }),
+      ask('next', 20),
+      say(of('t2', 0), 29),
+    ]
+    expect(drawn(chat)).toEqual([
+      'ask',
+      '[Worked for 5s so far]',
+      'into it',
+      '[Continued for 2s]',
+      'next',
+      of('t2', 0),
+    ])
+  })
+
+  it('says only "Worked so far" where nobody knows for how long', () => {
+    const chat = [ask('ask', 0, { createdAt: undefined }), ...answered.slice(1)]
+    expect(drawn(chat)[1]).toBe('[Worked so far]')
   })
 })
 
@@ -424,10 +552,63 @@ describe('a turn that did not go well', () => {
     stop,
   ]
 
-  it('stays open when it failed', () => {
+  it('stays open when it failed and is the last, its error always in sight', () => {
     const messages = [ask('ask'), call('c1'), say('answer', 9), failure]
     expect(drawn(messages)).toEqual(['ask', 'c1', 'answer', 'x'])
-    expect(drawn([...messages, ask('next')])).toContain('c1')
+    expect(drawn([...messages, ask('next', 20)])).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'answer',
+      'x',
+      'next',
+    ])
+  })
+
+  it('folds a turn that failed before it said a word', () => {
+    const messages = [ask('ask'), call('c1'), failure, ask('next', 20)]
+    const [first, line, ...rest] = drawn(messages)
+    expect([first, ...rest]).toEqual(['ask', 'x', 'next'])
+    expect(line).toMatch(/^\[Worked(?! so far)/)
+  })
+
+  it('is no failed turn once it was tried again', () => {
+    const again = [
+      ask('ask'),
+      call('c1'),
+      failure,
+      call('c2'),
+      say('answer', 9),
+    ]
+    expect(drawn(again)).toEqual(['ask', '[Worked for 9s]', 'x', 'answer'])
+    // Nor while that second try is at work under a message.
+    const folds = createTurnFolds()
+    const count = (chat: Message[], idle: boolean) =>
+      folds(rowsOf(chat), { idle, keepsInSight: () => false }).length
+    expect(count([ask('ask'), call('c1'), failure, call('c2')], false)).toBe(0)
+    expect(
+      count(
+        [ask('ask'), call('c1'), failure, call('c2'), ask('next', 20)],
+        false,
+      ),
+    ).toBe(0)
+  })
+
+  it('takes the error above its work for the turn before', () => {
+    const chat = [ask('next', 1), failure, call('c1'), say('answer', 9)]
+    expect(drawn(chat)).toEqual(['next', '[Worked for 8s]', 'x', 'answer'])
+  })
+
+  it('folds what the agent only tidied up after its answer', () => {
+    const answer = say('e_t1_1:0', 9)
+    expect(drawn([ask('ask'), call('c1'), answer, call('c2')])).toEqual([
+      'ask',
+      '[Worked for 9s]',
+      'e_t1_1:0',
+    ])
+    const waits = call('c2', { pendingApproval: true })
+    expect(drawn([ask('ask'), call('c1'), answer, waits])).toContain('c1')
+    const runs = call('c2', { running: true })
+    expect(drawn([ask('ask'), call('c1'), answer, runs])).toContain('c1')
   })
 
   it('stays open when it was stopped and is the last', () => {
@@ -863,21 +1044,5 @@ describe('the key of a line', () => {
 
   it('is the message that began it where the turn has no name', () => {
     expect(keys([ask('ask'), call('c1'), say('answer')])).toEqual(['turn:ask'])
-  })
-})
-
-describe('a command that failed', () => {
-  it.each([
-    [{ exit_code: 1 }, true],
-    [{ exit_code: -1 }, true],
-    [{ exit_code: null }, true],
-    [{ exit_code: 0, timed_out: true }, true],
-    [{ exit_code: 0, timed_out: false, stderr: 'a warning' }, false],
-    [{ stderr: 'no command at all' }, false],
-    [undefined, false],
-    [null, false],
-    ['exit_code: 1', false],
-  ])('%j: %s', (output, failed) => {
-    expect(commandFailed(output)).toBe(failed)
   })
 })

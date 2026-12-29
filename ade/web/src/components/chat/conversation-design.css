@@ -32,6 +32,14 @@
   max-width: 760px;
 }
 
+/* With less motion asked for, index.css gives everything a transition of
+   0.01ms, and that takes until the next frame. The list's own heights must be
+   there at once, or a frame shows empty space under the last row. */
+.chat-message-stack,
+.chat-message-stack > [data-transcript-spacer] {
+  transition-property: none;
+}
+
 .chat-message {
   min-width: 0;
   gap: 10px;

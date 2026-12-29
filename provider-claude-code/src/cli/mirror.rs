@@ -239,7 +239,10 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
-        self.with(id, |s| crate::cli::message::prompt_read(s, entry));
+        self.with(id, |s| {
+            crate::cli::message::prompt_read(s, entry);
+            crate::cli::put_back::follow(s, entry);
+        });
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -882,6 +885,7 @@ mod tests {
             entry_id: "e1".into(),
             turn_id: "t1".into(),
             text: Some(text.into()),
+            typed: None,
             held: false,
         });
         s

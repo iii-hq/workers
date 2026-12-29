@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { saveChatDetail } from '@/lib/chat-detail'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from './MessageList'
 import { LEAVE_MS } from './use-folds'
@@ -164,7 +165,7 @@ describe('the way to an answer', () => {
     expect(row('c1')).not.toBeNull()
   })
 
-  it('leaves the calls that failed, each as itself', async () => {
+  it('puts the calls that failed on the way behind the line, too', async () => {
     const failed = { output: { error: { kind: 'x', message: 'boom' } } }
     await render([
       question,
@@ -179,20 +180,10 @@ describe('the way to an answer', () => {
       reply('answer'),
     ])
     expect(line()).not.toBeNull()
-    // The batch goes by the name of its first call, so ask for the call itself.
-    expect(container.querySelector('[data-message-id="c1"]')).toBeNull()
-    const visible = Array.from(
-      container.querySelectorAll('.chat-activity-item[data-visible="true"]'),
-    ).map((item) =>
-      item
-        .querySelector('[data-message-row]')
-        ?.getAttribute('data-message-row'),
-    )
-    expect(visible).toEqual(['f1', 'f2'])
-    // tool-group.css draws no line that counts them.
-    expect(
-      container.querySelector('.chat-tool-group[data-kept]'),
-    ).not.toBeNull()
+    for (const id of ['c1', 'f1', 'f2', 'c2']) expect(row(id)).toBeNull()
+    expect(container.querySelector('.chat-tool-group')).toBeNull()
+    await act(() => line()?.click())
+    expect(container.querySelector('.chat-tool-group')).not.toBeNull()
   })
 
   it('names the model on the answer when the note that named it is folded', async () => {
@@ -377,12 +368,16 @@ describe('the way to an answer', () => {
     document.getSelection()?.removeAllRanges()
   })
 
-  it('can be switched off in the browser', async () => {
-    localStorage.setItem('iii-fold-turns', 'off')
+  it('folds nothing where the chat shows all, from the moment it is chosen', async () => {
     await render(chat)
-    localStorage.removeItem('iii-fold-turns')
+    expect(line()).not.toBeNull()
+    await act(async () => saveChatDetail('all'))
     expect(line()).toBeNull()
     expect(row('note')).not.toBeNull()
+    expect(row('c1')).not.toBeNull()
+    await act(async () => saveChatDetail('fold'))
+    expect(line()).not.toBeNull()
+    localStorage.clear()
   })
 
   it('is not folded where the steps are what is shown', async () => {
