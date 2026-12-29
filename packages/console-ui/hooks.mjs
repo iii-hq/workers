@@ -358,17 +358,20 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
               return true
             },
             (err) => {
-              const refused = memory !== null && !isUnanswered(err)
+              const denied = !isUnanswered(err)
+              const refused = memory !== null && denied
               if (refused) memory.settle(key, order, null)
               const answered = isUnanswered(err) ? false : null
               if (n < onScreen) return answered
               // A refusal counts also when a newer read has begun: that one
               // may reach nobody, and would leave what was refused on screen.
-              if ((closed || n < lastRead.current) && !refused) return answered
+              if ((closed || n < lastRead.current) && !denied) return answered
+              if (closed && !memory) return answered
               const asked = askedRef.current
               if (closed && (asked.memory !== memory || asked.key !== key)) return answered
+              // An older answer that comes later doesn't lift it.
+              if (denied) onScreen = n
               if (refused) {
-                onScreen = n
                 // What a newer read did answer stands.
                 if (closed && asked.shown?.order > order) return answered
                 asked.shown = null
@@ -384,7 +387,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEven
                   error: errorMessage(err),
                   // Without a key the page keeps what it showed, but it no
                   // longer counts: somebody did answer, and said no.
-                  denied: !isUnanswered(err) || (same && was.denied),
+                  denied: denied || (same && was.denied),
                 }
               })
               return answered
