@@ -151,10 +151,21 @@ fn tier(text: &str, needle: &str) -> Option<f32> {
     if text.starts_with(needle) {
         return Some(START);
     }
-    let mut places = text.match_indices(needle).peekable();
+    let mut places = places(text, needle).peekable();
     places.peek()?;
-    let starts_word = places.any(|(at, _)| starts_word(text, at));
+    let starts_word = places.any(|at| starts_word(text, at));
     Some(if starts_word { WORD_START } else { ANYWHERE })
+}
+
+/// Every place of `needle` in `text`, those that overlap too: "test-test" is
+/// twice in "contest-test-test", and starts a word the second time.
+fn places<'a>(text: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + Clone + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + text.get(from..)?.find(needle)?;
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        Some(at)
+    })
 }
 
 fn starts_word(text: &str, at: usize) -> bool {
@@ -192,21 +203,23 @@ struct Lowered {
 
 impl Lowered {
     fn new(text: &str) -> Self {
-        let mut lower = String::with_capacity(text.len());
         let mut places = Vec::with_capacity(text.len());
         let mut at = 0;
         for c in text.chars() {
             let end = at + c.len_utf16();
-            lower.extend(c.to_lowercase());
-            places.resize(lower.len(), [at, end]);
+            let long: usize = c.to_lowercase().map(char::len_utf8).sum();
+            places.resize(places.len() + long, [at, end]);
             at = end;
         }
+        // Of the whole text, as the score is: a last "Σ" is "ς", and as long.
+        let lower = text.to_lowercase();
+        debug_assert_eq!(lower.len(), places.len());
         Self { lower, places }
     }
 
     /// The first word that `word` starts, else the first place it is at.
     fn place(&self, word: &str) -> Option<usize> {
-        let mut places = self.lower.match_indices(word).map(|(at, _)| at);
+        let mut places = places(&self.lower, word);
         let first = places.clone().next()?;
         Some(
             places
@@ -250,6 +263,20 @@ mod tests {
 
     fn lit(title: &str, text: &str) -> Vec<Range> {
         Typed::new(text).ranges(title, Kind::Action)
+    }
+
+    #[test]
+    fn a_place_that_overlaps_another_starts_a_word_too() {
+        let title = "contest-test-test";
+        assert_eq!(score(&action(title), "test-test"), 60.0);
+        assert_eq!(lit(title, "test-test"), [[8, 17]]);
+        assert_eq!(places("ééé", "éé").collect::<Vec<_>>(), [0, 2]);
+    }
+
+    #[test]
+    fn what_is_found_in_greek_is_lit() {
+        assert_eq!(score(&action("ΟΣ"), "ος"), 100.0);
+        assert_eq!(lit("ΟΣ", "ος"), [[0, 2]]);
     }
 
     // ---- the cases of the ADE's sources.test.ts ------------------------------

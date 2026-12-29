@@ -518,6 +518,22 @@ async fn picks_made_while_state_is_away_join_the_ones_it_has() {
     assert_eq!(kept, ["worker:queue", "chat:Fix the queue", "home"]);
 }
 
+/// The clock was set back: what State has is of tomorrow, and as many as fit.
+#[tokio::test(start_paused = true)]
+async fn a_pick_leads_whatever_the_clock_says() {
+    let fake = engine();
+    let late = i64::MAX;
+    let stored: Vec<_> = (0..60)
+        .map(|nth| json!({ "id": format!("row {nth}"), "at": late }))
+        .collect();
+    *fake.state.lock().unwrap() = json!({ "v": 1, "picks": stored });
+    assert!(picks(&palette(&fake), " worker:x ").await);
+    let state = fake.state.lock().unwrap().clone();
+    assert_eq!(state["picks"][0]["id"], " worker:x ", "its id as it is");
+    assert_eq!(state["picks"][1]["id"], "row 0");
+    assert_eq!(state["picks"].as_array().unwrap().len(), 60);
+}
+
 #[tokio::test(start_paused = true)]
 async fn sixty_are_kept_and_an_id_has_an_end() {
     let fake = engine();

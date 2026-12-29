@@ -135,8 +135,10 @@ pub fn list(
         groups.extend(some(GroupId::Recent, picked));
     } else {
         matched.retain(|(_, row)| query.takes(row.kind));
-        let best = take_best(&mut matched);
-        groups.extend(some(GroupId::Best, best));
+        if limit > 0 {
+            let best = take_best(&mut matched);
+            groups.extend(some(GroupId::Best, best));
+        }
     }
     for kind in Kind::ORDER.into_iter().filter(|kind| query.takes(*kind)) {
         let room = query.room(kind, limit);

@@ -137,6 +137,14 @@ fn a_weaker_group_does_not_bury_the_best_match() {
         row(Kind::Command, "New ticket"),
         row(Kind::Command, "New ticket from this chat"),
     ];
+    let none = list(
+        &Query::read("new ticket", None),
+        rows.clone(),
+        vec![],
+        &[],
+        0,
+    );
+    assert_eq!((none.groups.len(), none.counts.len()), (0, 2));
     let list = list(&Query::read("new ticket", None), rows, vec![], &[], 50);
     assert_eq!(
         shows(&list),

@@ -132,7 +132,8 @@ fn stored_picks(mut stored: Value) -> Vec<Pick> {
     picks.unwrap_or_default()
 }
 
-/// What was picked before State answered, and what it has.
+/// What was picked before State answered, and after it what State has: in this
+/// order whatever the clock said, which may have been set back.
 fn joined(known: Vec<Pick>, stored: Vec<Pick>) -> Vec<Pick> {
     let mut picks = known;
     for pick in stored {
@@ -140,7 +141,6 @@ fn joined(known: Vec<Pick>, stored: Vec<Pick>) -> Vec<Pick> {
             picks.push(pick);
         }
     }
-    picks.sort_by_key(|pick| std::cmp::Reverse(pick.at));
     picks.truncate(KEPT);
     picks
 }

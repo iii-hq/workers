@@ -100,8 +100,8 @@ impl Said {
         let mut asked = self.asked.subscribe();
         let turn = tokio::select! {
             biased;
-            turn = self.turn.clone().acquire_owned() => turn,
             _ = asked.wait_for(|asked| *asked > mine) => return None,
+            turn = self.turn.clone().acquire_owned() => turn,
         };
         let bus = self.bus.clone();
         // Has the turn until it ends, waited for or not.

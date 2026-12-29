@@ -127,15 +127,16 @@ impl Palette {
     }
 
     pub async fn picked(&self, request: PickedRequest) -> Result<PickedAnswer, Error> {
-        let id = request.id.trim();
-        if id.is_empty() || id.len() > MAX_ID {
+        // As the caller has it: a row is found again by its whole id.
+        let id = request.id;
+        if id.trim().is_empty() || id.len() > MAX_ID {
             return Err(Error::Remote {
                 code: "PALETTE_BAD_ID".into(),
                 message: format!("a row's id is a text of 1 to {MAX_ID} bytes"),
                 stacktrace: None,
             });
         }
-        let kept = self.recents.pick(id.to_string(), now_ms()).await;
+        let kept = self.recents.pick(id, now_ms()).await;
         Ok(PickedAnswer { kept })
     }
 }
