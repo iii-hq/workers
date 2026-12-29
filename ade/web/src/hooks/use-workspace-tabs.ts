@@ -35,6 +35,11 @@ import {
 } from '@/lib/chat-draft-seeds'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  type PaneTabSource,
+  type PaneTabTarget,
+  paneDropEdit,
+} from '@/lib/pane-tab-drop'
+import {
   withPaneTabActivated,
   withPaneTabClosed,
   withPaneTabMoved,
@@ -322,6 +327,11 @@ export interface UseWorkspaceTabsReturn {
   closePaneTab: (id: string, paneId: string, paneTabId: string) => void
   /** Move one of a pane's tabs from `from` to `to` (indexes into its tabs). */
   movePaneTab: (id: string, paneId: string, from: number, to: number) => void
+  dropPaneTab: (
+    id: string,
+    source: PaneTabSource,
+    target: PaneTabTarget,
+  ) => void
 }
 
 /** The pane a split starts from, and what the new column shows. */
@@ -849,6 +859,15 @@ export function useWorkspaceTabs({
     [persist],
   )
 
+  const dropPaneTab = useCallback(
+    (id: string, source: PaneTabSource, target: PaneTabTarget) => {
+      const before = tabs.find((tab) => tab.id === id)
+      // Allocate once so a retried write keeps the optimistic frame id.
+      if (before) editTab(id, paneDropEdit(before, source, target, newPaneId()))
+    },
+    [tabs, editTab],
+  )
+
   const activatePaneTab = useCallback(
     (id: string, paneId: string, paneTabId: string) =>
       editTab(id, (tab) => withPaneTabActivated(tab, paneId, paneTabId)),
@@ -892,5 +911,6 @@ export function useWorkspaceTabs({
     activatePaneTab,
     closePaneTab,
     movePaneTab,
+    dropPaneTab,
   }
 }
