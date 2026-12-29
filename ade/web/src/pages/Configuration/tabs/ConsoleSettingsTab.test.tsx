@@ -386,9 +386,12 @@ describe('Settings › Permissions', () => {
       document.getElementById(GENERAL_ANCHOR.allowlist)?.querySelector('button')
     expect(picker()).not.toBeNull()
     expect(button()?.disabled).toBe(false)
+    await manage()
+    expect(box('context::compact')).not.toBeNull()
 
     gate.load.mockRejectedValue(new Error('the engine is away'))
     await written()
+    expect(box('context::compact')).toBeNull()
     expect(picker()).toBeNull()
     expect(button()?.disabled).toBe(true)
     expect(modeRow()?.textContent).toContain('Not loaded: the engine is away')
@@ -400,6 +403,8 @@ describe('Settings › Permissions', () => {
     await written()
     expect(picker()?.textContent).toContain('Full')
     expect(button()?.disabled).toBe(false)
+    // The dialog that was open stays closed until somebody opens it.
+    expect(box('context::compact')).toBeNull()
     await manage()
     expect(ticked('context::compact')).toBe('true')
   })

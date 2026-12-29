@@ -325,6 +325,12 @@ export function ConsoleSettingsTab({
     [functionEntries],
   )
   const [allowlistOpen, setAllowlistOpen] = useState(false)
+  // Neither comes back by itself, under somebody's next key, once the
+  // settings are known again.
+  if (!loaded && (pendingFull || allowlistOpen)) {
+    setPendingFull(false)
+    setAllowlistOpen(false)
+  }
 
   return (
     <SettingsPageBody>
@@ -662,13 +668,13 @@ export function ConsoleSettingsTab({
       ) : null}
 
       <FullModeConfirmDialog
-        open={pendingFull && loaded}
+        open={pendingFull}
         onOpenChange={setPendingFull}
         onConfirm={() => commitMode('full')}
         scope="default"
       />
 
-      <Dialog open={allowlistOpen && loaded} onOpenChange={setAllowlistOpen}>
+      <Dialog open={allowlistOpen} onOpenChange={setAllowlistOpen}>
         <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden [--dialog-max-width:36rem]">
           <DialogHeader>
             <DialogTitle>Auto-mode allowlist</DialogTitle>
