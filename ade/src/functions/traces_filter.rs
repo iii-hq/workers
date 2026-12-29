@@ -28,13 +28,15 @@ pub struct TracesFilter {
     /// The page's search field. Not together with `operation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
-    /// `error` for what failed.
+    /// `error`: traces in which anything failed, also when the rest went well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<TraceStatus>,
-    /// A worker's name.
+    /// The worker a trace starts at, not one called on the way: for that, use
+    /// `operation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
-    /// An operation, usually a function id.
+    /// An operation anywhere in a trace, usually a function id; `database::`
+    /// finds every trace that calls one of that worker's functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
     /// Only the last so many minutes, up to 7 days (10080).
