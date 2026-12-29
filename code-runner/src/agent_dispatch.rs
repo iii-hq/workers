@@ -130,7 +130,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "palette::picked"
         // The runs of every chat, for the console's page. An agent lists those
         // of its own chat with `workflow::list`.
-        || function_id == "workflow::list-all"
+        || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
         || [
             "harness::state::",
             "harness::handoff::",

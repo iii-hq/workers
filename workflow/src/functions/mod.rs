@@ -464,6 +464,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         .metadata(serde_json::json!({ "internal": true })),
     );
 
+    crate::events::register_run_changed(iii);
     crate::events::register_run_completed(iii, deps);
 
     iii.register_function(

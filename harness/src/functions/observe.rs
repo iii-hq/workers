@@ -616,7 +616,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
         // The console's list over every chat; an agent has `workflow::list`.
-        || function_id == "workflow::list-all"
+        || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
@@ -3310,6 +3310,7 @@ pub(crate) mod tests {
         crate::ask_store::RELAY_ID,
         crate::needs_you::LIST_ID,
         "workflow::list-all",
+        "workflow::on-run-changed",
         crate::needs_you::approvals::ON_APPROVAL_ID,
         "acp-client::agents::probe",
         "acp-client::sessions::preview",

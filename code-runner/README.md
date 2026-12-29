@@ -228,8 +228,9 @@ the rest of home that is not an agent's: `home::state::*` and
 `home::{import,here,on-engine-change,on-session-deleted}`. Nor does it end a
 milestone or say how many agents of a project work at once:
 `kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
-refused, as is `kanban::working::*`, by which kanban hears who works. `workflow::list-all`
-is refused like the other lists over all chats. What only the person does in iii
+refused, as is `kanban::working::*`, by which kanban hears who works. The
+`workflow::list-all` list and its `workflow::on-run-changed` event are refused
+to agents and guests, like the other lists over all chats. What only the person does in iii
 cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and

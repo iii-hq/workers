@@ -5,6 +5,7 @@
 ### Added
 
 - The console can read a page of run summaries with `workflow::list-all`.
+  The worker signals changes to those runs with `workflow::on-run-changed`.
   Agents still list their own chat and its sub-agents with `workflow::list`.
 - **Workflows shows runs across chats.** Runs that need approval come first.
   Expand a run to see its steps or open its chat to review a request.

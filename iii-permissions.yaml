@@ -374,6 +374,7 @@ rules:
   # Every chat's workflow runs, for the console's page. Agents list those of
   # their own chat with `workflow::list`.
   - '!workflow::list-all'
+  - '!workflow::on-run-changed'
   # `workflow::objective::raise` lifts a limit a person set on an objective's
   # budget (MOT-6192), so an agent's call must wait for that person. These
   # rules can only allow or deny, and a call no rule matches is held: no rule

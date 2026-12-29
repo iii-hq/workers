@@ -2021,6 +2021,7 @@ mod tests {
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
             ("workflow::list-all", "console UI"),
+            ("workflow::on-run-changed", "lifecycle"),
             ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),

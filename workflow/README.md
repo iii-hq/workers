@@ -1306,8 +1306,16 @@ only its own runs. The console's Workflow section calls it.
 | Function | Args | Filter on | Event |
 |---|---|---|---|
 | `workflow::on-run-completed` | `{ run_id? }`: one run, replayed if it already ended; omitted: every run | `input.run_id`, `input.status` (no replay) | `RunCompletedEvent { run_id, status: completed \| failed \| cancelled, result, result_error, failed_nodes?, loop_ends?, acceptance? }` |
+| `workflow::on-run-changed` | none | `input.run_id`, `input.status`, `input.paused` | `RunChangedEvent { run_id, status, paused, revision }` |
 
-The function is private (only this worker calls it; anyone may observe it) and
+The worker calls `workflow::on-run-changed` after storing a new run or a
+change to its status, pause flag or steps. One write sends at most one event,
+even if several steps changed. The revision increases until the worker
+restarts. Delivery is best effort, with no replay. The event and
+`workflow::list-all` are refused to agents and guests, like the other lists
+over all chats.
+
+`workflow::on-run-completed` is private (only this worker calls it; anyone may observe it) and
 returns the event it is called with. The worker calls it once per terminal run,
 at least once (a crash mid-finalize re-fires it), and only while an observer
 wants that run; dedup on `run_id`. `failed_nodes` lists the

@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use workflow::events::{
-    EventDeliverer, ON_RUN_COMPLETED_FN, RunCompletedEvent, emit_run_completed,
+    EventDeliverer, ON_RUN_CHANGED_FN, ON_RUN_COMPLETED_FN, RunCompletedEvent, emit_run_completed,
 };
 use workflow::functions::{self, Deps, TickRequest};
 use workflow::types::{NodeCheckpoint, NodeState, RunStatus, WorkflowRunRecord};
@@ -1120,8 +1120,8 @@ async fn kv_state(
                 return Err(Error::Handler("run writes are off".into()));
             }
             l.lock().unwrap().push(format!("set {}", at(&req)));
-            s.lock().unwrap().insert(at(&req), req["value"].clone());
-            Ok::<_, Error>(json!({}))
+            let old = s.lock().unwrap().insert(at(&req), req["value"].clone());
+            Ok::<_, Error>(json!({"old_value": old, "new_value": req["value"]}))
         }),
     );
     let (s, l) = (store.clone(), log.clone());
@@ -1763,6 +1763,152 @@ async fn first_tick(deps: &Deps, run_id: &str) {
 
 fn run_key(run_id: &str) -> String {
     format!("{}/{run_id}", workflow::state::SCOPE_RUN)
+}
+
+/// Prevents: publishing a failed write, repeated housekeeping or chat details.
+#[tokio::test]
+async fn run_changes_follow_visible_writes_once_each() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let fail = Arc::new(AtomicBool::new(false));
+    let (state, _, _) = kv_state(&engine.url, fail.clone()).await;
+    let (host, _deps) = workflow_host(&engine.url);
+    let observer = register_worker(&engine.url, named("workflow-test-changes"));
+    wait_registered(&observer, ON_RUN_CHANGED_FN).await;
+    let info = call(
+        &observer,
+        "engine::functions::info",
+        json!({"function_id": ON_RUN_CHANGED_FN}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(info["private"], true);
+    for schema in ["request_schema", "response_schema"] {
+        let fields = info[schema]["properties"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for key in ["run_id", "status", "paused", "revision"] {
+            assert!(fields.contains_key(key), "{schema}: {fields:?}");
+        }
+    }
+    let target = "test::run-changed";
+    let received = recorder(&observer, target);
+    let handle = observe(
+        &observer,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await
+    .expect("observe run changes");
+    wait_until("the change observer", || {
+        host.is_observed(ON_RUN_CHANGED_FN)
+    })
+    .await;
+
+    let mut run = record("r-changes", RunStatus::Running);
+    run.caller_session_id = Some("chat-a".into());
+    run.title = Some("Draft a report".into());
+    run.input = json!({"topic": "weather"});
+    let save = workflow::state::put_run;
+    save(&host, &run).await.unwrap();
+    run.step += 1;
+    run.updated_at += 1;
+    save(&host, &run).await.unwrap();
+
+    run.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Running,
+            session_id: Some("wf_r-changes_a@r0".into()),
+            pending_at: Some(1),
+            ..Default::default()
+        },
+    );
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().held_ms = 100;
+    save(&host, &run).await.unwrap();
+    run.paused = true;
+    fail.store(true, Ordering::SeqCst);
+    assert!(save(&host, &run).await.is_err());
+    fail.store(false, Ordering::SeqCst);
+    save(&host, &run).await.unwrap();
+    run.paused = false;
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().state = NodeState::Skipped;
+    save(&host, &run).await.unwrap();
+    run.status = RunStatus::Failed;
+    run.result_error = Some("No result".into());
+    save(&host, &run).await.unwrap();
+    save(&host, &run).await.unwrap();
+
+    let expected = [
+        ("running", false),
+        ("running", false),
+        ("running", true),
+        ("running", false),
+        ("running", false),
+        ("failed", false),
+    ];
+    received
+        .wait_for("the visible writes", expected.len())
+        .await;
+    sleep(QUIET).await;
+    let mut events = received.all();
+    assert_eq!(events.len(), expected.len(), "{events:?}");
+    events.sort_by_key(|e| e["output"]["revision"].as_u64().unwrap());
+    let mut previous = 0;
+    for (event, (status, paused)) in events.iter().zip(expected) {
+        let revision = event["output"]["revision"].as_u64().unwrap();
+        assert!(revision > previous);
+        previous = revision;
+        assert_eq!(
+            event["output"],
+            json!({
+                "run_id": run.run_id, "status": status, "paused": paused, "revision": revision
+            })
+        );
+    }
+    handle.dispose().await.unwrap();
+    observer.shutdown_async().await;
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// Prevents: accepting a chat observer of changes across all chats.
+#[tokio::test]
+async fn run_changes_refuse_a_chat_observer() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (host, _deps) = workflow_host(&engine.url);
+    let agent = register_worker(&engine.url, named("harness"));
+    let target = "harness::observer::deliver";
+    let _received = recorder(&agent, target);
+    wait_registered(&agent, ON_RUN_CHANGED_FN).await;
+    wait_registered(&agent, target).await;
+    let direct = call(
+        &agent,
+        ON_RUN_CHANGED_FN,
+        json!({
+            "run_id": "r", "status": "running", "paused": false, "revision": 1
+        }),
+    )
+    .await;
+    assert!(matches!(direct, Err(Error::Remote { code, .. }) if code == "FORBIDDEN"));
+    let result = observe(
+        &agent,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::Remote { message, .. }) if message.contains("Run changes are for the console"))
+    );
+    assert!(!host.is_observed(ON_RUN_CHANGED_FN));
+    agent.shutdown_async().await;
+    host.shutdown_async().await;
 }
 
 /// Prevents: burying a held run, hiding a failed approval check or showing
