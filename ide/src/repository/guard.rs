@@ -11,6 +11,7 @@ use url::{Host, Url};
 
 use super::address::Address;
 use super::failure::{Failure, Reason};
+use super::hosts;
 use crate::worktree::git::{At, QUICK, command};
 
 /// Another address git goes to instead, for one process: a relay another
@@ -174,6 +175,11 @@ impl Guard {
         let args = ["ls-remote", "--get-url", &address.to_string()];
         let to = self.ask(at, &args).await?;
         Some(to.trim().to_string())
+    }
+
+    /// Whether git may go there, by `repositories.hosts`.
+    pub async fn may_go(&self, at: At<'_>, address: &Address) -> Result<(), Failure> {
+        hosts::led(self.goes_to(at, address).await.as_deref(), at.cfg)
     }
 
     /// From now on git follows no redirect there.

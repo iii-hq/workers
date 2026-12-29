@@ -195,6 +195,45 @@ async fn what_opens_a_relay_is_written_down_nowhere() {
     }
 }
 
+/// Neither to begin with, nor by a rule of the person's, nor on another try.
+#[tokio::test]
+async fn a_clone_goes_to_no_host_that_is_not_named() {
+    let w = world();
+    let only = |host: &str| {
+        let mut cfg = cfg();
+        cfg.repositories.hosts = vec![host.into()];
+        Arc::new(cfg)
+    };
+    let refused = w.clones.start(w.ask("web"), only("github.com")).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code, "S210");
+    assert!(refused.message.contains("git.test"), "{}", refused.message);
+
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = elsewhere.local_addr().unwrap().port();
+    w.person(&format!(
+        "[url \"https://127.0.0.1:{port}/hunter2/\"]\n\tinsteadOf = https://git.test/\n"
+    ));
+    let started = w.clones.start(w.ask("web"), only("git.test")).await;
+    let id = started.unwrap().clone.id;
+    let why = w.ended(&id).await.failure.unwrap();
+    assert_eq!(why.reason, Reason::AddressRefused);
+    assert!(
+        why.message.contains("repositories.hosts"),
+        "{}",
+        why.message
+    );
+    assert!(!why.message.contains("hunter2"), "{}", why.message);
+    assert!(w.in_projects().is_empty());
+    // Not one byte: nobody even knocked there.
+    elsewhere.set_nonblocking(true).unwrap();
+    let knocked = elsewhere.accept().unwrap_err();
+    assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
+
+    let again = w.clones.retry(&id, only("github.com")).await;
+    assert_eq!(again.unwrap_err().code, "S210");
+}
+
 /// `http` is open for the relay only.
 #[tokio::test]
 async fn a_relay_that_leads_elsewhere_is_not_followed() {

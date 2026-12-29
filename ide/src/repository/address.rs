@@ -16,6 +16,12 @@ const FOLDER: &str = "that is a folder on this computer: open it instead of clon
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
 
+/// The host as it is asked: without `www.` where that is the same.
+pub fn usual(host: &str) -> &str {
+    let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
+    bare.unwrap_or(host)
+}
+
 /// These have the same repositories with `www.` in front, and however large the
 /// letters of a path are.
 fn is_known(host: &str) -> bool {
@@ -52,6 +58,31 @@ impl fmt::Display for Address {
             Form::Https => write!(f, "https://{host}{port}/{path}"),
             Form::Ssh => write!(f, "ssh://{user}{host}{port}/{path}"),
             Form::Short => write!(f, "{user}{host}:{path}"),
+        }
+    }
+}
+
+/// Where a repository's server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Or ssh.
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// As somebody writes it into the setting for this.
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, usual) = if self.https {
+            ("", 443)
+        } else {
+            ("ssh://", 22)
+        };
+        write!(f, "{kind}{}", self.host)?;
+        match self.port == usual {
+            true => Ok(()),
+            false => write!(f, ":{}", self.port),
         }
     }
 }
@@ -131,8 +162,7 @@ impl Address {
         // Clone addresses have no query: where there is one, it is a key.
         let login = !url.username().is_empty() || url.password().is_some() || url.query().is_some();
         let host = url.host_str().ok_or_else(|| refuse(NONE))?;
-        let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
-        let host = bare.unwrap_or(host);
+        let host = usual(host);
         let mut parts: Vec<&str> = url
             .path()
             .split('/')
@@ -222,6 +252,15 @@ impl Address {
 
     pub fn is_https(&self) -> bool {
         self.form == Form::Https
+    }
+
+    pub fn place(&self) -> Place {
+        let https = self.is_https();
+        Place {
+            https,
+            host: lower(&self.host),
+            port: self.port.unwrap_or(if https { 443 } else { 22 }),
+        }
     }
 
     pub fn same_host(&self, other: &Self) -> bool {
