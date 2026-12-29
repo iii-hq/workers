@@ -136,6 +136,7 @@ export function openSavedCopy(
       await done
       return result
     } catch {
+      database?.then((broken) => broken.close()).catch(() => {})
       database = null
       return fallback
     }
@@ -186,9 +187,14 @@ export function openSavedCopy(
       }),
     deleteChats: (sessionIds, at) =>
       run('readwrite', undefined, async (stores) => {
-        // Nothing is saved: nothing to take out, and nothing to say whose it is.
         const owner = await answer(stores.values.get(ENGINE_KEY))
-        if (!owner || (engine && owner !== engine)) return
+        if (owner && engine && owner !== engine) return
+        if (!owner) {
+          // Nothing is saved yet, and nobody knows whose it would be.
+          if (!engine) return
+          // Another tab may be about to save a list that still has the chat.
+          await claim(stores)
+        }
         const gone = new Set(sessionIds)
         const rows = await answer<SavedRow[] | undefined>(
           stores.values.get(LIST_KEY),

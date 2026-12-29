@@ -242,3 +242,29 @@ it('forgets a deleted chat, however unsure it is whose copy it is', async () => 
   forgetSavedChats(['bean'])
   await vi.waitFor(async () => expect(await kept('garden')).toEqual([pan]))
 })
+
+it('takes a deleted chat out before it is known whose connection it is', async () => {
+  await open()
+  await save(bean, pan)
+  // The engine starts anew, and says nothing for as long as the tab is open.
+  answer = () => new Promise(() => {})
+  setState('disconnected')
+  setState('connected')
+  forgetSavedChats(['bean'])
+  await vi.waitFor(async () => expect(await kept('garden')).toEqual([pan]))
+})
+
+it('writes nothing about a deleted chat once it is turned off', async () => {
+  let say = (_: { id: string }) => {}
+  answer = () => new Promise((resolve) => (say = resolve))
+  await open()
+  forgetSavedChats(['bean'])
+  await setSavedCopyOn(false)
+  say({ id: 'garden' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await setSavedCopyOn(true)
+  const copy = openSavedCopy('garden', memory.factory)
+  await copy.writeList([bean], Date.now())
+  // No mark was left that would keep it out.
+  expect(await kept('garden')).toEqual([bean])
+})

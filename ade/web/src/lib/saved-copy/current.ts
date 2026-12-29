@@ -53,6 +53,9 @@ export function onSavedCopyInDoubt(listener: () => void): () => void {
   }
 }
 
+/** Whether this page can no longer tell whose chats it holds. */
+export const isSavedCopyInDoubt = () => doubt
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** A saved engine and a build with an engine of its own are not the one the
@@ -167,9 +170,18 @@ export async function writeSavedCopy(
 export function forgetSavedChats(sessionIds: readonly string[]): void {
   if (!isSavedCopyOn() || !isHome()) return
   const at = Date.now()
-  void mine.then((sure) =>
-    ((sure && pageCopy()) || openSavedCopy('')).deleteChats(sessionIds, at),
-  )
+  // Whose connection it is can take a minute to hear, and the tab may be closed
+  // by then. After that once more: a save may have waited for the same answer.
+  if (undecided)
+    void openSavedCopy(doubt ? '' : (page ?? '')).deleteChats(sessionIds, at)
+  void mine.then((sure) => {
+    // Turned off meanwhile: not even a mark stays.
+    if (!isSavedCopyOn()) return
+    return ((sure && pageCopy()) || openSavedCopy('')).deleteChats(
+      sessionIds,
+      at,
+    )
+  })
 }
 
 /** Off, but still there: turned off while another tab was writing. */

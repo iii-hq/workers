@@ -12,9 +12,11 @@ const current = vi.hoisted(() => ({
   copy: null as unknown,
   /** Nobody can tell any more whose copy it is. */
   doubt: () => {},
+  isInDoubt: false,
 }))
 vi.mock('@/lib/saved-copy/current', () => ({
   savedCopyToShow: async () => current.copy,
+  isSavedCopyInDoubt: () => current.isInDoubt,
   onSavedCopyInDoubt: (listener: () => void) => {
     current.doubt = listener
     return () => {}
@@ -216,6 +218,52 @@ it('goes from the screen once it is in doubt whose it is', async () => {
   expect(result.current).not.toBeNull()
   await act(async () => current.doubt())
   expect(result.current).toBeNull()
+})
+
+it('stays away when it comes in doubt while it is read', async () => {
+  await save([chat('a')])
+  let read = () => {}
+  const waits = new Promise<void>((resolve) => {
+    read = resolve
+  })
+  current.copy = {
+    ...copy,
+    readList: () => waits.then(() => copy.readList()),
+  }
+  const { result, show } = mount()
+  await show(loading)
+  current.isInDoubt = true
+  await act(async () => current.doubt())
+  await act(async () => read())
+  await settle()
+  current.isInDoubt = false
+  expect(result.current).toBeNull()
+})
+
+it('tries less and less often where nothing can be stored', async () => {
+  const writeList = vi.fn(async () => false)
+  current.copy = { ...copy, writeList }
+  const { show } = mount()
+  await show(loading)
+  // A reply that streams for two minutes.
+  for (let n = 0; n < 120; n++) {
+    await show({ ...answered, conversations: [chat('a', { updatedAt: n })] })
+    await settle(1_000)
+  }
+  expect(writeList.mock.calls.length).toBeGreaterThan(3)
+  expect(writeList.mock.calls.length).toBeLessThan(8)
+  // A new connection starts over.
+  writeList.mockClear()
+  const conversations = [chat('a', { updatedAt: 500 })]
+  await show({
+    ...answered,
+    connectionState: 'disconnected',
+    loading: true,
+    conversations,
+  })
+  await show({ ...answered, conversations })
+  await settle(3_000)
+  expect(writeList).toHaveBeenCalled()
 })
 
 it('saves rows that change back while others are being stored', async () => {
