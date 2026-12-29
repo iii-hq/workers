@@ -4,9 +4,9 @@ description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
   Taildrop, certificates, and through the admin API every device and its
-  routes, auth keys, OAuth clients and the access policy. Use it for anything
-  a person would otherwise do with the `tailscale` CLI, the Tailscale app or
-  the admin console.
+  routes, auth keys and OAuth clients, the tailnet's DNS, users and settings,
+  and the access policy. Use it for anything a person would otherwise do with
+  the `tailscale` CLI, the Tailscale app or the admin console.
 ---
 
 # tailscale
@@ -42,8 +42,9 @@ unless `serve::reset` is called with `confirm=true`.
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
 - A person wants a device approved, tagged or removed, its routes enabled, or
-  an auth key or OAuth client created, listed or revoked, or the access policy
-  read, tested or changed.
+  an auth key or OAuth client created, listed or revoked.
+- A person wants a user approved, suspended or given a role, or the tailnet's
+  DNS, settings or access policy read or changed, or a policy tested.
 
 ## Boundaries
 
@@ -52,10 +53,11 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- No `devices::*`, `keys::*` or `policy::*` function is allowed by default,
-  reads included, since the admin API reads everything the credential sees. A
-  call waits for approval unless the session runs in full mode or it was
-  already allowed.
+- No `devices::*`, `keys::*`, `dns::config::*`, `users::*`,
+  `tailnet::settings::*` or `policy::*` function is allowed by default, reads
+  included, since the admin API reads everything the credential sees. A call
+  waits for approval unless the session runs in full mode or it was already
+  allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -71,8 +73,9 @@ unless `serve::reset` is called with `confirm=true`.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
 - The worker does not run `tailscale ssh`, `nc`, or `web`.
-- Policy, tag and route changes can cut devices off, the person's own
-  included: try a policy with `policy::validate` and `policy::preview` first.
+- Policy, tag, route, DNS, user and settings changes can cut devices off, the
+  person's own included: try a policy with `policy::validate` and
+  `policy::preview` first.
 - A `policy::set` or `policy::rollback` that answers has saved, also with
   `recorded: false`: do not repeat it. When an error says the policy may have
   been saved, or the call timed out, read `policy::get` before anything else.
@@ -123,4 +126,8 @@ Tailnet (admin API):
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
 - `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — list, read, create or revoke auth keys and OAuth clients.
+- `tailscale::dns::config::get` / `tailscale::dns::config::set` — the DNS of the whole tailnet; `dns::status` is this node's view.
+- `tailscale::users::list` / `tailscale::users::get` — who is in the tailnet.
+- `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — let a user in, lock them out or back in, remove them for good, change their role.
+- `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` — tailnet-wide settings, such as device approval and key duration.
 - `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.
