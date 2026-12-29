@@ -115,8 +115,8 @@ pub async fn run_gently(
         _ => FsError::new("S216", format!("git failed to start: {e}")),
     };
     let mut child = cmd.spawn().map_err(failed)?;
-    let stdout = Pipe::read(child.stdout.take());
-    let stderr = Pipe::read(child.stderr.take());
+    let stdout = Pipe::read(child.stdout.take(), usize::MAX);
+    let stderr = Pipe::read(child.stderr.take(), PART);
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             #[cfg(unix)]
@@ -178,23 +178,67 @@ pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
 /// which keeps that process from failing on a closed pipe.
 struct Pipe {
     /// `None` once the text was taken.
-    read: Arc<Mutex<Option<Vec<u8>>>>,
+    read: Arc<Mutex<Option<Said>>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// The first and the last part of what a command printed. A hook can print
+/// without an end, and what counts stands at one of the two.
+struct Said {
+    /// How much of each part is kept.
+    part: usize,
+    first: Vec<u8>,
+    last: Vec<u8>,
+    /// Something between the two was dropped.
+    cut: bool,
+}
+
+/// For stderr, where hooks print, also what they print on their stdout. Git's
+/// own answer on stdout is kept whole.
+const PART: usize = 1024 * 1024;
+
+impl Said {
+    fn new(part: usize) -> Self {
+        Self {
+            part,
+            first: Vec::new(),
+            last: Vec::new(),
+            cut: false,
+        }
+    }
+
+    fn add(&mut self, mut chunk: &[u8]) {
+        let room = self.part.saturating_sub(self.first.len()).min(chunk.len());
+        self.first.extend_from_slice(&chunk[..room]);
+        chunk = &chunk[room..];
+        self.last.extend_from_slice(chunk);
+        // Not at every chunk: moving it costs as much as reading it.
+        if self.last.len() > self.part.saturating_mul(2) {
+            self.last.drain(..self.last.len() - self.part);
+            self.cut = true;
+        }
+    }
+
+    fn text(&self) -> String {
+        let between: &[u8] = if self.cut { b"\n[...]\n" } else { b"" };
+        let all = [&self.first[..], between, &self.last[..]].concat();
+        String::from_utf8_lossy(&all).into_owned()
+    }
 }
 
 /// Between git's end and the end of its own output.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 impl Pipe {
-    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
-        let read = Arc::new(Mutex::new(Some(Vec::new())));
+    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>, part: usize) -> Self {
+        let read = Arc::new(Mutex::new(Some(Said::new(part))));
         let into = read.clone();
         let task = tokio::spawn(async move {
             let Some(mut pipe) = pipe else { return };
             let mut chunk = [0; 8192];
             while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
                 if let Some(text) = &mut *into.lock().unwrap_or_else(PoisonError::into_inner) {
-                    text.extend_from_slice(&chunk[..n]);
+                    text.add(&chunk[..n]);
                 }
             }
         });
@@ -204,14 +248,9 @@ impl Pipe {
     /// And whether that is all of it.
     async fn text(mut self) -> (String, bool) {
         let ended = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
-        let whole = matches!(ended, Ok(Ok(())));
-        let bytes = self
-            .read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
-        (String::from_utf8_lossy(&bytes).into_owned(), whole)
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = read.take().unwrap_or_else(|| Said::new(PART));
+        (said.text(), matches!(ended, Ok(Ok(()))) && !said.cut)
     }
 }
 
@@ -267,4 +306,29 @@ pub async fn somebody_waits(path: &Path) {
     };
     let waited = tokio::time::timeout(Duration::from_secs(60), waits).await;
     waited.expect("nobody waits for the folder");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: a hook that prints without an end taking all the memory.
+    #[test]
+    fn only_the_first_and_the_last_part_are_kept() {
+        let mut said = Said::new(PART);
+        said.add(b"first\n");
+        for _ in 0..1000 {
+            said.add(&[b'x'; 8192]);
+        }
+        said.add(b"\nlast");
+        assert!(said.first.len() + said.last.len() <= 3 * PART);
+        let text = said.text();
+        assert!(text.starts_with("first\n") && text.ends_with("\nlast"));
+        assert!(text.contains("\n[...]\n"));
+        let mut whole = Said::new(usize::MAX);
+        for _ in 0..1000 {
+            whole.add(&[b'x'; 8192]);
+        }
+        assert_eq!(whole.text().len(), 1000 * 8192);
+    }
 }
