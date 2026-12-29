@@ -39,17 +39,26 @@ fn a_change_says_what_to_do_with_the_previous_draft() {
     assert!(system(&rules, Some(Change::Shorter), true).contains("half as long"));
     assert!(system(&rules, Some(Change::Again), true).contains("another version"));
     assert!(system(&rules, None, true).contains("Change it to follow"));
-    let message = draft_message("diff", Some("Old draft"), 100);
+    let message = draft_message("diff", None, Some("Old draft"), 100);
     assert!(message.ends_with("The previous draft:\n<<<\nOld draft\n>>>"));
 }
 
 #[test]
 fn the_material_is_cut_at_the_limit_of_its_kind() {
     let whole = "€".repeat(60_000);
-    assert!(draft_message(&whole, None, 60_000).contains(&whole));
-    let message = draft_message(&whole, None, 1_000);
+    assert!(draft_message(&whole, None, None, 60_000).contains(&whole));
+    let message = draft_message(&whole, None, None, 1_000);
     assert!(message.contains("[Content truncated]"));
     assert!(message.chars().count() < 1_050);
+}
+
+#[test]
+fn a_long_text_of_somebody_else_takes_nothing_from_the_persons() {
+    let theirs = "€".repeat(60_000);
+    let message = draft_message("No, on Monday", Some(&theirs), None, 100);
+    assert!(message.starts_with("The text it answers, by somebody else:\n<<<\n€"));
+    assert!(message.ends_with("The material:\n<<<\nNo, on Monday\n>>>"));
+    assert!(message.chars().count() < 20_200);
 }
 
 #[test]

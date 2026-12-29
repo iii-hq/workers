@@ -33,7 +33,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 | Function | Input | What it does |
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
-| `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
+| `writing::draft` | `{ kind, text, answering?, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
 | `writing::kinds` | `{ scope? }` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults, asks }], refused: [{ id, function, worker, problem }], automatic_model, chosen_model, model_chosen, complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 | `writing::configuration-id` | `{}` | Internal: the id of the settings entry, `{ id }` |
@@ -55,6 +55,8 @@ With `previous_title`, the title a conversation has now, `text` is that conversa
 
 `kind` says what to write, as the id of a kind. A kind that no running worker brings is refused with `writing/unknown_kind`, unless the call has `instructions` that say what to write. When its `writing_kind` is invalid, it is refused even then. `text` is the material, such as a diff, notes or a conversation; over the limit of the kind, 60,000 characters when it names none, it keeps its start and its end. `instructions` are extra rules for this one call.
 
+`answering` is a text by somebody else that this one answers, for a kind of any worker. The model gets it apart from `text` and is told that only `text` is the person speaking; over 20,000 characters it keeps its start and its end.
+
 `previous` is a draft to change. `change` says how: `shorter`, or `again` for another version. Without `change`, the draft is changed to follow `instructions`.
 
 ### Everyday kinds
@@ -65,7 +67,7 @@ Five kinds belong to no single worker, so this one brings them: `email`, `messag
 iii call writing::draft kind=message text="tell the team the release waits until Thursday, one test is still red"
 ```
 
-`text` is the person's note of what to say. To answer somebody, send one JSON object instead, with their text in `answering` and the note in `my_words`, the last field: only `my_words` counts as the person speaking. An `email` starts with its subject and an `invitation` or `ticket` with its title, alone in the first line and with a blank line after it; an `email` that answers one has no subject. This worker sends nothing: the text goes back to whoever asked.
+`text` is the person's note of what to say. An `email` starts with its subject and an `invitation` or `ticket` with its title, alone in the first line and with a blank line after it; an `email` that answers one has no subject. This worker sends nothing: the text goes back to whoever asked.
 
 A worker that knows better, such as one for a single mail service, brings a kind with the same id, and that one counts while it runs.
 
@@ -158,7 +160,7 @@ The text goes to the provider of each model that is asked, through `llm-router`,
 
 `tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
 
-`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template, the everyday kinds and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
 
 ```bash
 III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
