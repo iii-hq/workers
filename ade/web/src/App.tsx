@@ -60,7 +60,7 @@ import {
   replaceHash,
   useHashRoute,
 } from '@/hooks/use-hash-route'
-import { useKeybindings } from '@/hooks/use-keybindings'
+import { insideDialog, useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
@@ -642,7 +642,10 @@ export function App({
     'panel.splitLeft': () => splitWorkspacePanel('left'),
     'panel.next': () => stepPaneFocus(1),
     'panel.previous': () => stepPaneFocus(-1),
-    'panel.full': toggleFullPane,
+    // A dialog keeps the panels behind it as they are.
+    'panel.full': () => {
+      if (!insideDialog(document.activeElement)) toggleFullPane()
+    },
     // Out of range is a no-op rather than a wrap: pressing 7 with four
     // workspaces open should do nothing, not land somewhere surprising.
     'workspace.selectByIndex': (index) => {

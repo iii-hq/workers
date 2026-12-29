@@ -233,13 +233,15 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: { mac: ['Ctrl+{'], other: ['Alt+{'] },
     keywords: ['panel', 'pane', 'focus', 'split'],
   },
-  // E for expand, on the go-to row: the same key brings the others back.
+  // E for expand, on the go-to row: the same key brings the others back. It
+  // spells nothing, and the panel to look at is often the one you type in.
   {
     id: 'panel.full',
     title: 'Expand panel, or show all panels',
     group: 'Workspace',
     scope: 'global',
     bindings: { mac: ['Ctrl+Cmd+E'], other: ['Alt+Shift+E'] },
+    firesWhileTyping: true,
     keywords: ['panel', 'pane', 'expand', 'maximize', 'zoom', 'full', 'width'],
   },
   {
