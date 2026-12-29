@@ -1108,7 +1108,7 @@ async fn install_plan_blocks_without_compose_and_when_deprecated() {
 #[tokio::test]
 async fn a_kit_installs_without_a_worker_this_computer_has_no_build_of() {
     let mut p = project();
-    p.registry.targets = vec!["riscv64gc-unknown-linux-gnu".into()];
+    p.registry.targets = vec!["wasm32-unknown-unknown".into()];
     publish_v1(&p);
     let plan = plan_download(&p, KIT).await.plan.unwrap();
     assert_eq!(plan.workers[0].action, WorkerAction::None);
@@ -1132,12 +1132,54 @@ async fn a_kit_installs_without_a_worker_this_computer_has_no_build_of() {
     // A later version of the worker that has one is offered as any other is.
     let lock = KitsLock::read(&p.env.lock_path).unwrap();
     assert_eq!(lock.kits[KIT].workers["kanban"], "^1.4");
+
+    // An update speaks of the worker that is new in it, and not again of the one the person was told of.
+    publish_v2(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    assert_eq!(plan.kind, PlanKind::Update);
+    let said: Vec<_> = plan.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        said.len() == 1 && said[0].starts_with("github "),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_the_project_has_is_missing_nothing_for_want_of_a_build() {
+    let mut p = project();
+    p.registry.targets = vec!["wasm32-unknown-unknown".into()];
+    publish_v1(&p);
+    let mut detail = p.registry.build_detail("1.0.0").unwrap();
+    detail.workers[0].no_build_for = Some("this-computer".into());
+    compose_declares(&p, "1.5.2", "1.5.2");
+    let lock = KitsLock::default();
+    for (installed, path, left) in [
+        (Some("1.5.2"), false, None),
+        (None, false, None),
+        (Some("0.9.0"), true, None),
+        (Some("0.9.0"), false, Some("it stays on 0.9.0")),
+    ] {
+        let mut view = super::plan::LocalView::load(&p.env, &lock, true);
+        let kanban = view.declared.get_mut("kanban").unwrap();
+        kanban.resolved = installed.map(String::from);
+        kanban.path = path;
+        let now = chrono::Utc::now();
+        let (plan, _) = super::plan::build_install_plan(&view, &p.registry, &detail, "latest", now)
+            .await
+            .unwrap();
+        assert_eq!(plan.workers[0].action, WorkerAction::None);
+        let said = plan.warnings.iter().find(|w| w.code == "worker_no_build");
+        assert_eq!(said.is_some(), left.is_some(), "{installed:?} {path}");
+        if let (Some(said), Some(left)) = (said, left) {
+            assert!(said.message.contains(left), "{}", said.message);
+        }
+    }
 }
 
 #[tokio::test]
 async fn a_worker_with_a_build_for_this_computer_is_added() {
     let mut p = project();
-    p.registry.targets = vec!["riscv64gc-unknown-linux-gnu".into(), env!("TARGET").into()];
+    p.registry.targets = vec!["wasm32-unknown-unknown".into(), env!("TARGET").into()];
     publish_v1(&p);
     let plan = plan_download(&p, KIT).await.plan.unwrap();
     assert_eq!(plan.workers[0].action, WorkerAction::Add);

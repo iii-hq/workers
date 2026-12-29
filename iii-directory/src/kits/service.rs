@@ -103,9 +103,9 @@ pub async fn resolve_version(
 /// doesn't answer is left for Compose to say.
 async fn mark_workers_without_a_build(registry: &dyn KitRegistry, detail: &mut KitDetail) {
     let host = env!("TARGET");
-    for w in &mut detail.workers {
+    let asked = detail.workers.iter_mut().map(|w| async move {
         let (Some("binary"), Some(version)) = (w.kind.as_deref(), w.resolved.as_deref()) else {
-            continue;
+            return;
         };
         let targets = registry
             .worker_targets(&w.name, version)
@@ -114,7 +114,8 @@ async fn mark_workers_without_a_build(registry: &dyn KitRegistry, detail: &mut K
         if !targets.is_empty() && !runs_on(host, &targets) {
             w.no_build_for = Some(host.to_string());
         }
-    }
+    });
+    futures_util::future::join_all(asked).await;
 }
 
 /// What the lock records as `requested`. An exact version installs exactly
