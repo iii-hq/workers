@@ -284,3 +284,119 @@ async fn the_next_device_rings_when_the_first_does_not_say_that_it_showed_it() {
     desk.hears(2, 10 * SECOND).await;
     assert_eq!(rings(&desk.heard()), ["desk", "laptop"]);
 }
+
+const SETTINGS_FN: &str = "notifications::settings::get";
+const SWITCHED_FN: &str = "notifications::on-settings-changed";
+
+/// `notifications`, as far as the harness sees it.
+struct Switches {
+    client: IIIClient,
+    /// `None`: it never answers.
+    how: Arc<Mutex<Option<&'static str>>>,
+    asked: Calls,
+}
+
+impl Switches {
+    async fn connect(bench: &Bench, how: Option<&'static str>) -> Self {
+        let client = register_worker(&bench.engine.url, worker_options("test-notifications"));
+        let how = Arc::new(Mutex::new(how));
+        let asked = Calls::default();
+        let (says, asks) = (how.clone(), asked.clone());
+        client.register_function(
+            SETTINGS_FN,
+            RegisterFunction::new_async(move |request: Value| {
+                let how = *says.lock().unwrap();
+                asks.lock().unwrap().push(request);
+                async move {
+                    let Some(how) = how else {
+                        tokio::time::sleep(60 * SECOND).await;
+                        return Ok(Value::Null);
+                    };
+                    let holds = json!({ "on": how == "loud", "by": "chat", "how": how });
+                    Ok::<_, iii_sdk::Error>(json!({ "session_id": CHAT, "holds": holds }))
+                }
+            }),
+        );
+        client.register_function(
+            SWITCHED_FN,
+            RegisterFunction::new(|event: Value| Ok::<_, iii_sdk::Error>(event)),
+        );
+        client
+            .wait_until_registered(5 * SECOND)
+            .await
+            .expect("notifications registered");
+        until("the harness observes the switches", 10 * SECOND, || {
+            client.is_observed(SWITCHED_FN)
+        })
+        .await;
+        Self { client, how, asked }
+    }
+
+    async fn switch(&self, how: &'static str) {
+        *self.how.lock().unwrap() = Some(how);
+        let event = json!({ "session_id": CHAT, "now": { "mode": "on" } });
+        call(&self.client, SWITCHED_FN, event).await;
+    }
+}
+
+// Prevents: a sound for a conversation that is off, and an approval nobody hears
+// of once it is on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_off_rings_once_when_it_is_switched_on() {
+    let Some(bench) = Bench::start(WorkerConfig::default()).await else {
+        return;
+    };
+    let switches = Switches::connect(&bench, Some("silent")).await;
+    let desk = Console::open(&bench, "desk", 0).await;
+
+    bench.gate.hold().await;
+    until("it is asked", 10 * SECOND, || {
+        !switches.asked.lock().unwrap().is_empty()
+    })
+    .await;
+    let asked = switches.asked.lock().unwrap()[0].clone();
+    assert_eq!(
+        (&asked["session_id"], &asked["topic"]),
+        (&json!(CHAT), &json!("needs-you"))
+    );
+    tokio::time::sleep(2 * SECOND).await;
+    assert_eq!(desk.heard(), Vec::<Value>::new());
+
+    // Called by hand, the target is not believed.
+    let by_hand = json!({ "observer_id": "o", "activation_id": "a", "function_id": SWITCHED_FN,
+                          "invocation_id": "i", "outcome": "ok", "output": {} });
+    let answer = desk.client.call(CallRequest {
+        function_id: harness::notices::ON_SWITCHED_ID.into(),
+        payload: by_hand,
+        action: None,
+        timeout_ms: Some(5_000),
+    });
+    assert_ne!(answer.await.unwrap_or_default()["ok"], true);
+
+    switches.switch("loud").await;
+    desk.hears(1, 10 * SECOND).await;
+    desk.says_it_showed(&desk.heard()[0]["notice"]).await;
+    switches.switch("loud").await;
+    tokio::time::sleep(4 * SECOND).await;
+    assert_eq!(rings(&desk.heard()), ["desk"]);
+
+    // Off again: it goes from the console.
+    switches.switch("silent").await;
+    desk.hears(2, 10 * SECOND).await;
+    assert_eq!(desk.heard()[1]["op"], "take-back");
+}
+
+// Prevents: a worker that hangs, and an approval that waits in silence for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_answer_it_rings_all_the_same() {
+    let Some(bench) = Bench::start(WorkerConfig::default()).await else {
+        return;
+    };
+    let _switches = Switches::connect(&bench, None).await;
+    let desk = Console::open(&bench, "desk", 0).await;
+    bench.gate.hold().await;
+    desk.hears(1, 6 * SECOND).await;
+    let event = &desk.heard()[0];
+    assert_eq!(rings(&desk.heard()), ["desk"]);
+    assert!(event["notice"].get("quiet").is_none());
+}

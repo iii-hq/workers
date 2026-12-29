@@ -1,10 +1,11 @@
 import { Bell, X } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Tray } from '@/components/ui/TrayButton'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  coversQuestions,
   type KeptSwitch,
   topicName,
   useChatSwitch,
@@ -50,8 +51,11 @@ function markSeen(sessionId: string, atMs: number): void {
  * one press takes it back. It stays until the person has said either.
  */
 export function AgentSwitched({ sessionId }: { sessionId: string }) {
-  const { notifications } = useKnownChatCapabilities()
-  const { value, error, set } = useChatSwitch(sessionId, notifications)
+  const { notifications, quietNotices } = useKnownChatCapabilities()
+  const { value, error, set, silenceQuestions } = useChatSwitch(
+    sessionId,
+    notifications,
+  )
   const [closed, setClosed] = useState<{ id: string; atMs: number } | null>(
     null,
   )
@@ -89,6 +93,48 @@ export function AgentSwitched({ sessionId }: { sessionId: string }) {
           <X aria-hidden />
         </IconButton>
       </div>
+      {quietNotices && kept.questions !== undefined && coversQuestions(kept) ? (
+        <Questions
+          key={kept.atMs}
+          silent={kept.questions}
+          onYes={() => void silenceQuestions()}
+        />
+      ) : null}
     </Tray>
+  )
+}
+
+/** Until then a press was meant for what was there before. */
+const SETTLED_MS = 700
+
+/**
+ * Whether questions are meant too, which an agent can't say for the person. The
+ * words are always these, whatever the agent wrote, and it never takes the
+ * focus: whoever is typing goes on typing.
+ */
+function Questions({ silent, onYes }: { silent: boolean; onYes: () => void }) {
+  const since = useRef(Number.POSITIVE_INFINITY)
+  useEffect(() => {
+    since.current = performance.now()
+  }, [])
+  return (
+    <div className="flex min-h-9 items-center gap-2 py-1 pr-1.5 pl-9 text-sm">
+      <p className="min-w-0 flex-1 text-ink-faint">
+        {silent
+          ? 'Questions are silent too'
+          : 'Also silence questions and approvals of this chat?'}
+      </p>
+      {silent ? null : (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            if (performance.now() - since.current >= SETTLED_MS) onYes()
+          }}
+        >
+          Yes
+        </Button>
+      )}
+    </div>
   )
 }

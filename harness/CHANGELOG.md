@@ -8,6 +8,10 @@
   { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
   is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
   once the wait is over or the person writes. There is nothing to press or to type into.
+- **What is switched off in `notifications` also covers the harness's own notices.** Before it tells the person that a
+  chat needs them, failed, stands at a limit or is done, the harness asks `notifications::settings::get` how. What is
+  silent makes no notice, what is `quiet` shows in open consoles without a sound, and what still waits when it is
+  switched on is told then, once. Without that worker, or without an answer within a second, everything is told as before.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

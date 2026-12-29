@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use iii_notifications::bus::{Answer, Bus, Event, Outgoing};
 use iii_notifications::caller::Caller;
+use iii_notifications::console::Console;
 use iii_notifications::functions::{Notifications, SendRequest, Told};
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -105,7 +106,7 @@ impl World {
             chats: chats.map(|(id, chat)| (id.to_string(), chat)).into(),
             ..Made::default()
         });
-        let all = Notifications::new(made.clone());
+        let all = Notifications::new(made.clone(), console(), false);
         Self { made, all }
     }
 
@@ -126,6 +127,12 @@ impl World {
         let set = self.all.chat_set(agent(chat), entry).await;
         set.map(|_| ()).map_err(|refusal| refusal.code)
     }
+}
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn console() -> Console {
+    Console::new(|| Some(TOKEN.to_string()))
 }
 
 fn agent(chat: &str) -> Caller {
@@ -587,7 +594,7 @@ async fn the_settings_of_a_chat_go_with_it() {
 async fn a_write_in_between_loses_neither_what_it_said_nor_the_devices() {
     let world = World::new();
     world.here().await;
-    let other = Notifications::new(world.made.clone());
+    let other = Notifications::new(world.made.clone(), console(), false);
     let request = json!({ "title": "Theirs", "urgency": "urgent" });
     let request: SendRequest = serde_json::from_value(request).unwrap();
     other.send(program(), request).await.unwrap();
@@ -599,4 +606,118 @@ async fn a_write_in_between_loses_neither_what_it_said_nor_the_devices() {
     let told = world.made.told();
     assert!(told.iter().any(|it| it["ring"] == "mac"), "{told:?}");
     assert_eq!(world.all.desk.open().await.unwrap().len(), 2);
+}
+
+async fn how(world: &World, chat: &str, topic: &str) -> Value {
+    let request = json!({ "session_id": chat, "topic": topic });
+    let request = serde_json::from_value(request).unwrap();
+    let answer = world.all.settings_get(program(), request).await.unwrap();
+    json!(answer.holds.how)
+}
+
+#[tokio::test]
+async fn a_switch_without_the_console_leaves_questions_loud() {
+    let world = World::new();
+    let wrong = TOKEN.replace("f0", "f1");
+    for token in [None, Some(""), Some(wrong.as_str())] {
+        let off = json!({
+            "mode": "off", "session_id": "main", "questions": true, "console_token": token,
+        });
+        set(&world, program(), off).await.unwrap();
+        assert_eq!(how(&world, "main", "needs-you").await, "loud", "{token:?}");
+        assert_eq!(how(&world, "main", "done").await, "silent");
+    }
+    let off = json!({
+        "mode": "off", "session_id": "main", "questions": true, "console_token": TOKEN,
+    });
+    set(&world, program(), off).await.unwrap();
+    for chat in ["main", "side", "child"] {
+        assert_eq!(how(&world, chat, "needs-you").await, "silent", "{chat}");
+    }
+}
+
+#[tokio::test]
+async fn an_agents_off_leaves_questions_on_screen_until_the_person_says_yes() {
+    let world = World::new();
+    let yes = |at: i64, token: &str, caller: Caller| {
+        let request = json!({ "session_id": "main", "at_ms": at, "console_token": token });
+        let request = serde_json::from_value(request).unwrap();
+        let all = world.all.clone();
+        async move {
+            all.settings_questions(caller, request)
+                .await
+                .map(|it| json!(it))
+        }
+    };
+    world
+        .chat_set("main", json!({ "mode": "off" }))
+        .await
+        .unwrap();
+    assert_eq!(how(&world, "side", "needs-you").await, "quiet");
+    let at = world.made.told()[0]["set_by"]["at_ms"].as_i64().unwrap();
+    assert!(yes(at, "", program()).await.is_err());
+    assert!(yes(at, TOKEN, agent("main")).await.is_err());
+    assert_eq!(world.made.told(), [] as [Value; 0]);
+    yes(at - 1, TOKEN, program()).await.unwrap();
+    assert_eq!(
+        how(&world, "main", "needs-you").await,
+        "quiet",
+        "another switch"
+    );
+    let answer = yes(at, TOKEN, program()).await.unwrap();
+    assert_eq!(answer["chat"]["questions"], true);
+    assert_eq!(world.made.told()[0]["questions"], true);
+    assert_eq!(how(&world, "main", "failed").await, "silent");
+    // The agent switches again, and nobody was asked about that.
+    let but = json!({ "mode": "off", "except": [{ "topic": "a" }] });
+    world.chat_set("main", but).await.unwrap();
+    assert_eq!(how(&world, "main", "needs-you").await, "quiet");
+}
+
+#[tokio::test]
+async fn the_token_goes_nowhere() {
+    let world = World::new();
+    for token in [TOKEN.to_string(), TOKEN.replace("f0", "f1")] {
+        let off = json!({ "mode": "off", "all": true, "questions": true, "console_token": token });
+        let off = serde_json::from_value(off).unwrap();
+        let answer = world.all.settings_set(program(), off).await.unwrap();
+        let bad = json!({ "mode": "off", "console_token": token });
+        let bad = serde_json::from_value(bad).unwrap();
+        let refusal = world.all.settings_set(program(), bad).await.unwrap_err();
+        let seen = format!(
+            "{}{refusal:?}{:?}{:?}",
+            json!(answer),
+            world.made.told(),
+            world.made.state.lock().unwrap(),
+        );
+        assert!(!seen.contains(&token[..12]), "{seen}");
+    }
+}
+
+/// Where questions stay loud, an agent takes no sound from them, and the
+/// console's word still silences them.
+#[tokio::test]
+async fn questions_stay_loud_until_the_console_says_that_they_are_meant() {
+    for (stay_loud, before) in [(false, "quiet"), (true, "loud")] {
+        let mut world = World::new();
+        world.all = Notifications::new(world.made.clone(), console(), stay_loud);
+        let off = json!({ "mode": "off" });
+        let answer = json!(world.chat_set("main", off).await.unwrap());
+        assert_eq!(answer["questions"], before);
+        let how = async |topic: &str| {
+            let get = json!({ "session_id": "main", "topic": topic });
+            let get = serde_json::from_value(get).unwrap();
+            json!(world.all.settings_get(program(), get).await.unwrap())["holds"]["how"].clone()
+        };
+        for topic in ["needs-you", "failed", "limit"] {
+            assert_eq!(how(topic).await, before, "{topic} {stay_loud}");
+        }
+        assert_eq!(how("done").await, "silent");
+        let yes = json!({ "session_id": "main", "at_ms": answer["chat"]["set_by"]["at_ms"],
+                          "console_token": TOKEN });
+        let yes = serde_json::from_value(yes).unwrap();
+        let answer = world.all.settings_questions(program(), yes).await.unwrap();
+        assert_eq!(json!(answer)["questions"], "silent");
+        assert_eq!(how("needs-you").await, "silent");
+    }
 }

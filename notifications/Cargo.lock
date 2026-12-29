@@ -646,6 +646,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-console-token"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,6 +702,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "iii-console-token",
  "iii-function-titles",
  "iii-helpers",
  "iii-sdk",

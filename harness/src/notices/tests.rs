@@ -3,11 +3,13 @@
 //! milliseconds since [`T0`].
 
 use super::decide::{Action, Event, Items, Presence, Run, State, Waiting, decide};
+use super::loudness::How;
 use super::*;
 use crate::needs_you::{ItemKind, Need};
 
 mod asks;
 mod news;
+mod off;
 mod rest;
 mod restarts;
 mod sequences;
@@ -27,6 +29,12 @@ struct World {
     /// Which devices are awake: they say `shown` at once when they are asked
     /// to ring, and to whatever every console has to show.
     awake: Vec<&'static str>,
+    /// What `notifications` says is off; of all else, that it is on.
+    off: Vec<(&'static str, Kind, How)>,
+    /// `notifications` is not there.
+    alone: bool,
+    /// About these it gives no answer.
+    mute: Vec<(&'static str, Kind)>,
     log: Vec<(i64, Action)>,
 }
 
@@ -35,6 +43,9 @@ fn world() -> World {
         state: State::default(),
         now: 0,
         awake: Vec::new(),
+        off: Vec::new(),
+        alone: false,
+        mute: Vec::new(),
         log: Vec::new(),
     }
 }
@@ -46,15 +57,46 @@ impl World {
         while let Some(event) = events.get(heard).cloned() {
             heard += 1;
             assert!(heard < 200, "answers without end: {:?}", self.log.last());
-            let state = std::mem::take(&mut self.state);
-            let (state, actions) = decide(state, event, T0 + self.now);
-            self.state = state;
+            let actions = self.step(event);
             for action in actions {
                 events.extend(self.shown_by(&action));
                 self.log.push((self.now, action));
             }
         }
         self
+    }
+
+    /// As [`super::step_locked`] does it, with [`Self::off`] for an answer.
+    fn step(&mut self, event: Event) -> Vec<Action> {
+        let mut answers = Answers::default();
+        for _ in 0..10 {
+            let mut state = self.state.clone();
+            state.answers = answers;
+            let (mut state, actions) = decide(state, event.clone(), T0 + self.now);
+            answers = std::mem::take(&mut state.answers);
+            if answers.missing().is_empty() {
+                self.state = state;
+                return actions;
+            }
+            let mut failed = false;
+            for (chat, kind) in answers.missing().clone() {
+                let off = self.off.iter().find(|(c, k, _)| *c == chat && *k == kind);
+                let how = off.map_or(How::Loud, |(_, _, how)| *how);
+                let mute = self.alone || self.mute.iter().any(|(c, k)| *c == chat && *k == kind);
+                failed |= mute;
+                answers.learn((chat, kind), (!mute).then_some(how));
+            }
+            if failed {
+                answers.give_up();
+            }
+        }
+        panic!("it asks without end: {event:?}");
+    }
+
+    /// Something was switched: `off` is what is off now.
+    fn switch(&mut self, off: &[(&'static str, Kind, How)]) -> &mut Self {
+        self.off = off.to_vec();
+        self.hear(Event::Switched)
     }
 
     /// The clock is set back. The timer that runs notices it when it fires.

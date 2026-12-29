@@ -9,6 +9,7 @@ import { getIiiClient } from '@/lib/iii-client'
 
 const GET = 'notifications::settings::get'
 const SET = 'notifications::settings::set'
+const QUESTIONS = 'notifications::settings::questions'
 const ON_CHANGED = 'notifications::on-settings-changed'
 const WATCH_FN = 'ade::notification-switch-watch'
 
@@ -32,6 +33,8 @@ export interface Switch {
 /** With who set it: an agent, or the app or a program. */
 export interface KeptSwitch extends Switch {
   byAgent: boolean
+  /** Its questions and approvals are silent too. Absent: the worker doesn't know. */
+  questions?: boolean
   atMs: number
   /** What stood there before an agent set this. */
   before?: Switch
@@ -45,6 +48,8 @@ export interface ChatSwitch {
   on: boolean
   /** Its project says something of its own. */
   project: boolean
+  /** Its questions and approvals still make a sound. */
+  questionsRing: boolean
 }
 
 export interface SwitchChange {
@@ -52,6 +57,8 @@ export interface SwitchChange {
   projectId?: string
   before?: KeptSwitch
   now: Switch
+  /** Its questions and approvals are silent too. */
+  questions: boolean
   byAgent: boolean
 }
 
@@ -79,23 +86,34 @@ function parseSwitch(value: unknown): Switch | undefined {
 
 function parseKept(value: unknown): KeptSwitch | undefined {
   const parsed = parseSwitch(value)
-  const { agent, at_ms } = record(record(value).set_by)
+  const { agent, console: viaConsole, at_ms } = record(record(value).set_by)
   const before = parseSwitch(record(value).before)
   return (
     parsed && {
       ...parsed,
       byAgent: agent === true,
+      // A worker that can keep questions apart says of every entry whether it
+      // came through a console, and `questions` only where it is true.
+      ...(typeof viaConsole === 'boolean'
+        ? { questions: record(value).questions === true }
+        : {}),
       atMs: typeof at_ms === 'number' ? at_ms : 0,
       ...(before ? { before } : {}),
     }
   )
 }
 
+/** Of questions and approvals it says that they are off. */
+export function coversQuestions({ mode, except }: Switch): boolean {
+  const named = except.some(({ topic }) => topic === 'needs-you')
+  return mode === 'off' ? !named : mode === 'on' && named
+}
+
 const saysNothing = ({ mode, except }: Switch) =>
   mode === 'inherit' && except.length === 0
 
 export function parseChatSwitch(value: unknown): ChatSwitch {
-  const { session_id, chat, project, holds } = record(value)
+  const { session_id, chat, project, holds, questions } = record(value)
   const kept = parseKept(chat)
   const own = parseSwitch(project)
   return {
@@ -103,11 +121,13 @@ export function parseChatSwitch(value: unknown): ChatSwitch {
     ...(kept ? { chat: kept } : {}),
     on: record(holds).on !== false,
     project: own !== undefined && !saysNothing(own),
+    questionsRing: questions === undefined || questions === 'loud',
   }
 }
 
 export function parseSwitchChange(value: unknown): SwitchChange | null {
-  const { session_id, project_id, before, now, set_by } = record(value)
+  const { session_id, project_id, before, now, questions, set_by } =
+    record(value)
   const parsed = parseSwitch(now)
   if (!parsed) return null
   const kept = parseKept(before)
@@ -116,6 +136,7 @@ export function parseSwitchChange(value: unknown): SwitchChange | null {
     ...(typeof project_id === 'string' ? { projectId: project_id } : {}),
     ...(kept ? { before: kept } : {}),
     now: parsed,
+    questions: questions === true,
     byAgent: record(set_by).agent === true,
   }
 }
@@ -138,24 +159,32 @@ export function topicName(topic: string): string {
 
 /** The switches this page has set: it needs no word that somebody did. */
 const own = new Set<string>()
-const nameOf = (where: object, { mode, except }: Switch) =>
-  JSON.stringify([where, mode, except.map(({ topic }) => topic)])
+const nameOf = (where: object, { mode, except }: Switch, questions: boolean) =>
+  JSON.stringify([where, mode, except.map(({ topic }) => topic), questions])
+function isOwn(name: string): void {
+  own.add(name)
+  setTimeout(() => own.delete(name), 10_000)
+}
 
 export type Where =
   | { session_id: string }
   | { project_id: string }
   | { all: true }
 
+export interface Setting {
+  /** An agent may decide there again, after the person took back what it set. */
+  agentMay?: boolean
+  /** The person means questions and approvals too. */
+  questions?: boolean
+}
+
 export async function setSwitch(
   where: Where,
   { mode, except }: Switch,
-  /** An agent may decide there again, after the person took back what it set. */
-  agentMay = false,
+  { agentMay = false, questions = false }: Setting = {},
 ): Promise<ChatSwitch> {
   const client = await getIiiClient()
-  const name = nameOf(where, { mode, except })
-  own.add(name)
-  setTimeout(() => own.delete(name), 10_000)
+  isOwn(nameOf(where, { mode, except }, questions))
   const answer = await client.call(SET, {
     ...where,
     mode,
@@ -164,19 +193,35 @@ export async function setSwitch(
       ...(says ? { says } : {}),
     })),
     ...(agentMay ? { agent_may: true } : {}),
+    ...(questions ? { questions: true } : {}),
   })
   return parseChatSwitch(answer)
 }
 
+/**
+ * A yes in the console that questions and approvals are meant too, for the switch
+ * they saw (`kept`) and no other.
+ */
+async function silenceQuestions(
+  sessionId: string,
+  kept: KeptSwitch,
+): Promise<ChatSwitch> {
+  const client = await getIiiClient()
+  isOwn(nameOf({ session_id: sessionId }, kept, true))
+  return parseChatSwitch(
+    await client.call(QUESTIONS, { session_id: sessionId, at_ms: kept.atMs }),
+  )
+}
+
 /** Whether this page made the change, so that its answer is in sight already. */
 export function isOwnChange(change: SwitchChange): boolean {
-  const { sessionId, projectId, now } = change
+  const { sessionId, projectId, now, questions } = change
   const where: Where = sessionId
     ? { session_id: sessionId }
     : projectId
       ? { project_id: projectId }
       : { all: true }
-  return own.has(nameOf(where, now))
+  return own.has(nameOf(where, now, questions))
 }
 
 /** Every change, whoever made it. */
@@ -210,7 +255,9 @@ export interface UsedSwitch {
   value: ChatSwitch | null
   /** It could not be read or written, in words. */
   error: string | null
-  set: (next: Switch, agentMay?: boolean) => Promise<void>
+  set: (next: Switch, how?: Setting) => Promise<void>
+  /** Questions and approvals too, for the switch this shows. */
+  silenceQuestions: () => Promise<void>
 }
 
 /** A read that failed is tried again after this. */
@@ -274,24 +321,28 @@ export function useChatSwitch(sessionId: string, active: boolean): UsedSwitch {
     }
   }, [sessionId, active])
 
+  const write = useCallback(async (writing: () => Promise<ChatSwitch>) => {
+    asked.current += 1
+    const mine = asked.current
+    try {
+      const answer = await writing()
+      if (mine !== asked.current) return
+      setValue(answer)
+      setError(null)
+    } catch {
+      setError('This was not saved. Try again in a moment.')
+    }
+  }, [])
+  // Of a side chat its main chat, which is what the change is said of.
+  const main = value?.id ?? sessionId
+  const kept = value?.chat
   const set = useCallback(
-    async (next: Switch, agentMay = false) => {
-      asked.current += 1
-      const mine = asked.current
-      try {
-        const answer = await setSwitch(
-          { session_id: sessionId },
-          next,
-          agentMay,
-        )
-        if (mine !== asked.current) return
-        setValue(answer)
-        setError(null)
-      } catch {
-        setError('This was not saved. Try again in a moment.')
-      }
-    },
-    [sessionId],
+    (next: Switch, how?: Setting) =>
+      write(() => setSwitch({ session_id: main }, next, how)),
+    [main, write],
   )
-  return { value, error, set }
+  const silence = useCallback(async () => {
+    if (kept) await write(() => silenceQuestions(main, kept))
+  }, [main, kept, write])
+  return { value, error, set, silenceQuestions: silence }
 }

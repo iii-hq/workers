@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio::task::JoinSet;
 
 use crate::bus::EngineBus;
+use crate::console::Console;
 use crate::functions::{self, Notifications};
 
 /// Called by session-manager when a session and what is in it are gone.
@@ -52,8 +53,10 @@ impl BootHandle {
     }
 }
 
-pub fn start(iii: Arc<IIIClient>) -> BootHandle {
-    let all = Notifications::new(Arc::new(EngineBus::new(iii.clone())));
+/// `stay_loud`: questions of a chat keep their sound when its agent switches it off.
+pub fn start(iii: Arc<IIIClient>, stay_loud: bool) -> BootHandle {
+    let console = Console::new(iii_console_token::read);
+    let all = Notifications::new(Arc::new(EngineBus::new(iii.clone())), console, stay_loud);
     let mut functions = functions::register(&iii, &all);
     functions.push(register_session_deleted(&iii, &all));
 

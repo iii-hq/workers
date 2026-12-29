@@ -21,3 +21,4 @@ rules:
   - notifications::chat::set
   # Another chat, a project or everything: the person, in the settings.
   - '!notifications::settings::set'
+  - '!notifications::settings::questions'

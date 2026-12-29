@@ -43,6 +43,8 @@ export interface Notice {
   news: number
   /** The chats of one notice for several that are done. */
   chats?: string[]
+  /** The person wants no sound for it: a toast, and no notice of the system. */
+  quiet?: true
   told?: Told
 }
 
@@ -100,7 +102,8 @@ const record = (value: unknown): Raw =>
 
 /** `null` for one this console doesn't know how to show. */
 export function parseNotice(value: unknown): Notice | null {
-  const { id, session_id, kind, asks, revision, news, chats } = record(value)
+  const { id, session_id, kind, asks, revision, news, chats, quiet } =
+    record(value)
   const known = KINDS.find((name) => name === kind)
   if (
     typeof id !== 'string' ||
@@ -120,6 +123,7 @@ export function parseNotice(value: unknown): Notice | null {
     revision,
     news: typeof news === 'number' ? Math.min(news, revision) : revision,
     ...(ids.length > 1 ? { chats: ids } : {}),
+    ...(quiet === true ? { quiet } : {}),
   }
 }
 

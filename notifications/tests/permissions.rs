@@ -14,7 +14,8 @@ const FREE: [&str; 5] = [
     "notifications::settings::get",
     "notifications::chat::set",
 ];
-const REFUSED: [&str; 8] = [
+const REFUSED: [&str; 9] = [
+    "notifications::settings::questions",
     "notifications::settings::set",
     "notifications::on-settings-changed",
     "notifications::present",
@@ -65,7 +66,8 @@ fn both_files_let_agents_tell_the_person_and_speak_for_no_device() {
 #[tokio::test]
 async fn no_function_is_forgotten() {
     let functions =
-        iii_function_titles::registered(async |iii| iii_notifications::boot::start(iii)).await;
+        iii_function_titles::registered(async |iii| iii_notifications::boot::start(iii, false))
+            .await;
     for id in functions.keys() {
         let decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
         assert!(decided.clone().any(|known| known == id), "{id}");

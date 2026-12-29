@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::decide::{Action, DAY_MS, Ended, PATIENCE_MS, State};
+use super::loudness::How;
 use super::{Asks, Kind, Notice};
 use crate::needs_you::ItemKind;
 
@@ -23,8 +24,16 @@ pub(super) struct Open {
     /// Consoles were told of it, so they have to be told when it goes. One that
     /// was on screen all along is not.
     pub out: bool,
-    /// Somebody made the sound, or is asked to.
+    /// Somebody made the sound, or is asked to; or there is none to make.
     pub rang: bool,
+    /// There was none to make because it is off: it is due when it is switched on,
+    /// unless somebody noticed it before.
+    #[serde(default)]
+    pub owed: bool,
+    /// Which device was asked for the sound when it was switched off, and for
+    /// which revision: it may say afterwards that it made it.
+    #[serde(default)]
+    pub late: Option<(String, u64)>,
     pub asked: Option<Asked>,
     /// The devices that were asked and never said that they showed it.
     pub tried: BTreeSet<String>,
@@ -50,6 +59,8 @@ impl Open {
             notice,
             out: false,
             rang: false,
+            owed: false,
+            late: None,
             asked: None,
             tried: BTreeSet::new(),
             asks: BTreeMap::new(),
@@ -96,10 +107,20 @@ impl State {
             .collect();
         for (chat, due) in due {
             self.patience.remove(&chat);
+            let how = self.how(&chat, Kind::NeedsYou);
+            self.is_hushed(&chat, how);
+            if how == How::Silent {
+                // It stays as new as it is, for when it is switched on.
+                continue;
+            }
             if let Some(items) = self.waits.get(&chat).cloned() {
                 self.is_told(&chat, &items, now);
             }
+            if how == How::Quiet {
+                self.action_makes_no_sound(&chat, now);
+            }
             let open = self.open_for(&chat, Kind::NeedsYou, due - PATIENCE_MS, now, actions);
+            self.open[open].notice.quiet = how == How::Quiet;
             self.tell(open, now, actions);
         }
         // Nobody said how the run ended: in doubt it is a finding.
@@ -123,9 +144,14 @@ impl State {
             .collect();
         for (chat, ended) in due {
             self.ended.remove(&chat);
-            // After a day it is no news any more.
-            if ended.at + DAY_MS > now {
+            let how = self.how(&chat, ended.kind);
+            if how == How::Silent {
+                // An earlier one of the conversation is no longer true either.
+                self.seen(&chat, i64::MAX, now, actions);
+            } else if ended.at + DAY_MS > now {
+                // After a day it is no news any more.
                 let open = self.open_for(&chat, ended.kind, ended.at, now, actions);
+                self.open[open].notice.quiet = how == How::Quiet;
                 self.tell(open, now, actions);
             }
         }
@@ -144,7 +170,7 @@ impl State {
         let mut chats = BTreeMap::new();
         for (chat, at) in ready {
             self.ended.remove(&chat);
-            if self.is_on_screen(&chat, now) {
+            if self.is_on_screen(&chat, now) || self.how(&chat, Kind::Done) != How::Loud {
                 self.seen(&chat, i64::MAX, now, actions);
             } else if at + DAY_MS > now {
                 chats.insert(chat, at);
@@ -216,12 +242,22 @@ impl State {
         now: i64,
         actions: &mut Vec<Action>,
     ) -> usize {
-        let own = |open: &Open| open.notice.members() == [chat.to_owned()];
-        if let Some(open) = self.open.iter().position(own) {
+        // Where something waits without a sound, how a turn ended stands beside
+        // it, whichever came first: neither may take the other's sound along.
+        let beside = kind == Kind::NeedsYou && self.hushed.contains(chat);
+        let waits = self.needs_you(chat).filter(|_| kind == Kind::NeedsYou);
+        let own = |open: &Open| {
+            open.notice.members() == [chat.to_owned()]
+                && open.notice.kind != Kind::NeedsYou
+                && (open.notice.quiet || !beside)
+        };
+        if let Some(open) = waits.or_else(|| self.open.iter().position(own)) {
             self.renew(open, kind, at, now);
             return open;
         }
-        self.leave(chat, i64::MAX, None, now, actions);
+        if !beside {
+            self.leave(chat, i64::MAX, None, now, actions);
+        }
         let asks = self.asks(chat, kind);
         let revision = self.bump(now);
         self.open.push(Open::new(Notice {
@@ -233,6 +269,7 @@ impl State {
             news: revision,
             at_ms: at,
             chats: Vec::new(),
+            quiet: false,
         }));
         self.open.len() - 1
     }
@@ -255,6 +292,7 @@ impl State {
         notice.revision = revision;
         notice.news = revision;
         notice.at_ms = at;
+        notice.quiet = false;
         *open = Open::new(notice);
         open.out = out;
         if kind == Kind::Done {
@@ -299,7 +337,7 @@ impl State {
     }
 
     /// It changed where it is shown, and nobody is told.
-    fn changed(&self, open: usize, actions: &mut Vec<Action>) {
+    pub(super) fn changed(&self, open: usize, actions: &mut Vec<Action>) {
         let open = &self.open[open];
         if open.out {
             actions.push(Action::Show {
@@ -318,8 +356,14 @@ impl State {
 
     /// Something waits in `chat`, and nobody is to be rung for it now.
     pub(super) fn show_silently(&mut self, chat: &str, now: i64, actions: &mut Vec<Action>) {
+        let how = self.how(chat, Kind::NeedsYou);
+        self.is_hushed(chat, how);
+        if how == How::Silent {
+            return;
+        }
         let open = self.open_for(chat, Kind::NeedsYou, now, now, actions);
         let open = &mut self.open[open];
+        open.notice.quiet = how == How::Quiet;
         open.out = true;
         open.rang = true;
         actions.push(Action::Show {
@@ -367,7 +411,7 @@ impl State {
     }
 
     /// The conversations of a notice that `stays`; without any, it goes.
-    fn keep_only(
+    pub(super) fn keep_only(
         &mut self,
         open: usize,
         stays: impl Fn(&Open, &str) -> bool,

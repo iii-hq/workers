@@ -18,7 +18,8 @@ pub const SHOWN_DESC: &str = "Internal: a console showed notice { id, revision }
 pub const LIST_ID: &str = "harness::notices::list";
 pub const LIST_DESC: &str = "Internal: the notices that are open, { notices, revision }, the last changed one last: \
      { id, session_id, kind: needs-you | done | failed | limit, asks?: approval | input, \
-     revision, news, at_ms, chats? }. asks says what a needs-you waits for. news is the revision that \
+     revision, news, at_ms, chats?, quiet? }. quiet: consoles show it without a sound and without a \
+     notice of the system. asks says what a needs-you waits for. news is the revision that \
      last brought something new: a notice closed or rung at that one or later stays so. chats names \
      the conversations of a bundle of done ones. A notice holds no title and no word of a conversation.";
 pub const ON_CHANGED_FN: &str = "harness::notices::on-changed";
@@ -29,7 +30,9 @@ pub const ON_CHANGED_DESC: &str = "A notice has to be shown (op show) or has to 
      only: agents cannot observe it.";
 
 /// What a notice is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// Something in it waits on the person.
@@ -79,6 +82,10 @@ pub struct Notice {
     /// The conversations of a bundle of `done` ones; absent for one alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<String>,
+    /// Notifications are off there: a console shows it without a sound and without
+    /// a notice of the system.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 impl Notice {

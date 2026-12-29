@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::loudness::Answers;
 use super::open::Open;
 use super::rest;
 use super::{Kind, Notice, Shows};
@@ -99,6 +100,9 @@ pub(crate) enum Event {
     Restarted {
         waits: Vec<(String, Items)>,
     },
+    /// The person or an agent switched something on or off, for whichever
+    /// conversation.
+    Switched,
     /// A time has come.
     Tick,
 }
@@ -183,8 +187,14 @@ pub(crate) struct State {
     /// The conversations with something new that waits, and until when a quick
     /// answer still spares the notice.
     pub(super) patience: BTreeMap<String, i64>,
+    /// The conversations whose waiting makes no sound, because that is off. How a
+    /// turn ends in them isn't held back for it.
+    pub(super) hushed: BTreeSet<String>,
     pub(super) ended: BTreeMap<String, Ended>,
     pub(super) open: Vec<Open>,
+    /// What this step knows of what is off ([`super::loudness`]).
+    #[serde(skip)]
+    pub(crate) answers: Answers,
     #[serde(skip)]
     pub(super) devices: BTreeMap<String, Device>,
     /// The last word on each schedule, and when it came.
@@ -303,7 +313,7 @@ impl State {
     /// Something waits in the conversation: that it needs the person is told
     /// already, and how its turn ended when that is settled.
     pub(super) fn is_held(&self, chat: &str) -> bool {
-        self.waits.contains_key(chat)
+        self.waits.contains_key(chat) && !self.hushed.contains(chat)
     }
 
     /// Done, with nothing to wait for but the others.
@@ -381,24 +391,39 @@ impl State {
                     self.waits_now(chat, items, now, actions);
                 }
                 self.restarted(now);
+                // It may have been switched while nobody was here to hear of it.
+                self.switched_all(now, actions);
             }
+            Event::Switched => self.switched(now, actions),
             Event::Tick => {}
         }
     }
 
-    fn waits_now(&mut self, chat: String, items: Items, now: i64, actions: &mut Vec<Action>) {
+    /// Nobody heard of `items`, and their notice goes: should they come back,
+    /// they are as new as they were.
+    pub(super) fn is_unheard(&mut self, chat: &str, items: &Items) {
+        for (id, waiting) in items {
+            self.told.remove(&told_as(id, waiting));
+        }
+        self.action_was_unheard(chat);
+    }
+
+    pub(super) fn waits_now(
+        &mut self,
+        chat: String,
+        items: Items,
+        now: i64,
+        actions: &mut Vec<Action>,
+    ) {
         if items.is_empty() {
             let Some(before) = self.waits.remove(&chat) else {
                 return;
             };
             self.patience.remove(&chat);
+            self.hushed.remove(&chat);
             if let Some(at) = self.needs_you(&chat) {
-                if self.nobody_heard(at) {
-                    // Should it come back, it is as new as it was.
-                    for (id, waiting) in &before {
-                        self.told.remove(&told_as(id, waiting));
-                    }
-                    self.action_was_unheard(&chat);
+                if self.nobody_heard(at) || self.is_owed(at) {
+                    self.is_unheard(&chat, &before);
                 }
                 self.close(at, now, actions);
             }

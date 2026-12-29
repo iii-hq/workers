@@ -5,15 +5,16 @@ use serde_json::{Value, json};
 
 use crate::functions::{
     CHAT_SET_FN, CLOSE_FN, LIST_FN, ON_CHANGED_FN, ON_SETTINGS_CHANGED_FN, PRESENT_FN, SEND_FN,
-    SETTINGS_GET_FN, SETTINGS_SET_FN, SHOWN_FN, WITHDRAW_FN,
+    SETTINGS_GET_FN, SETTINGS_QUESTIONS_FN, SETTINGS_SET_FN, SHOWN_FN, WITHDRAW_FN,
 };
 
-const TITLES: [(&str, &str); 11] = [
+const TITLES: [(&str, &str); 12] = [
     (SEND_FN, "Send you a notification"),
     (WITHDRAW_FN, "Take a notification back"),
     (LIST_FN, "Read open notifications"),
     (SETTINGS_GET_FN, "Read notification settings"),
     (SETTINGS_SET_FN, "Change notification settings"),
+    (SETTINGS_QUESTIONS_FN, "Silence a chat's questions too"),
     (CHAT_SET_FN, "Switch a chat's notifications"),
     (PRESENT_FN, "Say that a device is there"),
     (SHOWN_FN, "Say that a notification was shown"),

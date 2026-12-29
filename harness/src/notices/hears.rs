@@ -21,6 +21,10 @@ pub const ON_RUN_ID: &str = "harness::notices::on-run";
 const RUN_FN: &str = "cron::on-run";
 /// A `cron` that has this one says how a run ended.
 const RUNS_FN: &str = "cron::runs::list";
+/// The observer target of [`SWITCHED_FN`].
+pub const ON_SWITCHED_ID: &str = "harness::notices::on-switched";
+/// Called by `notifications` when the person or an agent switched something.
+const SWITCHED_FN: &str = "notifications::on-settings-changed";
 /// The session metadata key of a schedule's own conversation.
 const SCHEDULE_KEY: &str = "cron_schedule";
 const ARCHIVED_KEY: &str = "archived_at";
@@ -218,6 +222,39 @@ pub(super) fn register(deps: &Arc<Deps>) {
         iii.observe(
             Source::function(RUN_FN).capture([Capture::Output]),
             ON_RUN_ID,
+        )
+    });
+    register_switched(deps);
+}
+
+/// Observe what is switched on and off. What it became is asked for then, so
+/// nothing in the event is read.
+fn register_switched(deps: &Arc<Deps>) {
+    let target = deps.clone();
+    deps.iii.register_function(
+        ON_SWITCHED_ID,
+        RegisterFunction::new_async(move |delivered: Delivered<Value>| {
+            let deps = target.clone();
+            async move {
+                let heard = delivered.function_id == SWITCHED_FN
+                    && crate::needs_you::approvals::is_activation();
+                if heard {
+                    super::hear(&deps, Heard::Event(Event::Switched));
+                }
+                Ok::<_, Error>(json!({ "ok": heard }))
+            }
+        })
+        .description(
+            "Internal: take back the notices of what was switched off, and tell of what waits \
+             where it was switched on (the observer target of notifications::on-settings-changed).",
+        )
+        .metadata(json!({ "internal": true })),
+    );
+    let iii = deps.iii.clone();
+    let _observer = crate::observers::keep(move || {
+        iii.observe(
+            Source::function(SWITCHED_FN).capture([Capture::Output]),
+            ON_SWITCHED_ID,
         )
     });
 }

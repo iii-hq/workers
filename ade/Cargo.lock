@@ -13,6 +13,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures-util",
+ "iii-console-token",
  "iii-console-ui",
  "iii-sdk",
  "iii-secrets-manager",
@@ -839,6 +840,15 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "iii-console-token"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

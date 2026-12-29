@@ -171,6 +171,10 @@ async fn who_carries_an_agents_mark_speaks_for_no_device() {
             "notifications::settings::set",
             json!({ "mode": "off", "all": true }),
         ),
+        (
+            "notifications::settings::questions",
+            json!({ "session_id": "s-1", "at_ms": 1 }),
+        ),
     ] {
         let refused = call_as_agent(&mac.iii, function, payload).await;
         let Err(Error::Remote { code, .. }) = refused else {
@@ -282,5 +286,56 @@ async fn a_key_in_the_words_is_in_no_state_no_log_and_no_trace() {
     );
     for (path, bytes) in &written {
         assert!(!holds(bytes, key), "it is in {}", path.display());
+    }
+}
+
+/// What says that a call came through the console, as the console adds it.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_consoles_token_is_in_no_state_no_log_and_no_trace() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let mac = Console::open(&live, "mac").await;
+    a_chat(&mac.iii);
+    let is_file = |path: &std::path::Path| path.ends_with("notifications/console.token");
+    let written = live.everything_written();
+    let token = written.into_iter().find(|(path, _)| is_file(path));
+    let token = String::from_utf8(token.expect("the worker made one").1).unwrap();
+    assert_eq!(token.len(), 64);
+    // A guess of the same form, and then the right one.
+    let guess = "0123456789abcdef".repeat(4);
+    let mut answers = String::new();
+    for (said, how) in [(&guess, "loud"), (&token, "silent")] {
+        let off = json!({ "session_id": "s-1", "mode": "off", "questions": true,
+                          "console_token": said });
+        let answer = call(&mac.iii, "notifications::settings::set", off).await;
+        answers += &answer.unwrap().to_string();
+        let get = json!({ "session_id": "s-1", "topic": "needs-you" });
+        let answer = call(&mac.iii, "notifications::settings::get", get).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer["holds"]["how"], how, "{answer}");
+        answers += &answer.to_string();
+        let yes = json!({ "session_id": "", "at_ms": 1, "console_token": said });
+        let refused = call(&mac.iii, "notifications::settings::questions", yes).await;
+        answers += &format!("{:?}", refused.unwrap_err());
+    }
+    live.until("its trace is kept", async || {
+        traces(&mac.iii)
+            .await
+            .contains("notifications::settings::questions")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let traces = traces(&mac.iii).await;
+    let written = live.everything_written();
+    for said in [&token, &guess] {
+        let part = &said[..24];
+        assert!(!answers.contains(part), "it is in an answer");
+        assert!(!traces.contains(part), "it is in a trace");
+        for (path, bytes) in written.iter().filter(|(path, _)| !is_file(path)) {
+            let holds = bytes.windows(24).any(|it| it == part.as_bytes());
+            assert!(!holds, "it is in {}", path.display());
+        }
     }
 }

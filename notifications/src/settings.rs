@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::wire::{DONE, OWN_TOPICS};
 use crate::words;
 
 /// Exceptions in one entry.
@@ -57,6 +58,10 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetBy {
     pub agent: bool,
+    /// It came through the console. With neither, nobody can say from where: a
+    /// program, or a worker from before this was kept.
+    #[serde(default)]
+    pub console: bool,
     pub at_ms: i64,
 }
 
@@ -69,6 +74,9 @@ pub struct Kept {
     /// did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Entry>,
+    /// It came through the console that questions are meant too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub questions: bool,
 }
 
 /// Every entry there is. One that says nothing is not kept.
@@ -99,10 +107,38 @@ pub enum Said {
     Default,
 }
 
+/// How something is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum How {
+    /// As ever.
+    Loud,
+    /// An open console shows it, without a sound and without a notice of the
+    /// system.
+    Quiet,
+    /// Not at all.
+    Silent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verdict {
     pub on: bool,
     pub by: Said,
+    pub how: How,
+}
+
+/// How a level that says "off" silences `topic`. A question that waits unheard
+/// costs more than one that rings, so to silence those it takes the console, and
+/// there a press that means them. In doubt it is loud.
+fn hush(kept: &Kept, by: Said, topic: Option<&str>) -> How {
+    let asks = topic.is_some_and(|topic| topic != DONE && OWN_TOPICS.contains(&topic));
+    if !asks || kept.questions {
+        How::Silent
+    } else if (kept.set_by.agent || kept.set_by.console) && by == Said::Chat {
+        How::Quiet
+    } else {
+        How::Loud
+    }
 }
 
 impl Entry {
@@ -210,6 +246,7 @@ impl Settings {
             before: stood.filter(|_| set_by.agent),
             entry,
             set_by,
+            questions: false,
         });
         let entries = match &level {
             Level::All => {
@@ -226,6 +263,22 @@ impl Settings {
             Some(kept) => entries.insert(id, kept),
             None => entries.remove(&id),
         };
+    }
+
+    /// Questions are meant too, by what was set at `level` at `at_ms`: when
+    /// something else was set there since, nobody was asked about that.
+    pub fn mean_questions(&mut self, level: &Level, at_ms: i64) -> bool {
+        let kept = match level {
+            Level::All => self.all.as_mut(),
+            Level::Project(id) => self.projects.get_mut(id),
+            Level::Chat(id) => self.chats.get_mut(id),
+        };
+        let Some(kept) = kept.filter(|kept| kept.set_by.at_ms == at_ms) else {
+            return false;
+        };
+        let silences = kept.entry.mode == Mode::Off || !kept.entry.except.is_empty();
+        kept.questions = silences;
+        silences
     }
 
     /// As if nobody had said anything there.
@@ -252,9 +305,10 @@ impl Settings {
             (self.all.as_ref(), Said::All),
         ];
         for (kept, by) in levels {
-            let Some(entry) = kept.map(|kept| &kept.entry) else {
+            let Some(kept) = kept else {
                 continue;
             };
+            let entry = &kept.entry;
             let named = entry.names(topic);
             let on = match entry.mode {
                 Mode::On => !named,
@@ -262,11 +316,16 @@ impl Settings {
                 Mode::Inherit if named => true,
                 Mode::Inherit => continue,
             };
-            return Verdict { on, by };
+            let how = match on {
+                true => How::Loud,
+                false => hush(kept, by, topic),
+            };
+            return Verdict { on, by, how };
         }
         Verdict {
             on: true,
             by: Said::Default,
+            how: How::Loud,
         }
     }
 }
@@ -277,10 +336,16 @@ mod tests {
 
     const BY: SetBy = SetBy {
         agent: false,
+        console: false,
         at_ms: 1,
+    };
+    const CONSOLE: SetBy = SetBy {
+        console: true,
+        ..BY
     };
     const AGENT: SetBy = SetBy {
         agent: true,
+        console: false,
         at_ms: 1,
     };
 
@@ -306,6 +371,74 @@ mod tests {
 
     fn on(settings: &Settings, topic: Option<&str>) -> bool {
         settings.verdict(Some("c"), Some("p"), topic).on
+    }
+
+    #[test]
+    fn whose_off_silences_a_question() {
+        let chat = Level::Chat("c".into());
+        let project = Level::Project("p".into());
+        let how = |settings: &Settings, topic: &str| {
+            settings.verdict(Some("c"), Some("p"), Some(topic)).how
+        };
+        let asks = ["needs-you", "failed", "limit"];
+        for (level, by, asked, expected) in [
+            (&chat, AGENT, false, How::Quiet),
+            (&chat, AGENT, true, How::Silent),
+            (&chat, CONSOLE, false, How::Quiet),
+            (&chat, CONSOLE, true, How::Silent),
+            (&chat, BY, false, How::Loud),
+            (&project, CONSOLE, false, How::Loud),
+            (&project, CONSOLE, true, How::Silent),
+            (&Level::All, BY, false, How::Loud),
+        ] {
+            let mut settings = Settings::default();
+            settings.set(level.clone(), entry(Mode::Off, &[]), by.clone());
+            if asked {
+                assert!(settings.mean_questions(level, 1));
+            }
+            for topic in asks {
+                assert_eq!(
+                    how(&settings, topic),
+                    expected,
+                    "{topic} {level:?} {by:?} {asked}"
+                );
+            }
+            for topic in ["done", "build-red"] {
+                assert_eq!(how(&settings, topic), How::Silent, "{topic}");
+            }
+        }
+        assert_eq!(how(&Settings::default(), "needs-you"), How::Loud);
+        let but = with(&[(chat, entry(Mode::Off, &["needs-you"]))]);
+        assert_eq!(how(&but, "needs-you"), How::Loud);
+    }
+
+    #[test]
+    fn a_yes_is_for_the_switch_it_was_asked_about() {
+        let chat = Level::Chat("c".into());
+        let mut settings = Settings::default();
+        settings.set(chat.clone(), entry(Mode::Off, &[]), AGENT);
+        assert!(!settings.mean_questions(&chat, 2), "another moment");
+        assert!(settings.mean_questions(&chat, 1));
+        let later = SetBy { at_ms: 2, ..AGENT };
+        settings.set(chat.clone(), entry(Mode::Off, &["a"]), later);
+        assert!(!settings.at(&chat).unwrap().questions, "it asks again");
+        assert!(!Settings::default().mean_questions(&chat, 1));
+        settings.set(chat.clone(), entry(Mode::On, &[]), AGENT);
+        assert!(!settings.mean_questions(&chat, 1), "nothing is off");
+    }
+
+    #[test]
+    fn an_entry_from_before_this_silences_no_question() {
+        let raw = serde_json::json!({ "all": {
+            "mode": "off", "set_by": { "agent": false, "at_ms": 1 },
+        } });
+        let (settings, whole) = Settings::read(&raw);
+        assert!(whole);
+        assert_eq!(
+            settings.verdict(None, None, Some("needs-you")).how,
+            How::Loud
+        );
+        assert_eq!(settings.verdict(None, None, Some("done")).how, How::Silent);
     }
 
     #[test]

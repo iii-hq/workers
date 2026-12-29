@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use crate::bus::Bus;
 use crate::caller::Caller;
 use crate::chats::{Chat, Chats};
+use crate::console::{Console, Presented};
 use crate::decide::{Event, Outcome, Presence, Sending};
 use crate::desk::{Desk, now_ms};
 use crate::refusal::{PERSON_ONLY, Refusal, bad};
-use crate::settings::{Entry, Kept, Level, Said, SetBy, check_topic};
+use crate::settings::{Entry, How, Kept, Level, Said, SetBy, check_topic};
 use crate::titles;
 use crate::wire::{Notification, OWN_TOPICS, Shows, Urgency};
 use crate::words::{self, MAX_TEXT, MAX_TITLE};
@@ -26,6 +27,7 @@ pub const WITHDRAW_FN: &str = "notifications::withdraw";
 pub const LIST_FN: &str = "notifications::list";
 pub const SETTINGS_GET_FN: &str = "notifications::settings::get";
 pub const SETTINGS_SET_FN: &str = "notifications::settings::set";
+pub const SETTINGS_QUESTIONS_FN: &str = "notifications::settings::questions";
 pub const CHAT_SET_FN: &str = "notifications::chat::set";
 pub const PRESENT_FN: &str = "notifications::present";
 pub const SHOWN_FN: &str = "notifications::shown";
@@ -50,13 +52,20 @@ const SETTINGS_GET_DESCRIPTION: &str = "Whether the person is told of things, fo
 const CHAT_SET_DESCRIPTION: &str = "Switches notifications of your own chat, when the person says so. \"No notifications \
      here\": { mode: \"off\" }. \"Not here, unless the build fails\": { mode: \"off\", except: [{ topic: \"build-red\", \
      says: \"unless the build fails\" }] }, and then harness::observe what they named, with notifications::send and that \
-     topic as its target. \"Everything but finished turns\": { mode: \"on\", except: [{ topic: \"done\" }] }. iii's own \
+     topic as its target. If nothing you may call can watch it, set no exception for it and say that nothing would tell \
+     them of it. \"Everything but finished turns\": { mode: \"on\", except: [{ topic: \"done\" }] }. iii's own \
      topics are needs-you, failed, limit and done. `inherit` goes back to what holds for the project. It replaces the \
-     whole entry: read it with notifications::settings::get first. `mode` is always given. With `off`, what agents and programs send about this chat stays silent; \
-     iii's own notices of its questions, approvals and finished turns are not switched by it yet. What the person set or took back themselves only they change. A sub-agent switches nothing.";
+     whole entry: read it with notifications::settings::get first. `mode` is \
+     always given. With `off`, finished turns are silent. Questions, approvals and failures are \
+     not: the console asks the person itself whether those are meant too, also when they say so in the chat. Tell them \
+     that in one sentence. What the person set or took back themselves only they \
+     change. A sub-agent switches nothing.";
 const SETTINGS_SET_DESCRIPTION: &str = "For the person's own screens: switches notifications for any chat \
      (`session_id`), a project (`project_id`) or everything (`all: true`): one of the three. An agent has notifications::chat::set for its own \
      chat; for the rest, ask the person to do it in the settings.";
+const SETTINGS_QUESTIONS_DESCRIPTION: &str = "Internal: the console says that what was switched for the chat { session_id } at \
+     { at_ms } means its questions and approvals too. Answers its settings; when something else was \
+     switched since, nothing changes.";
 const PRESENT_DESCRIPTION: &str = "Internal: a console says that it is there, when it starts, when it begins or stops \
      being in use, when the chats on screen change, every 30 seconds while in use, and with gone: true when it closes. \
      device_id is one per browser. used_at_ms_ago is how long ago it was used, never a time of day. Answers the ones \
@@ -189,6 +198,9 @@ pub struct SettingsGetRequest {
 pub struct Holds {
     pub on: bool,
     pub by: Said,
+    /// How `topic` is told. A question is only silent where that came through the
+    /// console.
+    pub how: How,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -203,6 +215,8 @@ pub struct SettingsAnswer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub all: Option<Kept>,
     pub holds: Holds,
+    /// How its questions, approvals and failures are told.
+    pub questions: How,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -217,8 +231,24 @@ pub struct SettingsSetRequest {
     /// With `inherit` alone: an agent may decide here again.
     #[serde(default)]
     pub agent_may: bool,
+    /// Questions and approvals are meant too. Counts only from the console.
+    #[serde(default)]
+    pub questions: bool,
+    /// The console's server adds it.
+    #[serde(default)]
+    pub console_token: Presented,
     #[serde(flatten)]
     pub entry: Entry,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SettingsQuestionsRequest {
+    pub session_id: String,
+    /// `set_by.at_ms` of the switch the person was asked about.
+    pub at_ms: i64,
+    /// The console's server adds it.
+    #[serde(default)]
+    pub console_token: Presented,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -278,6 +308,8 @@ pub struct SettingsChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Kept>,
     pub now: Entry,
+    /// Its questions and approvals are silent too.
+    pub questions: bool,
     pub set_by: SetBy,
 }
 
@@ -286,8 +318,20 @@ pub struct SettingsChanged {
 /// Characters in an id, of a chat, a project, a device or a caller's own.
 const MAX_ID: usize = 200;
 
+/// What goes with a switch besides the entry.
+#[derive(Debug, Clone, Copy, Default)]
+struct Switching {
+    agent_may: bool,
+    /// It came through the console.
+    console: bool,
+    questions: bool,
+}
+
 pub struct Notifications {
     bus: Arc<dyn Bus>,
+    console: Console,
+    /// Questions keep their sound until the console says that they are meant.
+    stay_loud: bool,
     pub desk: Desk,
     chats: Chats,
 }
@@ -328,12 +372,22 @@ fn print(of: &[&str]) -> String {
 }
 
 impl Notifications {
-    pub fn new(bus: Arc<dyn Bus>) -> Arc<Self> {
+    pub fn new(bus: Arc<dyn Bus>, console: Console, stay_loud: bool) -> Arc<Self> {
         Arc::new(Self {
+            stay_loud,
+            console,
             desk: Desk::new(bus.clone()),
             chats: Chats::new(bus.clone()),
             bus,
         })
+    }
+
+    /// The only things told quietly are those an agent took the sound from.
+    fn told_as(&self, how: How) -> How {
+        match how {
+            How::Quiet if self.stay_loud => How::Loud,
+            how => how,
+        }
     }
 
     /// The chat a call is about: an agent's own, else the one it names.
@@ -466,6 +520,7 @@ impl Notifications {
         let project = request.project_id.as_deref().or(of_chat);
         let settings = self.desk.settings().await?;
         let verdict = settings.verdict(main, project, request.topic.as_deref());
+        let questions = settings.verdict(main, project, Some(OWN_TOPICS[0]));
         // An agent reads the sentences of its own chat and no other's.
         let own = match caller.is_agent() {
             true => self.chat(&caller, None).await?.map(|own| own.main),
@@ -491,7 +546,9 @@ impl Notifications {
             holds: Holds {
                 on: verdict.on,
                 by: verdict.by,
+                how: self.told_as(verdict.how),
             },
+            questions: self.told_as(questions.how),
         })
     }
 
@@ -518,8 +575,14 @@ impl Notifications {
             ));
         }
         let level = Level::Chat(chat.main.clone());
-        self.set(&caller, level, chat.project.as_deref(), entry, false)
-            .await?;
+        self.set(
+            &caller,
+            level,
+            chat.project.as_deref(),
+            entry,
+            Switching::default(),
+        )
+        .await?;
         let of = SettingsGetRequest {
             session_id: Some(chat.main),
             ..SettingsGetRequest::default()
@@ -544,8 +607,11 @@ impl Notifications {
             project_id,
             all,
             agent_may,
+            questions,
+            console_token,
             entry,
         } = request;
+        let console = self.console.sent(console_token);
         if agent_may && !entry.says_nothing() {
             return Err(bad("agent_may goes with mode inherit and no exceptions"));
         }
@@ -564,7 +630,12 @@ impl Notifications {
             (None, Some(id)) => Level::Project(checked_id("project_id", id)?),
             (None, None) => Level::All,
         };
-        self.set(&caller, level, None, entry, agent_may).await?;
+        let how = Switching {
+            agent_may,
+            console,
+            questions: questions && console,
+        };
+        self.set(&caller, level, None, entry, how).await?;
         let of = SettingsGetRequest {
             session_id,
             project_id,
@@ -579,11 +650,17 @@ impl Notifications {
         level: Level,
         project: Option<&str>,
         entry: Entry,
-        agent_may: bool,
+        how: Switching,
     ) -> Result<(), Refusal> {
+        let Switching {
+            agent_may,
+            console,
+            questions,
+        } = how;
         let entry = entry.checked().map_err(bad)?;
         let set_by = SetBy {
             agent: caller.is_agent(),
+            console,
             at_ms: now_ms(),
         };
         let ((before, now), doubt) = self
@@ -602,13 +679,26 @@ impl Notifications {
                     true => settings.forget(&level),
                     false => settings.set(level.clone(), entry.clone(), set_by.clone()),
                 }
-                let now = settings.at(&level).map(|kept| kept.entry.clone());
-                Ok((before, now.unwrap_or_default()))
+                if questions {
+                    settings.mean_questions(&level, set_by.at_ms);
+                }
+                Ok((before, settings.at(&level).cloned()))
             })
             .await?;
-        if !agent_may && before.as_ref().map(|kept| &kept.entry) == Some(&now) {
-            return Ok(());
+        // Who switched it counts too: how loud a question is depends on that.
+        let said = |kept: &Option<Kept>| {
+            let kept = kept.as_ref()?;
+            let by = (kept.set_by.agent, kept.set_by.console);
+            Some((kept.entry.clone(), kept.questions, by))
+        };
+        // A yes is for one switch of an agent, so consoles hear of each.
+        if agent_may || caller.is_agent() || said(&before) != said(&now) {
+            self.tell_switched(level, before, now, set_by);
         }
+        doubt.map_or(Ok(()), Err)
+    }
+
+    fn tell_switched(&self, level: Level, before: Option<Kept>, now: Option<Kept>, set_by: SetBy) {
         let (session_id, project_id) = match level {
             Level::All => (None, None),
             Level::Project(id) => (None, Some(id)),
@@ -618,7 +708,8 @@ impl Notifications {
             session_id,
             project_id,
             before,
-            now,
+            questions: now.as_ref().is_some_and(|kept| kept.questions),
+            now: now.map(|kept| kept.entry).unwrap_or_default(),
             set_by,
         };
         self.bus.emit(crate::bus::Event {
@@ -626,7 +717,48 @@ impl Notifications {
             event: serde_json::json!(changed),
             waits: true,
         });
-        doubt.map_or(Ok(()), Err)
+    }
+
+    /// A yes in the console, on the line that says what an agent switched.
+    pub async fn settings_questions(
+        &self,
+        caller: Caller,
+        request: SettingsQuestionsRequest,
+    ) -> Result<SettingsAnswer, Refusal> {
+        let SettingsQuestionsRequest {
+            session_id,
+            at_ms,
+            console_token,
+        } = request;
+        if caller.is_agent() || !self.console.sent(console_token) {
+            return Err(Refusal::new(
+                PERSON_ONLY,
+                "the person says that in the console, on the line over the message box",
+            ));
+        }
+        let id = checked_id("session_id", &session_id)?;
+        let level = Level::Chat(self.chats.look_up(&id).await.main);
+        let ((before, now), doubt) = self
+            .desk
+            .change_settings(|settings| {
+                let before = settings.at(&level).cloned();
+                settings.mean_questions(&level, at_ms);
+                Ok((before, settings.at(&level).cloned()))
+            })
+            .await?;
+        if before != now
+            && let Some(set_by) = now.as_ref().map(|kept| kept.set_by.clone())
+        {
+            self.tell_switched(level, before, now, set_by);
+        }
+        if let Some(doubt) = doubt {
+            return Err(doubt);
+        }
+        let of = SettingsGetRequest {
+            session_id: Some(id),
+            ..SettingsGetRequest::default()
+        };
+        self.settings_get(caller, of).await
     }
 
     /// The settings of a chat go with it, and what is open about it.
@@ -747,6 +879,12 @@ pub fn register(iii: &IIIClient, all: &Arc<Notifications>) -> Vec<FunctionRef> {
             SETTINGS_SET_DESCRIPTION,
             SettingsSetRequest,
             settings_set
+        ),
+        serve!(
+            SETTINGS_QUESTIONS_FN,
+            SETTINGS_QUESTIONS_DESCRIPTION,
+            SettingsQuestionsRequest,
+            settings_questions
         ),
         serve!(CHAT_SET_FN, CHAT_SET_DESCRIPTION, Entry, chat_set),
         serve!(PRESENT_FN, PRESENT_DESCRIPTION, PresentRequest, present),

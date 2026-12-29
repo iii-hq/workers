@@ -268,7 +268,7 @@ export class NoticeDesk {
     const up = new Set(this.shown.map(({ key }) => key))
     const here = ({ notice, key }: Entry) =>
       !isOnScreen(notice, watched) &&
-      (looking || up.has(key) || !this.canNotify())
+      (looking || up.has(key) || notice.quiet || !this.canNotify())
     const toasts = windows.speaks
       ? [...this.entries.values()].filter(here)
       : NONE
@@ -317,7 +317,10 @@ export class NoticeDesk {
     if (!entry) return
     const told = entry.told && !untold
     this.entries.set(id, { ...entry, notice, at: this.events, told })
-    if (this.system.isUp(id)) this.raise(notice)
+    if (this.system.isUp(id)) {
+      if (notice.quiet) this.system.close(id)
+      else this.raise(notice)
+    }
     this.refresh()
   }
 
@@ -358,7 +361,8 @@ export class NoticeDesk {
   /** A system notice, by the first window that can, while none is in front. */
   private async notify(notice: Notice, after = ''): Promise<void> {
     const { windows, once } = this.env
-    const wanted = () => windows.front() === null && this.canNotify()
+    const wanted = () =>
+      !notice.quiet && windows.front() === null && this.canNotify()
     if (!wanted()) return
     await once(
       `system:${noticeKey(notice)}:${after}`,
@@ -395,6 +399,7 @@ export class NoticeDesk {
   private async ring(notice: Notice): Promise<void> {
     const { windows, once, play, inUse } = this.env
     const wanted = () =>
+      !notice.quiet &&
       !this.sounded.has(notice) &&
       this.shows().sound &&
       this.wants(notice) &&

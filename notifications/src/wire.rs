@@ -20,7 +20,9 @@ pub enum Urgency {
 /// What iii itself tells of, in the harness's words. An agent, and an observer
 /// it made, names its own topic: under one of these its words would pass for
 /// iii's.
-pub const OWN_TOPICS: [&str; 4] = ["needs-you", "failed", "limit", "done"];
+pub const OWN_TOPICS: [&str; 4] = ["needs-you", "failed", "limit", DONE];
+/// The one of them that asks nothing of the person.
+pub const DONE: &str = "done";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Notification {

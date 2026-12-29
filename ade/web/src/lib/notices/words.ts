@@ -54,7 +54,7 @@ export function systemWords(
  * decides (`showNames`).
  */
 export function noticeName(
-  { session_id, chats }: Notice,
+  { session_id, chats }: Pick<Notice, 'session_id' | 'chats'>,
   conversations: readonly { id: string; title: string }[],
 ): string | undefined {
   if (chats) return undefined

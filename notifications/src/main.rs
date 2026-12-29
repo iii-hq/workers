@@ -12,11 +12,23 @@ use iii_sdk::{InitOptions, register_worker};
 )]
 struct Cli {
     /// The engine passes a worker's `config:` block as `--config <file>`. This
-    /// worker has no settings and does not read the file.
+    /// worker does not read the file.
     #[arg(long, hide = true)]
     config: Option<String>,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+    /// Questions, approvals and failures of a chat keep their sound when its
+    /// agent switches it off, until the console says that they are meant too.
+    #[arg(
+        long,
+        env = "NOTIFICATIONS_QUESTIONS_STAY_LOUD",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        num_args = 0..=1,
+        require_equals = true,
+        default_value = "false",
+        default_missing_value = "true"
+    )]
+    questions_stay_loud: bool,
 }
 
 fn worker_metadata() -> WorkerMetadata {
@@ -57,7 +69,7 @@ async fn run() -> Result<()> {
 
     let cli = Cli::parse();
     if let Some(path) = cli.config.as_deref() {
-        tracing::info!(path = %path, "the notifications worker has no settings; --config is not read");
+        tracing::info!(path = %path, "the notifications worker reads no file of settings");
     }
 
     let iii = Arc::new(register_worker(
@@ -68,7 +80,11 @@ async fn run() -> Result<()> {
         },
     ));
 
-    let boot = iii_notifications::boot::start(iii.clone());
+    // Without one, no switch silences a question.
+    if iii_console_token::make().is_none() {
+        tracing::warn!("no console token here: questions and approvals stay loud");
+    }
+    let boot = iii_notifications::boot::start(iii.clone(), cli.questions_stay_loud);
     tracing::info!("notifications ready");
 
     tokio::select! {

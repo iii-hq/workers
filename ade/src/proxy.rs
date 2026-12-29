@@ -35,6 +35,9 @@
 //!    `delete`) gets the secrets worker's manager token (see
 //!    [`present_manager_token`]): the page acts for the person, and a page
 //!    cannot read the file the token is in.
+//! 5. A call that switches notifications says that it came through this Console
+//!    (see [`present_console_token`]). That is all it says: not who made it, so
+//!    nothing but the choice of a sound may ever go by it.
 
 use std::sync::Arc;
 
@@ -291,6 +294,13 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
                             .unwrap_or(t),
                         None => t,
                     };
+                    let t = present_console_token(
+                        &t,
+                        config.namespace.as_deref(),
+                        iii_console_token::read,
+                    )
+                    .map(Into::into)
+                    .unwrap_or(t);
                     match stamp_internal_registration(&t) {
                         Some(stamped) => AxumMessage::Text(stamped.into()),
                         None => AxumMessage::Text(t),
@@ -479,6 +489,35 @@ fn secret_change(text: &str) -> Option<serde_json::Value> {
     calls.then_some(msg)
 }
 
+/// If `text` is a wire `invokefunction` that switches notifications, return a
+/// copy whose `data` says that it came through this Console, and nothing that
+/// the page said of that itself.
+///
+/// It goes to this Console's own namespace only: a worker of the same name in
+/// another one gets a call without it.
+fn present_console_token(
+    text: &str,
+    own_namespace: Option<&str>,
+    token: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    // Fast path: skip the JSON parse for nearly every frame.
+    if !text.contains("notifications::settings::") {
+        return None;
+    }
+    let mut msg: serde_json::Value = serde_json::from_str(text).ok()?;
+    let is = |key: &str| msg.get(key).and_then(|value| value.as_str());
+    if is("type") != Some("invokefunction")
+        || !is("function_id").is_some_and(iii_console_token::takes_token)
+    {
+        return None;
+    }
+    let own = own_namespace.unwrap_or("default");
+    let is_own = is("namespace").is_none_or(|namespace| namespace == own);
+    let token = if is_own { token() } else { None };
+    iii_console_token::attach(msg.get_mut("data")?, token);
+    serde_json::to_string(&msg).ok()
+}
+
 /// The functions this worker hosts, which a page must not register first.
 const PROVIDER_FUNCTIONS: &[&str] = &[
     crate::ui_assets::ASSET_FN,
@@ -588,6 +627,77 @@ pub(crate) fn tungstenite_to_axum(msg: TungMessage) -> Option<AxumMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn switched(frame: serde_json::Value, own: Option<&str>) -> Option<serde_json::Value> {
+        let sent = present_console_token(&frame.to_string(), own, || Some(TOKEN.into()))?;
+        Some(serde_json::from_str(&sent).unwrap())
+    }
+
+    #[test]
+    fn a_switch_says_that_it_came_through_the_console() {
+        for id in [
+            "notifications::settings::set",
+            "notifications::settings::questions",
+        ] {
+            let frame = serde_json::json!({ "type": "invokefunction", "function_id": id,
+                "invocation_id": "i1", "data": { "session_id": "s", "mode": "off" } });
+            let sent = switched(frame.clone(), None).expect(id);
+            assert_eq!(sent["data"]["console_token"], TOKEN);
+            assert_eq!(sent["data"]["mode"], "off");
+            assert_eq!(sent["invocation_id"], "i1");
+            // Its own namespace by name, and as the default.
+            let named = |namespace: &str| {
+                let mut frame = frame.clone();
+                frame["namespace"] = namespace.into();
+                frame
+            };
+            let token = |frame, own| switched(frame, own).unwrap()["data"]["console_token"].clone();
+            assert_eq!(token(named("default"), None), TOKEN);
+            assert_eq!(token(named("team"), Some("team")), TOKEN);
+            // To another one it goes without.
+            assert!(token(named("other"), None).is_null());
+            assert!(token(named("default"), Some("team")).is_null());
+        }
+    }
+
+    #[test]
+    fn what_a_page_says_of_the_token_is_dropped() {
+        let frame = serde_json::json!({ "type": "invokefunction",
+            "function_id": "notifications::settings::set",
+            "data": { "all": true, "mode": "off", "console_token": "a guess" } });
+        let sent = present_console_token(&frame.to_string(), None, || None).unwrap();
+        assert!(!sent.contains("a guess") && !sent.contains("console_token"));
+        assert_eq!(
+            switched(frame, None).unwrap()["data"]["console_token"],
+            TOKEN
+        );
+    }
+
+    #[test]
+    fn no_other_call_gets_the_token() {
+        let to = |id: &str| {
+            serde_json::json!({ "type": "invokefunction", "function_id": id,
+                "data": { "note": "notifications::settings::set" } })
+        };
+        for id in [
+            "notifications::settings::get",
+            "notifications::chat::set",
+            "notifications::send",
+            "team::notifications::settings::set",
+            "database::execute",
+        ] {
+            assert_eq!(switched(to(id), None), None, "{id}");
+        }
+        let mut other = to("notifications::settings::set");
+        other["type"] = "registerfunction".into();
+        assert_eq!(switched(other, None), None);
+        assert_eq!(
+            present_console_token("notifications::settings::", None, || None),
+            None
+        );
+    }
 
     #[test]
     fn text_roundtrips_both_directions() {

@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "iii-console-token"
+version = "0.1.0"
+edition = "2024"
+description = "Says to the notifications worker that a call came through the console"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "iii_console_token"
+
+[dependencies]
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

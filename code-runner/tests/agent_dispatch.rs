@@ -94,6 +94,7 @@ const FORBIDDEN: &[&str] = &[
     "notifications::close",
     "notifications::chat::set",
     "notifications::settings::set",
+    "notifications::settings::questions",
     "notifications::on-changed",
     "notifications::state::get",
     "iii-cloud::handoff",

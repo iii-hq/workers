@@ -95,6 +95,10 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "quiet": {
+            "description": "Notifications are off there: a console shows it without a sound and without a notice of the system.",
+            "type": "boolean"
+          },
           "revision": {
             "description": "Rises with every change, also over a restart.",
             "format": "uint64",
@@ -251,6 +255,10 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "quiet": {
+            "description": "Notifications are off there: a console shows it without a sound and without a notice of the system.",
+            "type": "boolean"
           },
           "revision": {
             "description": "Rises with every change, also over a restart.",

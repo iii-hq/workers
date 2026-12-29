@@ -3,6 +3,7 @@
 //!
 //! - [`decide`](mod@decide), [`open`], [`rest`] and [`route`] decide: what is
 //!   worth a notice, and who gets it. No clock, no engine.
+//! - [`loudness`] asks what the person switched off, at the moment of telling.
 //! - [`hears`] is what the harness, `cron` and the consoles tell them.
 //! - Here is what stands around it: the functions, the timer, and the state on
 //!   disk ([`SCOPE`]), which is written before anything it says is done. So a
@@ -15,6 +16,7 @@
 mod decide;
 mod hears;
 mod limit;
+mod loudness;
 mod open;
 mod rest;
 mod route;
@@ -28,11 +30,12 @@ use serde_json::Value;
 
 use self::decide::{Action, Event, Items, Presence, State, Waiting, decide};
 use self::hears::Heard;
+use self::loudness::Answers;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
 
-pub use hears::ON_RUN_ID;
+pub use hears::{ON_RUN_ID, ON_SWITCHED_ID};
 pub(crate) use hears::{
     chat_deleted, foreign_turn_ended, person_wrote, turn_ended, turn_started, waits_changed,
 };
@@ -60,6 +63,7 @@ pub struct Notices {
     timer: crate::timer::OneShots,
     /// Since when approval-gate has not answered; `None` while it does.
     gate_gone: Arc<Mutex<Option<i64>>>,
+    settings_failed: loudness::Failed,
 }
 
 #[derive(Default)]
@@ -77,6 +81,7 @@ impl Default for Notices {
             inner: Arc::default(),
             timer: crate::timer::OneShots::new(),
             gate_gone: Arc::new(Mutex::new(Some(AgentMessage::now_ms()))),
+            settings_failed: loudness::Failed::default(),
         }
     }
 }
@@ -224,13 +229,25 @@ async fn step_locked(deps: &Deps, inner: &mut Inner, heard: Heard) -> Option<(Ve
     let before = inner.state.clone()?;
     let now = AgentMessage::now_ms();
     let mut was = kept(&before);
-    let mut state = before;
-    let mut actions = Vec::new();
-    for event in events(deps, &state, heard, now) {
-        let (next, more) = decide(state, event, now);
-        state = next;
-        actions.extend(more);
-    }
+    let events = events(deps, &before, heard, now);
+    let mut answers = Answers::default();
+    let (state, actions) = loop {
+        let mut state = before.clone();
+        state.answers = answers;
+        let mut actions = Vec::new();
+        for event in &events {
+            let (next, more) = decide(state, event.clone(), now);
+            state = next;
+            actions.extend(more);
+        }
+        answers = std::mem::take(&mut state.answers);
+        if answers.missing().is_empty() {
+            break (state, actions);
+        }
+        // Whether these are off decides what is told. Each round knows more, and
+        // one without an answer is the last.
+        loudness::ask(deps, &mut answers).await;
+    };
     let is = kept(&state);
     // That time went by is nothing to write down.
     was["clock"] = is["clock"].clone();

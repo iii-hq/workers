@@ -27,6 +27,7 @@
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  * | `notices`        | `harness::notices::list`    | every browser rings its own bell; no notices and no settings for them |
  * | `notifications`  | `notifications::present`    | nobody sends the person anything; no "Notifications" in a chat's menu |
+ * | `quietNotices`   | `harness::notices::on-switched` | iii's own notices ring also where notifications are off, and the menu says so |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -85,6 +86,8 @@ export interface ChatCapabilities {
   notices: boolean
   /** `notifications::present`: agents, rules and workers can send the person something. */
   notifications: boolean
+  /** `harness::notices::on-switched`: what is off also covers iii's own notices. */
+  quietNotices: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -135,6 +138,7 @@ export const CAPABILITY_FUNCTIONS = {
   agentSignIn: 'acp-client::sign_in::start',
   notices: 'harness::notices::list',
   notifications: 'notifications::present',
+  quietNotices: 'harness::notices::on-switched',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -157,6 +161,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   agentSignIn: false,
   notices: false,
   notifications: false,
+  quietNotices: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -252,6 +257,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     notices: ids.has(CAPABILITY_FUNCTIONS.notices),
     notifications: ids.has(CAPABILITY_FUNCTIONS.notifications),
+    quietNotices: ids.has(CAPABILITY_FUNCTIONS.quietNotices),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),

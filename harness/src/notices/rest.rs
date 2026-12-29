@@ -88,6 +88,15 @@ impl State {
         }
     }
 
+    /// It was told quietly just now. That is no sound, so none is spared for it:
+    /// the next one is not held back.
+    pub(super) fn action_makes_no_sound(&mut self, chat: &str, now: i64) {
+        let told = self.actions_told.get_mut(chat);
+        if let Some(told) = told.filter(|told| told.at == now && !told.rang) {
+            told.at = now - PAUSE_MS;
+        }
+    }
+
     fn remember_actions(&mut self, chat: &str, items: &Items, at: i64, rang: bool) {
         let needs = actions(items).map(|(id, need)| (id.clone(), *need));
         let needs = needs.collect();

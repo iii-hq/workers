@@ -13,7 +13,9 @@ import {
 } from '@/components/ui/ChatMenu'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  coversQuestions,
   type Except,
+  type KeptSwitch,
   type Switch,
   topicName,
   useChatSwitch,
@@ -53,6 +55,7 @@ export function NotificationsChoices({
   sessionId: string
   open: boolean
 }) {
+  const { quietNotices } = useKnownChatCapabilities()
   const { value, error, set } = useChatSwitch(sessionId, open)
   const { mode, except }: Switch = value?.chat ?? {
     mode: 'inherit',
@@ -70,13 +73,15 @@ export function NotificationsChoices({
 
   const choose = (next: string) => {
     if (next === choice || next === 'only') return
-    void set({ mode: next as Switch['mode'], except: [] })
+    // "Off" is all of it; the menu says so then.
+    const questions = next === 'off' && quietNotices
+    void set({ mode: next as Switch['mode'], except: [] }, { questions })
   }
   const without = (gone: Except) =>
-    void set({
-      mode,
-      except: except.filter(({ topic }) => topic !== gone.topic),
-    })
+    void set(
+      { mode, except: except.filter(({ topic }) => topic !== gone.topic) },
+      { questions: value?.chat?.questions },
+    )
 
   return (
     <>
@@ -118,7 +123,9 @@ export function NotificationsChoices({
           <DropdownMenuSeparator />
           <ChatMenuItem
             closeOnClick={false}
-            onClick={() => void set({ mode: 'inherit', except: [] }, true)}
+            onClick={() =>
+              void set({ mode: 'inherit', except: [] }, { agentMay: true })
+            }
           >
             Let the agent decide again
           </ChatMenuItem>
@@ -128,14 +135,37 @@ export function NotificationsChoices({
         <p role="alert" className="px-2 py-1.5 text-xs text-alert">
           {error}
         </p>
-      ) : mode === 'off' ? (
-        <p className="px-2 py-1.5 text-xs text-ink-faint">
-          What agents and programs send you about this chat. iii’s own notices
-          are in Settings.
-        </p>
+      ) : value?.chat ? (
+        <Questions
+          of={value.chat}
+          ring={value.questionsRing}
+          quietNotices={quietNotices}
+        />
       ) : null}
     </>
   )
+}
+
+/** What a chat that is off does with its questions and approvals. */
+function Questions({
+  of,
+  ring,
+  quietNotices,
+}: {
+  of: KeptSwitch
+  ring: boolean
+  quietNotices: boolean
+}) {
+  const known = quietNotices && of.questions !== undefined
+  if (known ? !coversQuestions(of) : of.mode !== 'off') return null
+  const says = !known
+    ? 'What agents and programs send you about this chat. iii’s own notices are in Settings.'
+    : of.questions
+      ? 'Questions are silent too. The chat still shows that it needs you.'
+      : ring
+        ? 'Questions and approvals still ring.'
+        : 'Questions and approvals still show here, without a sound.'
+  return <p className="px-2 py-1.5 text-xs text-ink-faint">{says}</p>
 }
 
 function Exceptions({

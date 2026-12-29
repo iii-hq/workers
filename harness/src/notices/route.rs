@@ -5,6 +5,7 @@
 
 use super::Kind;
 use super::decide::{Action, Device, IN_USE_MS, MARGIN_MS, Presence, State, THERE_MS};
+use super::loudness::How;
 use super::open::Asked;
 
 /// How long a console has to say that it showed a notice.
@@ -77,6 +78,11 @@ impl State {
         !notice.rang && !notice.noticed
     }
 
+    /// It was kept quiet, and nobody saw it either.
+    pub(super) fn is_owed(&self, open: usize) -> bool {
+        self.open[open].owed && !self.open[open].noticed
+    }
+
     /// The device to ask next: the one in use, else the one used last.
     pub(super) fn way(&self, open: usize, now: i64) -> Option<String> {
         let notice = &self.open[open];
@@ -125,11 +131,31 @@ impl State {
 
     /// Have one of them make the sound, and show what needs the person on every
     /// console.
+    ///
+    /// The only way to a sound but [`Self::catch_up`]'s, so what is off ends here,
+    /// whenever it was switched off.
     pub(super) fn ring(&mut self, open: usize, now: i64, actions: &mut Vec<Action>) {
+        let how = self.how_open(open);
+        if how != How::Loud {
+            let revision = self.bump(now);
+            let notice = &mut self.open[open];
+            notice.look_at = None;
+            notice.asked = None;
+            notice.rang = true;
+            notice.owed = true;
+            notice.notice.quiet = true;
+            notice.notice.revision = revision;
+            if how == How::Quiet {
+                notice.out = true;
+                self.show_everywhere(open, actions);
+            }
+            return;
+        }
         let ring = self.way(open, now);
         let notice = &mut self.open[open];
         notice.out = true;
         notice.look_at = None;
+        notice.owed = false;
         notice.rang = ring.is_some();
         actions.push(Action::Show {
             notice: notice.notice.clone(),
@@ -189,6 +215,11 @@ impl State {
             open.asked = None;
         } else if is_asked {
             open.asked = None;
+        }
+        // It rang just before it was switched off.
+        let late = open.late.as_ref();
+        if late.is_some_and(|(asked, of)| *asked == device && revision <= *of) {
+            open.owed = false;
         }
         // It is on a console nobody knew was there, and nobody made a sound:
         // after a restart, say. With nobody to make one, it stays as it is.
@@ -274,15 +305,14 @@ impl State {
                 self.show_everywhere(open, actions);
                 continue;
             }
-            if let Some(rings) = &rings {
-                self.ask(open, rings.clone(), now);
+            let same = rings.clone().filter(|_| self.how_open(open) == How::Loud);
+            if let Some(rings) = same {
+                self.ask(open, rings, now);
                 self.show_everywhere(open, actions);
             } else {
                 self.ring(open, now, actions);
-                rings = self.open[open]
-                    .asked
-                    .as_ref()
-                    .map(|asked| asked.device.clone());
+                let asked = self.open[open].asked.as_ref();
+                rings = asked.map(|asked| asked.device.clone()).or(rings);
             }
         }
     }

@@ -59,10 +59,11 @@ That is what `harness::observe` takes (an observer with a `target` stays until i
 
 ## Configuration
 
-The worker has no configuration file. What you are told is an entry for a chat, a project or everything:
+The worker has no configuration file. `NOTIFICATIONS_QUESTIONS_STAY_LOUD=true` (or `--questions-stay-loud`) keeps the sound
+of a chat's [questions](#questions) when its agent switches it off. What you are told is an entry for a chat, a project or everything:
 
 ```bash
-# Nothing from this chat, unless the build fails.
+# Nothing from this chat but a failed build, and its questions.
 iii call notifications::settings::set --json \
   '{"session_id":"s_1","mode":"off","except":[{"topic":"build-red","says":"unless the build fails"}]}'
 
@@ -73,7 +74,7 @@ iii call notifications::settings::set --json '{"all":true,"mode":"on","except":[
 | `mode` | What comes through | `except` |
 | --- | --- | --- |
 | `on` | everything | these topics don't |
-| `off` | nothing | only these topics do |
+| `off` | nothing, but see [Questions](#questions) | only these topics do |
 | `inherit` | what the level above says | these topics do in any case |
 
 The chat decides before its project, and the project before everything. At first everything is on. Side chats and
@@ -86,9 +87,23 @@ who set it, and when. After you took back what an agent set, `"agent_may": true`
 chat by the mark the harness puts on a call. When a project's or everything's notifications go off, every open console
 says so.
 
-`needs-you`, `failed`, `limit` and `done` are the topics for what iii itself tells of. An agent names its own. iii's own
-notices of questions, approvals and finished turns do not go through this worker yet, so these settings do not switch
-them.
+### Questions
+
+`needs-you`, `failed`, `limit` and `done` are the topics for what iii itself tells of: that a chat needs you, that its
+turn failed or stands at a usage limit, that it is finished. An agent names its own. The harness asks this worker before
+it tells you of a chat, so "off" covers those too:
+
+| Switched off | Finished turns | Questions, approvals, failures, usage limits |
+| --- | --- | --- |
+| with **Off** in the console | silent | silent |
+| by an agent for its chat, or in the console by taking an exception away | silent | shown in an open console, without a sound |
+| in any other way | silent | as ever |
+
+An approval that nobody hears of holds up the work, so those are only silent when the console says so. After an agent
+switched its chat off, the line over the message box asks whether you mean them too. The chat's row says that it needs
+you all the same, and what still waits when you switch it on again is told then. With
+`NOTIFICATIONS_QUESTIONS_STAY_LOUD=true` an agent doesn't take their sound either: they ring as ever until the console
+says that they are meant. Without this worker, or when it does not answer, the harness tells you of everything.
 
 ## Which device
 

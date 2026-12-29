@@ -46,9 +46,9 @@ and `notifications::send` as its target. `once: true` for "when", `once: false` 
 
 Without the filter it tells them of every run. Give no `id`: with a fixed one the same words ring only once.
 
-**"No notifications for this chat."** `notifications::chat::set` with `{ "mode": "off" }`. It silences what
-agents and programs send. iii's own notices of questions, approvals and finished turns are not switched by it yet: if
-that is what they mean, say so and point them to Settings › Notifications.
+**"No notifications for this chat."** `notifications::chat::set` with `{ "mode": "off" }`. Finished turns and what
+agents and programs send are silent then. Questions, approvals and failures are not: say that in one sentence. The
+console asks them by itself whether those are meant too, also when they said so to you; you can't switch that.
 
 **"No notifications for this chat unless the nightly job fails."** Two calls with the same topic. First
 `notifications::chat::set` with `mode: "off"` and `except: [{ topic: "nightly-failed", says: "unless the nightly job
@@ -66,7 +66,8 @@ fails" }]`. Then `harness::observe`. It has to stay after the first time, so `on
 }
 ```
 
-A call without that topic stays silent.
+A call without that topic stays silent. Where you can't observe, and nothing else you may call watches it, don't set the
+exception: say that nothing would tell them, and offer what works.
 
 **"Stop that."** Remove the observer with `harness::unobserve`, and the exception with `notifications::chat::set`: read
 the entry first with `notifications::settings::get`, since setting it replaces the whole of it.

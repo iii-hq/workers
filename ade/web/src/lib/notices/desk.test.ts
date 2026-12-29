@@ -69,6 +69,34 @@ describe('where a notice shows', () => {
     expect(sounds(window)).toEqual([])
   })
 
+  it('off: a toast here, and neither a sound nor a notice of the system', async () => {
+    both()
+    const window = await behind()
+    const asked = { ...notice(), quiet: true as const }
+    show(asked, { ring: undefined, show_on: 'all' })
+    await wait(0)
+    expect(systemTitles()).toEqual([])
+    expect(sounds(window)).toEqual([])
+    expect(window.toasts()).toEqual([asked])
+  })
+
+  it('off after it rang: the notice of the system goes with it', async () => {
+    both()
+    await behind()
+    const asked = notice()
+    show(asked)
+    await wait(0)
+    expect(systemTitles()).toHaveLength(1)
+    const later = {
+      ...asked,
+      revision: asked.revision + 1,
+      quiet: true as const,
+    }
+    show(later, { ring: undefined })
+    await wait(0)
+    expect(systemTitles()).toEqual([])
+  })
+
   it('N10: the chat is on screen and in use: no toast, no sound', async () => {
     const window = await inFront('chat-a')
     const done = notice({ kind: 'done' })

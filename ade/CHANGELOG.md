@@ -26,6 +26,10 @@
   `notifications::send` shows as a toast or a system notice, on the device you are at. A chat's
   menu has **Notifications**: on, off, or only for what you named. A line over the message box says
   when an agent switched them, with Undo.
+- **"Off" in a chat's Notifications menu covers its questions, approvals and finished turns too.** Its row still says
+  that it needs you. When an agent switched its chat off, the line over the message box asks whether questions and
+  approvals are meant as well; until you say yes they show without a sound. It takes a `harness` and a `notifications`
+  worker that know it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

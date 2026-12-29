@@ -28,6 +28,9 @@ export function NoticesHost(props: {
 }) {
   const real = getDefaultBackend().id === 'real'
   const { notices, notifications } = useChatCapabilities(real)
+  const { conversations, conversationRecords } = useConversationsCtx()
+  const titleOf = (session_id: string) =>
+    noticeName({ session_id }, conversationRecords ?? conversations)
   if (!notices && !notifications) return null
   return (
     <>
@@ -38,7 +41,7 @@ export function NoticesHost(props: {
         chats={notices}
         sent={notifications}
       />
-      {notifications ? <SwitchedToasts /> : null}
+      {notifications ? <SwitchedToasts name={titleOf} /> : null}
     </>
   )
 }
