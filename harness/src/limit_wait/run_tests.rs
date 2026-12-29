@@ -4,7 +4,7 @@ use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, re
 use crate::functions::ext_turn::{TURN_START_TIMEOUT_MS, swap_record};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
-    limit_failure, put_turn, set_carry_on, state, status, stored, told,
+    limit_failure, put_turn, set_carry_on, start, state, status, stored, told,
 };
 use crate::limit_wait::{
     CarryOnRequest, TryAccount, carry_on, foreign_turn_ended, starting, try_account, turn_ended,
@@ -507,6 +507,87 @@ async fn accounts_that_are_away_for_a_moment_are_no_pick() {
     came(&stack, "s1", 0).await;
     round(&stack).await;
     assert_eq!(stack.calls(turn).len(), 4);
+}
+
+/// The harness went down in a try `by` someone, days before the chat is due.
+async fn went_down_trying(stack: &Stack, by: Trier) {
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.shown.due_at_ms = Some(AgentMessage::now_ms() + 72 * HOUR);
+        wait.shown.trying = Some(by);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+}
+
+// Prevents: a chat that says for days that it tries again, though the harness
+// went down before, or right after, the turn that tried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_the_harness_went_down_in_is_over_once_it_is_back() {
+    let stack = agent().await;
+    let failed = hit(&stack).await;
+    let trying = async || stored(&stack, "s1").await.unwrap().shown.trying;
+
+    // Before the turn was there: it waits on, for the same time.
+    went_down_trying(&stack, Trier::Person).await;
+    let due = stored(&stack, "s1").await.unwrap().shown.due_at_ms;
+    assert!(settle_left(&stack.deps).await);
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.trying, wait.due_at_ms), (None, due));
+    assert_eq!(wait.turn_id, failed);
+    assert_eq!(stack.calls(TURN).len(), 1, "nothing starts by it");
+
+    // While the turn runs, in another worker: its end counts, not this.
+    let turn = start(&stack, "again").await;
+    went_down_trying(&stack, Trier::Person).await;
+    assert!(settle_left(&stack.deps).await);
+    assert_eq!(trying().await, Some(Trier::Person));
+
+    // A step holds the chat: asked again later.
+    let step = stack.deps.locks.guard("s1").await;
+    assert!(!settle_left(&stack.deps).await);
+    drop(step);
+
+    // Right after the turn, which got its answer.
+    let running = stack.record("s1").await;
+    let mut ended = running.clone();
+    ended.status = TurnStatus::Completed;
+    ended.ended_at = Some(AgentMessage::now_ms());
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&ended)).await;
+    assert!(swapped.unwrap());
+    assert_eq!(ended.turn_id, turn);
+    assert!(settle_left(&stack.deps).await);
+    assert_eq!(state(&stack).await, None, "the limit is behind it");
+}
+
+// Prevents: the same for a chat that does not wait, where nothing is ever due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_of_a_chat_that_does_not_wait_is_over_too() {
+    let stack = agent().await;
+    set_carry_on(&stack.deps, false).await;
+    hit(&stack).await;
+    start(&stack, "again").await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    let running = stack.record("s1").await;
+    let mut ended = running.clone();
+    ended.status = TurnStatus::Failed;
+    ended.ended_at = Some(AgentMessage::now_ms());
+    ended.failure = Some(limit_failure(None));
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&ended)).await;
+    assert!(swapped.unwrap());
+
+    assert_eq!(round(&stack).await, None);
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!(
+        wait.trying,
+        Some(Trier::Person),
+        "not due, so never looked at"
+    );
+    assert!(settle_left(&stack.deps).await);
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.trying, wait.turn_id), (None, ended.turn_id));
+    assert_eq!(wait.state, WaitState::Off);
 }
 
 // Prevents: a parent that waits for hours for a sub-agent whose last try ended

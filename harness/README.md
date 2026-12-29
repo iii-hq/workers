@@ -2220,8 +2220,10 @@ picked between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
 
 The clock on the wall counts, at least once a minute, so a time that passed
-while the computer slept or the harness was down is noticed. Several chats due
-at once start three seconds apart, the one that has waited longest first. A
+while the computer slept or the harness was down is noticed. A try the harness
+went down in (`trying`) is settled when it starts again, from how that turn
+ended. Several chats due at once start three seconds apart, the one that has
+waited longest first. A
 failed `/compact` makes no wait and changes none; one that can't be read counts
 in a waiting chat as any other message.
 
