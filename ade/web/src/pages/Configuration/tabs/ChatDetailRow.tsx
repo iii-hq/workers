@@ -33,7 +33,7 @@ export function ChatDetailRow() {
           onValueChange={(value) => saveChatDetail(value as ChatDetail)}
           items={CHAT_DETAIL_OPTIONS}
         >
-          <SelectTrigger aria-label="Detail in chats" className="min-w-40">
+          <SelectTrigger aria-label="Detail in chats" className="min-w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
