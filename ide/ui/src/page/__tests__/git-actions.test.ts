@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   commitCommands,
   discardStep,
+  git,
   gitCommitChanges,
   gitDiscard,
   gitFileAtRef,
@@ -22,6 +23,7 @@ import {
   statusLetter,
   withIgnored,
 } from '../git-actions'
+import { logArgs } from '../git-log-window'
 
 function reply(
   overrides: Partial<{ exit_code: number | null; stdout: string; stderr: string; stdout_truncated: boolean }> = {},
@@ -48,6 +50,49 @@ function hostWith(...responses: unknown[]) {
   })
   return { host: { iii: { call } } as unknown as Parameters<typeof gitTags>[0], calls, call }
 }
+
+describe('git', () => {
+  const sent = async (args: string[]) => {
+    const { host, calls } = hostWith(reply())
+    await git(host, '/r', args)
+    return (calls[0] as { args: string[] }).args
+  }
+
+  it('every read carries --no-optional-locks and no write does', async () => {
+    const flag = '--no-optional-locks'
+    for (const args of [
+      ['check-attr', '-z', '--stdin', 'merge'],
+      ['diff', '--cached', '--quiet'],
+      ['diff-tree', '-r', 'abc'],
+      ['for-each-ref', 'refs/tags'],
+      ['log', '-1', '--format=%G?', 'abc'],
+      ['ls-files', '--stage', '-z'],
+      ['ls-tree', 'HEAD'],
+      ['merge-base', 'a', 'b'],
+      ['reflog', '-n', '300', 'HEAD'],
+      ['rev-list', '--count', 'a..b'],
+      ['rev-parse', 'HEAD'],
+      ['show', 'HEAD:./a.ts'],
+      // Settings of its own come before the subcommand.
+      logArgs({ paths: ['a.ts'] }, 0, 10),
+    ]) {
+      expect(await sent(args)).toEqual([flag, ...args])
+      expect(await sent([flag, ...args])).toEqual([flag, ...args])
+    }
+    for (const args of [
+      ['add', '-A', '--', '.'],
+      ['commit', '-q', '-m', 'log'],
+      ['restore', '--staged', '--', 'show'],
+      ['rebase', 'main'],
+      ['push'],
+      // It makes the tree of a merge somebody asked for.
+      ['merge-tree', '--write-tree', 'main', 'x'],
+      ['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '/r.x'],
+    ]) {
+      expect(await sent(args)).toEqual(args)
+    }
+  })
+})
 
 describe('discardStep', () => {
   it('deletes untracked, unstages-then-deletes added, restores the rest', () => {
@@ -282,7 +327,7 @@ describe('retrying a held index lock', () => {
       'add',
       'add',
       'commit',
-      'rev-parse',
+      '--no-optional-locks',
     ])
   })
 
@@ -320,8 +365,8 @@ describe('gitRestoreFrom', () => {
     const { host, calls } = hostWith(reply({ stdout: '/r\n' }), reply({ stdout: 'src/b.ts\0' }), reply())
     await gitRestoreFrom(host, '/r/sub', 'abc1234', ['src/b.ts'])
     expect(calls.map((call) => (call as { args: string[]; cwd: string }).args)).toEqual([
-      ['rev-parse', '--show-toplevel'],
-      ['ls-files', '-z', '--with-tree=abc1234', '--', ':(top,literal)src/b.ts'],
+      ['--no-optional-locks', 'rev-parse', '--show-toplevel'],
+      ['--no-optional-locks', 'ls-files', '-z', '--with-tree=abc1234', '--', ':(top,literal)src/b.ts'],
       ['restore', '--source=abc1234', '--worktree', '--', ':(top,literal)src/b.ts'],
     ])
     expect(calls[2]).toMatchObject({ cwd: '/r' })
@@ -337,7 +382,7 @@ describe('gitRestoreFrom', () => {
   it('has nothing to do for a path the commit deleted and the working tree has not', async () => {
     const { host, calls } = hostWith(reply({ stdout: '/r\n' }), reply(), reply())
     await gitRestoreFrom(host, '/r', 'abc1234', ['src/D.ts'])
-    expect(calls.map((call) => (call as { args: string[] }).args[0])).toEqual(['rev-parse', 'ls-files', 'ls-files'])
+    expect(calls.map((call) => (call as { args: string[] }).args[1])).toEqual(['rev-parse', 'ls-files', 'ls-files'])
   })
 })
 

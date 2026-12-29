@@ -409,6 +409,27 @@ describe('worktrees', () => {
     expect(existsSync(join(path, 'late.md'))).toBe(true)
   })
 
+  it('looks for a merged branch with a read, and merges a branch with a plain git', async () => {
+    const trees: string[][] = []
+    const call = async (fn: string, payload: { args?: string[] }) => {
+      if (payload.args?.includes('merge-tree')) trees.push(payload.args)
+      return host.iii.call(fn, payload)
+    }
+    const watched = { iii: { call } } as unknown as Host
+    const { path } = await withBranch('gone')
+    commit(path, 'g.txt', 'g\n', 'g')
+    commit(repo, 'g.txt', 'g\n', 'g, squash-merged')
+    const list = await listWorktrees(host, repo)
+    const wt = list.worktrees.find((other) => other.path === path)
+    if (!wt) throw new Error('no worktree')
+    expect(await removeWorktree(watched, list, wt)).toEqual({ branchDeleted: true })
+    sh(repo, 'switch', '-q', '-c', 'side')
+    commit(repo, 's.txt', 's\n', 's')
+    sh(repo, 'switch', '-q', 'main')
+    await mergeBranch(watched, await listWorktrees(host, repo), 'side', { squash: true, message: 'side' })
+    expect(trees.map((args) => args[0])).toEqual(['--no-optional-locks', 'merge-tree'])
+  })
+
   it('keeps a branch whose changes a merge driver drops', async () => {
     commit(repo, '.gitattributes', 'CHANGELOG.md merge=ours\n', 'attributes')
     commit(repo, 'CHANGELOG.md', '# changes\n', 'changelog')

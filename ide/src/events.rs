@@ -44,6 +44,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use crate::code::path::PathResolver;
 use crate::code::state::ResolverCell;
+use crate::quiet_git;
 
 /// The function a surface observes to watch a directory change.
 pub const ON_CHANGED_FN: &str = "shell::on-changed";
@@ -548,7 +549,8 @@ pub(crate) async fn watch_new_dirs(
 }
 
 /// The subset of root-relative `paths` git ignores under `root`. A root
-/// that is not a repository, or a host without git, ignores nothing.
+/// that is not a repository, or a host without git, ignores nothing. It runs
+/// for every change under a watched root, so git is a quiet one.
 pub(crate) async fn git_ignored<'a>(
     root: &Path,
     paths: impl Iterator<Item = &'a String>,
@@ -562,9 +564,11 @@ pub(crate) async fn git_ignored<'a>(
         return HashSet::new();
     }
     let Ok(mut child) = tokio::process::Command::new("git")
+        .args(quiet_git::QUIET)
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "--stdin", "-z"])
+        .envs(quiet_git::QUIET_ENV)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1008,6 +1012,39 @@ mod tests {
         assert!(ignored.contains("data/session-manager/a.jsonl"));
         assert!(ignored.contains("build.log"));
         assert!(!ignored.contains("src/main.rs"));
+    }
+
+    /// It runs for every change under a watched root, so it asks for the
+    /// ignore rules and nothing else.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_ignored_runs_nothing_the_folder_names() {
+        use crate::quiet_git::testing::{Programs, git, partial_clone, plain, repository};
+        let dir = tempfile::tempdir().unwrap();
+        let programs = Programs::new();
+        let (origin, root) = (dir.path().join("origin"), dir.path().join("work"));
+        repository(&origin, &[(".gitignore", "*.log\n"), ("a.txt", "a\n")]);
+        partial_clone(&origin, &root, &programs.add("fetch", "exit 1"));
+        // A rule file that a sparse checkout left out and the clone lacks.
+        let rules = git(&origin, &["rev-parse", "HEAD:.gitignore"]);
+        let entry = format!("100644,{rules},.gitignore");
+        git(&root, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(&root, &["update-index", "--skip-worktree", ".gitignore"]);
+        let watch = programs.add("watch", "printf '1\\0/\\0'");
+        git(&root, &["config", "core.fsmonitor", &watch]);
+        std::fs::write(root.join(".git/info/exclude"), "data/\n").unwrap();
+        programs.ran();
+        plain(
+            &root,
+            &["check-ignore", "--stdin", "-z"],
+            "data/a.jsonl\0a.txt\0",
+        );
+        assert_eq!(programs.ran(), ["fetch", "watch"]);
+
+        let paths = ["data/a.jsonl".to_string(), "a.txt".to_string()];
+        let ignored = super::git_ignored(&root, paths.iter()).await;
+        assert_eq!(programs.ran(), Vec::<String>::new());
+        assert_eq!(ignored, HashSet::from(["data/a.jsonl".to_string()]));
     }
 
     #[tokio::test]

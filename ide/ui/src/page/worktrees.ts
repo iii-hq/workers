@@ -13,6 +13,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
+import { READ_ONLY } from './git'
 import { git, run } from './git-actions'
 import { basename } from './paths'
 
@@ -537,7 +538,8 @@ async function integrated(host: Host, cwd: string, branch: string, target: strin
   const ancestor = await git(host, cwd, ['merge-base', '--is-ancestor', theirs, ours])
   if (ancestor.exit_code === 0) return true
   // `merge.default` would name a driver for paths without the attribute.
-  const merged = await git(host, cwd, ['-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs])
+  const args = [READ_ONLY, '-c', 'merge.default=text', 'merge-tree', '--write-tree', ours, theirs]
+  const merged = await git(host, cwd, args)
   if (merged.exit_code !== 0) return false
   const tree = await git(host, cwd, ['rev-parse', `${ours}^{tree}`])
   if (tree.exit_code !== 0 || merged.stdout.split('\n')[0] !== tree.stdout.trim()) return false

@@ -6,7 +6,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
-import type { GitChange, GitFileStatus } from './git'
+import { type GitChange, type GitFileStatus, READ_ONLY } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
 
@@ -17,6 +17,29 @@ interface ExecResponse {
   timed_out: boolean
   stdout_truncated: boolean
   stderr_truncated: boolean
+}
+
+/** The reads sent through `git`, which go out as `READ_ONLY`: the worker then
+    starts none of the programs the repository's settings name. */
+const READS = new Set([
+  'check-attr',
+  'diff',
+  'diff-tree',
+  'for-each-ref',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'reflog',
+  'rev-list',
+  'rev-parse',
+  'show',
+])
+
+function isRead(args: string[]): boolean {
+  let at = 0
+  while (args[at] === '-c') at += 2
+  return READS.has(args[at])
 }
 
 /** `git` in `cwd`. `stdin` is fed to it; `env` adds to its environment. */
@@ -31,7 +54,7 @@ export async function git(
     'shell::exec',
     {
       command: 'git',
-      args,
+      args: isRead(args) ? [READ_ONLY, ...args] : args,
       cwd,
       timeout_ms: timeoutMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),

@@ -13,6 +13,7 @@ use tokio::process::Command;
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
+use crate::quiet_git;
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
     if let Some(args) = args {
@@ -216,6 +217,9 @@ pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<Strin
     }
 }
 
+/// Run a command and return what it printed. A `git --no-optional-locks` read,
+/// which is what the pages send again and again for a folder that is open,
+/// starts nothing the folder's settings name (see [`quiet_git`]).
 pub async fn run_to_completion(
     argv: &[String],
     cfg: &ShellConfig,
@@ -223,10 +227,29 @@ pub async fn run_to_completion(
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
     let idle = Duration::from_millis(OUTPUT_IDLE_MS);
-    run_with_idle(argv, cfg, timeout_ms, overrides, idle).await
+    let Some(at) = quiet_git::look(argv) else {
+        return run_with_idle(argv, cfg, timeout_ms, overrides, idle).await;
+    };
+    let mut overrides = overrides.clone();
+    let stdin = overrides.stdin.take();
+    let list = quiet_git::listing(argv, at);
+    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+    // It fails where the read itself would: settings git cannot parse, a stop
+    // at the timeout.
+    if !matches!(listed.exit_code, Some(0 | 1)) {
+        return Ok(listed);
+    }
+    if listed.stdout_truncated {
+        return Err("git was not run: this repository has too many settings to list".into());
+    }
+    let argv = quiet_git::quieted(argv, at, &listed.stdout)?;
+    overrides.stdin = stdin;
+    let env = overrides.env.get_or_insert_default();
+    env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
+    run_with_idle(&argv, cfg, timeout_ms, &overrides, idle).await
 }
 
-/// [`run_to_completion`] with the idle time as an argument, so a test picks
+/// Run `argv` as it is, with the idle time as an argument, so a test picks
 /// its own.
 async fn run_with_idle(
     argv: &[String],
