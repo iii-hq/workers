@@ -168,7 +168,10 @@ async fn for_each_provider_and_day_one_of_them_counts() {
     assert_eq!(source["worker"], "other");
     assert_eq!(source["providers"], json!(["claude", "codex", "grok"]));
     // Of the day that it knows all of.
-    assert_eq!(source["in_iii"], json!({ "tokens": 400, "of": 1_000 }));
+    assert_eq!(
+        source["in_iii"],
+        json!({ "providers": ["claude"], "tokens": 400, "of": 1_000 })
+    );
     assert!(!said.to_string().contains("Ana"));
 
     let asked = world.asked.lock().unwrap();
@@ -200,6 +203,7 @@ async fn what_is_not_known_is_said() {
     // It says that it saw them all, and iii has more: something is wrong.
     source["covers"][0]["whole"] = json!(true);
     let wrong = said(&world(source, Some(more)), one, one).await;
+    assert_eq!(days(&wrong), ["26+ claude::opus 25"]);
     assert_eq!(
         (&wrong["source"]["fits"], &wrong["source"]["in_iii"]),
         (&json!(false), &Value::Null)
@@ -281,6 +285,10 @@ async fn an_answer_of_another_form_is_refused_whole() {
             with(&|a| a["days"][0]["models"][0]["input"] = json!(u64::MAX)),
         ),
         (
+            "a time to come",
+            with(&|a| a["until_ms"] = json!(NOON + DAY_MS)),
+        ),
+        (
             "a path as a provider",
             with(&|a| a["covers"][0]["provider"] = json!("/home/ana")),
         ),
@@ -327,4 +335,39 @@ async fn without_the_harness_it_is_at_least() {
             (&Value::Null, &Value::Null)
         );
     }
+}
+
+/// Prevents: a number that looks like all of a day, of which one of the two
+/// knows only a part.
+#[tokio::test]
+async fn a_day_that_somebody_knows_in_part_is_at_least() {
+    let row = |provider: &str, input: u64| theirs(provider, "m", input, json!(1.0));
+    let day = |day: &str, complete: bool, models: Value| json!([{ "day": day, "complete": complete, "models": models }]);
+    let (one, today) = ("2026-12-26", "2026-12-28");
+    let ask = async |source: Value, iii: Value, on: &'static str| {
+        days(&said(&world(source, Some(harness(iii))), on, on).await)
+    };
+    // The source looked at six this morning, and iii has more since.
+    let mut early = known(day(today, true, json!([row("claude", 10)])));
+    early["until_ms"] = json!(NOON - DAY_MS / 4);
+    let more = day(today, true, json!([ours("claude-code::m", 12, 1.0)]));
+    assert_eq!(
+        ask(early.clone(), more.clone(), today).await,
+        ["28+ claude::m 12"]
+    );
+    early["until_ms"] = json!(NOON - 60_000);
+    let less = day(today, true, json!([ours("claude-code::m", 9, 1.0)]));
+    assert_eq!(ask(early, less, today).await, ["28 claude::m 10"]);
+
+    // iii misses something of the day. Only what the source counts explains it.
+    let source = known(day(one, true, json!([row("claude", 10)])));
+    let part = day(one, false, json!([]));
+    assert_eq!(ask(source.clone(), part, one).await, ["26+ claude::m 10"]);
+    let part = day(one, false, json!([ours("claude-code::m", 4, 0.0)]));
+    assert_eq!(ask(source, part, one).await, ["26 claude::m 10"]);
+
+    // Both have a `deepseek`, and nobody said whether it is the same work.
+    let source = known(day(one, true, json!([row("deepseek", 10)])));
+    let same = day(one, true, json!([ours("deepseek::m", 7, 1.0)]));
+    assert_eq!(ask(source, same, one).await, ["26+ deepseek::m 10"]);
 }

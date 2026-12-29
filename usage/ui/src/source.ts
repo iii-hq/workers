@@ -1,3 +1,4 @@
+import { agentName } from './names'
 import { type Models, percent, shown } from './usage'
 
 /** What `usage::everywhere` answers: also what was used outside iii. */
@@ -14,7 +15,7 @@ export interface Source {
   until_ms: number
   /** Any other provider is only in iii. */
   providers: string[]
-  in_iii: { tokens: number; of: number } | null
+  in_iii: { providers: string[]; tokens: number; of: number } | null
   fits: boolean
   iii_from: string | null
   iii_missing?: string
@@ -30,11 +31,12 @@ export function sourceOf(sources: readonly string[], picked: string | undefined)
 export function told(source: Source, from: string): string[] {
   const until = new Date(source.until_ms).toISOString().slice(0, 16).replace('T', ' ')
   const lines = [`From ${shown(source.title)} (${shown(source.worker)}), up to ${until} UTC.`]
-  if (source.iii_missing) lines.push(`iii's own chats are not in it: ${source.iii_missing}`)
+  if (source.iii_missing) lines.push(`What only iii counted is not in it: ${source.iii_missing}`)
   else if (!source.fits) lines.push('It has less than iii counted on the same days, so something is missing in it.')
   else if (source.in_iii) {
-    const share = percent(source.in_iii.tokens / source.in_iii.of)
-    lines.push(`${share} of these tokens were in iii, on the days that both know.`)
+    const { providers, tokens, of } = source.in_iii
+    const whose = providers.map((name) => agentName(name, providers)).join(', ')
+    lines.push(`Of ${whose}, ${percent(tokens / of)} of the tokens were in iii, on the days that both know.`)
   }
   if (source.iii_from && source.iii_from > from) {
     lines.push(`What was used only in iii is counted since ${source.iii_from}.`)

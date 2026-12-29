@@ -146,7 +146,7 @@ describe('what was used outside iii', () => {
     title: 'All my\u202etools',
     until_ms: Date.UTC(2026, 11, 28, 15, 4),
     providers: ['claude'],
-    in_iii: { tokens: 12, of: 100 },
+    in_iii: { providers: ['claude', 'codex'], tokens: 12, of: 100 },
     fits: true,
     iii_from: '2026-12-20',
   }
@@ -162,14 +162,14 @@ describe('what was used outside iii', () => {
   it('says whose numbers they are, and no share where it does not fit', () => {
     expect(told(source, '2026-12-20')).toEqual([
       'From All my\\u{202e}tools (other), up to 2026-12-28 15:04 UTC.',
-      '12% of these tokens were in iii, on the days that both know.',
+      'Of Claude, Codex, 12% of the tokens were in iii, on the days that both know.',
     ])
     const wrong = told({ ...source, in_iii: null, fits: false }, '2026-12-01').join(' ')
     expect(wrong).not.toContain('%')
     expect(wrong).toContain('less than iii counted')
     expect(wrong).toContain('since 2026-12-20')
     expect(told({ ...source, in_iii: null, iii_missing: 'No.' }, '2026-12-20')[1]).toBe(
-      "iii's own chats are not in it: No.",
+      'What only iii counted is not in it: No.',
     )
   })
 })

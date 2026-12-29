@@ -57,19 +57,20 @@ line where even use would be, and when it is back. Those are the figures the har
 providers.
 
 A click on a model shows it alone: day by day, what a million of its tokens cost, and how much of its input came from the
-cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again.
+cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again or close
+the page.
 
 ## What was used outside iii
 
 Another worker may know what your other tools used. Then the page has a switch, **In iii** and **Everywhere**. iii's own chats
 may be among that worker's numbers, and it can't say which. So the two are never added: for each provider and day either
-its numbers count or the harness's. The page says where they are from, up to when, and how much of them was in iii.
+its numbers count or the harness's. The page says where they are from, up to when, and how much was in iii.
 
-**To be such a worker,** register `<worker>::usage::source`. It is asked `{ from, to }`, two days in UTC, at most 366 apart,
-and answers
+**To be such a worker,** register `<worker>::usage::source`. It is asked `{ from, to }`, the first and the
+last day in UTC, at most 366 days, and answers
 
 ```json
-{ "title": "All my tools", "until_ms": 1798459200000,
+{ "title": "All my tools", "until_ms": 1798502400000,
   "covers": [{ "provider": "claude", "agents": ["claude-code", "anthropic"], "whole": true }],
   "days": [{ "day": "2026-12-28", "complete": true, "models": [
     { "provider": "claude", "model": "claude-opus-5-6", "requests": 12, "failed": 0, "unpriced": 0,
@@ -77,8 +78,10 @@ and answers
 ```
 
 - `covers` names, for each provider, every agent of iii with even one turn that you counted too, as the harness calls it.
-  `whole` is false when one of them also has turns that you didn't see. An agent you leave out is counted twice.
-- `until_ms`: up to when you know everything. A day you know in part has `complete: false`.
+  `whole` is false when one of them also has turns that you didn't see. An agent you leave out is counted
+  twice, unless it has the provider's name.
+- `until_ms`: up to when you know everything. A day that isn't over by then counts as known in part, whatever its
+  `complete` says; so does one you give `complete: false`. Then the higher of the two numbers is shown, as "at least".
 - `input` is without the cache. Leave `cost_usd` out when nobody knows it; `unpriced` says of how many requests.
 - Any other field is refused with the whole answer: no accounts, no hours, no texts.
 - It says what somebody used in all their tools. So register it with `observable(false)`; agents may not call it.

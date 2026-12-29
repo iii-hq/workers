@@ -71,10 +71,13 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   const [answer, setAnswer] = useState<{ asked: string; report?: Report; everywhere?: Everywhere & Spent } | null>(null)
   // The workers that know what was used outside iii; null until that is known.
   const [sources, setSources] = useState<string[] | null>(null)
+  const [lost, setLost] = useState(false)
   const [failure, setFailure] = useState<{ headline: string; detail: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const [round, setRound] = useState(0)
   const [exporting, setExporting] = useState(false)
+  /** The agents that are left out, in every period. */
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const { confirm, dialog } = useConfirm()
   const { days } = choice
   const outside = choice.where === 'everywhere' && sources?.length !== 0
@@ -84,8 +87,9 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
   // Numbers of another period or place are never shown under this one.
   const asked = `${days} ${outside ? (source ?? '') : 'in iii'}`
   const { report, everywhere } = answer?.asked === asked ? answer : {}
-  const looking = sources === null
-  const toPick = outside && !looking && source === null
+  const waiting = outside && sources === null
+  const toPick = outside && !waiting && source === null
+  const worker = outside ? source : null
 
   const choose = (next: Partial<Choice>) => {
     const chosen = { ...choice, ...next }
@@ -104,11 +108,16 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
     let gone = false
     host.iii
       .call('usage::everywhere', { only_sources: true })
-      .then((next) => (next as Everywhere).sources)
-      // Without an answer the page has what was used in iii.
-      .catch(() => [])
-      .then((found) => {
-        if (!gone) setSources(found)
+      .then((next) => {
+        if (gone) return
+        setSources((next as Everywhere).sources)
+        setLost(false)
+      })
+      .catch(() => {
+        if (gone) return
+        // Those that were known stay. Without any the page has what was used in iii.
+        setSources((known) => known ?? [])
+        setLost(true)
       })
     return () => {
       gone = true
@@ -125,15 +134,16 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new `round` asks again.
   useEffect(() => {
-    if (outside && source === null) {
-      setLoading(looking)
+    if (waiting || toPick) {
+      setLoading(waiting)
+      setFailure(null)
       return
     }
     let gone = false
     setLoading(true)
     const answers =
-      outside && source !== null
-        ? askEverywhere(days, source).then((next) => ({ asked, everywhere: next }))
+      worker !== null
+        ? askEverywhere(days, worker).then((next) => ({ asked, everywhere: next }))
         : ask(days).then((next) => ({ asked, report: next }))
     answers
       .then((next) => {
@@ -150,7 +160,7 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
     return () => {
       gone = true
     }
-  }, [ask, askEverywhere, asked, days, outside, looking, round, source])
+  }, [ask, askEverywhere, asked, days, round, toPick, waiting, worker])
   const reload = () => setRound((last) => last + 1)
 
   const throwAway = async () => {
@@ -196,6 +206,11 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                 <Where choice={choice} sources={sources} onChange={choose} />
               </div>
             ) : null}
+            {lost && choice.where === 'everywhere' ? (
+              <p className="usage-ui-note" role="status">
+                Which workers know what was used outside iii could not be read just now. Refresh to try again.
+              </p>
+            ) : null}
             <div className="usage-ui-choices">
               <SegmentedControl
                 aria-label="What to look at"
@@ -236,14 +251,27 @@ export function UsagePage({ host, panelSide = 'left', onRequestClose }: { host: 
                   <CallsView report={report} onThrowAway={() => void throwAway()} />
                 ) : null}
                 {report && view !== 'calls' ? (
-                  <ModelsView report={report} view={view} onExport={() => setExporting(true)} />
+                  <ModelsView
+                    report={report}
+                    view={view}
+                    hidden={hidden}
+                    onHide={setHidden}
+                    onExport={() => setExporting(true)}
+                  />
                 ) : null}
                 {everywhere && view !== 'calls' ? (
-                  <ModelsView key="everywhere" report={everywhere} view={view} source={everywhere.source} />
+                  <ModelsView
+                    key="everywhere"
+                    report={everywhere}
+                    view={view}
+                    source={everywhere.source}
+                    hidden={hidden}
+                    onHide={setHidden}
+                  />
                 ) : null}
                 <p className="usage-ui-note">
                   Days are UTC. ≥ and a striped bar mean at least: something of that time was not counted or not
-                  reported. A dotted line is a day nobody counted.
+                  reported. A dotted line is a {days > 300 ? 'week' : 'day'} nobody counted.
                 </p>
               </div>
             ) : loading ? (
@@ -262,16 +290,19 @@ function ModelsView({
   report,
   view,
   source,
+  hidden,
+  onHide,
   onExport,
 }: {
   report: Spent
   view: 'cost' | 'tokens'
   /** The worker that knows what was used outside iii too. It doesn't know turns. */
   source?: Source | null
+  hidden: ReadonlySet<string>
+  onHide: (names: ReadonlySet<string>) => void
   onExport?: () => void
 }) {
   const [chosen, setChosen] = useState<By>('model')
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
   const [open, setOpen] = useState<string | null>(null)
   if (!report.models) {
     return (
@@ -285,15 +316,15 @@ function ModelsView({
   const all = report.models
   const bands = bandsOf(all)
   const agents = [...new Set(all.by_model.map((used) => agentOf(used.model)))]
-  // Another period may not have an agent that was left out.
+  // This period may not have an agent that was left out in another one.
   const out = new Set(bands.names.filter((name) => hidden.has(name)))
   const models = out.size > 0 ? only(all, (model) => !out.has(bands.of(agentOf(model)))) : all
   const drawn = chart({ ...report, models }, view, bands)
   const toggle = (name: string) => {
-    const next = new Set(out)
+    const next = new Set(hidden)
     if (!next.delete(name)) next.add(name)
     // With the last one gone there would be nothing to see.
-    setHidden(next.size === bands.names.length ? new Set() : next)
+    onHide(bands.names.every((other) => next.has(other)) ? new Set() : next)
   }
   const by = chosen === 'day' && !drawn ? 'model' : chosen
   const table = rows(models, by, view)

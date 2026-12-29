@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::days::{day_of, label};
+use crate::days::{DAY_MS, day_of, label};
 use crate::engine::Engine;
 use crate::models::{DayModels, ModelUsed, Models, Used, models};
 use crate::names;
@@ -26,8 +26,8 @@ const MAX_SOURCES: usize = 10;
 const MAX_ROWS: usize = 20_000;
 const MAX_COVERS: usize = 50;
 const MAX_NAME: usize = 200;
-/// The end of the year 9999, in ms.
-const MAX_TIME: i64 = 253_402_300_799_999;
+/// Between two clocks, and between an answer and now.
+const NEAR_MS: i64 = 5 * 60_000;
 /// Of one number: the sum of all rows still fits a `u64`.
 const MAX_COUNT: u64 = 100_000_000_000_000;
 
@@ -86,8 +86,10 @@ pub struct Source {
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
 pub struct InIii {
+    /// Those it is about: the source saw all of iii's turns with them.
+    pub providers: Vec<String>,
     pub tokens: u64,
-    /// The source's, of the same providers and days.
+    /// The source's own count, of the same providers and days.
     pub of: u64,
 }
 
@@ -104,7 +106,7 @@ struct Known {
 
 /// The agents of iii that a provider's numbers contain: each one with even one
 /// turn that the source saw.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cover {
     provider: String,
@@ -194,7 +196,7 @@ pub async fn everywhere(
         "didn't answer".to_string()
     });
     let known = known.and_then(|answer| {
-        checked(answer, from, to).map_err(|why| {
+        checked(answer, from, to, now).map_err(|why| {
             tracing::warn!(why, "a source's usage cannot be read");
             "gave an answer that can't be read".to_string()
         })
@@ -207,7 +209,7 @@ pub async fn everywhere(
         Ok(known) => {
             let old = || "The harness worker is too old to count by day.".to_string();
             let iii = iii.and_then(|iii| iii.days.ok_or_else(old));
-            let (source, models) = join(worker, &known, iii, from, to);
+            let (source, models) = join(worker, known, iii, (from, to), now);
             Everywhere {
                 source: Some(source),
                 models: Some(models),
@@ -231,7 +233,7 @@ async fn sources(engine: &dyn Engine) -> Result<Vec<String>, Error> {
     let listed: Listed = read(engine.call(FUNCTIONS_FN, search).await?)?;
     let ids = listed.functions.iter();
     let workers = ids.filter_map(|function| function.function_id.strip_suffix(SOURCE));
-    let workers = workers.filter(|worker| is_name(worker) && !worker.contains("::"));
+    let workers = workers.filter(|worker| is_word(worker));
     let workers: BTreeSet<_> = workers.map(str::to_string).collect();
     Ok(workers.into_iter().take(MAX_SOURCES).collect())
 }
@@ -240,16 +242,22 @@ fn is_name(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_NAME && !text.contains(char::is_control)
 }
 
-fn checked(answer: Value, from: i64, to: i64) -> Result<Known, &'static str> {
+/// Of a worker, a provider or an agent: it leads a model's name, and the page
+/// shows it.
+fn is_word(text: &str) -> bool {
+    is_name(text)
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn checked(answer: Value, from: i64, to: i64, now: i64) -> Result<Known, &'static str> {
     let known: Known = serde_json::from_value(answer).map_err(|why| {
         // Without its words: they may quote what was refused.
         tracing::debug!(line = why.line(), "not the form of a source's answer");
         "not of the form it should have"
     })?;
-    // One word: it leads a model's name, and the page shows it.
-    let in_word = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    let provider = |name: &str| is_name(name) && name.chars().all(in_word);
-    let time = (0..=MAX_TIME).contains(&known.until_ms);
+    let time = (0..=now + NEAR_MS).contains(&known.until_ms);
     if !is_name(&known.title) || !time || known.covers.len() > MAX_COVERS {
         return Err("no title, no time, or too many `covers`");
     }
@@ -257,7 +265,7 @@ fn checked(answer: Value, from: i64, to: i64) -> Result<Known, &'static str> {
     let mut covers = BTreeSet::new();
     for cover in &known.covers {
         let once = cover.agents.iter().all(|agent| agents.insert(agent));
-        if !provider(&cover.provider) || !covers.insert(&cover.provider) || !once {
+        if !is_word(&cover.provider) || !covers.insert(&cover.provider) || !once {
             return Err("a provider or an agent is in `covers` twice");
         }
     }
@@ -273,7 +281,7 @@ fn checked(answer: Value, from: i64, to: i64) -> Result<Known, &'static str> {
         for row in &day.models {
             let counts = [row.input, row.cache_read, row.cache_write, row.output];
             let cost = row.cost_usd.unwrap_or(0.0);
-            if !provider(&row.provider)
+            if !is_word(&row.provider)
                 || !is_name(&row.model)
                 || !seen.insert((&row.provider, &row.model))
                 || counts.iter().any(|count| *count > MAX_COUNT)
@@ -305,6 +313,43 @@ fn tokens(used: &Used) -> u64 {
     used.input_tokens + used.output_tokens + used.cache_read_tokens + used.cache_write_tokens
 }
 
+/// Whether iii counted more than the source, by more than two counts of the
+/// same work differ.
+fn beyond(ours: u64, theirs: u64) -> bool {
+    ours > theirs + theirs / 100
+}
+
+/// What the source says its numbers contain. A provider that iii has an agent
+/// by the name of, and that nobody said a word about, may be the same work: so
+/// they aren't added, and it isn't sure that the source saw all of it.
+fn covers(known: &Known, iii: &[DayModels]) -> Vec<Cover> {
+    let mut covers = known.covers.clone();
+    let agents: BTreeSet<_> = covers
+        .iter()
+        .flat_map(|cover| cover.agents.clone())
+        .collect();
+    let rows = iii.iter().flat_map(|day| &day.by_model);
+    let open: BTreeSet<_> = rows.map(|row| parts(&row.model).0).collect();
+    let open = open.into_iter().filter(|agent| !agents.contains(*agent));
+    let rows = known.days.iter().flat_map(|day| &day.models);
+    let named: BTreeSet<_> = rows.map(|row| &*row.provider).collect();
+    for agent in open {
+        match covers.iter_mut().find(|cover| cover.provider == agent) {
+            Some(cover) => {
+                cover.agents.push(agent.to_string());
+                cover.whole = false;
+            }
+            None if named.contains(agent) => covers.push(Cover {
+                provider: agent.to_string(),
+                agents: vec![agent.to_string()],
+                whole: false,
+            }),
+            None => {}
+        }
+    }
+    covers
+}
+
 /// The agent and the model of the harness's `<agent>::<model>`.
 fn parts(name: &str) -> (&str, &str) {
     name.split_once("::").unwrap_or((name, ""))
@@ -312,40 +357,46 @@ fn parts(name: &str) -> (&str, &str) {
 
 fn join(
     worker: String,
-    known: &Known,
+    known: Known,
     iii: Result<Vec<DayModels>, String>,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
+    now: i64,
 ) -> (Source, Models) {
     let (iii, iii_missing) = match iii {
         Ok(days) => (days, None),
         Err(why) => (Vec::new(), Some(why)),
     };
+    let covers = covers(&known, &iii);
     let theirs: BTreeMap<_, _> = known.days.iter().map(|day| (&*day.day, day)).collect();
     let ours: BTreeMap<_, _> = iii.iter().map(|day| (&*day.day, day)).collect();
-    let covered: BTreeSet<_> = known
-        .covers
-        .iter()
-        .flat_map(|cover| cover.agents.iter().map(String::as_str))
-        .collect();
+    let covered = |agent: &str| {
+        let mut agents = covers.iter().flat_map(|cover| &cover.agents);
+        agents.any(|one| one == agent)
+    };
     let mut all = Rows::new();
     let mut days = Vec::new();
     // By provider, on the days both know all of: iii's tokens and the source's.
     let mut both: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-    for day in (from..=to).map(label) {
+    for date in from..=to {
+        // What came after the source looked is iii's alone, also of today.
+        let over = ((date + 1) * DAY_MS).min(now - NEAR_MS);
+        let day = label(date);
         let (their, our) = (theirs.get(&*day), ours.get(&*day));
-        let known_day = their.is_some_and(|day| day.complete);
+        let known_day = their.is_some_and(|day| day.complete) && known.until_ms >= over;
         let our_day = our.is_some_and(|day| day.complete);
         let mut complete = known_day && iii_missing.is_none();
         let mut rows = Rows::new();
-        // Whether something of the harness is shown.
-        let mut of_iii = false;
+        // Whether something of the harness is shown, and whether something of
+        // it is among the source's.
+        let (mut of_iii, mut among) = (false, false);
+        // More in iii than the source has: it didn't see everything.
+        let mut short = false;
         let mut take = |rows: &mut Rows, row: &KnownModel| {
             complete &= row.unpriced == 0 && row.cost_usd.is_some();
             let name = format!("{}::{}", row.provider, row.model);
             add(rows, names::model(&name), &row.used());
         };
-        for cover in &known.covers {
+        for cover in &covers {
             let is_theirs = |row: &&KnownModel| row.provider == cover.provider;
             let their: Vec<_> = their
                 .iter()
@@ -363,13 +414,15 @@ fn join(
                 .collect();
             let their_sum: u64 = their.iter().map(|row| tokens(&row.used())).sum();
             let our_sum: u64 = our.iter().map(|row| tokens(&row.used)).sum();
+            among |= !our.is_empty();
+            short |= known_day && cover.whole && beyond(our_sum, their_sum);
             if known_day && our_day && cover.whole {
                 let sums = both.entry(&cover.provider).or_default();
                 *sums = (sums.0 + our_sum, sums.1 + their_sum);
             }
             // Where the source didn't see everything, both say at least so much:
             // the higher one is nearer.
-            if (known_day && cover.whole) || their_sum >= our_sum {
+            if (known_day && cover.whole && !beyond(our_sum, their_sum)) || their_sum >= our_sum {
                 their.into_iter().for_each(|row| take(&mut rows, row));
             } else {
                 for row in our {
@@ -379,20 +432,22 @@ fn join(
                 }
             }
         }
-        let covers = |provider: &String| known.covers.iter().any(|c| c.provider == *provider);
+        let in_covers = |provider: &str| covers.iter().any(|cover| cover.provider == provider);
         for row in their.iter().flat_map(|day| &day.models) {
-            if !covers(&row.provider) {
+            if !in_covers(&row.provider) {
                 take(&mut rows, row);
             }
         }
         for row in our.iter().flat_map(|day| &day.by_model) {
-            if !covered.contains(parts(&row.model).0) {
+            if !covered(parts(&row.model).0) {
                 of_iii = true;
                 add(&mut rows, row.model.clone(), &row.used);
             }
         }
-        complete &= known.covers.iter().all(|cover| cover.whole);
-        complete &= !of_iii || our_day;
+        complete &= !short && covers.iter().all(|cover| cover.whole);
+        // Of a day iii knows in part nobody says what is missing. If it had
+        // something that the source counts, that explains it: Codex has no cost.
+        complete &= our_day || our.is_none() || (among && !of_iii);
         for (name, used) in &rows {
             add(&mut all, name.clone(), used);
         }
@@ -408,22 +463,22 @@ fn join(
     let mut total = Rows::new();
     all.values()
         .for_each(|used| add(&mut total, String::new(), used));
-    // A turn that ends after midnight is on another day here than there.
-    let fits = both
-        .values()
-        .all(|(ours, theirs)| *ours <= theirs + theirs / 100);
+    let fits = both.values().all(|(ours, theirs)| !beyond(*ours, *theirs));
     let (inside, of) = both
         .values()
         .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
     let rows = known.days.iter().flat_map(|day| &day.models);
-    let providers = known.covers.iter().map(|cover| &cover.provider);
+    let providers = covers.iter().map(|cover| &cover.provider);
     let providers: BTreeSet<_> = providers.chain(rows.map(|row| &row.provider)).collect();
     let source = Source {
         worker,
         title: known.title.clone(),
         until_ms: known.until_ms,
         providers: providers.into_iter().cloned().collect(),
-        in_iii: (fits && of > 0).then_some(InIii {
+        in_iii: (fits && of > 0).then(|| InIii {
+            providers: (both.iter().filter(|(_, sums)| sums.1 > 0))
+                .map(|(name, _)| name.to_string())
+                .collect(),
             tokens: inside.min(of),
             of,
         }),
