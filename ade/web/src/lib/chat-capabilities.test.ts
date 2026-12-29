@@ -56,6 +56,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
       folders: true,
@@ -118,6 +119,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
       folders: false,
@@ -277,6 +279,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
     })
@@ -335,6 +338,7 @@ describe('chat capabilities (spec §0.2)', () => {
       archive: false,
       pins: false,
       snooze: false,
+      settle: false,
       chatGroups: false,
       needsYou: false,
     })

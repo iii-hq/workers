@@ -193,6 +193,12 @@ export function listSnoozedSessions(): Promise<PlacedSessions> {
   return listPlaced({ snoozed: 'only', order: 'snoozed_asc' })
 }
 
+/** The settled ones, the last settled first. Only for an engine with
+ *  `session::settle`, for the same reason. */
+export function listSettledSessions(): Promise<PlacedSessions> {
+  return listPlaced({ settled: 'only', order: 'settled_desc' })
+}
+
 /** The main chats that are in a group. Only for an engine with
  *  `session::groups`, for the same reason. */
 export function listGroupedSessions(): Promise<PlacedSessions> {
@@ -260,6 +266,21 @@ export async function unpinSession(sessionId: string): Promise<SessionMeta> {
   const { meta } = await client.call<{ meta: SessionMeta }>(
     'session::unpin',
     { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return meta
+}
+
+/** Settle a main chat, or open it again. Nothing happens to one that is
+ *  settled, or open, already. */
+export async function setSessionSettled(
+  sessionId: string,
+  settled: boolean,
+): Promise<SessionMeta> {
+  const client = await getIiiClient()
+  const { meta } = await client.call<{ meta: SessionMeta }>(
+    settled ? 'session::settle' : 'session::reopen',
+    { session_id: sessionId, ...(settled ? { by: 'person' } : {}) },
     { timeoutMs: 10_000 },
   )
   return meta

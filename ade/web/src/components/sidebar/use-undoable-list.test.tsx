@@ -16,6 +16,7 @@ let failure: string | null
 let engine: Parameters<typeof useUndoableList>[2]
 /** Pins the engine keeps; without them they are this browser's. */
 let pinning: Parameters<typeof usePinnedConversations>[0]
+let settling: Parameters<typeof useUndoableList>[3]
 let pins: ReturnType<typeof usePinnedConversations>
 let filing: ReturnType<typeof useChatListArrangement>
 let list: ReturnType<typeof useUndoableList>
@@ -24,7 +25,7 @@ function Probe() {
   pins = usePinnedConversations(pinning)
   filing = useChatListArrangement()
   failure = useListFailure()
-  list = useUndoableList(pins, filing, engine)
+  list = useUndoableList(pins, filing, engine, settling)
   return null
 }
 
@@ -34,6 +35,7 @@ beforeEach(async () => {
   localStorage.clear()
   engine = undefined
   pinning = undefined
+  settling = undefined
   tellListFailure(null)
   savePinnedConversationIds(['a', 'b', 'c'])
   root = createRoot(document.createElement('div'))
@@ -138,6 +140,20 @@ describe('where the engine keeps the archive', () => {
     await undo()
     expect(set).toHaveBeenLastCalledWith('b', false)
     expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
+  })
+
+  it('settles a settled chat again once it is out of the archive', async () => {
+    settling = { isSettled: (id) => id === 'b', again: vi.fn() }
+    await show([], answers({ archived: true }, { archived: false }))
+    await act(async () => list.archive('b'))
+    await undo()
+    expect(settling.again).toHaveBeenCalledExactlyOnceWith('b')
+    // It is still in there: settling it would only fail as well.
+    const error = new Error('offline')
+    await show([], answers({ archived: true }, { archived: true, error }))
+    await act(async () => list.archive('b'))
+    await undo()
+    expect(settling.again).toHaveBeenCalledOnce()
   })
 
   it('puts the pin back, offers no undo and says why when it fails', async () => {

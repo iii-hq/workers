@@ -35,6 +35,7 @@ import {
   conversationThread,
 } from './conversation-thread'
 import { RowDetailsDialog } from './RowDetailsDialog'
+import { type RowSettleActions, RowSettleButton } from './RowSettle'
 import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
@@ -101,6 +102,9 @@ export interface ConversationRowProps {
   archivedWith?: string
   /** Putting it to sleep and waking it; absent on an engine without snooze. */
   snooze?: RowSnoozeActions
+  /** Settling it and opening it again; absent on an engine without. Its button
+   *  stands where the archive's would, which is in the menu then. */
+  settle?: RowSettleActions
   /** Putting it into a group and taking it out, by the menu or by drag. */
   group?: {
     grouped: boolean
@@ -152,6 +156,7 @@ export function ConversationRow({
   onToggleArchive,
   archivedWith,
   snooze,
+  settle,
   group,
   wakesAt,
   woke = false,
@@ -227,7 +232,7 @@ export function ConversationRow({
      line: there archiving is only in the menu. */
   const archiveFits = card || !hasChildren || !snooze
   const archiveShortcut =
-    onToggleArchive && archiveFits ? (
+    onToggleArchive && archiveFits && (!settle || archived) ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -262,6 +267,9 @@ export function ConversationRow({
           open={snoozeOpen}
           onOpenChange={setSnoozeOpen}
         />
+      ) : null}
+      {settle && archiveFits ? (
+        <RowSettleButton {...settle} title={conversation.title} />
       ) : null}
       {archiveShortcut}
       <DropdownMenu
@@ -310,6 +318,7 @@ export function ConversationRow({
             projects={projects}
             onMoveToProject={onMoveToProject}
             snooze={snooze}
+            settle={settle}
             group={group}
             reorder={reorder}
             archived={archived}
@@ -365,7 +374,9 @@ export function ConversationRow({
         isActive={active}
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
-        isSettled={archived || activity === 'inactive'}
+        isSettled={
+          archived || settle?.state === 'settled' || activity === 'inactive'
+        }
         snooze={sleep}
         hasWoken={woke}
         unsentDraft={unsentText}
@@ -413,6 +424,8 @@ export function ConversationRow({
           'aria-description':
             [
               sleep ? snoozedUntilText(sleep.until) : null,
+              settle?.state === 'settled' ? 'settled' : null,
+              settle?.state === 'soon' ? settle.note : null,
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,

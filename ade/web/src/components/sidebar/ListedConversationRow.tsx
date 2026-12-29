@@ -1,5 +1,6 @@
 import { type DragEvent, memo } from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
+import type { SettleView } from '@/lib/chat-settled'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
@@ -20,6 +21,7 @@ export type ConversationRowActions = {
   toggleArchive: (id: string) => void
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
+  settle: (id: string, to: boolean, keyboard: boolean) => void
   askGroup: (id: string) => void
   leaveGroup: (id: string, keyboard: boolean) => void
   dragStart: (id: string, event: DragEvent) => void
@@ -38,6 +40,7 @@ interface ListedConversationRowProps {
       | 'discardDraft'
       | 'dropFiles'
       | 'snooze'
+      | 'settle'
       | 'group'
       | 'dragToGroup',
       boolean
@@ -65,6 +68,9 @@ interface ListedConversationRowProps {
   woke: boolean
   /** Why it can't be snoozed. */
   snoozeHold: string | undefined
+  /** Whether it is settled (`SettleView`). */
+  settleState: SettleView['state']
+  settleNote: string | undefined
   /** It can go into groups and out of them. */
   groupable: boolean
   grouped: boolean
@@ -89,6 +95,8 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   canPin,
   asleep,
   snoozeHold,
+  settleState,
+  settleNote,
   groupable,
   grouped,
   reorderIn,
@@ -143,6 +151,16 @@ export const ListedConversationRow = memo(function ListedConversationRow({
               onWake: snoozeHold
                 ? undefined
                 : (keyboard) => actions.wake(id, keyboard),
+            }
+          : undefined
+      }
+      settle={
+        can.settle && depth === 0 && !row.archived
+          ? {
+              state: settleState,
+              note: settleNote,
+              onToggle: (keyboard) =>
+                actions.settle(id, settleState === 'open', keyboard),
             }
           : undefined
       }

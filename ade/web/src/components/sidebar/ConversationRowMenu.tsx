@@ -22,6 +22,7 @@ import {
 import { NO_PROJECT } from '@/lib/backend/projects'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
+import { SettleMenuEntry } from './RowSettle'
 import { SnoozeMenuEntry } from './RowSnooze'
 
 /** What a chat's row offers in its menu: from its ⋯ and by a right-click. */
@@ -33,6 +34,7 @@ export function ConversationRowMenu({
   projects,
   onMoveToProject,
   snooze,
+  settle,
   group,
   reorder,
   archived = false,
@@ -50,6 +52,7 @@ export function ConversationRowMenu({
   | 'projects'
   | 'onMoveToProject'
   | 'snooze'
+  | 'settle'
   | 'group'
   | 'reorder'
   | 'archived'
@@ -106,6 +109,7 @@ export function ConversationRowMenu({
         {pinned ? 'Unpin' : 'Pin'}
       </ChatMenuItem>
       {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
+      {settle ? <SettleMenuEntry {...settle} /> : null}
       {group ? (
         <ChatMenuItem onClick={group.onAsk}>
           <Layers aria-hidden />

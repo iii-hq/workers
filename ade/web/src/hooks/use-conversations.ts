@@ -191,6 +191,7 @@ import {
 import type { ChatGrouping } from './use-chat-grouping'
 import type { ChatPinning } from './use-chat-pinning'
 import {
+  type ChatSettling,
   type ChatSnoozing,
   useChatPlacement,
   useChatPlaces,
@@ -1944,6 +1945,8 @@ export interface ConversationsApi {
   conversationRecords: Conversation[]
   /** The archive the engine keeps, and moving chats in and out of it. */
   archivedConversations: ArchivedConversations
+  /** Settling chats; `Conversation.settled` says which are. */
+  settling: ChatSettling
   /** Putting chats to sleep; `Conversation.snoozed` says which are. */
   snoozing: ChatSnoozing
   /** Groups of chats; `Conversation.chatGroup` says who is in which. */
@@ -4171,7 +4174,7 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
-  const { snoozing, grouping, pinning, placed, sleepsThrough } =
+  const { settling, snoozing, grouping, pinning, placed, sleepsThrough } =
     useChatPlacement({
       places,
       enabled: serverEnabled === true,
@@ -5561,6 +5564,7 @@ export function useConversations(
     conversations: placedConversations,
     conversationRecords: placedRecords,
     archivedConversations: placedArchive,
+    settling,
     snoozing,
     grouping,
     pinning,

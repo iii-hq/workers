@@ -5,17 +5,17 @@ import { conversationHarnessId } from './harnesses'
 type Metadata = Readonly<Record<string, unknown>>
 
 /** A chat's metadata as text: where the person put it, and all the rest. */
-function parts({ snoozed, chat_group, ...rest }: Metadata) {
+function parts({ settled, snoozed, chat_group, ...rest }: Metadata) {
   return {
-    place: JSON.stringify([snoozed, chat_group]),
+    place: JSON.stringify([settled, snoozed, chat_group]),
     rest: JSON.stringify(rest),
   }
 }
 
 /**
- * Whether the event only says that the chat was snoozed, woken or put into
- * another group. That leaves the session's `updated_at` alone, so there is no
- * time to read back.
+ * Whether the event only says that the chat was settled, reopened, snoozed,
+ * woken or put into another group. That leaves the session's `updated_at`
+ * alone, so there is no time to read back.
  */
 export function onlyMoved(
   held: Conversation,

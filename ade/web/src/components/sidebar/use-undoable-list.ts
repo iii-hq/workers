@@ -5,6 +5,7 @@ import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { usePinnedConversations } from '@/lib/pinned-conversations'
 import { offerUndo } from '@/lib/undo-offers'
+import type { SettleActions } from '../chat/use-settle-actions'
 
 const said = (done: string, noun: string) => (count: number) =>
   count === 1
@@ -37,6 +38,7 @@ export function useUndoableList(
   >,
   /** The archive the engine keeps; without it chats are filed in this browser. */
   engine?: Pick<ArchivedConversations, 'chats' | 'set'>,
+  settling?: Pick<SettleActions, 'isSettled' | 'again'>,
 ) {
   const pin = useCallback(
     (id: string) => {
@@ -61,6 +63,8 @@ export function useUndoableList(
       // engine keeps stays with the chat, for when it comes back.
       const at = archived || pinsInEngine ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) void setPin(id, null)
+      const wasSettled =
+        engine !== undefined && !archived && settling?.isSettled(id) === true
       const move = async (to: boolean) => {
         // On its way there or back it may be filed here as well.
         if (!to && inEngine) archiveChat(id, false)
@@ -75,20 +79,33 @@ export function useUndoableList(
             tellListFailure(
               `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
             )
+          return false
         }
+        return !result || result.archived === to
       }
       tellListFailure(null)
       const takeBack = offerUndo({
         kind: archived ? 'unarchive' : 'archive',
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
-          void move(archived)
+          // The engine opens a chat that it takes out of the archive.
+          void move(archived).then((done) => {
+            if (done && wasSettled) settling?.again(id)
+          })
           if (at !== -1) void setPin(id, at)
         },
       })
       void move(!archived)
     },
-    [archivedChats, pinnedIds, pinsInEngine, setPin, archiveChat, engine],
+    [
+      archivedChats,
+      pinnedIds,
+      pinsInEngine,
+      setPin,
+      archiveChat,
+      engine,
+      settling,
+    ],
   )
   const archiveProject = useCallback(
     (key: string) => {
