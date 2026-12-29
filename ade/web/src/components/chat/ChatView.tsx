@@ -37,7 +37,11 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { harnessStartingModel, uid } from '@/hooks/use-conversations'
+import {
+  harnessStartingModel,
+  nothingSaid,
+  uid,
+} from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
@@ -5388,7 +5392,7 @@ export function ChatView({
       (sessionHydrating ||
         conversation.started === true ||
         (conversation.draft === true
-          ? conversation.messages.some((m) => m.role !== 'system')
+          ? !nothingSaid(conversation)
           : conversation.messages.length > 0)))
   const draftHarness = conversation.draft === true
   const harnessPicker =

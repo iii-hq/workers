@@ -352,15 +352,18 @@ export function emptyConversation(
   }
 }
 
+/** Nothing was said in it yet. A notice, of a send that failed say, is nothing said. */
+export const nothingSaid = (c: Pick<Conversation, 'messages'>): boolean =>
+  c.messages.every((m) => m.role === 'system')
+
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
-    only way back to it. A notice, of a send that failed say, makes it no other chat. */
+    only way back to it. */
 export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
-  const unsent = (c: Conversation) =>
-    c.draft === true && c.messages.every((m) => m.role === 'system')
+  const unsent = (c: Conversation) => c.draft === true && nothingSaid(c)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -1544,7 +1547,7 @@ export function applyCatalogModelFallback(
       draftModel &&
       validModels.has(draftModel) &&
       c.draft &&
-      c.messages.length === 0 &&
+      nothingSaid(c) &&
       !c.agentProfile?.model
     ) {
       if (c.model === draftModel) return c
@@ -1557,7 +1560,7 @@ export function applyCatalogModelFallback(
         interimModel !== fallbackModel &&
         c.draft &&
         c.model === interimModel &&
-        c.messages.length === 0
+        nothingSaid(c)
       ) {
         changed = true
         return { ...c, model: fallbackModel }
@@ -3849,6 +3852,17 @@ export function useConversations(
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
+        // A notice belongs to the words or files still in the box. Without any
+        // there is nothing it could be about.
+        const text =
+          draftTextsRef.current.get(pending.id) ?? pending.draftText ?? ''
+        const files =
+          draftAttachmentsRef.current.get(pending.id) ??
+          pending.draftAttachments ??
+          []
+        if (pending.messages.length > 0 && !text && files.length === 0) {
+          patchConversation(pending.id, (c) => ({ ...c, messages: [] }))
+        }
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -3868,7 +3882,14 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, catalogSig, firstCatalogKey],
+    [
+      conversations,
+      activeId,
+      preferredModel,
+      catalogSig,
+      firstCatalogKey,
+      patchConversation,
+    ],
   )
 
   const restoreDraft = useCallback(

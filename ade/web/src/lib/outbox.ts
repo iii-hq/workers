@@ -10,6 +10,7 @@
  */
 
 import type { Attachment } from '@/types/chat'
+import { putWithFiles, readWithFiles } from './outbox-files'
 
 export type LostFile = Pick<Attachment, 'name' | 'size'>
 
@@ -103,14 +104,17 @@ function change(
 }
 
 const browserStore: OutboxStore = {
-  all: async () =>
-    (await within<KeptMessage[]>('readonly', (store, done) => {
+  all: async () => {
+    const all = await within<KeptMessage[]>('readonly', (store, done) => {
       const request = store.getAll()
       request.onsuccess = () => done(request.result as KeptMessage[])
-    })) ?? [],
-  put: async (message) => {
-    await within('readwrite', (store) => store.put(message))
+    })
+    return (all ?? []).map(readWithFiles)
   },
+  put: (message) =>
+    putWithFiles(message, async (value) => {
+      await within('readwrite', (store) => store.put(value))
+    }),
   patch: async (id, next) => {
     await change(id, next)
   },
