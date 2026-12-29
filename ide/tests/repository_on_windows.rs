@@ -87,6 +87,7 @@ fn beside(dir: &Path) -> Vec<PathBuf> {
 /// One after the other, as they look at every git there is.
 #[tokio::test]
 async fn clones_end_and_are_stopped_and_outlived_by_nothing() {
+    a_new_repository_is_made_and_its_key_known_again().await;
     no_git_is_left();
     let dir = world();
     let clones = worker(dir.path());
@@ -130,7 +131,6 @@ async fn clones_end_and_are_stopped_and_outlived_by_nothing() {
     assert_eq!(interrupted.state, State::Interrupted);
 }
 
-#[tokio::test]
 async fn a_new_repository_is_made_and_its_key_known_again() {
     let dir = world();
     let mut cfg = ShellConfig::default();
