@@ -153,7 +153,8 @@ async fn look_at(
     // What it did in a worktree left its traces there, or changes.
     // Looked up only now: a link into this one leads nowhere while it is aside.
     let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
-    if rule.in_use.iter().any(is_here) {
+    let in_use = || rule.in_use.iter().any(is_here);
+    if in_use() {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
     // One that leads nowhere can be such a link, while another worktree is
@@ -170,6 +171,10 @@ async fn look_at(
             "a folder in use could lead here through {}, which is being removed",
             other.path.display()
         ))));
+    }
+    // The other one can have come back between the two questions.
+    if in_use() {
+        return Ok(Some(Fate::Stays("it is in use".into())));
     }
     let unused = Duration::from_secs(u64::from(rule.unused_days) * 86_400);
     // A time still to come is a clock that was set back: nothing to go by.
