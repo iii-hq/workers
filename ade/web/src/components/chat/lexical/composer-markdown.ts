@@ -29,6 +29,8 @@ import {
 } from 'lexical'
 import { $isAttachmentNode } from './AttachmentNode'
 import { $appendComposerText } from './composer-text'
+import { diffLines } from './diff-lines'
+import { FENCE_OPEN, fenceClose } from './fence'
 
 /**
  * The composer's markdown dialect: bullet and numbered lists, fenced code
@@ -52,9 +54,6 @@ export const COMPOSER_SHORTCUT_TRANSFORMERS: Transformer[] = [
 
 /** The nodes the dialect needs registered on the editor. */
 export const COMPOSER_MARKDOWN_NODES = [ListNode, ListItemNode, CodeNode]
-
-/** An opening fence on a line of its own, with an optional language. */
-const FENCE_OPEN = /^ {0,3}(`{3,})[ \t]*([\w+#.-]*)[ \t]*$/
 
 /** A list line: indentation, `-`/`*`/`+` or `N.`, one space, the item. */
 const LIST_LINE = /^( *)(?:([-*+])|(\d{1,9})\.) (.*)$/
@@ -266,19 +265,26 @@ export function $fillComposerMarkdown(text: string): void {
 /** The top-level blocks `text` describes; at least one (empty) paragraph. */
 export function $composerNodesFromMarkdown(text: string): ElementNode[] {
   const lines = text.split('\n')
+  const diff = diffLines(lines)
   const nodes: ElementNode[] = []
   let i = 0
   while (i < lines.length) {
     const line = lines[i]
+    if (diff.has(i)) {
+      const paragraph = $createParagraphNode()
+      $appendComposerText(paragraph, line)
+      nodes.push(paragraph)
+      i++
+      continue
+    }
     const fence = line.match(FENCE_OPEN)
     if (fence) {
-      const close = new RegExp(`^ {0,3}\`{${fence[1].length},}[ \\t]*$`)
-      const body: string[] = []
-      let j = i + 1
-      while (j < lines.length && !close.test(lines[j])) body.push(lines[j++])
-      nodes.push($createCodeBlock(fence[2] || undefined, body))
+      const close = fenceClose(lines, i, fence[1])
+      nodes.push(
+        $createCodeBlock(fence[2] || undefined, lines.slice(i + 1, close)),
+      )
       // Past the closing fence — or past the end when it never came.
-      i = j + 1
+      i = close + 1
       continue
     }
     if (LIST_LINE.test(line)) {
