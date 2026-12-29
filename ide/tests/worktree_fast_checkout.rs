@@ -289,7 +289,7 @@ async fn a_far_newer_tree_is_kept_too() {
 #[tokio::test]
 async fn what_no_longer_fits_is_left_to_git() {
     type Change = (&'static str, fn(&Fixture));
-    let changes: [Change; 9] = [
+    let changes: [Change; 10] = [
         ("settings", |f| {
             git(&f.repo, &["config", "core.autocrlf", "true"]);
         }),
