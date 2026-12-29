@@ -74,6 +74,8 @@ export interface SidebarThreadRowProps {
   touch?: boolean
   tag?: ReactNode
   caret?: ReactNode
+  /** Its status is the sign alone: a sub-agent's row has the least room. */
+  signOnly?: boolean
   /** The list's own attributes and drag handlers, on the row's surface. */
   surfaceProps?: Omit<ComponentProps<'div'>, 'className' | 'style'> & {
     [data: `data-${string}`]: string | number | boolean | undefined
