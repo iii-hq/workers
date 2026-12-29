@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos in the console, and code from others
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -10,7 +10,18 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0). The list a new chat picks its project
+from (web/src/components/projects/ProjectChoices.tsx and
+web/src/lib/project-choice-search.ts) comes from T3 Code too, commit
+b21c5456548f17190e7f3688f9883b98cbf5221d, changed for iii.
+
+These files are adapted from T3 Code's web app; each names its source:
+
+  web/src/components/chat/PullRequestButton.tsx
+  web/src/lib/pull-request-button.ts
+  web/src/lib/pull-request-task.ts
+
+T3 Code is under this license:
 
 MIT License
 
@@ -48,3 +59,9 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/src/lib/merge-button.ts and web/src/components/pull-request take from T3
+Code (https://github.com/pingdotgg/t3code, commit
+0d413237bc2, apps/web/src/components/pullRequest) which button a pull request
+has, its second click, its labels and what is said when a merge is refused.
+T3 Code is under the MIT License above.

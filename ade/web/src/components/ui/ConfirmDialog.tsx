@@ -17,6 +17,8 @@ export interface ConfirmDialogProps {
   title: string
   /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
+  /** Why it can't be confirmed now, which may change while it is open. */
+  blocked?: string | null
   confirmLabel?: string
   cancelLabel?: string
   /** `danger` paints the confirm control in `destructive` for destructive actions. */
@@ -55,6 +57,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  blocked = null,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
@@ -68,7 +71,7 @@ export function ConfirmDialog({
   const confirmedRef = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
-  const error = ownError ?? outsideError
+  const error = blocked ?? ownError ?? outsideError
   const busyRef = React.useRef(false)
   // Each opening starts clean.
   React.useEffect(() => {
@@ -167,12 +170,12 @@ export function ConfirmDialog({
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
-            disabled={busy}
+            disabled={busy || blocked !== null}
             onClick={confirm}
           >
             {busy && busyLabel
               ? busyLabel
-              : error
+              : error && !blocked
                 ? `Retry ${confirmLabel.charAt(0).toLowerCase()}${confirmLabel.slice(1)}`
                 : confirmLabel}
           </Button>

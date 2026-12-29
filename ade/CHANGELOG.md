@@ -28,6 +28,19 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own.
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog. The first message makes the
+  worktree beside the repository, on a new branch from the newest commit of the default branch, and
+  the chat works there, in the same subfolder. A line in the chat names the folder and the branch,
+  and says when the remote could not be reached or local commits stayed out. The message shows at
+  once, with "preparing worktree"; Stop ends the wait and gives it back. If making the worktree
+  fails, nothing is sent and the text goes back into the composer. A folder that can have none is
+  used as it is, and the chat says why, unless it is in no git repository at all. The worktree does
+  not become the next chat's folder, and the chat stays in its project. When the worktree is gone,
+  the chat says so and waits for another folder. Needs a harness whose chat settings have
+  `worktrees` and an IDE worker with `shell::worktree::create`.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -56,8 +69,26 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **A reload no longer loses a new chat's first message.** While the chat was starting, its files
+  uploaded or the harness had not answered yet, the message was only on the page. It is now kept
+  with its files, and is back in the composer after the reload unless the harness has it already.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+- **One button for what comes next on a pull request.** Its row in a chat's side panel offers
+  "Resolve" for conflicts, "Ready" for a draft, "Fix" for failing checks and "Merge" once they
+  passed. "Fix" and "Resolve" write the task into the composer and send nothing. "Merge" asks first
+  and merges only the commit it named; what is in the way makes it grey and says why. A dismissed
+  pull request comes back from "Show dismissed", and "merge when ready" stays readable in a narrow
+  panel.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -103,6 +134,9 @@
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was

@@ -724,6 +724,23 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
+   * This chat works in `workingDir` and nowhere else, such as a worktree
+   * (session metadata `keep_folder`): a new one gets none of its own, and when
+   * the folder is gone the chat says so instead of going on in the default
+   * one. Picking another folder clears it.
+   */
+  keepFolder?: boolean
+  /**
+   * A draft that gets a worktree of its own, whatever the settings say, and
+   * doesn't start without one. Picking another folder clears it.
+   */
+  ownWorktree?: boolean
+  /**
+   * `workingDir` was only filled in for this unsent chat. Absent once
+   * somebody picked it, so nothing moves the chat away from their pick.
+   */
+  workingDirPrefilled?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's

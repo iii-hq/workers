@@ -1386,7 +1386,12 @@ export function Composer({
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
     isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    // What can't go into the queue either leaves the button to Stop.
+    !(
+      queueWhileStreaming &&
+      !submitBlocked &&
+      (hasText || attachments.length > 0)
+    ) ? (
       <Tooltip>
         <TooltipTrigger
           render={

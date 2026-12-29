@@ -145,3 +145,17 @@ it('keeps the draft when a send fails before it goes out', async () => {
   )
   expect(mocks.setDraftAttachments).not.toHaveBeenCalled()
 })
+
+it('puts a task below what is typed, once', async () => {
+  mocks.draftText = 'Half a thought'
+  await open(done)
+  await act(async () => mocks.askAgent?.('Fix it', false))
+  expect(mocks.setDraftText).toHaveBeenCalledExactlyOnceWith(
+    'root',
+    'Half a thought\n\nFix it',
+  )
+  mocks.draftText = 'Half a thought\n\nFix it'
+  await act(async () => mocks.askAgent?.('Fix it', false))
+  expect(mocks.setDraftText).toHaveBeenCalledOnce()
+  expect(stream).not.toHaveBeenCalled()
+})
