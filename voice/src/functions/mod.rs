@@ -78,9 +78,17 @@ pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
 impl AppState {
     /// The settings changed: ends what runs of a part that is off. Nothing said
     /// is lost: a call keeps its talk so far, a dictation closes as by its own
-    /// stop.
-    pub async fn end_what_is_off(self, last_words: std::time::Duration) {
+    /// stop. The call itself counts as the look, however late the rest gets its
+    /// turn: a switch-off from before ends nothing from here on.
+    pub fn end_what_is_off(
+        self,
+        last_words: std::time::Duration,
+    ) -> impl Future<Output = ()> + Send {
         let look = self.sessions.look();
+        async move { self.end_after(look, last_words).await }
+    }
+
+    async fn end_after(&self, look: u64, last_words: std::time::Duration) {
         if !self.cfg.read().await.parts.voice_chat {
             tokio::join!(
                 self.calls.stop_all(EndReason::Stopped),
