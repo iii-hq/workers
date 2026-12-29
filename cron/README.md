@@ -444,7 +444,7 @@ ordinary one: it hears nothing of the wait.
 
 | `waiting` | Description |
 |---|---|
-| `reason` | `limit`: the usage limit. `provider_away`: the provider does not answer. `signed_out`: nobody is signed in there any more, and a person has to. |
+| `reason` | `limit`: the usage limit. `provider_away`: the provider does not answer. `signed_out`: nobody is signed in there any more, and a person has to. `unknown`: something a newer harness names and this worker doesn't know, so an update may say more. |
 | `since` | The first time that did not run; with a `run_id`, when that run began to wait. |
 | `until` | When it goes on, or tries again. |
 | `provider_named` | Whether the provider said that the limit is back at `until`. |

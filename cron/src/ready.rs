@@ -165,6 +165,7 @@ fn through(log: &Log) -> Option<i64> {
 /// What the harness's `answer` means for a run that would start `now`.
 fn understood(agent: &AgentWork, answer: &Value, now: i64) -> Answer {
     let ms = |field: &str| answer[field].as_i64();
+    // A harness that knows limits only gives no reason.
     let reason = Reason::named(&answer["reason"]).unwrap_or(Reason::Limit);
     let wait = |until, provider_named| {
         Answer::Wait(Wait {
@@ -353,7 +354,11 @@ mod tests {
             // A reason of a newer harness.
             (
                 json!({ "ready": false, "reason": "asleep", "until_ms": LATER }),
-                wait(Some(LATER), false),
+                of(Reason::Unknown),
+            ),
+            (
+                json!({ "ready": false, "until_ms": LATER }),
+                of(Reason::Limit),
             ),
             // Nobody named a time: an hour from when it was met.
             (
