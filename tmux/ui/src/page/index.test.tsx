@@ -3,6 +3,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import { createApi } from '../lib/api'
+import { useTmuxOverview } from '../lib/live'
 import type { OutputRouter } from '../lib/output-router'
 import { TmuxPage } from './index'
 
@@ -27,6 +29,7 @@ vi.mock('@iii-dev/console-ui', () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -66,7 +69,7 @@ it('reopens read-only, attaches to the fresh target and takes only newer pushes'
     await act(async () => root.render(show ? (
       <TmuxPage host={host} router={{} as OutputRouter} panelSide="right" tabId="test" />
     ) : null))
-    expect(handlers.size).toBe(show ? 1 : 0)
+    expect(handlers.size).toBe(show ? 2 : 0)
     expect(observers).toBe(handlers.size)
   }
   try {
@@ -96,4 +99,66 @@ it('reopens read-only, attaches to the fresh target and takes only newer pushes'
     act(() => root.unmount())
   }
   expect(observers).toBe(0)
+})
+
+it('keeps each list current independently and shows diagnostics for one visit', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const handlers = new Set<(value: unknown) => void>()
+  const tree = vi.fn(async () => ({ ...sessions('first', 1), tmux: { available: false, error: 'Check tmux' } }))
+  const scan = vi.fn(async () => ports)
+  const iii = {
+    browserId: 'tab',
+    call: (id: string) => id === 'tmux::sessions::list' ? tree() : scan(),
+    on: (_id: string, handler: (value: unknown) => void) => {
+      handlers.add(handler)
+      return () => handlers.delete(handler)
+    },
+    observe: () => () => {},
+  } as unknown as Host['iii']
+  const api = createApi(iii)
+  let current!: ReturnType<typeof useTmuxOverview>
+  function Lists() {
+    current = useTmuxOverview(iii, api)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const timeout = Object.assign(new Error('Waiting'), { code: 'TIMEOUT' })
+  try {
+    await act(async () => root.render(<Lists />))
+    expect(current.sessions?.tmux.error).toBe('Check tmux')
+    await act(async () => {
+      for (const handle of handlers) handle({
+        sessions: { ...sessions('next', 2), tmux: { available: false, error: 'Check again' } }, ports,
+      })
+    })
+    expect(current.sessions?.tmux.error).toBe('Check again')
+    await act(async () => root.render(null))
+    vi.useFakeTimers()
+    tree.mockRejectedValueOnce(timeout)
+    await act(async () => root.render(<Lists />))
+    expect(current.sessions?.tmux.error).toBeNull()
+    expect(current.fresh).toBe(false)
+    await act(async () => {
+      for (const handle of handlers) handle({ sessions: sessions('next', 3), ports })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1001) })
+    expect(current.fresh).toBe(true)
+    scan.mockRejectedValueOnce(timeout)
+    await act(async () => current.refresh())
+    expect(current.ports).toEqual(ports)
+    tree.mockRejectedValueOnce(timeout)
+    scan.mockRejectedValueOnce(new Error('Unavailable'))
+    await act(async () => current.refresh())
+    expect(current.ports).toBeNull()
+    expect(current.portsFresh).toBe(false)
+    expect(current.sessions).not.toBeNull()
+    tree.mockRejectedValueOnce(new Error('Unavailable'))
+    await act(async () => current.refresh())
+    expect(current.sessions).toBeNull()
+    expect(current.fresh).toBe(false)
+    expect(current.portsFresh).toBe(true)
+  } finally {
+    act(() => root.unmount())
+  }
+  expect(handlers.size).toBe(0)
 })

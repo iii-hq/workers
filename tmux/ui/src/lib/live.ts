@@ -1,16 +1,15 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { TmuxApi } from './api'
 import { newerSnapshot } from './model'
 import type { Overview, PortsSnapshot, SessionsSnapshot } from './types'
 
 let instance = 0
 
-// The overview also carries account details and program-supplied pane titles.
 function sessionTree({ tmux, sessions, generated_at_ms }: SessionsSnapshot): SessionsSnapshot {
   return {
-    tmux,
+    tmux: { ...tmux, error: null },
     generated_at_ms,
     sessions: sessions.map((session) => ({
       ...session,
@@ -26,45 +25,66 @@ function sessionTree({ tmux, sessions, generated_at_ms }: SessionsSnapshot): Ses
   }
 }
 
-interface Snapshot {
-  sessions: SessionsSnapshot
-  ports: PortsSnapshot | null
-}
-
-function update(snapshot: Snapshot, event: unknown): Snapshot | undefined {
-  const next = event as Overview | null
-  if (!Array.isArray(next?.sessions?.sessions) || !Array.isArray(next?.ports?.listeners)) return
-  if (!Number.isFinite(next.sessions.generated_at_ms) || !Number.isFinite(next.ports.generated_at_ms)) return
-  const sessions = newerSnapshot(snapshot.sessions, next.sessions)
-  const ports = newerSnapshot(snapshot.ports, next.ports)
-  if (sessions === snapshot.sessions && ports === snapshot.ports) return snapshot
-  return { sessions: sessions === snapshot.sessions ? sessions : sessionTree(sessions), ports }
-}
-
-export function useTmuxOverview(iii: ExtensionIii, api: TmuxApi) {
-  const [handlerId] = useState(() => `iii::tmux-ui::changed-${++instance}`)
-  const read = useRef(0)
-  const [portsOnly, setPortsOnly] = useState<PortsSnapshot | null>(null)
-  const { data, ...state } = useWorkerLive<Snapshot>({
+// Each list must answer for itself before an overview can update it in place.
+function useSnapshot<T extends SessionsSnapshot | PortsSnapshot>(
+  iii: ExtensionIii,
+  name: 'sessions' | 'ports',
+  read: () => Promise<T>,
+  fromOverview: (overview: Overview) => T,
+  project: (snapshot: T) => T,
+) {
+  const [handlerId] = useState(() => `iii::tmux-ui::${name}-${++instance}`)
+  const fresh = useRef(false)
+  const live = useWorkerLive<T>({
     iii,
     handlerId,
     sources: ['tmux::on-changed'],
-    remember: ['tmux::sessions::list', {}, 'tmux::ports::list', {}],
-    fetch: async () => {
-      const request = ++read.current
-      const [sessions, scan] = await Promise.allSettled([api.listSessions(), api.listPorts()])
-      const ports = scan.status === 'fulfilled' ? scan.value : null
-      // The port scan is still useful when listing sessions failed, and vice versa.
-      if (request === read.current) setPortsOnly(sessions.status === 'rejected' ? ports : null)
-      if (sessions.status === 'rejected') throw sessions.reason
-      return { sessions: sessionTree(sessions.value), ports }
+    remember: [`tmux::${name}::list`, {}],
+    fetch: async () => project(await read()),
+    onEvent: (current, event) => {
+      if (!fresh.current || !event) return
+      const next = fromOverview(event as Overview)
+      if (!Number.isFinite(next?.generated_at_ms)) return
+      if (!Array.isArray('sessions' in next ? next.sessions : next.listeners)) return
+      return newerSnapshot(current, next) === current ? current : project(next)
     },
-    onEvent: update,
   })
-  const ports = data?.ports ?? null
+  useLayoutEffect(() => {
+    fresh.current = live.fresh
+  }, [live.fresh])
+  return live
+}
+
+export function useTmuxOverview(iii: ExtensionIii, api: TmuxApi) {
+  // Only this visit can display a command's diagnostic.
+  const [errors] = useState(() => new WeakMap<object, string>())
+  const tree = useSnapshot(iii, 'sessions', api.listSessions, (event) => event.sessions, (snapshot) => {
+    const view = sessionTree(snapshot)
+    if (snapshot.tmux.error) errors.set(view, snapshot.tmux.error)
+    return view
+  })
+  const scan = useSnapshot(iii, 'ports', api.listPorts, (event) => event.ports, (snapshot) => {
+    const view = { ...snapshot, error: null }
+    if (snapshot.error) errors.set(view, snapshot.error)
+    return view
+  })
+  const { refresh: readTree } = tree
+  const { refresh: readPorts } = scan
+  const refresh = useCallback(() => {
+    readTree()
+    readPorts()
+  }, [readTree, readPorts])
+  const sessions = tree.data
+  const ports = scan.data
   return {
-    ...state,
-    sessions: data?.sessions ?? null,
-    ports: state.error && portsOnly ? newerSnapshot(ports, portsOnly) : ports,
+    ...tree,
+    refresh,
+    sessions: sessions && errors.has(sessions)
+      ? { ...sessions, tmux: { ...sessions.tmux, error: errors.get(sessions) ?? null } }
+      : sessions,
+    ports: ports && errors.has(ports) ? { ...ports, error: errors.get(ports) ?? null } : ports,
+    portsLoading: scan.loading,
+    portsFresh: scan.fresh,
+    portsError: scan.error,
   }
 }

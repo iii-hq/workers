@@ -382,7 +382,17 @@ export function TmuxPage({
               />
             </TabsContent>
             <TabsContent value="ports" className="tmux-tab tmux-tab-scroll">
-              <PortsView fresh={overview.fresh} ports={overview.ports} loading={overview.loading} onSelectLocation={selectLocation} />
+              {overview.portsError ? (
+                <StatusPanel variant="alert" headline="Could not list listening ports" detail={overview.portsError} />
+              ) : overview.ports && !overview.portsFresh ? (
+                <p className="tmux-faint">Updating…</p>
+              ) : null}
+              <PortsView
+                fresh={overview.fresh && overview.portsFresh}
+                ports={overview.ports}
+                loading={overview.portsLoading}
+                onSelectLocation={selectLocation}
+              />
             </TabsContent>
             {subagent ? (
               <TabsContent value="subagent" className="tmux-tab">
