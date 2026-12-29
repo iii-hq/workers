@@ -5,6 +5,7 @@ import type { ItemText } from '../types'
 import { adfTree } from './adf'
 import { useItemActions } from './item-actions'
 import { adfText, readableMarkdown } from './readable-markdown'
+import { referencesIn } from './references/references'
 import { ServiceLink } from './ServiceLink'
 
 interface Linked {
@@ -80,11 +81,16 @@ export function SaidText({
 }) {
   const { answer } = useItemActions()
   const { markup, value, base_url, uploads_url, cut } = text
+  const { provider, scope, url } = answer.item
   const drawn = useMemo(() => {
     if (markup === 'markdown')
-      return markdownTree(readableMarkdown(value), true)
+      return markdownTree(
+        readableMarkdown(value),
+        true,
+        referencesIn({ provider, scope, url }),
+      )
     return markup === 'adf' ? drawnAdf(value) : null
-  }, [markup, value])
+  }, [markup, value, provider, scope, url])
   return (
     <div
       dir="auto"

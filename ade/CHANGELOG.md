@@ -64,6 +64,8 @@
   conversations where they stand, and tick files as viewed, on the service as well.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
+- **`#123`, `@name` and a commit are links** in what people write on a pull request or an issue, as
+  on GitHub's and GitLab's own pages.
 - **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
   assigned to you, on every connected service, in one list: grouped, searchable, in the order you
   choose, with one word for what holds a pull request up. A service that can't be read says why above
@@ -132,6 +134,8 @@
   the order of a review: source, then tests, then lock files and what else is generated.
 - **A long review shows what is left.** "Hide viewed files" in the Code tab of a pull request leaves
   out what you ticked, until a push changes it. A file you tick stays until you open the pull request again.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

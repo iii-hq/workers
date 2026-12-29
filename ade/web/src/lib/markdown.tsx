@@ -19,6 +19,7 @@ import { createPortal } from 'react-dom'
 import renderMarkdownTree, {
   type Components,
   defaultUrlTransform,
+  type Options,
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -400,7 +401,8 @@ function LinkTarget({
   className,
   children,
   title,
-}: ComponentPropsWithoutRef<'a'>) {
+  'data-reference': reference,
+}: ComponentPropsWithoutRef<'a'> & { 'data-reference'?: string }) {
   const openFile = useOpenMessageFile()
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
@@ -492,7 +494,9 @@ function CodeLink({ href, children }: { href: string; children: ReactNode }) {
       onClick={onClick}
     >
       {children}
-      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      {reference === undefined ? (
+        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      ) : null}
     </a>
   )
 }
@@ -1107,24 +1111,34 @@ const parsed = new Map<string, ReactElement>()
  * later update to the chat (a streamed token, a status change) parsed them
  * all again; the element tree for a given text never changes, so it is kept
  * and shared. A reply still streaming changes every token and is not kept.
+ * `more` reads something else in it, such as a service's own references; its
+ * `key` keeps the same words apart.
  */
-export function markdownTree(source: string, keep: boolean): ReactElement {
-  const hit = parsed.get(source)
+export function markdownTree(
+  source: string,
+  keep: boolean,
+  more?: {
+    key: string
+    plugin: NonNullable<Options['remarkPlugins']>[number]
+  } | null,
+): ReactElement {
+  const key = more ? `${more.key}\0${source}` : source
+  const hit = parsed.get(key)
   if (hit) {
     // Refresh its place so the replies in view stay cached.
-    parsed.delete(source)
-    parsed.set(source, hit)
+    parsed.delete(key)
+    parsed.set(key, hit)
     return hit
   }
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins,
+    remarkPlugins: more ? [...remarkPlugins, more.plugin] : remarkPlugins,
     rehypePlugins,
     components,
   })
   if (keep) {
-    parsed.set(source, tree)
+    parsed.set(key, tree)
     if (parsed.size > MAX_CACHED) {
       const oldest = parsed.keys().next().value
       if (oldest !== undefined) parsed.delete(oldest)
