@@ -20,8 +20,8 @@
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
-  where you put it, by its name. One tap on a picture's opens it. Before, all chips moved to a row
-  above the words. The same after a reload and in a fork.
+  where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
+  moved to a row above the words. The same after a reload and in a fork, and in the message box.
 - **The agent takes the picture you point at in your sentence.** "Make [shop.png] look like
   [bikes.png]" reaches it as one sentence with both names, and each picture comes with its name, in
   the order of the sentence. The console writes `@attachment(id="…")` where a chip stands, as the

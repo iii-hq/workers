@@ -24,6 +24,7 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
+import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
@@ -53,9 +54,9 @@ interface AttachmentChipProps {
    */
   sessionId?: string
   /**
-   * `composer` is the chip in the draft: a glyph tile, a hairline, the
-   * name, and the remove button — no size, so a row of them reads like
-   * words in the message. `default` is the transcript chip with its
+   * `composer` is the chip in a sentence, in the draft and after sending: the
+   * picture small, or a glyph, a hairline, the name, and the remove button — no
+   * size, so a row of them reads like words in the message. `default` is the transcript chip with its
    * thumbnail, size and download.
    */
   appearance?: 'default' | 'composer'
@@ -120,8 +121,8 @@ export function AttachmentChip({
     if (thumbnail) viewer.show()
     else stored.request()
   }
-  // A chip in the sentence shows no thumbnail, so one tap opens the picture,
-  // as soon as its bytes are here or could not be had.
+  // In the sentence the whole chip opens the picture, as soon as its bytes are
+  // here or could not be had.
   const [wanted, setWanted] = useState(false)
   const waiting = lazy && !thumbnail && !failed
   const onChipClick = () => {
@@ -134,13 +135,30 @@ export function AttachmentChip({
     stored.state.phase === 'failed'
       ? `could not load ${attachment.name} — ${stored.state.reason}${stored.state.retryable ? '; click to retry' : ''}`
       : attachment.name
+  const image = attachment.type.startsWith('image/')
+  const drawn = useSmallPicture(
+    appearance === 'composer' && image && !thumbnail
+      ? attachment.file
+      : undefined,
+  )
+  const [broken, setBroken] = useState<string>()
   if (appearance === 'composer') {
-    const image = attachment.type.startsWith('image/')
-    const glyph = image ? (
-      <ImageIcon size={16} aria-hidden className="text-ok" />
-    ) : (
-      <Icon size={16} aria-hidden className="text-ink-faint" />
-    )
+    const small = image ? (thumbnail ?? drawn) : undefined
+    // The same tile either way: nothing moves when the picture comes.
+    const glyph =
+      small && small !== broken ? (
+        <img
+          src={small}
+          alt=""
+          draggable={false}
+          onError={() => setBroken(small)}
+          className="size-full object-cover"
+        />
+      ) : image ? (
+        <ImageIcon size={16} aria-hidden className="text-ok" />
+      ) : (
+        <Icon size={16} aria-hidden className="text-ink-faint" />
+      )
     return (
       <span
         ref={lazy ? stored.ref : undefined}
