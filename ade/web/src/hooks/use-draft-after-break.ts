@@ -5,7 +5,6 @@ import {
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
-import { getTurnStatus } from '@/lib/backend/harness-send'
 import {
   asksIfSent,
   type DraftContent,
@@ -16,8 +15,7 @@ import {
   joinTexts,
 } from '@/lib/draft-after-break'
 import { draftReplaced, setDraftUnclear } from '@/lib/draft-replaced'
-import { isFunctionNotFound } from '@/lib/errors'
-import { getIiiClient } from '@/lib/iii-client'
+import { readQueued } from '@/lib/queued-messages'
 import { holdReload, RELOAD_HELD_AT_MOST_MS } from '@/lib/reload-hold'
 import { getSession } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
@@ -68,20 +66,6 @@ const contentOf = ({ text, attachments }: HeldDraft): DraftContent => ({
   text,
   files: draftAttachmentIds(attachments),
 })
-
-/** What people sent to the chat that waits until its agent has a moment. */
-async function readQueued(id: string): Promise<TranscriptItem[]> {
-  const status = await getTurnStatus(await getIiiClient(), id, {
-    timeoutMs: READ_MS,
-  }).catch((error: unknown) => {
-    // A chat without the harness has no queue.
-    if (isFunctionNotFound(error)) return null
-    throw error
-  })
-  return (status?.queued ?? [])
-    .filter(({ channel = 'direct' }) => channel === 'direct')
-    .map(({ entry_id, message }) => ({ entry_id, message }) as TranscriptItem)
-}
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 
@@ -185,7 +169,7 @@ export function useDraftAfterBreak(drafts: {
    *  only ever moves from there to the others. */
   const readNew = useCallback(
     async (id: string, known: Break['known']): Promise<NewMessages> => {
-      const queued = await readQueued(id)
+      const queued = await readQueued(id, READ_MS)
       for (const limit of TAIL_LIMITS) {
         const { items, hasMore } = await latest.current.newest(id, {
           limit,

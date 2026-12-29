@@ -29,7 +29,12 @@ import {
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
-import { connectionLostError, onEngineReturned } from '@/lib/engine-return'
+import {
+  connectionLostError,
+  isConnectionGone,
+  notConnectedError,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import {
   activeSavedEngine,
   engineSocketUrl,
@@ -355,6 +360,8 @@ export function wrapSdk(
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
+    if (!connected && isConnectionGone())
+      return Promise.reject(notConnectedError())
     return new Promise<T>((resolve, reject) => {
       const call: Waiting = { sent: connected, giveUp: reject }
       waiting.add(call)

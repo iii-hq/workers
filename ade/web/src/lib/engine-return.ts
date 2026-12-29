@@ -8,6 +8,8 @@
  * in `onEngineReturned`.
  */
 
+import { useSyncExternalStore } from 'react'
+
 type Listener = (briefly: boolean) => void
 
 const listeners = new Set<Listener>()
@@ -34,6 +36,40 @@ export function engineReturned(briefly = false): void {
       console.error('[engine] reading again after a break failed', error)
     }
   }
+}
+
+/** The connection has been gone for a second or more, or the engine behind it
+ *  doesn't answer (`EngineDisconnectOverlay`). */
+let gone = false
+const goneListeners = new Set<() => void>()
+
+export function setConnectionGone(isGone: boolean): void {
+  if (gone === isGone) return
+  gone = isGone
+  for (const listener of [...goneListeners]) listener()
+}
+
+export const isConnectionGone = () => gone
+
+const watchGone = (listener: () => void) => {
+  goneListeners.add(listener)
+  return () => {
+    goneListeners.delete(listener)
+  }
+}
+
+export const useConnectionGone = () =>
+  useSyncExternalStore(watchGone, isConnectionGone, () => false)
+
+/**
+ * What a call made without a connection rejects with. The SDK would keep it
+ * and send it on return: a click on Delete, minutes later.
+ */
+export function notConnectedError(): Error {
+  return Object.assign(
+    new Error('There is no connection right now, so nothing was done.'),
+    { code: 'NOT_CONNECTED' },
+  )
 }
 
 /** The `code` of a stream's end when only the answer to the send was lost. */

@@ -29,15 +29,21 @@ function hasWords(text: string, words: string): boolean {
   )
 }
 
+/** Written by a person, not by an agent, an observer or a reaction. */
+export const isFromPerson = (message: Message) =>
+  message.role === 'user' &&
+  !message.notification &&
+  !message.reaction &&
+  !message.spawn &&
+  !message.validation
+
 /** Whether a person sent all of `draft` in one of these messages. */
 export function isDraftSent(
   draft: DraftContent,
   messages: readonly Message[],
 ): boolean {
   return messages.some((message) => {
-    if (message.role !== 'user') return false
-    if (message.notification || message.reaction) return false
-    if (message.spawn || message.validation) return false
+    if (message.role !== 'user' || !isFromPerson(message)) return false
     const files = message.attachments?.map((a) => a.attachmentId) ?? []
     return (
       hasWords(message.content.trim(), draft.text.trim()) &&

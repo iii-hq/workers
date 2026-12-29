@@ -77,6 +77,11 @@ test('a break in the connection keeps the page and brings what was missed', asyn
 
     wire.cut()
     await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
+    // The chat can be read and written in, but nothing goes out.
+    await composer(page).click()
+    await page.keyboard.type(', and the rest')
+    await page.keyboard.press('Enter')
+    await expect(composer(page)).toContainText('Half a thought, and the rest')
     // Answered and ended while nobody could tell the page.
     const completed = stack.waitForTurnCompleted()
     await stack.send()
@@ -89,7 +94,10 @@ test('a break in the connection keeps the page and brings what was missed', asyn
         hasText: 'fixture complete',
       }),
     ).toHaveCount(1)
-    await expect(composer(page)).toContainText('Half a thought')
+    await expect(composer(page)).toContainText('Half a thought, and the rest')
+    await expect(
+      page.locator('[data-message-role="user"]', { hasText: 'Half a thought' }),
+    ).toHaveCount(0)
     expect(await isSameDocument(page)).toBe(true)
   } finally {
     wire.close()

@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineUi } from '@/components/engine/engine-ui'
-import { onEngineReturned } from '@/lib/engine-return'
+import { isConnectionGone, onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import {
   ENGINE_BACK_RELOAD_MS,
@@ -105,15 +105,16 @@ describe('engine disconnect overlay', () => {
     expect(overlay()).toBeNull()
   })
 
-  it('covers the workspace once the engine is lost and reloads when it answers again', async () => {
+  it('leaves the workspace to read while the engine is lost, and covers it for the reload', async () => {
     await mount()
     await change('connected')
     await change('disconnected')
     await change('reconnecting')
     await advance(ENGINE_LOST_GRACE_MS)
-    expect(overlay()?.textContent).toContain('Engine disconnected')
+    expect(overlay()?.textContent).toContain('Connection lost')
     expect(overlay()?.textContent).toContain('Local engine · 5173')
-    expect(host.inert).toBe(true)
+    expect(host.inert).toBeFalsy()
+    expect(isConnectionGone()).toBe(true)
 
     await change('connected')
     expect(call).toHaveBeenCalledWith(
@@ -122,6 +123,7 @@ describe('engine disconnect overlay', () => {
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
     )
     expect(overlay()?.textContent).toContain('Engine is back')
+    expect(host.inert).toBe(true)
     expect(reload).not.toHaveBeenCalled()
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
@@ -142,16 +144,16 @@ describe('engine disconnect overlay', () => {
     async function outage() {
       await change('disconnected')
       await advance(ENGINE_LOST_GRACE_MS)
-      expect(overlay()?.textContent).toContain('Engine disconnected')
+      expect(overlay()?.textContent).toContain('Connection lost')
       await change('connected')
     }
 
-    it('stays, uncovers the workspace and has everybody read again', async () => {
+    it('stays, and has everybody read again', async () => {
       await mount()
       await change('connected')
       await outage()
       expect(overlay()).toBeNull()
-      expect(host.inert).toBe(false)
+      expect(isConnectionGone()).toBe(false)
       expect(returned).toHaveBeenCalledOnce()
       await advance(ENGINE_BACK_RELOAD_MS * 2)
       expect(reload).not.toHaveBeenCalled()
@@ -248,7 +250,7 @@ describe('engine disconnect overlay', () => {
       await blink()
       expect(overlay()).toBeNull()
       await change('disconnected')
-      expect(overlay()?.textContent).toContain('Engine disconnected')
+      expect(overlay()?.textContent).toContain('Connection lost')
       expect(returned).not.toHaveBeenCalled()
     })
 
@@ -327,7 +329,7 @@ describe('engine disconnect overlay', () => {
     await change('connected')
     await advance(ENGINE_BACK_RELOAD_MS * 2)
     expect(reload).not.toHaveBeenCalled()
-    expect(overlay()?.textContent).toContain('Engine disconnected')
+    expect(overlay()?.textContent).toContain('Connection lost')
 
     // Still connected: probe again, and this time the engine answers.
     await advance(ENGINE_PROBE_RETRY_MS)
@@ -359,7 +361,7 @@ describe('engine disconnect overlay', () => {
       root.render(<EngineDisconnectOverlay enabled={false} />),
     )
     expect(overlay()).toBeNull()
-    expect(host.inert).toBe(false)
+    expect(isConnectionGone()).toBe(false)
     expect(off).toHaveBeenCalledOnce()
   })
 })

@@ -16,6 +16,7 @@ import {
   engineReturned,
   hasUnsavedWork,
   nothingRestarted,
+  setConnectionGone,
 } from '@/lib/engine-return'
 import {
   getSwitchState,
@@ -56,8 +57,9 @@ const PROBE_FUNCTION = 'engine::workers::list'
 type Phase = 'connected' | 'lost' | 'back'
 
 /**
- * The engine went away after the ADE had it: cover the workspace and wait for
- * the engine. When only the connection was gone (a network change, a laptop
+ * The engine went away after the ADE had it: say so, and wait for the engine.
+ * What is there can still be read meanwhile, and calls fail at once
+ * (`setConnectionGone`). When only the connection was gone (a network change, a laptop
  * that slept), the page stays and reads again what it may have missed
  * (`onEngineReturned`). When the engine or the ADE was started anew, or that
  * is not certain, it reloads, so every page, worker and observer comes back
@@ -298,6 +300,11 @@ export function EngineDisconnectOverlay({
     }
   }, [enabled])
 
+  useEffect(() => {
+    setConnectionGone(phase !== 'connected')
+    return () => setConnectionGone(false)
+  }, [phase])
+
   const ui = useEngineUi()
   const switching = useEngineSwitch().phase !== 'idle'
   // An engine dialog opened from here, or a switch under way, has the
@@ -314,37 +321,49 @@ export function EngineDisconnectOverlay({
           return `${display.name}${display.port ? ` · ${display.port}` : ''}`
         })()
       : 'the engine'
-  const back = phase === 'back'
-  return (
-    <EngineOverlayCard
-      overlay={phase}
-      // The amber orbit while waiting, a green check once the engine answers.
-      activity={back ? 'finished' : 'pending'}
-      urgent={!back}
-      title={back ? 'Engine is back' : 'Engine disconnected'}
-      detail={
-        back
-          ? 'Reloading the ADE.'
-          : offline
-            ? `You are offline, so the ADE can't reach ${name}. It goes on by itself once the engine answers again.`
-            : `The ADE lost ${name}. It goes on by itself once the engine answers again.`
-      }
+  const reloadNow = (
+    <Button
+      type="button"
+      variant="secondary"
+      onClick={() => reloadRef.current()}
     >
-      {back ? null : (
+      Reload now
+    </Button>
+  )
+  if (phase === 'back')
+    return (
+      <EngineOverlayCard
+        overlay={phase}
+        activity="finished"
+        title="Engine is back"
+        detail="Reloading the ADE."
+      >
+        {/* Unsaved edits raise the browser's leave prompt, and a person who
+            cancels it reloads from here when ready. */}
+        {reloadNow}
+      </EngineOverlayCard>
+    )
+  // Like `ConnectionNotice`, which speaks until the engine was first reached.
+  return (
+    <div
+      data-engine-overlay={phase}
+      role="alert"
+      className="fixed top-14 left-1/2 z-50 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">
+          {offline ? 'You are offline' : 'Connection lost. Reconnecting…'}
+        </p>
+        <p className="text-ink-faint">
+          {`Nothing reaches ${name} right now. You can go on reading, and what you write stays in the message box.`}
+        </p>
+      </div>
+      <div className="flex gap-2">
         <Button type="button" variant="secondary" onClick={engineUi.openList}>
           Switch engine
         </Button>
-      )}
-      {/* Kept once the engine is back too: unsaved edits raise the
-          browser's leave prompt, and a person who cancels it reloads
-          from here when ready. */}
-      <Button
-        type="button"
-        variant="secondary"
-        onClick={() => reloadRef.current()}
-      >
-        Reload now
-      </Button>
-    </EngineOverlayCard>
+        {reloadNow}
+      </div>
+    </div>
   )
 }

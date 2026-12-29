@@ -13,7 +13,7 @@ import type {
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { engineReturned } from './engine-return'
+import { engineReturned, setConnectionGone } from './engine-return'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
@@ -95,6 +95,24 @@ describe('a call whose connection breaks', () => {
     state('connected')
     engineReturned()
     await expect(answer).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await client.dispose()
+  })
+
+  it('fails at once when it is made while the connection is gone', async () => {
+    const { client, state } = hanging()
+    state('disconnected')
+    setConnectionGone(true)
+    // The SDK would keep it, and delete the chat once it is back.
+    await expect(client.call('session::delete')).rejects.toMatchObject({
+      code: 'NOT_CONNECTED',
+    })
+    // The question whether the engine is back goes out on the new connection.
+    state('connected')
+    const settled = vi.fn()
+    client.call('engine::workers::list').then(settled, settled)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(settled).not.toHaveBeenCalled()
+    setConnectionGone(false)
     await client.dispose()
   })
 

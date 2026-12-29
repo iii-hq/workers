@@ -6,6 +6,9 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Without a connection the console can still be read.** A note says that it is reconnecting, in
+  place of the card that covered the whole page. What you write stays in the message box. A click
+  that needs the engine fails at once instead of being done once the connection is back.
 - **A break in the connection no longer reloads the console.** After a network change or a sleeping
   laptop the page stays, with what was written, the open dialog and the place in the chat, and
   reads again what it may have missed; workers' pages open anew after a break of a second or more.

@@ -146,6 +146,7 @@ import {
   CONNECTION_LOST,
   isConnectionLost,
   onEngineReturned,
+  useConnectionGone,
 } from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
@@ -1072,11 +1073,13 @@ export function ChatView({
   // After a break in the connection, until it is known that no other device
   // sent this chat's draft meanwhile.
   const draftUnclear = useDraftUnclear(conversation.id)
+  const connectionGone = useConnectionGone()
   const executionBlocked =
     readOnly ||
     harnessBlocked ||
     sessionHydrating ||
     draftUnclear ||
+    connectionGone ||
     workingDirResolving
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
@@ -5448,7 +5451,10 @@ export function ChatView({
                 }
                 // An Enter while the transcript still loads (a side chat
                 // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating || draftUnclear}
+                // Not over a lost connection: the chat may go on elsewhere.
+                holdSubmit={
+                  (sessionHydrating || draftUnclear) && !connectionGone
+                }
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

@@ -1286,6 +1286,14 @@ export function Composer({
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
+  // What a send was held for has turned into something else, like a connection
+  // that is gone: then only the person sends it.
+  const wasHolding = useRef(holdSubmit)
+  useEffect(() => {
+    if (wasHolding.current && !holdSubmit && submitDisabled)
+      pendingSubmitRef.current = null
+    wasHolding.current = holdSubmit
+  }, [holdSubmit, submitDisabled])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.

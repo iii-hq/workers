@@ -112,6 +112,15 @@ describe('an Enter while the chat cannot send yet', () => {
 
   const loading = { submitBlocked: true, holdSubmit: true }
 
+  it('is forgotten when the connection goes meanwhile', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { submitBlocked: true, holdSubmit: true })
+    await pressEnter()
+    await render(onSubmit, { submitBlocked: true })
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)
