@@ -171,7 +171,7 @@ export function ScanRequestForm({
         mode,
         ...(model ? { model } : {}),
       })
-      setTargetSha('')
+      setTargetSha((current) => (current === targetSha ? '' : current))
       onStarted(result.run_id)
     } catch (caught) {
       setError(errorMessage(caught))

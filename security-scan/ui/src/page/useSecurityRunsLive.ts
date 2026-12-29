@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isLiveUpdates, RUN_LIVE_SOURCES, RUNS_HANDLER_ID } from './live-sources.js'
 import {
   listRuns,
@@ -18,10 +18,28 @@ import {
 } from './security-scan-data'
 import { isRepositoryScopeCurrent } from './view-state.js'
 
-const NO_RUNS: RunSummary[] = []
+export type HistoryRow = Omit<RunSummary, 'mode' | 'error'>
+const NO_RUNS: HistoryRow[] = []
+
+export function historyRow(run: RunSummary): HistoryRow {
+  return {
+    run_id: run.run_id,
+    repository: run.repository,
+    target_sha: run.target_sha,
+    resolved_from_head: run.resolved_from_head,
+    model: run.model,
+    status: run.status,
+    attempt: run.attempt,
+    finding_count: run.finding_count,
+    created_at: run.created_at,
+    updated_at: run.updated_at,
+    completed_at: run.completed_at,
+  }
+}
 
 export interface SecurityRunsLive {
-  runs: RunSummary[]
+  runs: HistoryRow[]
+  selectedSummary: RunSummary | null
   totalRuns: number
   statusCounts: Record<RunStatus, number>
   detail: SecurityRun | null
@@ -40,7 +58,7 @@ export interface SecurityRunsLive {
 
 interface RepositoryRunList {
   repositoryKey: string
-  runs: RunSummary[]
+  runs: HistoryRow[]
 }
 
 interface DetailState {
@@ -51,6 +69,12 @@ interface DetailState {
 
 export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId: string | null): SecurityRunsLive {
   const repositoryKey = filters.repository.trim()
+  const summaries = useRef(new WeakMap<RepositoryRunList, RunSummary[]>())
+  useEffect(() => {
+    return () => {
+      summaries.current = new WeakMap()
+    }
+  }, [repositoryKey])
   const {
     data,
     loading: fetching,
@@ -66,10 +90,13 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
     // observers the list is re-read on tab focus, never on a timer.
     sources: RUN_LIVE_SOURCES,
     remember: ['security-scan::list', { repository: repositoryKey, limit: RUN_LIST_LIMIT }],
-    fetch: async () => ({
-      repositoryKey,
-      runs: await listRuns(host, { repository: repositoryKey, status: '' }),
-    }),
+    fetch: async () => {
+      const visit = summaries.current
+      const rows = await listRuns(host, { repository: repositoryKey, status: '' })
+      const history = { repositoryKey, runs: rows.map(historyRow) }
+      visit.set(history, rows)
+      return history
+    },
     handlerId: RUNS_HANDLER_ID,
   })
 
@@ -151,6 +178,8 @@ export function useSecurityRunsLive(host: Host, filters: RunFilters, selectedId:
 
   return {
     runs,
+    selectedSummary:
+      fresh && scoped ? (summaries.current.get(scoped)?.find((row) => row.run_id === selectedId) ?? null) : null,
     totalRuns: allRuns.length,
     statusCounts,
     detail: currentDetail,

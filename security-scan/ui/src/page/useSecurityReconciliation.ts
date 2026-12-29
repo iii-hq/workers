@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { shouldAutoCollectGithubSources } from './security-dashboard.js'
 import {
   readReconciliation,
@@ -43,6 +43,10 @@ export function useSecurityReconciliation(
   )
   runIdRef.current = runId
   dataRef.current = data
+
+  useLayoutEffect(() => {
+    setData(null)
+  }, [runId])
 
   const loadFirstPage = useCallback(
     async (refresh: boolean) => {

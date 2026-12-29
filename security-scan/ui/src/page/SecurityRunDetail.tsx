@@ -47,6 +47,7 @@ import {
 } from './security-scan-data'
 import type { useSecurityReconciliation } from './useSecurityReconciliation'
 import type { SecurityActionsLive } from './useSecurityActions'
+import type { HistoryRow } from './useSecurityRunsLive'
 import { nextVisibleFindingCount } from './view-state.js'
 
 const INITIAL_FINDING_COUNT = 20
@@ -237,7 +238,7 @@ function SecurityOverview({
   )
 }
 
-function Progression({ run }: { run: RunSummary | SecurityRun }) {
+function Progression({ run }: { run: Pick<RunSummary, 'status'> }) {
   const activeIndex = PIPELINE.findIndex((step) => step.status === run.status)
   const completed = run.status === 'completed'
   const interrupted = run.status === 'failed' || run.status === 'cancelled'
@@ -291,7 +292,7 @@ function ActiveRunPanel({
   cancelError,
   onCancel,
 }: {
-  run: RunSummary | SecurityRun
+  run: Pick<RunSummary, 'status'>
   cancelling: boolean
   cancelError: string | null
   fresh: boolean
@@ -448,7 +449,7 @@ export function SecurityRunDetail({
   actions,
 }: {
   run: SecurityRun | null
-  summary: RunSummary
+  summary: HistoryRow & Partial<Pick<RunSummary, 'mode' | 'error'>>
   loading: boolean
   error: string | null
   narrow: boolean
@@ -496,7 +497,7 @@ export function SecurityRunDetail({
     current.target_sha,
   )
   const canRequestSuggestions = canRequestPatchSuggestions(
-    current.mode,
+    current.mode ?? '',
     current.status,
     findings.length,
   )
@@ -532,7 +533,7 @@ export function SecurityRunDetail({
             >
               {formatStatus(current.status)}
             </Badge>
-            <Badge>{current.mode}</Badge>
+            {current.mode ? <Badge>{current.mode}</Badge> : null}
             <span>attempt {current.attempt}</span>
           </div>
           <div
@@ -757,7 +758,7 @@ export function SecurityRunDetail({
                       repository={current.repository}
                       targetSha={current.target_sha}
                       runId={current.run_id}
-                      runMode={current.mode}
+                      runMode={run.mode}
                       runStatus={current.status}
                       githubConfigured={Boolean(
                         reconciliation.data?.github_repository,

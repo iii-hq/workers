@@ -34,7 +34,6 @@ import {
   RUN_STATUSES,
   type RunFilters,
   type RunStatus,
-  type RunSummary,
   cancelRun,
   canCancelRun,
   commitScopeLabel,
@@ -42,7 +41,7 @@ import {
 import { useFollowAnalysisChat } from './useFollowAnalysisChat'
 import { useSecurityActions } from './useSecurityActions'
 import { useSecurityReconciliation } from './useSecurityReconciliation'
-import { useSecurityRunsLive } from './useSecurityRunsLive'
+import { type HistoryRow, useSecurityRunsLive } from './useSecurityRunsLive'
 import { automaticFocusTarget, beginRetry, scanHistoryDescription, settleRetry } from './view-state.js'
 
 const NARROW_BELOW = 760
@@ -84,7 +83,7 @@ function RunListRow({
   onOpenChat,
   buttonRef,
 }: {
-  run: RunSummary
+  run: HistoryRow
   selected: boolean
   fresh: boolean
   cancelling: boolean
@@ -197,6 +196,7 @@ export function SecurityScanPage({
 
   const {
     runs,
+    selectedSummary,
     totalRuns,
     statusCounts,
     detail,
@@ -342,7 +342,8 @@ export function SecurityScanPage({
   const performRetry = async () => {
     if (!selected) return
     const runId = selected.run_id
-    const retryTarget = detail?.run_id === runId ? detail : selected
+    const retryTarget = selectedSummary ?? detail
+    if (!fresh || !retryTarget) return
     setRetryStates((current) => beginRetry(current, runId))
     let retryError: string | null = null
     try {
@@ -381,7 +382,8 @@ export function SecurityScanPage({
   const performSuggestionRequest = async () => {
     if (!selected) return
     const runId = selected.run_id
-    const requestTarget = detail?.run_id === runId ? detail : selected
+    const requestTarget = detail?.run_id === runId ? detail : selectedSummary
+    if (!fresh || !requestTarget) return
     setSuggestionState({ runId, pending: true, error: null, message: null })
     try {
       const result = await requestSuggestions(requestTarget)
@@ -411,8 +413,9 @@ export function SecurityScanPage({
     setNarrowDetailOpen(false)
   }
 
-  const showSidebar = !narrow || !narrowDetailOpen
-  const showMain = !narrow || narrowDetailOpen
+  const showDetail = narrowDetailOpen && selected !== null
+  const showSidebar = !narrow || !showDetail
+  const showMain = !narrow || showDetail
   const filtersActive = Boolean(filters.repository.trim() || filters.status)
 
   return (
@@ -584,7 +587,7 @@ export function SecurityScanPage({
               <SecurityRunDetail
                 key={selected.run_id}
                 run={detail}
-                summary={selected}
+                summary={selectedSummary ?? selected}
                 loading={detailLoading}
                 error={detailError}
                 narrow={narrow}
