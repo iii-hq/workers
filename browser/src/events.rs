@@ -30,6 +30,7 @@ pub const ON_PICKED_FN: &str = "browser::on-picked";
 pub const ON_HANDOFF_REQUESTED_FN: &str = "browser::on-handoff-requested";
 pub const ON_HANDOFF_RESOLVED_FN: &str = "browser::on-handoff-resolved";
 pub const ON_DOWNLOAD_CHANGED_FN: &str = "browser::on-download-changed";
+pub const ON_RECORDING_CHANGED_FN: &str = "browser::on-recording-changed";
 pub const ON_FRAME_EVENT_FN: &str = "browser::on-frame-event";
 pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-progress";
 
@@ -49,6 +50,7 @@ pub enum EventKind {
     HandoffRequested,
     HandoffResolved,
     DownloadChanged,
+    RecordingChanged,
     FrameEvent,
     ChromiumInstallProgress,
 }
@@ -67,12 +69,13 @@ impl EventKind {
             EventKind::HandoffRequested => ON_HANDOFF_REQUESTED_FN,
             EventKind::HandoffResolved => ON_HANDOFF_RESOLVED_FN,
             EventKind::DownloadChanged => ON_DOWNLOAD_CHANGED_FN,
+            EventKind::RecordingChanged => ON_RECORDING_CHANGED_FN,
             EventKind::FrameEvent => ON_FRAME_EVENT_FN,
             EventKind::ChromiumInstallProgress => ON_CHROMIUM_INSTALL_PROGRESS_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 12] {
+    pub fn all() -> [EventKind; 13] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
@@ -84,6 +87,7 @@ impl EventKind {
             EventKind::HandoffRequested,
             EventKind::HandoffResolved,
             EventKind::DownloadChanged,
+            EventKind::RecordingChanged,
             EventKind::FrameEvent,
             EventKind::ChromiumInstallProgress,
         ]
@@ -148,6 +152,13 @@ impl EventKind {
                  DownloadChangedEvent it is called with. No args; filter on input.session_id. \
                  Private: only the browser worker calls it."
             }
+            EventKind::RecordingChanged => {
+                "A recording of a tab started, finished (its video is ready, or what could be \
+                 kept of it), failed (nothing was kept), was put in Storage, or was deleted, by \
+                 hand or by the limits of the settings. Returns the RecordingChangedEvent it is \
+                 called with. No args; filter on input.session_id or input.recording_id. \
+                 Private: only the browser worker calls it."
+            }
             EventKind::FrameEvent => {
                 "Internal: a live screencast frame of a watched tab (console viewport plumbing, \
                  high volume). Returns the FrameEventPayload it is called with. Args \
@@ -179,6 +190,7 @@ impl EventKind {
             EventKind::HandoffRequested => event_source::<HandoffRequestedEvent>(),
             EventKind::HandoffResolved => event_source::<HandoffResolvedEvent>(),
             EventKind::DownloadChanged => event_source::<DownloadChangedEvent>(),
+            EventKind::RecordingChanged => event_source::<RecordingChangedEvent>(),
             EventKind::FrameEvent => {
                 event_source::<FrameEventPayload>().args_format::<FrameEventArgs>()
             }
@@ -305,6 +317,31 @@ pub struct NavigatedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DownloadChangedEvent {
     pub session_id: String,
+    pub timestamp: i64,
+}
+
+/// What happened to a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordingChange {
+    Started,
+    /// It has its video; `browser::recording::get` says whether it is whole.
+    Finished,
+    /// It ended with nothing to play, and is gone from the list.
+    Failed,
+    /// It has a copy in Storage.
+    Kept,
+    Deleted,
+}
+
+/// `browser::on-recording-changed` — the list of recordings changed. The
+/// durable record is `browser::recording::list`; this is the nudge to
+/// re-list. Nothing is called while a recording merely goes on.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RecordingChangedEvent {
+    pub recording_id: String,
+    pub session_id: String,
+    pub change: RecordingChange,
     pub timestamp: i64,
 }
 
@@ -578,6 +615,7 @@ mod tests {
                 "browser::on-handoff-requested",
                 "browser::on-handoff-resolved",
                 "browser::on-download-changed",
+                "browser::on-recording-changed",
                 "browser::on-frame-event",
                 "browser::on-chromium-install-progress",
             ]
