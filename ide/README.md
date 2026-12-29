@@ -649,7 +649,7 @@ leaves argv out because a command line can hold a secret, and these carry it.
 | Function | Answers |
 |---|---|
 | `shell::background::list { session_ids }` | `{ jobs, now_ms }`: every job of those sessions still kept, running or not. |
-| `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept; `truncated` says that what was asked for is gone. A sandbox job's output comes when it ends, all of its stdout and then its stderr. |
+| `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept. With `after`, `truncated` says that some of what was asked for is gone; without it, that there is output before `from`, which another read may still have. A sandbox job's output comes when it ends, all of its stdout and then its stderr. |
 | `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which gets no signal (it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`), and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
 | `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
 
@@ -669,7 +669,8 @@ For the person it is what runs. While anything runs in the job's process group
 (`npm run dev &`, with its output here or in a file), the job here is `running`,
 its output goes on, and Stop, `shell::kill` and the stop of the conversation end
 it. If the person did, `shell::status` tells the agent. A worker that stops leaves
-it running, and no longer knows it.
+it running, and no longer knows it. How many jobs may leave something running has
+no limit.
 
 ### Live change feed (`shell::on-changed`)
 
