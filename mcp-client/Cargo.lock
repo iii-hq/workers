@@ -1091,6 +1091,7 @@ dependencies = [
  "libc",
  "process-wrap",
  "reqwest 0.13.5",
+ "ring",
  "rmcp",
  "rustls",
  "schemars 0.8.22",

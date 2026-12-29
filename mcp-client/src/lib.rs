@@ -5,6 +5,8 @@ pub mod configuration;
 pub mod credential_store;
 pub mod functions;
 pub mod host;
+pub mod identity;
+pub mod identity_key;
 pub mod managed;
 pub mod prompts;
 pub mod reconcile;

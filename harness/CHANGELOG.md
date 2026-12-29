@@ -9,7 +9,14 @@
   call: the app's page is read from the call's own server, told the stored
   input and result, drawn by `browser::render-html` and kept with the session.
   What a hook changed is not handed to the app. An app that loads from outside
-  has no picture. Needs a browser worker whose `render-html` takes `app`.
+  has no picture. Needs a browser worker whose `render-html` takes `app`, and
+  an mcp-client that says which server stands behind a name (`mcp.identity`).
+- **Whose apps show is the person's choice.** `harness::app::servers` and
+  `harness::app::choose {server?, namespace?, choice, identity?}`, internal:
+  `show` or `dont_show` for one server, or for all that have no choice of their
+  own. When another server stands behind a known name, none of its apps shows
+  until the person has said yes to exactly that one (`identity`). Agents can call nothing under
+  `harness::app::`.
 - **A stored result says whether hooks changed the call.** Its entry's
   `origin` carries `changed_by_hook {input, result}`, saved with the call when
   it is held and added to after the release. A hook that fails or times out

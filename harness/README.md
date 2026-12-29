@@ -3059,6 +3059,17 @@ changed too. Only the harness writes the note: an annotation of that name is
 dropped.
 An entry without the note counts as changed.
 
+Whose apps show is the person's choice, for one server or for all that have
+none of their own (`harness::app::servers`, `harness::app::choose`, internal and
+closed to agents like everything under `harness::app::`). The choice belongs to
+the server and not to its name: the harness notes the `mcp.identity` that
+mcp-client writes on a server's tools. While another server stands behind a
+known name, `harness::app::picture` answers `server_changed` and draws nothing,
+until the person has said yes to that one: `harness::app::choose` takes `show`
+for a changed server only with the `identity` that stands there now, and
+answers `changed_again` otherwise. A server whose tools carry no identity, or
+not all the same one, has no picture.
+
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the

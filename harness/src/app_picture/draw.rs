@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Handover;
+use super::servers::{self, Stand};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::locks::SessionLocks;
@@ -103,8 +104,21 @@ pub enum NoPicture {
     /// The app drew nothing from what is left of a call that a hook changed,
     /// or failed on.
     Withheld,
+    /// Another server stands behind the name the person knows, and they have
+    /// not answered for it yet (`changed`). Not kept.
+    ServerChanged,
     /// Anything else that went wrong while it was drawn.
     Failed,
+}
+
+/// What the person is asked about a server that is another one now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Changed {
+    /// Goes back with a yes, to `harness::app::choose`.
+    pub identity: String,
+    /// The app's page was read, so it is known what it loads from
+    /// (`left_out`, empty for nothing). Without that nobody can say yes.
+    pub read: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -118,14 +132,22 @@ pub struct Drawn {
     pub cut: bool,
     /// Drawn without what a hook changed or didn't clear.
     pub reduced: bool,
+    /// The app never asked for its call, so it may show nothing of it.
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AppPicture {
     /// The MCP server's name in this installation's settings.
     pub server: String,
+    /// Where the server's functions are.
+    #[serde(default)]
+    pub namespace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Drawn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<NoPicture>,
     /// Addresses the app didn't get, as it wrote them. At most five.
@@ -135,7 +157,8 @@ pub struct AppPicture {
     pub at: i64,
 }
 
-/// `null` when the call brought no app.
+/// `null` when the call brought no app, or the person doesn't want to see the
+/// server's.
 pub type AppPictureResponse = Option<AppPicture>;
 
 type Pictures = BTreeMap<String, AppPicture>;
@@ -251,13 +274,20 @@ fn asked(html: &str, given: &Handover, dark: bool) -> Value {
         "dark": dark,
         "measure": SHOWS,
         "timeout_ms": PAGE_MS,
+        // A chart in a canvas is drawn after the document stood still.
+        "wait_ms": 400,
         "app": app,
         // `app` implies it today. The demand stands in the call itself.
         "sandboxed": true,
     })
 }
 
-async fn call(deps: &Deps, function_id: &str, payload: Value, ms: u64) -> Result<Value, String> {
+pub(super) async fn call(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+    ms: u64,
+) -> Result<Value, String> {
     let request = CallRequest {
         function_id: function_id.into(),
         payload,
@@ -278,9 +308,16 @@ pub async fn pictures(
     request: AppPicturesRequest,
 ) -> Result<AppPicturesResponse, HarnessError> {
     let ms = deps.cfg().await.session_timeout_ms;
-    Ok(AppPicturesResponse {
-        pictures: kept(deps, &request.session_id, ms).await?,
-    })
+    let mut pictures = kept(deps, &request.session_id, ms).await?;
+    // A picture that was drawn stays. Where there is none, a server whose apps
+    // the person doesn't want has no line about it either.
+    if pictures.values().any(|kept| kept.picture.is_none()) {
+        let known = servers::known(deps, ms).await?;
+        pictures.retain(|_, kept| {
+            kept.picture.is_some() || !known.hides(&kept.namespace, &kept.server)
+        });
+    }
+    Ok(AppPicturesResponse { pictures })
 }
 
 pub async fn picture(
@@ -290,10 +327,14 @@ pub async fn picture(
     let ms = deps.cfg().await.session_timeout_ms;
     let _alone = DRAWING.guard(&request.session_id).await;
     let mut pictures = kept(deps, &request.session_id, ms).await?;
-    if let Some(picture) = pictures.get(&request.entry_id)
-        && (picture.picture.is_some() || !request.again)
+    if let Some(kept) = pictures.get(&request.entry_id)
+        && (kept.picture.is_some() || !request.again)
     {
-        return Ok(Some(picture.clone()));
+        let hidden = kept.picture.is_none()
+            && servers::known(deps, ms)
+                .await?
+                .hides(&kept.namespace, &kept.server);
+        return Ok((!hidden).then(|| kept.clone()));
     }
 
     let entries = deps
@@ -323,6 +364,13 @@ pub async fn picture(
         return Ok(None);
     };
 
+    let identity = servers::identity(deps, &call_of.namespace, &app.server).await;
+    let identity = identity.as_deref();
+    let stand = servers::stand(deps, &call_of.namespace, &app.server, identity, ms).await?;
+    if stand == Stand::Hidden {
+        return Ok(None);
+    }
+
     let now = AgentMessage::now_ms();
     let lately = pictures
         .values()
@@ -330,25 +378,42 @@ pub async fn picture(
         .count();
     let mut answer = AppPicture {
         server: app.server.clone(),
+        namespace: call_of.namespace.clone(),
         picture: None,
+        changed: None,
         reason: None,
         left_out: Vec::new(),
         at: now,
     };
+    if let (Stand::Changed, Some(identity)) = (stand, identity) {
+        let page = read(deps, &app, &call_of.namespace).await;
+        answer.reason = Some(NoPicture::ServerChanged);
+        answer.changed = Some(Changed {
+            identity: identity.to_string(),
+            read: page.is_ok(),
+        });
+        answer.left_out = page.map(|(_, wants)| wants).unwrap_or_default();
+        return Ok(Some(answer));
+    }
     if lately >= MOST_IN_AN_HOUR {
         answer.reason = Some(NoPicture::TooMany);
         return Ok(Some(answer));
     }
-    match draw(
-        deps,
-        &request,
-        &app,
-        &call_of.namespace,
-        &given,
-        &mut answer.left_out,
-    )
-    .await
-    {
+    let drawn = if stand == Stand::Unread {
+        tracing::warn!(server = %app.server, "mcp-client doesn't say which server this is");
+        Err(NoPicture::Unread)
+    } else {
+        draw(
+            deps,
+            &request,
+            &app,
+            &call_of.namespace,
+            &given,
+            &mut answer.left_out,
+        )
+        .await
+    };
+    match drawn {
         Ok(drawn) => answer.picture = Some(drawn),
         Err(why) => answer.reason = Some(why),
     }
@@ -359,6 +424,30 @@ pub async fn picture(
     Ok(Some(answer))
 }
 
+/// The app's page and the addresses it says it loads from, read from its own
+/// server.
+async fn read(deps: &Deps, app: &App, namespace: &str) -> Result<(String, Vec<String>), NoPicture> {
+    let read = CallRequest {
+        function_id: read_id(&app.server),
+        payload: json!({ "uri": app.uri }),
+        action: None,
+        timeout_ms: Some(READ_MS),
+    };
+    let mut page = deps
+        .iii
+        .call(iii_sdk::protocol::CallRequestWithMetadata::from(read).namespace(namespace))
+        .await
+        .map_err(|error| {
+            tracing::warn!(server = %app.server, %error, "an app's page was not read");
+            NoPicture::Unread
+        })?;
+    let addresses = wants(&page);
+    match page["text"].take() {
+        Value::String(html) => Ok((html, addresses)),
+        _ => Err(NoPicture::Unread),
+    }
+}
+
 async fn draw(
     deps: &Deps,
     request: &AppPictureRequest,
@@ -367,22 +456,8 @@ async fn draw(
     given: &Handover,
     left_out: &mut Vec<String>,
 ) -> Result<Drawn, NoPicture> {
-    let read = CallRequest {
-        function_id: read_id(&app.server),
-        payload: json!({ "uri": app.uri }),
-        action: None,
-        timeout_ms: Some(READ_MS),
-    };
-    let page = deps
-        .iii
-        .call(iii_sdk::protocol::CallRequestWithMetadata::from(read).namespace(namespace))
-        .await
-        .map_err(|error| {
-            tracing::warn!(server = %app.server, %error, "an app's page was not read");
-            NoPicture::Unread
-        })?;
-    let html = page["text"].as_str().ok_or(NoPicture::Unread)?;
-    *left_out = wants(&page);
+    let html;
+    (html, *left_out) = read(deps, app, namespace).await?;
     if !left_out.is_empty() {
         return Err(NoPicture::NeedsInternet);
     }
@@ -402,7 +477,7 @@ async fn draw(
     let drawn = call(
         deps,
         "browser::render-html",
-        asked(html, given, request.dark),
+        asked(&html, given, request.dark),
         DRAW_MS,
     )
     .await
@@ -457,6 +532,7 @@ async fn draw(
         height: side("height"),
         cut: drawn["page"]["height"].as_u64().unwrap_or_default() > u64::from(MOST_HEIGHT),
         reduced: given.reduced,
+        unasked: errors.iter().any(|error| error["kind"] == "app"),
     })
 }
 

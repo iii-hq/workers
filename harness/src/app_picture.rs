@@ -14,6 +14,7 @@
 //! | the input, or it can't be told | none | its text |
 
 pub mod draw;
+pub mod servers;
 
 use serde_json::{Map, Value, json};
 

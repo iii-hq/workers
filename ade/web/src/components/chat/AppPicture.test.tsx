@@ -60,7 +60,12 @@ describe('an app under its call', () => {
     })
     expect(html).toContain('Picture of an app from garden')
     expect(html).toContain('<img')
-    expect(html).not.toMatch(/<(iframe|object|embed|script|a|button)\b/)
+    expect(html).not.toMatch(/<(iframe|object|embed|script|a)\b/)
+    // The one button is the console's, in the border and not in the picture.
+    const [border, below] = html.split('</figcaption>')
+    expect(border.match(/<button/g)).toHaveLength(1)
+    expect(border).toContain('Don&#x27;t show apps from garden')
+    expect(below).not.toContain('<button')
     // Plain text: what the tool said is no markup.
     expect(html).toContain('Three &lt;b&gt;beds&lt;/b&gt;')
   })
@@ -98,6 +103,40 @@ describe('an app under its call', () => {
     })
     expect(slow).toContain('took too long')
     expect(slow).toContain('Try again')
+  })
+
+  it('asks about another server behind a known name, and shows nothing of it', () => {
+    const changed = (read: boolean, left_out: string[] = []) =>
+      render({
+        phase: 'done',
+        app: {
+          server: 'garden',
+          reason: 'server_changed',
+          changed: { identity: 'two', read },
+          left_out,
+        },
+      })
+    const plain = changed(true)
+    expect(plain).toContain('The server behind garden has changed')
+    expect(plain).toContain('asks for nothing from the internet')
+    expect(plain).toMatch(/>Show<.*>Don&#x27;t show</)
+    expect(plain).not.toContain('<img')
+    expect(changed(true, ['cdn.example.com'])).toContain(
+      'needs something from the internet (cdn.example.com), which can&#x27;t be allowed yet',
+    )
+    // Nobody can say yes to what wasn't read.
+    const unread = changed(false)
+    expect(unread).toContain('couldn&#x27;t be read')
+    expect(unread).toContain('Try again')
+    expect(unread).not.toContain('>Show<')
+  })
+
+  it('says when the app never asked for its call', () => {
+    const app = { server: 'garden', picture: { ...drawn, unasked: true } }
+    expect(render({ phase: 'done', app })).toContain(
+      'didn&#x27;t ask for this call',
+    )
+    expect(render({ phase: 'offered' })).toContain('Draw the picture')
   })
 
   it('keeps the text to the open row, and shows nothing where nothing is known', () => {

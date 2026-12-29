@@ -38,8 +38,13 @@ fn schema(knows_apps: bool) -> Value {
 }
 
 /// The picture of a stored call of `mcp::garden::beds`, and what the browser
-/// worker was asked for.
-async fn drawn_by(knows_apps: bool) -> Option<(Value, Vec<Value>)> {
+/// worker was asked for. `known`: what is noted of the servers so far.
+/// `another`: which server a second tool of the same name says it is of.
+async fn drawn_by(
+    knows_apps: bool,
+    known: Option<Value>,
+    another: &str,
+) -> Option<(Value, Vec<Value>)> {
     let engine = isolated_engine().await?;
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let others = register_worker(&engine.url, worker_options("others"));
@@ -49,7 +54,14 @@ async fn drawn_by(knows_apps: bool) -> Option<(Value, Vec<Value>)> {
             RegisterFunction::new(move |_: Value| Ok::<Value, iii_sdk::Error>(answer.clone())),
         );
     };
-    answers("harness::state::get", Value::Null);
+    others.register_function(
+        "harness::state::get",
+        RegisterFunction::new(move |key: Value| {
+            let servers = key["scope"] == harness::app_picture::servers::SCOPE;
+            let known = known.clone().filter(|_| servers);
+            Ok::<Value, iii_sdk::Error>(known.unwrap_or_default())
+        }),
+    );
     answers(
         "harness::state::compare-and-set",
         json!({ "swapped": true }),
@@ -72,16 +84,37 @@ async fn drawn_by(knows_apps: bool) -> Option<(Value, Vec<Value>)> {
         "session::put-attachment",
         json!({ "attachment": { "attachment_id": "p1" } }),
     );
-    answers(
-        "mcp::garden::ui::read",
-        json!({ "uri": "ui://garden/beds.html", "text": "<p>Beds" }),
-    );
+    // What mcp-client registers for a server beside its tools.
+    for (id, metadata) in [
+        (
+            "mcp::garden::ui::read",
+            json!({ "mcp": { "server": "garden", "views": true, "identity": "two" },
+                "internal": true }),
+        ),
+        (
+            "mcp::garden::resources::read",
+            json!({ "mcp": { "server": "garden", "resource": "read" } }),
+        ),
+    ] {
+        let page = json!({ "uri": "ui://garden/beds.html", "text": "<p>Beds" });
+        others.register_function(
+            id,
+            RegisterFunction::new(move |_: Value| Ok::<Value, iii_sdk::Error>(page.clone()))
+                .metadata(metadata),
+        );
+    }
     others.register_function(
         "mcp::garden::beds",
         RegisterFunction::new(|_: Value| Ok::<Value, iii_sdk::Error>(json!({}))).metadata(
-            json!({ "mcp": { "server": "garden", "tool": "beds" },
+            json!({ "mcp": { "server": "garden", "tool": "beds", "identity": "two" },
                 "ui": { "resourceUri": "ui://garden/beds.html" },
                 "ui_read": "mcp::garden::ui::read" }),
+        ),
+    );
+    others.register_function(
+        "mcp::garden::water",
+        RegisterFunction::new(|_: Value| Ok::<Value, iii_sdk::Error>(json!({}))).metadata(
+            json!({ "mcp": { "server": "garden", "tool": "water", "identity": another } }),
         ),
     );
     let seen = asked.clone();
@@ -127,7 +160,7 @@ async fn drawn_by(knows_apps: bool) -> Option<(Value, Vec<Value>)> {
 
 #[tokio::test]
 async fn a_browser_worker_that_knows_apps_is_recognised_and_draws() {
-    let Some((answer, asked)) = drawn_by(true).await else {
+    let Some((answer, asked)) = drawn_by(true, None, "two").await else {
         return;
     };
     assert_eq!(answer["picture"]["attachment_id"], "p1", "{answer}");
@@ -141,12 +174,35 @@ async fn a_browser_worker_that_knows_apps_is_recognised_and_draws() {
 
 #[tokio::test]
 async fn one_from_before_apps_never_gets_the_page() {
-    let Some((answer, asked)) = drawn_by(false).await else {
+    let Some((answer, asked)) = drawn_by(false, None, "two").await else {
         return;
     };
     assert_eq!(
         answer["reason"],
         serde_json::to_value(NoPicture::NoBrowser).unwrap()
     );
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn another_server_behind_a_known_name_is_asked_about_and_not_drawn() {
+    let known = json!({ "servers": { "default/garden": { "identity": "one" } } });
+    let Some((answer, asked)) = drawn_by(true, Some(known), "two").await else {
+        return;
+    };
+    assert_eq!(answer["reason"], "server_changed", "{answer}");
+    assert_eq!(
+        answer["changed"],
+        json!({ "identity": "two", "read": true })
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_server_whose_tools_disagree_about_which_it_is_is_not_drawn() {
+    let Some((answer, asked)) = drawn_by(true, None, "one").await else {
+        return;
+    };
+    assert_eq!(answer["reason"], "unread", "{answer}");
     assert!(asked.is_empty(), "{asked:?}");
 }

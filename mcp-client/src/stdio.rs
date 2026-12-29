@@ -62,6 +62,14 @@ pub fn child_env(
     env.into_iter().collect()
 }
 
+/// The `PATH` the child has, which its program is looked up on.
+pub fn path_of(entry: &StdioEntry, resolved: &Resolved) -> String {
+    child_env(&|k| std::env::var(k).ok(), entry, resolved)
+        .into_iter()
+        .find(|(k, _)| k == "PATH")
+        .map_or_else(String::new, |(_, path)| path)
+}
+
 /// A started child and its three pipes.
 pub struct Spawned {
     pub stdout: ChildStdout,

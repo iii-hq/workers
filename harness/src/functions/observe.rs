@@ -632,6 +632,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
+            // Whose apps show is the person's choice, and the pictures are for
+            // the page that shows the chat.
+            "harness::app::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
             // provider-claude-code's Chat harness: the observer that ends a
@@ -3287,6 +3290,8 @@ pub(crate) mod tests {
         // send a stored secret, and a sign-in mints a credential.
         "mcp-client::servers::approve",
         "mcp-client::login::start",
+        crate::app_picture::servers::CHOOSE_ID,
+        crate::app_picture::draw::PICTURE_ID,
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,

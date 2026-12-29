@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { requestAppPicture, resetAppPictures } from './app-pictures'
+import {
+  type AppPicture,
+  answerForServer,
+  hideServer,
+  isAnotherServer,
+  requestAppPicture,
+  resetAppPictures,
+  takesBack,
+} from './app-pictures'
 import {
   capabilitiesFromCatalog,
   setChatCapabilitiesForTests,
@@ -57,6 +65,127 @@ describe('asking for a picture', () => {
   it('asks for no tool that brings no app', async () => {
     await requestAppPicture({ ...beds, functionId: 'mcp::garden::rain' })
     expect(asked('harness::app::picture')).toHaveLength(0)
+  })
+})
+
+describe('a server that is another one now', () => {
+  const changed: AppPicture = {
+    server: 'garden',
+    namespace: 'default',
+    reason: 'server_changed',
+    changed: { identity: 'two', read: true },
+  }
+  const wait = async () => {
+    call.mockImplementation(async (id: string) =>
+      id === 'harness::app::pictures' ? { pictures: {} } : changed,
+    )
+    await requestAppPicture(beds)
+    await requestAppPicture({ ...beds, entryId: 'e2' })
+    call.mockClear()
+  }
+
+  it('gets the yes the person gave, and draws nothing by itself', async () => {
+    await wait()
+    await answerForServer(changed, 'show')
+    expect(asked('harness::app::choose')[0][1]).toEqual({
+      server: 'garden',
+      namespace: 'default',
+      choice: 'show',
+      identity: 'two',
+    })
+    // Shown again, it is only offered. Asked for, it is drawn.
+    await requestAppPicture({ ...beds, entryId: 'e2' })
+    expect(asked('harness::app::picture')).toHaveLength(0)
+    await requestAppPicture({ ...beds, entryId: 'e2', again: true })
+    expect(asked('harness::app::picture')).toHaveLength(1)
+  })
+
+  it('keeps its line when the answer was not saved', async () => {
+    await wait()
+    call.mockRejectedValueOnce(new Error('changed_again'))
+    await expect(answerForServer(changed, 'show')).rejects.toThrow()
+    await requestAppPicture(beds)
+    expect(asked('harness::app::picture')).toHaveLength(0)
+  })
+})
+
+it('knows a yes that was meant for another server', () => {
+  // As the engine hands a handler's refusal on.
+  const refused = (code: string) => ({
+    code: 'invocation_failed',
+    message: `handler error: {"code":"${code}","message":"no"}`,
+  })
+  expect(isAnotherServer(refused('changed_again'))).toBe(true)
+  expect(isAnotherServer(refused('unread'))).toBe(false)
+  expect(isAnotherServer(undefined)).toBe(false)
+})
+
+describe("a server whose apps the person doesn't want", () => {
+  const app = { ...picture, namespace: 'default' } as AppPicture
+  const undone = async (row: Record<string, unknown>) => {
+    call.mockResolvedValueOnce({
+      servers: [
+        { server: 'garden', namespace: 'laptop', choice: 'show' },
+        { server: 'garden', namespace: 'default', identity: 'one', ...row },
+      ],
+    })
+    await hideServer(app)
+    // Another picture of the same server can undo it, one of another can't.
+    expect(takesBack({ ...app, namespace: 'laptop' })).toBeUndefined()
+    await takesBack({ ...app, reason: 'empty' })?.()
+    expect(takesBack(app)).toBeUndefined()
+    return asked('harness::app::choose').map(([, sent]) => sent)
+  }
+  const of = { server: 'garden', namespace: 'default' }
+
+  it('gets back what was there before', async () => {
+    expect(await undone({ changed: false })).toEqual([
+      { ...of, choice: 'dont_show', identity: undefined },
+      { ...of, choice: null, identity: 'one' },
+    ])
+    call.mockClear()
+    const [, back] = await undone({ changed: false, choice: 'show' })
+    expect(back).toEqual({ ...of, choice: 'show', identity: 'one' })
+  })
+
+  it('shows again after an undo, also when it was hidden before', async () => {
+    const [, back] = await undone({ changed: false, choice: 'dont_show' })
+    expect(back.choice).toBeNull()
+  })
+
+  it('has nothing to undo once an app of it shows again', async () => {
+    call.mockImplementation(async (id: string) =>
+      id === 'harness::app::pictures'
+        ? { pictures: {} }
+        : id === 'harness::app::servers'
+          ? { servers: [] }
+          : { ...app },
+    )
+    await hideServer(app)
+    await requestAppPicture(beds)
+    expect(takesBack(app)).toBeUndefined()
+
+    // A picture that was on its way when the person said no changes nothing.
+    let answer = (_: unknown) => {}
+    const drawing = new Promise((resolve) => {
+      answer = resolve
+    })
+    call.mockImplementation(async (id: string) =>
+      id === 'harness::app::picture' ? drawing : { servers: [] },
+    )
+    const asks = requestAppPicture({ ...beds, entryId: 'e3' })
+    await vi.waitFor(() =>
+      expect(asked('harness::app::picture')).toHaveLength(2),
+    )
+    await hideServer(app)
+    answer({ ...app })
+    await asks
+    expect(takesBack(app)).toBeDefined()
+  })
+
+  it('gets no yes by an undo when it is another one now', async () => {
+    const [, back] = await undone({ changed: true, choice: 'show' })
+    expect(back.choice).toBeNull()
   })
 })
 

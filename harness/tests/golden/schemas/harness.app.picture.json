@@ -46,12 +46,27 @@
             "format": "int64",
             "type": "integer"
           },
+          "changed": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Changed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "left_out": {
             "description": "Addresses the app didn't get, as it wrote them. At most five.",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "namespace": {
+            "default": "",
+            "description": "Where the server's functions are.",
+            "type": "string"
           },
           "picture": {
             "anyOf": [
@@ -84,6 +99,24 @@
         ],
         "type": "object"
       },
+      "Changed": {
+        "description": "What the person is asked about a server that is another one now.",
+        "properties": {
+          "identity": {
+            "description": "Goes back with a yes, to `harness::app::choose`.",
+            "type": "string"
+          },
+          "read": {
+            "description": "The app's page was read, so it is known what it loads from (`left_out`, empty for nothing). Without that nobody can say yes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "identity",
+          "read"
+        ],
+        "type": "object"
+      },
       "Drawn": {
         "properties": {
           "attachment_id": {
@@ -101,6 +134,11 @@
           },
           "reduced": {
             "description": "Drawn without what a hook changed or didn't clear.",
+            "type": "boolean"
+          },
+          "unasked": {
+            "default": false,
+            "description": "The app never asked for its call, so it may show nothing of it.",
             "type": "boolean"
           },
           "width": {
@@ -189,6 +227,13 @@
             "description": "The app drew nothing from what is left of a call that a hook changed, or failed on.",
             "enum": [
               "withheld"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another server stands behind the name the person knows, and they have not answered for it yet (`changed`). Not kept.",
+            "enum": [
+              "server_changed"
             ],
             "type": "string"
           },

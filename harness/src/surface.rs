@@ -104,6 +104,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::app_picture::draw::AppPicturesRequest,
             crate::app_picture::draw::AppPicturesResponse,
         >(crate::app_picture::draw::PICTURES_ID),
+        spec::<
+            crate::app_picture::servers::ServersRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::SERVERS_ID),
+        spec::<
+            crate::app_picture::servers::ChooseRequest,
+            crate::app_picture::servers::ServersResponse,
+        >(crate::app_picture::servers::CHOOSE_ID),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),

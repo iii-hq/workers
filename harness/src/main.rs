@@ -163,6 +163,7 @@ async fn main() -> Result<()> {
         .await
         .context("restoring the Needs-you index's revision")?;
     functions::register_all(&iii, &deps);
+    harness::app_picture::servers::watch(deps.clone());
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
     functions::harnesses::observe_router_changes(&iii);

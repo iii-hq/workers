@@ -10,7 +10,7 @@
  */
 
 import { Loader2 } from '@iii-workers/icons'
-import { type CSSProperties, useEffect, useRef } from 'react'
+import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   observeFirstIntersection,
@@ -19,10 +19,14 @@ import {
 import { useTheme } from '@/hooks/use-theme'
 import {
   type AppPicture as App,
+  answerForServer,
+  hideServer,
+  isAnotherServer,
   type NoPictureReason,
   requestAppPicture,
   useAppPicture,
   useAppPictures,
+  useTakesBack,
 } from '@/lib/app-pictures'
 import type { FunctionCallMessage } from '@/types/chat'
 
@@ -66,6 +70,9 @@ const REASONS: Record<
   withheld: {
     words: () =>
       "No picture: a hook changed this call or didn't clear it, and the app can't draw from what is left",
+  },
+  server_changed: {
+    words: (server) => `The server behind ${server} has changed`,
   },
   failed: { words: () => 'No picture: the app crashed', again: true },
 }
@@ -120,10 +127,18 @@ export function AppPicture({
           <Loader2 aria-hidden className="size-4 animate-spin" />
           Drawing the app
         </p>
+      ) : state.phase === 'offered' ? (
+        <p className="m-0 px-3 py-1 text-meta">
+          <Button variant="link" size="sm" onClick={() => ask(true)}>
+            Draw the picture
+          </Button>
+        </p>
       ) : state.phase === 'done' ? (
         <>
           {state.app.picture ? (
             <Framed app={state.app} sessionId={sessionId} />
+          ) : state.app.changed ? (
+            <Changed app={state.app} onAgain={() => ask(true)} />
           ) : (
             <Without app={state.app} onAgain={() => ask(true)} />
           )}
@@ -153,6 +168,8 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
   const notes = [
     picture.cut && 'The picture ends here, the app goes on',
     picture.reduced && "Drawn without data a hook changed or didn't clear",
+    picture.unasked &&
+      "The app didn't ask for this call, so it may show nothing of it",
     app.left_out?.length && `Left out: ${app.left_out.join(', ')}`,
   ].filter(Boolean)
   return (
@@ -161,8 +178,9 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
       className="mx-0 mt-2 mb-0 max-w-full w-(--app-width) overflow-hidden rounded-lg border-2 border-edge bg-surface"
       style={size}
     >
-      <figcaption className="border-b border-edge px-3 py-1.5 text-meta text-ink">
-        {label}
+      <figcaption className="flex flex-wrap items-center justify-between gap-x-3 border-b border-edge px-3 py-1.5 text-meta text-ink">
+        <span>{label}</span>
+        <HideApps app={app} />
       </figcaption>
       {stored.state.phase === 'ready' ? (
         <img
@@ -214,5 +232,99 @@ function Without({ app, onAgain }: { app: App; onAgain: () => void }) {
         </Button>
       ) : null}
     </p>
+  )
+}
+
+/** Another server stands behind a name the person knows. Nothing of its app shows before the answer. */
+function Changed({ app, onAgain }: { app: App; onAgain: () => void }) {
+  const [state, setState] = useState<'asks' | 'saves' | 'failed'>('asks')
+  const { read = false } = app.changed ?? {}
+  const addresses = (app.left_out ?? []).join(', ')
+  const answer = (show: boolean) => {
+    setState('saves')
+    answerForServer(app, show ? 'show' : 'dont_show').then(
+      () => show && onAgain(),
+      // Yet another server stands there by now, so it asks about that one.
+      (why) => (isAnotherServer(why) ? onAgain() : setState('failed')),
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta text-ink">
+      <span className="break-words">
+        {REASONS.server_changed.words(app.server, '')}.{' '}
+        {!read
+          ? "The addresses its app loads from couldn't be read."
+          : addresses
+            ? `Its app needs something from the internet (${addresses}), which can't be allowed yet.`
+            : 'Its app asks for nothing from the internet.'}
+      </span>
+      {read ? (
+        <Button
+          variant="link"
+          size="sm"
+          disabled={state === 'saves'}
+          onClick={() => answer(true)}
+        >
+          Show
+        </Button>
+      ) : (
+        <Button variant="link" size="sm" onClick={onAgain}>
+          Try again
+        </Button>
+      )}
+      <Button
+        variant="link"
+        size="sm"
+        disabled={state === 'saves'}
+        onClick={() => answer(false)}
+      >
+        Don't show
+      </Button>
+      {state === 'failed' ? (
+        <span role="alert" className="text-warn">
+          That wasn't saved. Try again.
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+/** "Don't show" from the picture: it stays, and the server's next ones don't come. */
+function HideApps({ app }: { app: App }) {
+  // All pictures of a server stand the same.
+  const takeBack = useTakesBack(app)
+  const [state, setState] = useState<'idle' | 'saves' | 'failed'>('idle')
+  const hidden = takeBack !== undefined
+  const change = () => {
+    setState('saves')
+    const saved = takeBack ? takeBack() : hideServer(app)
+    saved.then(
+      () => setState('idle'),
+      () => setState('failed'),
+    )
+  }
+  return (
+    <span className="flex items-center gap-x-2 text-ink-faint">
+      <span role="status">
+        {state === 'failed'
+          ? "That wasn't saved."
+          : hidden
+            ? "Its next apps won't show."
+            : ''}
+      </span>
+      <Button
+        variant="link"
+        size="sm"
+        disabled={state === 'saves'}
+        aria-label={
+          hidden
+            ? `Show apps from ${app.server} again`
+            : `Don't show apps from ${app.server}`
+        }
+        onClick={change}
+      >
+        {hidden ? 'Undo' : "Don't show"}
+      </Button>
+    </span>
   )
 }

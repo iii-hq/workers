@@ -142,6 +142,7 @@ export function ConnectionView({
   setDirty,
   stored,
   action,
+  apps,
   children,
   onSave,
   onDiscard,
@@ -159,6 +160,8 @@ export function ConnectionView({
   stored: unknown
   /** Sign in, Sign out or Turn on: beside the stage track, where the connection stopped. */
   action?: ReactNode
+  /** Whether the server's apps show in the chat: saved by itself, after the entry's own settings. */
+  apps?: ReactNode
   children?: ReactNode
   onSave: () => void
   onDiscard: () => void
@@ -513,6 +516,7 @@ export function ConnectionView({
           </div>
         ) : null}
       </section>
+      {apps}
       {onRemove && server ? (
         <section className="mcp-ui-card mcp-ui-danger-card" aria-labelledby={removeId}>
           <div>

@@ -60,9 +60,14 @@ async fn connects_lists_and_registers_tools() {
         json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
     );
     assert_eq!(echo.response_format, tool_response_format());
+    // Which server stands behind the name: every tool of it says the same.
+    let identity = echo.metadata["mcp"]["identity"].as_str().expect("one");
+    let save = host.def("mcp::mock::save_thing").unwrap();
+    assert_eq!(save.metadata["mcp"]["identity"], identity);
     assert_eq!(
         echo.metadata,
-        json!({"mcp": {"server": "mock", "tool": "echo", "annotations": {"readOnlyHint": true}}})
+        json!({"mcp": {"server": "mock", "tool": "echo", "identity": identity,
+            "annotations": {"readOnlyHint": true}}})
     );
 
     let init = &mock.requests("initialize").await[0]["params"];
@@ -81,6 +86,50 @@ async fn connects_lists_and_registers_tools() {
             && listed["accept"].contains("application/json")
     );
     assert!(!listed.contains_key("authorization"));
+}
+
+/// What `echo` says of its server, once it is connected on `host`.
+async fn said(host: &Arc<FakeHost>, mock: &McpMock) -> Option<String> {
+    let config = cfg(json!({"mock": {"type": "http", "url": mock.url()}}));
+    let manager = connect(host, config).await;
+    assert!(manager.wait_for("mock", State::Ready, WAIT).await);
+    let echo = host.def("mcp::mock::echo").unwrap();
+    manager.shutdown().await;
+    echo.metadata["mcp"]["identity"]
+        .as_str()
+        .map(str::to_string)
+}
+
+#[tokio::test]
+async fn which_server_it_is_is_hashed_with_this_installations_own_key() {
+    const KEY: &str = "secret://MCP_CLIENT_IDENTITY_KEY";
+    let mock = McpMock::start().await;
+    mock.tools(tools()).await;
+    let host = FakeHost::new();
+    let first = said(&host, &mock).await.expect("one");
+    // The key stays, so a restart finds the same server.
+    assert_eq!(said(&host, &mock).await.as_ref(), Some(&first));
+    let other = said(&FakeHost::new(), &mock).await.expect("one");
+    assert_ne!(other, first);
+
+    // Without the key nothing is said, and the server works all the same.
+    host.forbid(KEY);
+    assert_eq!(said(&host, &mock).await, None);
+    let broken = FakeHost::new();
+    broken.set_secret(KEY, "not a key");
+    assert_eq!(said(&broken, &mock).await, None);
+}
+
+#[tokio::test]
+async fn two_that_make_the_key_at_once_end_with_the_same_one() {
+    use mcp_client::identity_key::IdentityKey;
+    let host = FakeHost::new();
+    // Somebody else was faster.
+    host.refuse_next_swap();
+    let (one, two) = (IdentityKey::default(), IdentityKey::default());
+    let (one, two) = tokio::join!(one.get(&*host), two.get(&*host));
+    let tag = |key: Option<ring::hmac::Key>| ring::hmac::sign(&key.expect("a key"), b"garden");
+    assert_eq!(tag(one).as_ref(), tag(two).as_ref());
 }
 
 #[tokio::test]
