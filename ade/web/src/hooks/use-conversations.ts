@@ -3165,13 +3165,7 @@ export function useConversations(
                 .filter((conversation) => conversation.hydrated)
                 .map((conversation) => conversation.id),
         )
-        // Every read the break interrupted begins anew, whoever wanted it.
-        readTranscriptsAgain([
-          ...new Set([
-            ...exactIds.filter((id) => !read.has(id)),
-            ...hydrationRunsRef.current.keys(),
-          ]),
-        ])
+        readTranscriptsAgain(exactIds.filter((id) => !read.has(id)))
         /** The cursor counts once all it stands for was taken in. */
         const askedAt = Date.now()
         const settleAll = (
@@ -3942,6 +3936,7 @@ export function useConversations(
   useEffect(() => {
     // See the transcript subscription effect above.
     void watchLifecycleRevision
+    void hydrationEpoch
     const runs = hydrationRunsRef.current
     const wanted = new Set(
       serverEnabled ? sessionIdsFromSignature(serverWatchedSignature) : [],
@@ -3967,7 +3962,8 @@ export function useConversations(
       const watchEpoch = watchLifecycleEpochsRef.current.get(sessionId) ?? 0
       const run: HydrationRun = {
         cancelled: false,
-        connectionEpoch: hydrationEpoch,
+        // Not the state: this can run between its change and the next render.
+        connectionEpoch: hydrationEpochRef.current,
         watchEpoch,
         upserts,
       }
