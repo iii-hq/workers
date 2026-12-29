@@ -2100,7 +2100,9 @@ function ScreenBody({
         setDirty={setDirty}
       />
     )
-  return <TracesV2 onRequestClose={onClose} commands={commands} />
+  return (
+    <TracesV2 chatId={chatId} onRequestClose={onClose} commands={commands} />
+  )
 }
 
 interface PaneScreensProps {

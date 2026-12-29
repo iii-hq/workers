@@ -62,6 +62,7 @@ const defaultFilters: TraceFilterState = {
  * - Type-safe API parameter conversion (camelCase → snake_case)
  * - Range validation (auto-swaps min/max if invalid)
  *
+ * @param initial - Filters to start with instead of the defaults
  * @returns {Object} Filter state and control functions
  * @returns {TraceFilterState} filters - Current filter state
  * @returns {Function} updateFilter - Update a single filter field
@@ -78,14 +79,17 @@ const defaultFilters: TraceFilterState = {
  * const apiParams = getApiParams()
  * // { service_name: "api-gateway", min_duration_ms: 100, offset: 0, limit: 50 }
  */
-export function useTraceFilters() {
-  const [filters, setFilters] = useState<TraceFilterState>(defaultFilters)
+export function useTraceFilters(initial?: Partial<TraceFilterState>) {
+  const [filters, setFilters] = useState<TraceFilterState>(() => ({
+    ...defaultFilters,
+    ...initial,
+  }))
   const [debouncedWorkerName, setDebouncedWorkerName] = useState<
     string | undefined
-  >(undefined)
+  >(initial?.workerName)
   const [debouncedOperationName, setDebouncedOperationName] = useState<
     string | undefined
-  >(undefined)
+  >(initial?.operationName)
 
   const workerNameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const operationNameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(

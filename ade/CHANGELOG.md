@@ -32,6 +32,15 @@
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
   stands beside the chat it is part of too.
+  chats and it leaves with it, switch back and the same panel is there, at its width. The browser
+  page still lists every open browser tab. Two chats side by side each have their own. "Show in
+  every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
+  in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
+  `tabs.follow_chat: false` in the `console` configuration switches it off.
+- **Traces comes back the way you left it, per chat.** Turn "Show in every chat" off for a Traces
+  panel and it is that chat's: its filters, search, time range, saved view, tab and the trace you
+  opened are there again when you return to the chat, also after a reload, and it lists that chat's
+  traces while another chat beside it is in use. Two chats can each have their own.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
