@@ -536,6 +536,36 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
+      # github: who may open a relay with its login, and who may have the ide
+      # worker clone with it, on a real engine and with a real ide worker.
+      # Without both the suite above skips them.
+      - name: Install pinned iii engine and build ide (github)
+        if: matrix.worker == 'github'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          (cd ../ide/ui && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked --manifest-path ../ide/Cargo.toml --bin ide
+          ide_bin="$GITHUB_WORKSPACE/ide/target/debug/ide"
+          [[ -x "$ide_bin" ]] || { echo "::error::ide worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_IDE_BIN=$ide_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: The relay on a real engine (github)
+        if: matrix.worker == 'github'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --lib relay::engine_tests
+
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
       # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.

@@ -11,6 +11,8 @@ mod answer_tests;
 mod door;
 #[cfg(test)]
 mod door_tests;
+#[cfg(test)]
+mod engine_tests;
 mod login;
 mod relays;
 mod sieve;
