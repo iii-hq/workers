@@ -19,7 +19,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
-import { getExtPage } from '@/lib/ui-slots'
+import { getExtPage, getWorkerPagesOff, WORKER_PAGES_OFF } from '@/lib/ui-slots'
 
 export interface StorageLink {
   /** The bucket's name in the storage worker's configuration. */
@@ -144,7 +144,11 @@ export async function openStorageLink(link: StorageLink): Promise<void> {
   const folder = isStorageFolder(link)
   if (!page && folder) {
     throw new StorageLinkError(
-      `${storageLinkLabel(link)} is a folder, and the Storage page is not available. Enable or reconnect the storage worker, then click this link again.`,
+      `${storageLinkLabel(link)} is a folder, and the Storage page is not available. ${
+        getWorkerPagesOff()
+          ? `${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`
+          : 'Enable or reconnect the storage worker, then click this link again.'
+      }`,
     )
   }
   const tab = page ? null : window.open('', '_blank')

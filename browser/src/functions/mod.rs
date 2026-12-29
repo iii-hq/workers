@@ -233,11 +233,12 @@ pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
 pub const FRAME_ID: &str = "browser::frame";
-pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
-     capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
-     browser::on-frame-event. Not an agent function.";
+pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current \
+     (captured now while nobody watches). A viewer reads it once for its first paint, then frames arrive on \
+     browser::on-frame-event. With viewer_id and wait_ms the call waits for the next picture \
+     that viewer was not given yet, so a slow network never queues them. Not an agent function.";
 pub const STREAM_START_ID: &str = "browser::stream::start";
-pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_view: webrtc) and \
+pub const STREAM_START_DESC: &str = "Internal: open a WebRTC live view of the tab for one viewer (live_video) and \
      return the offer. Chromium captures the tab and streams it peer-to-peer; the viewer's \
      input returns on the same connection. Answer with browser::stream::answer, keep it with \
      browser::stream::renew. Console-UI plumbing, not an agent function.";
@@ -597,6 +598,12 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>,
     sessions.activate(id).await.map_err(handler_err)
 }
 
+/// The same for a viewer, who does not wait for the page to load, and for what
+/// brings another page.
+async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    sessions.activate_to_watch(id).await.map_err(handler_err)
+}
+
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
     sessions.tab(id).ok_or_else(|| {
@@ -935,7 +942,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -1541,7 +1548,11 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                // A person acts on what they see, loaded or not.
+                let session = match req.ghost_cursor {
+                    Some(false) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
                 let detail = perform(&session, &req).await?;
@@ -3105,7 +3116,10 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: resize::ResizeInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = match req.fit {
+                    Some(true) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::resize")?;
                 session.touch();
                 let width = resize::clamp(req.width);
@@ -3512,7 +3526,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: history::HistoryInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
 
                 // Set for a move within Chromium's own history: see the wait
@@ -3520,6 +3534,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        session.leave_document().await;
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3586,6 +3601,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                session.leave_document().await;
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3999,7 +4015,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
                 // Register the viewer as a screencast consumer; the CDP
@@ -4067,7 +4083,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let request = req.request().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 sx.stream_start(&session, &request)
                     .await
                     .map_err(handler_err)
@@ -4140,6 +4156,40 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// What a viewer's call for a picture answers. Without one, `frame_seq` stays
+/// the viewer's own: it must not take a picture it was not given for seen.
+fn pulled_output(
+    session: &Session,
+    answer: crate::pull::Answer,
+    since: Option<u64>,
+) -> frame::FrameOutput {
+    use crate::pull::Answer;
+    match answer {
+        Answer::Picture(picture) => {
+            let data: &str = picture.frame.data.as_ref();
+            frame::FrameOutput {
+                frame: Some(data.to_string()),
+                width: picture.width(),
+                height: picture.height(),
+                frame_seq: picture.seq,
+                timestamp: picture.timestamp,
+                active: true,
+            }
+        }
+        Answer::Nothing | Answer::Gone => {
+            let (width, height) = session.viewport();
+            frame::FrameOutput {
+                frame: None,
+                width,
+                height,
+                frame_seq: since.unwrap_or(0),
+                timestamp: crate::session::now_ms(),
+                active: matches!(answer, Answer::Nothing),
+            }
+        }
+    }
+}
+
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -4147,6 +4197,7 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::FrameInput| {
             let sx = sx.clone();
             async move {
+                let pull = req.pull().map_err(handler_err)?;
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Ok::<_, Error>(frame::FrameOutput {
                         frame: None,
@@ -4157,32 +4208,29 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         active: false,
                     });
                 };
+                if let Some(pull) = pull {
+                    let issued = session.latest_seq();
+                    let answer = session
+                        .pulls
+                        .pull(&pull.viewer_id, req.since_frame, issued, pull.wait)
+                        .await;
+                    return Ok(pulled_output(&session, answer, req.since_frame));
+                }
                 let active = session.screencast_on();
-                // Clone the Arc under the lock and release it before copying
-                // the base64 payload, so the push-rate pump never waits
-                // behind this copy.
-                let latest = {
-                    let slot = session
-                        .latest_frame
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    slot.as_ref()
-                        .map(|l| (l.frame.clone(), l.seq, l.timestamp, l.width(), l.height()))
-                };
-                let output = match latest {
-                    Some((frame, seq, timestamp, width, height)) => {
-                        let unchanged = req.since_frame == Some(seq);
+                let output = match sx.picture(&session).await {
+                    Some(latest) => {
+                        let unchanged = req.since_frame == Some(latest.seq);
                         frame::FrameOutput {
                             frame: if unchanged {
                                 None
                             } else {
-                                let data: &str = frame.data.as_ref();
+                                let data: &str = latest.frame.data.as_ref();
                                 Some(data.to_string())
                             },
-                            width,
-                            height,
-                            frame_seq: seq,
-                            timestamp,
+                            width: latest.width(),
+                            height: latest.height(),
+                            frame_seq: latest.seq,
+                            timestamp: latest.timestamp,
                             active,
                         }
                     }
