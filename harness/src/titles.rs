@@ -30,10 +30,16 @@
 //! writes it again from the first message and that turn's reply, unless
 //! someone changed it since (the person, or the agent with
 //! `harness::set-description`).
+//!
+//! A chat in a git worktree of its own works on a branch nobody has named yet
+//! (`chat-1a2b3c4d`). Once the chat has a title, from whoever, the `ide` worker is
+//! asked to call the branch after it (`shell::worktree::name`), once in a chat's
+//! life. That worker knows which branch may be renamed; most chats have none.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::chat_folders::{absent, call};
 use crate::clients::session::{LoadedEntry, MetaPatch, SessionSummary};
 use crate::deps::Deps;
 use crate::description::{MAX_TITLE_CHARS, one_line};
@@ -47,6 +53,10 @@ use crate::types::turn::TurnRecord;
 pub const TITLE_BY: &str = "harness";
 /// `title_by` of a client's provisional title, which the harness may replace.
 pub const CLIENT: &str = "client";
+const NAME_BRANCH_FN: &str = "shell::worktree::name";
+const NAME_BRANCH_TIMEOUT_MS: u64 = 60_000;
+/// Metadata key: the `ide` worker was asked about the chat's branch.
+const BRANCH_NAMED: &str = "branch_named";
 const COMPLETE_ID: &str = "router::complete";
 const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 const MAX_OUTPUT_TOKENS: u64 = 300;
@@ -290,7 +300,49 @@ pub fn after_turn(deps: &Deps, record: &TurnRecord, terminal: bool) {
             }
             Outcome::Skipped(_) | Outcome::Written(_) => {}
         }
+        name_branch(&deps, &record).await;
     });
+}
+
+/// Best effort: a branch that keeps its first name works just as well.
+async fn name_branch(deps: &Deps, record: &TurnRecord) {
+    let session = deps.session().await;
+    let Ok(Some(summary)) = session.summary(&record.session_id).await else {
+        return;
+    };
+    let known = |key: &str| summary.metadata.as_ref().and_then(|m| m.get(key));
+    let title = summary.title.trim();
+    // A provisional one is only the beginning of the first message.
+    let for_now = known("title_by").and_then(Value::as_str) == Some(CLIENT);
+    let (Some(folder), false, None, false) = (
+        crate::functions::projects::session_root(&summary),
+        title.is_empty() || for_now,
+        known(BRANCH_NAMED),
+        // One that works in its parent's folder, or in a worktree named for it.
+        summary.meta_str("parent_session_id").is_some(),
+    ) else {
+        return;
+    };
+    let request = json!({ "path": folder, "title": title });
+    match call(deps, NAME_BRANCH_FN, request, NAME_BRANCH_TIMEOUT_MS).await {
+        Ok(answer) if answer["renamed"] == json!(true) => {
+            let branch = answer["branch"].as_str().unwrap_or_default();
+            tracing::info!(session_id = %record.session_id, %branch, "the chat's branch has its title now");
+        }
+        Ok(_) => {}
+        // In no worktree of that worker's: most chats.
+        Err(iii_sdk::errors::Error::Remote { code, .. }) if code.starts_with('S') => {}
+        Err(error) if absent(&error) => return,
+        Err(error) => {
+            tracing::warn!(session_id = %record.session_id, %error, "the chat's branch keeps its first name for now");
+            return;
+        }
+    }
+    let mut patch = MetaPatch::default();
+    patch.set.insert(BRANCH_NAMED.into(), json!(true));
+    if let Err(error) = session.patch_meta(&record.session_id, &patch).await {
+        tracing::warn!(session_id = %record.session_id, %error, "that a branch was named could not be stored");
+    }
 }
 
 /// Ask the session's model for a title and description: [`ATTEMPTS`] calls at

@@ -264,6 +264,8 @@ struct Data {
     /// Applied to `meta` when `router::complete` is called (top-level keys,
     /// `metadata` merged): someone writing while the model answers.
     on_complete: Option<Value>,
+    /// What the IDE worker answers about a branch; an error by its code.
+    branch: Option<Result<Value, &'static str>>,
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
 }
@@ -284,6 +286,11 @@ impl Data {
                 json!({ "ok": true })
             }
             "session::get" => json!({ "meta": self.meta }),
+            NAME_BRANCH_FN => match self.branch.clone() {
+                Some(Ok(answer)) => answer,
+                Some(Err(code)) => return Err((code.into(), "no".into())),
+                None => return Err(("function_not_found".into(), "no".into())),
+            },
             "session::messages" => json!({ "messages": self.messages }),
             "session::patch-meta" => {
                 for key in ["title", "description"] {
@@ -912,4 +919,47 @@ async fn root_summaries_read_one_page() {
     assert_eq!(lists[0]["limit"], crate::clients::session::ROOT_PAGE);
     assert_eq!(lists[0]["roots"], true);
     assert!(lists[0].get("cursor").is_none());
+}
+
+// Prevents: the IDE worker asked after every turn of every chat, or for a title
+// that is only the beginning of the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chats_branch_is_named_once_after_its_title() {
+    let meta = |title: &str, by: &str| {
+        json!({ "session_id": "s_main", "title": title, "description": "",
+            "metadata": { "title_by": by, "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } })
+    };
+    let fake = Fake::new(meta("Retry delays", "agent")).await;
+    let renamed = json!({ "branch": "retry-delays", "renamed": true });
+    fake.data.lock().unwrap().branch = Some(Ok(renamed));
+    name_branch(&fake.deps, &turn()).await;
+    let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN), [asked]);
+    name_branch(&fake.deps, &turn()).await;
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+
+    // One that works in no worktree is not asked about again either.
+    let fake = Fake::new(meta("Retry delays", "harness")).await;
+    fake.data.lock().unwrap().branch = Some(Err("S210"));
+    for _ in 0..2 {
+        name_branch(&fake.deps, &turn()).await;
+    }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+
+    // An IDE worker that is not there, or not new enough: perhaps later.
+    let fake = Fake::new(meta("Retry delays", "harness")).await;
+    for _ in 0..2 {
+        name_branch(&fake.deps, &turn()).await;
+    }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 2);
+
+    let fake = Fake::new(meta("Read src/webhooks", "client")).await;
+    name_branch(&fake.deps, &turn()).await;
+    let fake2 = Fake::new(
+        json!({ "session_id": "s_main", "title": "Retry delays", "description": "",
+        "metadata": { "title_by": "agent" } }),
+    )
+    .await;
+    name_branch(&fake2.deps, &turn()).await;
+    assert!(fake.calls_to(NAME_BRANCH_FN).is_empty() && fake2.calls_to(NAME_BRANCH_FN).is_empty());
 }
