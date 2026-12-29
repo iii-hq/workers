@@ -93,6 +93,12 @@ export const DESIGN_EXAMPLES = [
   { id: 'env.change', dir: 'toVm', message: '[[5,{"windowClass":"wide"}]]' },
 ]
 
+/**
+ * The start of `ready` (op 23) in the recordings, with the design's SDK version: a release only changes the number, so
+ * what the hosts replay stays the same.
+ */
+const RECORDED_SDK = '[[23,{"sdk":"0.1.0"'
+
 /** The host of the catalogue 2 flows: the app as it is now. */
 const HOST = { host: 'android 0.1.0', engine: 'quickjs-ng 0.17.0' }
 
@@ -619,6 +625,56 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog8-parts',
+    app: 'catalog8-parts',
+    description:
+      "Catalogue 8, Ring (89) and Road (90), with Blocks, Meter, HeatGrid and Pin where they speak parts, and the same in a List template and in a widget. A tap on an arc of the Ring is select [id] and one in the middle select [null] (5): the script keeps it in selected, and in the text; an arc has parts, a value of its own and a tone. A Blocks with ids: select [id], a block that asks among them, and selected, which no arc has: the Ring shows none. Next changes the parts and the dates, then takes the arcs away: [], the dotted circle. In the List a Ring's parts and hue, a Pin's n and a Road's lands are bound to fields, lands to null in one; the press of a row changes them, one listSplice. The widget has a Ring, a Road and a Blocks and nothing that takes a touch.",
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.select('ring', 'signed')
+      await h.select('ring', null)
+      await h.select('tickets', 'KAN-58')
+      await h.press('next')
+      await h.press('next')
+      const row = h.findAll({ type: 'ListRow' }, { templates: true })[0]
+      await h.itemPress('projects', 'web', row.id)
+      await h.mountWidget('pulse', {}, { size: 'M', w: 358, h: 168 })
+    },
+  },
+  {
+    name: 'catalog8-time',
+    app: 'catalog8-time',
+    description:
+      'Catalogue 8, Timeline (81) with spans and months, and Chart (74) with ahead on a line, cone, marks, endLabels, ticks and yLabels, and bars with highlight and values. select of a track with spans has three arguments: [track, span, null] on a capsule, [track, span, item] on a block, [track, mark, null] on a mark beside the spans, [track, null, null] on the lane; one of a track without spans has two, as ever. A point ahead of a line can be picked: its index goes on after the last one of series. Add an agent moves the day a span lands, its note goes, and ahead changes: three props of two nodes.',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.select('time', 'web', 'signed')
+      await h.select('time', 'web', 'audit', 'KAN-36')
+      await h.select('time', 'docs', 'release')
+      await h.select('time', 'web')
+      await h.select('time', 'nightly', 'run')
+      await h.select('burnup', 6)
+      await h.press('faster')
+    },
+  },
+  {
+    name: 'catalog8-tiles',
+    app: 'catalog8-tiles',
+    description:
+      'Catalogue 8, Tiles (35) with a layout per width, Spine (36), Lanes (31) with marks and a folded lane, and a Sentence (82) that counts. The layouts name an id that no child has (lost) and, at first, one that comes later (new): nothing is wrong with either. The plus of the Sentence is change [agents, 1] (4), the minus change [agents, -1]; at 5 the script sets max and the plus is off. A tap on the strip of the folded lane is select [3], and the script unfolds it. A new project adds a child and its id in one commit.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.step('say', 'agents', 1)
+      await h.step('say', 'agents', 1)
+      await h.step('say', 'agents', -1)
+      await h.select('board', 3)
+      await h.press('more')
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:
@@ -690,6 +746,7 @@ export async function runFlow(flow, bundle) {
     const tree = {}
     for (const card of host.deck) tree[card.inst] = host.tree(card.inst)
     for (const inst of host.widgetMounts.keys()) tree[inst] = host.tree(inst)
+    const said = `[[23,{"sdk":${JSON.stringify(host.ready.sdk)}`
     const extra = {}
     if (host.droppedWrites.length) extra.droppedWrites = host.droppedWrites
     if (host.toasts.length) extra.toasts = host.toasts
@@ -703,7 +760,9 @@ export async function runFlow(flow, bundle) {
       app: `conformance/apps/${flow.app}.tsx`,
       ns: flow.host.ns,
       toVm: host.transcript.filter((t) => t.dir === 'toVm').map((t) => t.message),
-      fromVm: host.transcript.filter((t) => t.dir === 'fromVm').map((t) => t.message),
+      fromVm: host.transcript
+        .filter((t) => t.dir === 'fromVm')
+        .map((t) => (t.message.startsWith(said) ? RECORDED_SDK + t.message.slice(said.length) : t.message)),
       order: host.transcript.map((t) => t.dir),
       tree,
     }
