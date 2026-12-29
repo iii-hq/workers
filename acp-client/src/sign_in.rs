@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::timeout;
 
-use crate::builtin::{iii_cli_env, missing_adapter};
+use crate::builtin::iii_cli_env;
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
@@ -362,7 +362,7 @@ impl Manager {
         // Under it too: an apply that changes the entry after this ends what it finds.
         let (entry, _) = self.snapshot(key)?;
         // Found without its adapter: there is nothing to start.
-        if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
+        if let Some(missing) = self.route(&entry).blocked() {
             return Err(missing.into());
         }
         if let Some(running) = records
@@ -1028,9 +1028,14 @@ async fn start(
         also: if links { DISPLAY_ENV } else { &[] },
     };
     let mut offer = wire::offer(entry.protocol, false);
+    let mut route = manager.route(entry);
     loop {
-        let (started, inbound) = match process::spawn(&spec) {
+        let (started, inbound) = match route.spawn(&spec) {
             Ok(started) => started,
+            Err(_) if route.direct.is_some() => {
+                route.fall_back()?;
+                continue;
+            }
             Err(SpawnError::NotFound(_)) => {
                 return Err(format!(
                     "`{}` was not found on the worker's PATH.",
@@ -1042,13 +1047,19 @@ async fn start(
         let started = agent.insert(started);
         let params = if links {
             started.rpc.take_links();
-            wire::sign_in_params(offer)
+            wire::sign_in_params(route.offer(offer))
         } else {
-            wire::initialize_params(offer)
+            wire::initialize_params(route.offer(offer))
         };
         let limit = manager.options.probe.initialize;
         match probe::call(started, "initialize", params, limit).await {
             Ok(init) => return Ok((init, inbound)),
+            Err(_) if route.is_no_app_server(started) => {
+                if let Some(old) = agent.take() {
+                    old.stop(grace).await;
+                }
+                route.fall_back()?;
+            }
             Err(_) if started.rpc.refused_v2() && offer == Wire::V2 => {
                 if let Some(old) = agent.take() {
                     old.stop(grace).await;
@@ -1076,7 +1087,7 @@ impl Manager {
     /// Signs the agent out, then probes it; under its probe lock throughout.
     pub async fn sign_out(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
         let (entry, _) = self.snapshot(key)?;
-        if let Some(missing) = missing_adapter(self.options.builtins, &entry) {
+        if let Some(missing) = self.route(&entry).blocked() {
             return Err(missing.into());
         }
         let name = &entry.name;

@@ -380,8 +380,7 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
-        let builtins = self.manager.options.builtins;
-        if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
+        if let Some(missing) = self.manager.route(&self.entry).blocked() {
             return Err(Failure::Other(missing.to_string()));
         }
         if let Some(why) = self.unheld() {
@@ -649,10 +648,10 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
-        let app_server = self.manager.app_server_of(&self.entry);
         // Cleared when this computer's Codex is missing or too old for it:
         // the adapter brings its own.
-        let mut direct = app_server;
+        let mut route = self.manager.route(&self.entry);
+        let app_server = route.direct;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -676,11 +675,12 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
-            let (process, mut inbound) = match process::spawn_direct(&spec, direct) {
+            let (process, mut inbound) = match route.spawn(&spec) {
                 Ok(spawned) => spawned,
                 // Not there, or not one this computer can run.
-                Err(_) if direct.is_some() => {
-                    direct = None;
+                Err(_) if route.direct.is_some() => {
+                    let missing = |missing: &str| Failure::Other(missing.to_string());
+                    route.fall_back().map_err(missing)?;
                     continue;
                 }
                 Err(SpawnError::NotFound(_)) => {
@@ -691,12 +691,9 @@ impl Turn {
                 }
                 Err(SpawnError::Failed(error)) => return Err(Failure::Other(error)),
             };
-            let offered = match direct {
-                Some(_) => Wire::V2,
-                None => offer,
-            };
+            let (offered, direct) = (route.offer(offer), route.direct.is_some());
             let opened = tokio::select! {
-                opened = self.open(&process, &mut inbound, cwd, offered, direct.is_some()) => opened,
+                opened = self.open(&process, &mut inbound, cwd, offered, direct) => opened,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
                     process.stop(self.timings().stop_grace).await;
@@ -707,11 +704,12 @@ impl Turn {
                 }
             };
             // It never got through the handshake: too old, or no app server at all.
-            let strange = opened.is_err() && process.rpc.wire() != Wire::V2;
-            if strange && direct.take().is_some() {
+            if opened.is_err() && route.is_no_app_server(&process) {
                 // shortcut: it is asked again at the next start, which takes a
                 // moment; keep its version when that shows.
                 process.stop(self.timings().stop_grace).await;
+                let missing = |missing: &str| Failure::Other(missing.to_string());
+                route.fall_back().map_err(missing)?;
                 continue;
             }
             if opened.is_err() && process.rpc.refused_v2() {
@@ -822,9 +820,9 @@ impl Turn {
 
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
     /// the row names when the agent can resume or load it, else a new one,
-    /// which the last value tells. `direct`: through Codex's app server, whose
-    /// sign-in and lists the adapter still serves, so what `initialize` says
-    /// about those isn't kept for the agent.
+    /// which the last value tells. `direct`: through Codex's app server.
+    /// What that says isn't kept once the setting is off, for an agent whose
+    /// turns the adapter runs from then on.
     async fn open(
         &mut self,
         process: &AgentProcess,
@@ -840,12 +838,13 @@ impl Turn {
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
-        if !direct {
+        if !direct || self.manager.app_server_of(&self.entry).is_some() {
             self.manager
                 .record_outcome(&key, self.sign_ins, |c| {
                     c.absorb_initialize(&init);
+                    c.direct = direct;
                     // Only an offer of 2 that was taken clears a refusal.
-                    if v2 {
+                    if v2 && !direct {
                         c.v2_refused = false;
                     }
                 })
