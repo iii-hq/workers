@@ -2974,8 +2974,9 @@ async fn a_model_that_takes_long_does_not_hold_the_message() {
             (&json!(REPORT), &json!("timed_out"))
         );
         let took = began.elapsed();
+        // A second, and a timer may be a hair early.
         assert!(
-            took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+            took >= Duration::from_millis(950) && took < Duration::from_secs(4),
             "{slow}: {took:?}"
         );
         // The question that nobody waits for is taken back, and no other.
