@@ -29,7 +29,6 @@ const TAKEN_OVER = [
   'ComposerControl',
   'ComposerEffortColumn',
   'ComposerOptionRows',
-  'ComposerPickerFooter',
   'EffortGlyph',
   'ModelListRow',
   'describeComposerEffort',

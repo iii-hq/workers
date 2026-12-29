@@ -107,6 +107,11 @@ const tab = (page: Page, name: string) =>
   page.locator(`[data-model-picker-sidebar] button[aria-label^="${name}"]`)
 const option = (page: Page, slug: string) =>
   page.locator(`[data-model-option="${slug}"]`)
+/** One of an option's values that stand side by side. */
+const value = (page: Page, of: string, name: string) =>
+  page
+    .getByRole('radiogroup', { name: of })
+    .getByRole('radio', { name, exact: true })
 const shot = (page: Page, name: string) =>
   process.env.PICKER_SHOTS
     ? page.screenshot({ path: `${process.env.PICKER_SHOTS}/${name}.png` })
@@ -122,7 +127,7 @@ test('the popup keeps its box on every tab and in a search', async ({
   await openPicker(page)
   const box = await boxOf(page)
   await shot(page, 'iii')
-  for (const name of ['Codex', 'Grok', 'Favorites', 'iii']) {
+  for (const name of ['Codex', 'Grok', 'Starred', 'iii']) {
     await tab(page, name).click()
     expect(await boxOf(page), name).toEqual(box)
     await shot(page, name.toLowerCase())
@@ -189,16 +194,102 @@ test('Ultracode and the context window are a click away', async ({ page }) => {
   await tab(page, 'Claude Code').click()
   await option(page, 'claude::opus').click()
   const box = await boxOf(page)
-  await page.getByRole('button', { name: 'Ultracode' }).click()
+  await value(page, 'Ultracode', 'On').click()
   await page.locator('[data-effort-level="Max"]').click()
-  await page.getByRole('button', { name: 'Context window: 200k' }).click()
-  await page.getByRole('menuitemradio', { name: '1M' }).click()
+  await value(page, 'Context window', '1M').click()
   await shot(page, 'claude')
   expect(await boxOf(page)).toEqual(box)
   await expect(page.locator(TRIGGER)).toHaveAttribute(
     'aria-label',
     /Opus 5.6, Max · 1M · Show thinking Off · Ultracode, Claude Code/,
   )
+})
+
+/** Where the line's parts start and end, on the page; null for one not drawn. */
+const lineOf = (page: Page) =>
+  page.locator('[data-picker-line]').evaluate((svg) =>
+    [...svg.children].map((child) => {
+      const path = child as SVGPathElement
+      if (path.hasAttribute('data-off')) return null
+      const box = svg.getBoundingClientRect()
+      const at = (length: number) => {
+        const { x, y } = path.getPointAtLength(length)
+        return { x: box.x + x, y: box.y + y }
+      }
+      return { from: at(0), to: at(path.getTotalLength()) }
+    }),
+  )
+const middleOf = async (page: Page, selector: string) => {
+  const box = await boxOf(page, selector)
+  return { ...box, y: box.y + box.height / 2 }
+}
+
+test('one line runs through what is set, a dotted one to what is looked at', async ({
+  page,
+}) => {
+  await openPicker(page)
+  await tab(page, 'Claude Code').click()
+  // Only looked at: nothing is set there yet.
+  await boxOf(page)
+  const harness = '[data-model-picker-provider="claude-code"]'
+  const opus = '[data-model-option="claude::opus"]'
+  let [model, level, look] = await lineOf(page)
+  expect([model, level]).toEqual([null, null])
+  expect(look?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
+  expect(look?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
+  await expect(page.locator('[data-effort-of]')).toHaveText('of Acme model 1')
+
+  await option(page, 'claude::opus').click()
+  await page.locator('[data-effort-level="Max"]').click()
+  await page.mouse.move(0, 0)
+  await expect(async () => {
+    await boxOf(page)
+    ;[model, level, look] = await lineOf(page)
+    expect(look).toBeNull()
+    expect(model?.from.y).toBeCloseTo((await middleOf(page, harness)).y, 0)
+    expect(model?.to.y).toBeCloseTo((await middleOf(page, opus)).y, 0)
+    expect(level?.to.y).toBeCloseTo(
+      (await middleOf(page, '[data-effort-level="Max"]')).y,
+      0,
+    )
+  }).toPass({ timeout: 5_000 })
+})
+
+test('in a search the dotted line leads to the row that is marked', async ({
+  page,
+}) => {
+  await openPicker(page, '?many=112')
+  for (const [text, slug] of [
+    ['model 5', 'acme::model-5'],
+    ['model 50', 'acme::model-50'],
+    ['opus', 'claude::opus'],
+  ]) {
+    await page.getByPlaceholder(SEARCH).fill(text)
+    await expect(option(page, slug)).toHaveAttribute('data-highlighted', '')
+    await expect(async () => {
+      const row = await middleOf(page, `[data-model-option="${slug}"]`)
+      expect((await lineOf(page))[2]?.to.y).toBeCloseTo(row.y, 0)
+    }).toPass({ timeout: 5_000 })
+  }
+})
+
+test('the line ends where the chosen model went out of sight, and leads back', async ({
+  page,
+}) => {
+  await openPicker(page, '?many=112')
+  await page.getByRole('option', { name: 'All 112 models' }).click()
+  const list = page.locator('[data-model-picker-list]')
+  const back = page.getByRole('button', { name: 'Show the chosen model' })
+  await expect(back).toBeHidden()
+  await list.evaluate((one) => one.scrollTo(0, 2_000))
+  await expect(back).toBeVisible()
+  const box = await boxOf(page, '[data-model-picker-list]')
+  const [model, level] = await lineOf(page)
+  expect(Math.abs((model?.to.y ?? 0) - box.y)).toBeLessThan(6)
+  expect(level).not.toBeNull()
+  await back.click()
+  await expect(option(page, 'acme::model-1')).toBeInViewport({ ratio: 1 })
+  await expect(back).toBeHidden()
 })
 
 test('⌘2 picks the second row, and the arrows bring a far one into sight', async ({
@@ -210,6 +301,7 @@ test('⌘2 picks the second row, and the arrows bring a far one into sight', asy
     'aria-label',
     /Acme model 2,/,
   )
+  await page.getByRole('option', { name: 'All 24 models' }).click()
   await page.getByPlaceholder(SEARCH).focus()
   for (let i = 0; i < 17; i += 1) await page.keyboard.press('ArrowDown')
   await expect(page.locator('[data-highlighted]')).toBeInViewport({ ratio: 1 })
@@ -249,6 +341,14 @@ test('on a phone the effort is under the list, nothing wider than the screen', a
   await page.setViewportSize({ width: 390, height: 844 })
   await openPicker(page)
   await shot(page, 'phone')
+  // No keyboard there. The line goes on from the model, not from the harness.
+  await expect(page.locator(`${BOX} [data-slot="kbd"]:visible`)).toHaveCount(0)
+  const [, level] = await lineOf(page)
+  const chosen = await middleOf(page, '[data-line-model="set"]')
+  const medium = await middleOf(page, '[data-effort-level="Medium"]')
+  expect(level?.from.y).toBeCloseTo(chosen.y, 0)
+  expect(level?.from.x).toBeGreaterThan(chosen.x + 40)
+  expect(level?.to.y).toBeCloseTo(medium.y, 0)
   const box = await boxOf(page)
   expect(box.x).toBeGreaterThanOrEqual(0)
   expect(box.x + box.width).toBeLessThanOrEqual(390)
@@ -296,7 +396,7 @@ for (const at of ['left', 'right']) {
       await page.locator(`[data-effort-level="${level}"]`).click()
       expect(await boxOf(page), level).toEqual(box)
     }
-    await page.getByRole('radio', { name: 'Fast' }).click()
+    await page.getByRole('radio', { name: 'Fast', exact: true }).click()
     expect(await boxOf(page)).toEqual(box)
     // The label did change its size, or this would prove nothing.
     expect((await page.locator(TRIGGER).boundingBox())?.width).not.toBe(
@@ -311,7 +411,8 @@ test('the popup stays beside a button that gets narrower', async ({ page }) => {
     const box = await boxOf(page)
     const button = await page.locator(TRIGGER).boundingBox()
     if (!button) throw new Error('no button')
-    return Math.round(button.x + button.width - box.x - box.width)
+    // Never -0, which is not 0 to `toBe`.
+    return Math.round(button.x + button.width - box.x - box.width) || 0
   }
   expect(await gap()).toBe(0)
   for (const margin of ['400px', '0px']) {

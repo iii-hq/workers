@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ComposerEffortColumn } from '../src/components/chat/model-picker/ComposerEffortColumn'
-import { ComposerPickerFooter } from '../src/components/chat/model-picker/ComposerPickerFooter'
 import { describeComposerEffort } from '../src/components/chat/model-picker/describeComposerEffort'
 import { providerInstanceEntry } from '../src/components/chat/model-picker/lib/instances'
 import type { ModelPick } from '../src/components/chat/model-picker/lib/picker-props'
@@ -17,7 +16,10 @@ import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
 import { ConsolePicker } from './console-picker.fixture'
 import '../src/index.css'
 
-const plain = new URLSearchParams(window.location.search).has('plain')
+const query = new URLSearchParams(window.location.search)
+const plain = query.has('plain')
+/** How many models iii offers. */
+const offered = Number(query.get('many') ?? 24)
 
 const effort = (...ids: string[]): ProviderOptionDescriptor => ({
   id: 'effort',
@@ -63,12 +65,12 @@ const HARNESSES = [
     BUILT_IN_HARNESS,
     {
       state: 'ready',
-      models: Array.from({ length: 24 }, (_, n) =>
+      models: Array.from({ length: offered }, (_, n) =>
         model(
           `acme::model-${n + 1}`,
           `Acme model ${n + 1}`,
           n % 3 === 2 ? [] : [...levels, FAST],
-          n > 19 ? { isLegacy: true } : {},
+          n > offered - 5 ? { isLegacy: true } : {},
         ),
       ),
     },
@@ -162,7 +164,6 @@ function Fixture() {
           ? {}
           : {
               effortColumn: <ComposerEffortColumn traits={traits} />,
-              footer: <ComposerPickerFooter traits={traits} />,
             })}
       />
     </main>

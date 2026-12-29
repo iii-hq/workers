@@ -6,7 +6,6 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import type { ModelOption } from '@/types/chat'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
-import { ComposerPickerFooter } from './ComposerPickerFooter'
 import { DockedModelPicker } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import { resolveEffortGlyph } from './EffortGlyph'
@@ -108,7 +107,6 @@ function Docked(props: {
         searchInputRef={searchInputRef}
         optionsDisabled={props.disabled}
         effortColumn={<ComposerEffortColumn traits={traits} />}
-        footer={<ComposerPickerFooter traits={traits} />}
       />
     </TooltipProvider>
   )
@@ -136,12 +134,10 @@ afterEach(async () => {
 })
 
 describe('options that can only be looked at', () => {
-  it('take no click in the column or the footer', async () => {
+  it('take no click', async () => {
     await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
     const controls = [
       ...all('[data-model-picker-effort] button'),
-      ...all('[role="radio"]'),
-      ...all('[aria-pressed]').filter((one) => one.textContent === 'Ultracode'),
     ]
     expect(controls.length).toBeGreaterThan(6)
     for (const control of controls) {
@@ -152,36 +148,43 @@ describe('options that can only be looked at', () => {
   })
 
   it('close a menu that was open', async () => {
-    await show([EFFORT, CONTEXT])
-    const row = all('[aria-label="Context window: 200k"]')[0]
+    await show([EFFORT, TIERS])
+    const row = all('[aria-label="Speed: Standard"]')[0]
     await act(async () => row?.click())
-    expect(all('[role="menuitemradio"]').length).toBe(2)
-    await show([EFFORT, CONTEXT], true)
+    expect(all('[role="menuitemradio"]').length).toBe(3)
+    await show([EFFORT, TIERS], true)
     expect(row?.getAttribute('aria-expanded')).toBe('false')
     // Not again by itself once a turn has ended.
-    await show([EFFORT, CONTEXT])
+    await show([EFFORT, TIERS])
     expect(row?.getAttribute('aria-expanded')).toBe('false')
   })
 })
 
-describe('the speeds', () => {
-  it('are one tab stop, and the arrows go round them', async () => {
-    await show([TIERS])
-    const speeds = all('[role="radio"]')
-    expect(speeds.map((one) => one.tabIndex)).toEqual([0, -1, -1])
-    speeds[0]?.focus()
+describe('values side by side', () => {
+  it('are one stop on the way down, and Left and Right go over them', async () => {
+    await show([EFFORT, CONTEXT, FAST])
+    const [, high] = all('[data-effort-level]')
+    const [small, large] = all('[aria-label="Context window"] [role="radio"]')
+    const [standard] = all('[aria-label="Fast Mode"] [role="radio"]')
+    high?.focus()
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(small)
     await press('ArrowRight')
-    expect(document.activeElement).toBe(speeds[1])
+    expect(document.activeElement).toBe(large)
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(standard)
+    // Left of the first is the way back to the models.
     await press('ArrowLeft')
-    await press('ArrowLeft')
-    expect(document.activeElement).toBe(speeds[2])
+    expect(document.activeElement?.getAttribute('placeholder')).toBe(
+      'Search models...',
+    )
     expect(onChange).not.toHaveBeenCalled()
   })
 
   it('leave Fast Mode a place when a model lists both', async () => {
     await show([TIERS, FAST])
-    expect(all('[role="switch"][aria-label="Fast Mode"]')).toHaveLength(1)
-    expect(all('[role="radio"]')).toHaveLength(3)
+    expect(all('[aria-label="Speed: Standard"]')).toHaveLength(1)
+    expect(all('[role="radiogroup"][aria-label="Fast Mode"]')).toHaveLength(1)
   })
 })
 

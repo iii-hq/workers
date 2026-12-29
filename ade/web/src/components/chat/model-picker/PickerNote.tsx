@@ -17,7 +17,7 @@ export function PickerNote({
   return (
     <div
       role="note"
-      className="flex shrink-0 flex-col gap-1 border-t border-edge px-3 py-2 text-xs text-ink-faint"
+      className="flex shrink-0 flex-col gap-1 px-4 pb-2 text-xs text-ink-faint"
     >
       {locked ? (
         <p data-model-locked className="flex items-start gap-2">

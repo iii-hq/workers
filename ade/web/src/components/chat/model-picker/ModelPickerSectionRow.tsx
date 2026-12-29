@@ -5,7 +5,6 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { ChevronRight as ChevronRightIcon } from '@iii-workers/icons'
-import { Badge } from '@/components/shadcn/badge'
 import { cn } from '@/lib/utils'
 import type { SubProviderSection } from './lib/picker-rows'
 import { ComboboxItem } from './ui/combobox'
@@ -25,6 +24,32 @@ export function LegacySectionRow(props: {
       <span className="text-sm leading-snug text-ink-faint group-hover:text-ink group-data-highlighted:text-ink">
         {props.isExpanded ? 'Show less' : 'Show more'}
       </span>
+    </ComboboxItem>
+  )
+}
+
+/** After the top models: the way to all of them, and back. */
+export function AllModelsRow(props: {
+  index: number
+  rowKey: string
+  isExpanded: boolean
+  count: number
+}) {
+  return (
+    <ComboboxItem
+      index={props.index}
+      value={props.rowKey}
+      aria-expanded={props.isExpanded}
+      className="w-full cursor-pointer text-ink-faint"
+    >
+      <span className="flex-1 text-left">All {props.count} models</span>
+      <ChevronRightIcon
+        aria-hidden
+        className={cn(
+          'size-4 shrink-0 transition-transform motion-reduce:transition-none',
+          props.isExpanded && 'rotate-90',
+        )}
+      />
     </ComboboxItem>
   )
 }
@@ -51,9 +76,11 @@ export function SubProviderSectionRow({
           <div className="min-w-0 truncate text-sm font-normal leading-snug">
             {section.name}
           </div>
-          {unavailable ? <Badge variant="outline">Unavailable</Badge> : null}
+          {unavailable ? (
+            <span className="shrink-0 text-xs">Unavailable</span>
+          ) : null}
         </div>
-        <div className="mt-1 text-xs font-normal leading-snug text-ink-faint">
+        <div className="text-xs font-normal leading-snug text-ink-faint">
           {section.unavailableReason ??
             `${count} ${count === 1 ? 'model' : 'models'}`}
         </div>

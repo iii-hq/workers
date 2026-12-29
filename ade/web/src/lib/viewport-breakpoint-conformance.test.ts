@@ -61,16 +61,18 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/chat/ModelPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
   'components/chat/model-picker/ComposerEffortColumn.tsx': {
-    max: 1,
-    reason: 'phone chrome: a swipe goes on to the page around it',
+    max: 2,
+    reason:
+      'phone chrome: the levels start under the models, a swipe goes on to the page around it',
   },
   'components/chat/model-picker/ModelPickerList.tsx': {
     max: 1,
     reason: 'phone chrome: a swipe goes on to the page around it',
   },
   'components/chat/model-picker/ModelPickerSidebar.tsx': {
-    max: 1,
-    reason: 'phone chrome: a swipe goes on to the page around it',
+    max: 2,
+    reason:
+      'phone chrome: as wide as the levels under it are moved in, a swipe goes on to the page around it',
   },
   'components/chat/model-picker/DockedModelPicker.tsx': {
     max: 12,
@@ -78,7 +80,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/chat/model-picker/ModelListRow.tsx': { max: 1, reason: TOUCH },
   'components/chat/model-picker/ModelPickerContent.tsx': {
-    max: 8,
+    max: 9,
     reason: 'phone chrome: the list takes the width of the phone',
   },
   'components/chat/model-picker/ProviderModelPicker.tsx': {

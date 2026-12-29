@@ -1,5 +1,5 @@
 /**
- * The picker's rows with the effort column beside them and a footer under
+ * The picker's rows with the effort column beside them and one last line under
  * both: the inside of the popup, and of the phone's settings sheet.
  *
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './ComposerOptionRows'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { ModelPickerContent } from './ModelPickerContent'
+import { PickerLine } from './PickerLine'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -20,7 +21,6 @@ export interface DockedModelPickerProps
   modelLabel: string
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
-  footer?: ReactNode
   /** The last line: usable also while nothing can be changed. */
   details?: ReactNode
   /** The model's options can be looked at, not changed. */
@@ -56,7 +56,6 @@ function focusEffort(
 export function DockedModelPicker({
   modelLabel,
   effortColumn,
-  footer,
   details,
   optionsDisabled = false,
   className,
@@ -112,18 +111,21 @@ export function DockedModelPicker({
           picked.current = null
         }}
         className={cn(
-          'flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
+          'relative flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
           className,
         )}
       >
+        {/* First, so that it lies under the rows. */}
+        <PickerLine within={rootRef} />
         {/* One fixed height, so a model with more options never resizes the popup: eight
-            levels fit, with a note under one. Short windows shrink it and keep the footer. */}
-        <div className="flex h-94 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
+            levels fit, with a note under one. Short windows shrink it and keep the last line. */}
+        <div className="relative flex h-108 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
           {content}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Left goes back from the radios and switches inside it */}
           <div
             data-model-picker-effort
-            className="flex min-h-0 w-48 flex-col border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:shrink-0 max-sm:w-full max-sm:border-t max-sm:border-l-0 sm:shrink-0"
+            // Its heading stands beside the others, under the search.
+            className="flex min-h-0 w-59 flex-col pt-11 pr-2 pl-4 max-sm:h-72 max-sm:w-full max-sm:shrink-0 max-sm:pt-2 max-sm:pl-2 sm:shrink-0"
             onKeyDown={(event) => {
               if (
                 event.key !== 'ArrowLeft' ||
@@ -142,11 +144,6 @@ export function DockedModelPicker({
             </fieldset>
           </div>
         </div>
-        {footer ? (
-          <fieldset disabled={optionsDisabled} className="contents">
-            {footer}
-          </fieldset>
-        ) : null}
         {details}
       </div>
     </DockedPickerContext>

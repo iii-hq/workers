@@ -6,6 +6,7 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import {
+  modelPickerAllModelsKey,
   modelPickerLegacySectionKey,
   modelPickerModelKey,
   modelPickerSubProviderSectionKey,
@@ -146,11 +147,11 @@ export function flattenPickerModels(
   )
 }
 
-// Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
+// Rendered heights in `--spacing` units. Chrome is the search, the heading and the list's foot, plus a 1px border.
 const ROW_UNITS = 8
 const SUB_PROVIDER_ROW_UNITS = 11
 const ROW_SEPARATOR_UNITS = 0.5
-export const LIST_CHROME_UNITS = 15.5
+export const LIST_CHROME_UNITS = 20.5
 
 /** Fit the tallest tab, so switching tabs never resizes the popup and moves the rail under the cursor. */
 export function tallestTabUnits(
@@ -238,6 +239,8 @@ export interface PickerRows {
   /** The models among them, for the numbers. */
   visibleModels: ModelPickerItem[]
   legacy: { key: string; isExpanded: boolean } | null
+  /** After the top models of a long list: the way to all of them. */
+  all: { key: string; isExpanded: boolean; count: number } | null
   subProviders: ReadonlyMap<string, SubProviderSection>
 }
 
@@ -249,7 +252,37 @@ const keyOf = (model: ModelPickerItem) =>
  * A harness whose models run on several backends lists each as a collapsible
  * heading; another one folds its older models away, but not a starred one.
  */
-export function pickerRows(input: {
+export function pickerRows(
+  input: Parameters<typeof wholeList>[0] & {
+    /** The first rows of a harness's long list, see `topModels`. */
+    top: ReadonlyArray<ModelPickerItem> | null
+    isAllExpanded: boolean
+  },
+): PickerRows {
+  const { models, tab, top } = input
+  if (!top) return wholeList(input)
+  const all = {
+    key: modelPickerAllModelsKey(tab),
+    isExpanded: input.isAllExpanded,
+    count: models.length,
+  }
+  const rest = all.isExpanded
+    ? wholeList({
+        ...input,
+        models: models.filter((model) => !top.includes(model)),
+      })
+    : null
+  return {
+    // The row stays where it is, and the others come under it.
+    keys: [...top.map(keyOf), all.key, ...(rest?.keys ?? [])],
+    visibleModels: [...top, ...(rest?.visibleModels ?? [])],
+    legacy: rest?.legacy ?? null,
+    all,
+    subProviders: rest?.subProviders ?? new Map(),
+  }
+}
+
+function wholeList(input: {
   models: ReadonlyArray<ModelPickerItem>
   tab: PickerTab
   isSearching: boolean
@@ -263,6 +296,7 @@ export function pickerRows(input: {
     keys: models.map(keyOf),
     visibleModels: [...models],
     legacy: null,
+    all: null,
     subProviders: new Map(),
   }
   if (input.isSearching || tab === FAVORITES_TAB) return flat
@@ -295,6 +329,7 @@ export function pickerRows(input: {
       ],
       visibleModels: [...ungrouped, ...sections.flatMap(shownIn)],
       legacy: null,
+      all: null,
       subProviders: new Map(sections.map((section) => [section.key, section])),
     }
   }
@@ -317,6 +352,7 @@ export function pickerRows(input: {
     keys: [...visibleModels.map(keyOf), legacy.key],
     visibleModels,
     legacy,
+    all: null,
     subProviders: new Map(),
   }
 }
@@ -332,6 +368,7 @@ export function allPickerRowKeys(
   const older = models.filter((model) => model.isLegacy)
   return [
     ...models.map(keyOf),
+    ...new Set(models.map((model) => modelPickerAllModelsKey(model.instanceId))),
     ...new Set(
       older.map((model) => modelPickerLegacySectionKey(model.instanceId)),
     ),

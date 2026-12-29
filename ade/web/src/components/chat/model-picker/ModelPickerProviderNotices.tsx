@@ -22,7 +22,7 @@ export function ModelPickerProviderNotices({
   if (setupEntries.length === 0)
     return <ComboboxEmpty className="empty:h-0">{emptyLabel}</ComboboxEmpty>
   return (
-    <div className="max-h-44 shrink-0 overflow-y-auto border-t border-border/70 p-2">
+    <div className="max-h-44 shrink-0 overflow-y-auto p-1">
       {setupEntries.map((entry) => (
         <div
           key={entry.instanceId}

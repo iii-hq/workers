@@ -35,6 +35,22 @@ const OFF_LEVELS = new Set(['off', 'none'])
 const MAX_BARS = 7
 
 /**
+ * Agents may list levels high to low: an off level last marks that order, or
+ * two levels known by name the wrong way round. Off is the least in any case.
+ */
+function fromTheLeast(listed: SelectDescriptor['options']) {
+  const off = listed.filter(({ id }) => OFF_LEVELS.has(id))
+  const on = listed.filter(({ id }) => !OFF_LEVELS.has(id))
+  const known = on
+    .map(({ id }) => EFFORT_ORDER.indexOf(id))
+    .filter((rank) => rank >= 0)
+  const descending =
+    OFF_LEVELS.has(listed.at(-1)?.id ?? '') ||
+    (known[0] ?? 0) > (known.at(-1) ?? 0)
+  return [...off, ...(descending ? [...on].reverse() : on)]
+}
+
+/**
  * Maps a reasoning select to bars: one per ordinary level, filled up to the current one, with an
  * off level as none filled. Max, Default, Auto, Ultra, prompt-injected and workflow levels keep their names.
  */
@@ -49,16 +65,7 @@ export function resolveEffortGlyph(
   const listed = descriptor.options.filter((option) => !special.has(option.id))
   if (listed.length < 2 || listed.length > MAX_BARS || current === null)
     return null
-  // Agents may list levels high to low: an off level last marks that order, or
-  // two levels known by name the wrong way round. Off is the least in any case.
-  const off = listed.filter(({ id }) => OFF_LEVELS.has(id))
-  const on = listed.filter(({ id }) => !OFF_LEVELS.has(id))
-  const known = on
-    .map(({ id }) => EFFORT_ORDER.indexOf(id))
-    .filter((rank) => rank >= 0)
-  const descending =
-    OFF_LEVELS.has(listed.at(-1)!.id) || (known[0] ?? 0) > (known.at(-1) ?? 0)
-  const levels = [...off, ...(descending ? on.reverse() : on)]
+  const levels = fromTheLeast(listed)
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id)
   const count = startsAtOff ? levels.length - 1 : levels.length
   if (special.has(current)) {
@@ -132,6 +139,54 @@ export function EffortGlyph(props: {
           />
         )
       })}
+    </svg>
+  )
+}
+
+const WITHOUT_BARS = new Set(['default', 'auto', DEFAULT_VARIANT_CHOICE_ID])
+
+/**
+ * Bars for a list of the levels: as many as there are levels, filled up to each
+ * one. None for a level that leaves it to the model.
+ */
+export function levelBars(descriptor: SelectDescriptor) {
+  const listed = descriptor.options.filter(({ id }) => !WITHOUT_BARS.has(id))
+  const levels = fromTheLeast(listed)
+  const startsAtOff = OFF_LEVELS.has(levels[0]?.id ?? '')
+  const count = levels.length - Number(startsAtOff)
+  return new Map(
+    levels.map(({ id }, index) => [
+      id,
+      { count, filled: index + Number(!startsAtOff) },
+    ]),
+  )
+}
+
+/** In 16px: up to five bars of two pixels, or up to eight of one. */
+const WIDE_BARS = 5
+const MAX_LEVEL_BARS = 8
+
+export function LevelBars({ count, filled }: { count: number; filled: number }) {
+  if (count < 2 || count > MAX_LEVEL_BARS) return null
+  const width = count > WIDE_BARS ? 1 : 2
+  const heights = effortBarHeights(count, 12)
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 16 16"
+      className="size-4 fill-current"
+      data-level-bars={`${filled}/${count}`}
+    >
+      {heights.map((height, index) => (
+        <rect
+          key={index * (width + 1)}
+          x={index * (width + 1) + 1}
+          y={14 - height}
+          width={width}
+          height={height}
+          opacity={index < filled ? 1 : 0.3}
+        />
+      ))}
     </svg>
   )
 }

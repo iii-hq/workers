@@ -272,11 +272,63 @@ describe('the rows', () => {
     expect(providers()).toEqual(['Acme'])
   })
 
+  const many = Array.from({ length: 2000 }, (_, n) =>
+    model(`m::${n}`, `Model ${n}`),
+  )
+  const allOf = (list = many) =>
+    act(async () => {
+      const row = [
+        ...host.querySelectorAll<HTMLElement>('[role="option"]'),
+      ].find((one) => one.textContent === `All ${list.length} models`)
+      if (!row) throw new Error('no way to all of them')
+      row.click()
+    })
+
+  it('starts a long list with the starred models, then the ones used last', async () => {
+    await open({
+      model: 'm::40',
+      modelOptionsByInstance: new Map([['iii', many]]),
+      favorites: [favorite('iii', 'm::900')],
+      usedLast: [
+        favorite('acp-codex', 'codex::sol'),
+        favorite('iii', 'm::70'),
+        favorite('iii', 'm::gone'),
+        favorite('iii', 'm::900'),
+      ],
+    })
+    const top = [
+      'm::900',
+      'm::40',
+      'm::70',
+      ...['m::0', 'm::1', 'm::2', 'm::3', 'm::4'],
+      'All 2000 models',
+    ]
+    expect(rows()).toEqual(top)
+    // The others come under them, each once, and nothing above moves.
+    await allOf()
+    expect(rows().slice(0, 10)).toEqual([...top, 'm::5'])
+    await allOf()
+    expect(rows()).toEqual(top)
+    // A search goes over all of them.
+    await type('model 1234')
+    expect(rows()).toEqual(['m::1234'])
+  })
+
+  it('keeps its rows in place after a pick, until the list is folded again', async () => {
+    const list = many.slice(0, 40)
+    const over = { modelOptionsByInstance: new Map([['iii', list]]) }
+    await open({ ...over, model: 'm::0' })
+    await allOf(list)
+    const before = rows()
+    await open({ ...over, model: 'm::30' })
+    expect(rows()).toEqual(before)
+    await allOf(list)
+    expect(rows()[0]).toBe('m::30')
+  })
+
   it('draws a long list in part only', async () => {
-    const many = Array.from({ length: 2000 }, (_, n) =>
-      model(`m::${n}`, `Model ${n}`),
-    )
     await open({ modelOptionsByInstance: new Map([['iii', many]]) })
+    await allOf()
     expect(rows().length).toBeGreaterThan(5)
     expect(rows().length).toBeLessThan(100)
   })
@@ -287,7 +339,10 @@ describe('search and keys', () => {
     await open()
     await type('codex')
     expect(rows()).toEqual(['codex::astra', 'codex::sol'])
-    expect(host.querySelector('[data-model-picker-sidebar]')).toBeNull()
+    // The harnesses stay, so that nothing moves; none of them is open now.
+    expect(
+      host.querySelector('[data-model-picker-sidebar] [aria-pressed="true"]'),
+    ).toBeNull()
     await press('Enter')
     expect(onPick).toHaveBeenCalledWith('acp-codex', 'codex::astra')
   })

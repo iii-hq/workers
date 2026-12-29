@@ -1,18 +1,19 @@
 /**
- * The rows under the effort levels: any other option of the model, a list with
- * its choices in a menu, a switch in place.
+ * The rows under the effort levels: any other option of the model, its values
+ * side by side, or in a menu where they need more room.
  *
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { ChevronRight as ChevronRightIcon } from '@iii-workers/icons'
 import {
-  type ComponentProps,
-  createContext,
-  use,
-  useRef,
-  useState,
-} from 'react'
+  ChevronRight as ChevronRightIcon,
+  Eye,
+  Layers,
+  SlidersHorizontal,
+  Workflow,
+  Zap,
+} from '@iii-workers/icons'
+import { createContext, type KeyboardEvent, use, useRef, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,11 +21,12 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
-import { Switch } from '@/components/shadcn/switch'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
-import type { BooleanDescriptor, SelectDescriptor } from './effort-controls'
+import type { ColumnControl, SelectDescriptor } from './effort-controls'
 import { selectableProviderOptionChoices } from './lib/model-options'
+import type { ProviderOptionDescriptor } from './lib/types'
+import { RowTooltip } from './RowTooltip'
 import type { TraitsSelection } from './traits'
 
 /** What the column needs from its picker: the model it serves. */
@@ -35,28 +37,165 @@ export const DockedPickerContext = createContext<{
 }>({ modelLabel: '', disabled: false })
 
 export const COLUMN_ROW =
-  'flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm text-foreground outline-none hover:bg-surface-hover focus-visible:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-64'
+  'flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm text-ink/75 outline-none hover:text-ink focus-visible:bg-ink/8 focus-visible:text-ink disabled:cursor-not-allowed disabled:text-ink-disabled pointer-coarse:min-h-11'
 
-const OPTION_ROW = cn(COLUMN_ROW, 'h-auto py-1')
+/** The options most models have, in one word beside their sign. */
+const KNOWN: Record<string, { name: string; icon: typeof Layers }> = {
+  contextWindow: { name: 'Context', icon: Layers },
+  thinking: { name: 'Thinking', icon: Eye },
+  serviceTier: { name: 'Speed', icon: Zap },
+  fastMode: { name: 'Speed', icon: Zap },
+  ultracode: { name: 'Ultracode', icon: Workflow },
+}
 
-function OptionRow(props: ComponentProps<typeof Pressable>) {
+function OptionName({ descriptor }: { descriptor: ProviderOptionDescriptor }) {
+  const known = KNOWN[descriptor.id]
+  const Icon = known?.icon ?? SlidersHorizontal
   return (
-    <Pressable
-      {...props}
-      className={cn(OPTION_ROW, 'data-popup-open:bg-surface-hover')}
-    />
+    <>
+      <Icon aria-hidden className="size-4 shrink-0" />
+      <span dir="auto" className="min-w-14 truncate text-xs">
+        {known?.name ?? descriptor.label}
+      </span>
+    </>
   )
 }
 
-/** An option's name over its current value. */
-function OptionRowText(props: { label: string; value: string }) {
+interface OptionValue {
+  id: string
+  label: string
+  description?: string
+  chosen: boolean
+  onPick: () => void
+}
+
+/** Beside a name, this many letters stand in one row. */
+const ROOM = 22
+const SHORTEST_NAME = 10
+
+/** Two values side by side, where they fit; the rest opens as a list. */
+function valuesOf(
+  control: ColumnControl,
+  traits: TraitsSelection,
+): OptionValue[] | null {
+  const { descriptor } = control
+  if (control.kind === 'boolean') {
+    const words =
+      descriptor.id === 'fastMode' ? ['Standard', 'Fast'] : ['Off', 'On']
+    return [false, true].map((value) => ({
+      id: String(value),
+      label: words[Number(value)] ?? '',
+      chosen: (control.descriptor.currentValue === true) === value,
+      onPick: () => traits.changeBoolean(descriptor.id, value),
+    }))
+  }
+  const choices = selectableProviderOptionChoices(control.descriptor)
+  const name = KNOWN[descriptor.id]?.name ?? descriptor.label
+  const letters = choices.reduce((sum, { label }) => sum + label.length, 0)
+  if (choices.length !== 2 ||
+    Math.max(name.length, SHORTEST_NAME) + letters > ROOM) return null
+  const value = traits.selectValue(control.descriptor)
+  return choices.map((choice) => ({
+    id: choice.id,
+    label: choice.label,
+    ...(choice.description ? { description: choice.description } : {}),
+    chosen: choice.id === value,
+    onPick: () => traits.changeSelect(control.descriptor, choice.id),
+  }))
+}
+
+/** One option of the model besides its levels. */
+export function OptionRow(props: {
+  control: ColumnControl
+  traits: TraitsSelection
+  /** Holds the column's tab stop when the model has no levels. */
+  tabStop: boolean
+}) {
+  const values = valuesOf(props.control, props.traits)
+  if (values)
+    return (
+      <OptionValuesRow
+        descriptor={props.control.descriptor}
+        values={values}
+        tabStop={props.tabStop}
+      />
+    )
+  return props.control.kind === 'select' ? (
+    <OptionMenuRow
+      descriptor={props.control.descriptor}
+      traits={props.traits}
+      tabStop={props.tabStop}
+    />
+  ) : null
+}
+
+/** Left and Right move between the values, and Left from the first goes on out. */
+function moveBetweenValues(event: KeyboardEvent<HTMLElement>) {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key]
+  if (!step || event.altKey || event.ctrlKey || event.metaKey) return
+  const values = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
+  ]
+  const next = values[values.findIndex((one) => one === event.target) + step]
+  if (!next && step < 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  next?.focus()
+}
+
+function OptionValuesRow({
+  descriptor,
+  values,
+  tabStop,
+}: {
+  descriptor: ProviderOptionDescriptor
+  values: OptionValue[]
+  tabStop: boolean
+}) {
+  const stop = Math.max(
+    0,
+    values.findIndex((value) => value.chosen),
+  )
   return (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-muted-foreground text-xs">
-        {props.label}
-      </span>
-      <span className="truncate">{props.value}</span>
-    </span>
+    <div className={cn(COLUMN_ROW, 'cursor-default hover:text-ink/75')}>
+      <OptionName descriptor={descriptor} />
+      <div
+        role="radiogroup"
+        aria-label={descriptor.label}
+        data-option-values
+        className="-mx-1 flex shrink-0 gap-1 pointer-coarse:self-stretch"
+        onKeyDown={moveBetweenValues}
+      >
+        {values.map((value, index) => {
+          const own = {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': value.chosen,
+            tabIndex: tabStop && index === stop ? 0 : -1,
+            // Up and Down come to the chosen one.
+            'data-effort-row': index === stop || undefined,
+            className: cn(
+              'h-6 cursor-pointer rounded-sm px-1 text-sm outline-none hover:text-ink focus-visible:bg-ink/8 disabled:cursor-not-allowed disabled:text-ink-disabled pointer-coarse:h-auto',
+              value.chosen ? 'font-medium text-ink' : 'text-ink/75',
+            ),
+            onClick: value.onPick,
+          } as const
+          return value.description ? (
+            <RowTooltip
+              key={value.id}
+              render={<Pressable {...own} />}
+              label={value.description}
+            >
+              {value.label}
+            </RowTooltip>
+          ) : (
+            <Pressable key={value.id} {...own}>
+              {value.label}
+            </Pressable>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 
@@ -64,7 +203,7 @@ function OptionRowText(props: { label: string; value: string }) {
  * One select besides reasoning, such as an agent's session mode. It names the current choice and
  * opens the rest beside the column, so any number of options leaves the levels in place.
  */
-export function OptionMenuRow(props: {
+function OptionMenuRow(props: {
   descriptor: SelectDescriptor
   traits: TraitsSelection
   /** Holds the column's tab stop when the model has no levels. */
@@ -99,11 +238,12 @@ export function OptionMenuRow(props: {
       {/* No hover opening: an opened menu takes focus, which would steal typing from search. */}
       <DropdownMenuTrigger
         render={
-          <OptionRow
+          <Pressable
             ref={triggerRef}
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
             aria-label={`${descriptor.label}: ${current}`}
+            className={cn(COLUMN_ROW, 'data-popup-open:text-ink')}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowRight') return
               event.preventDefault()
@@ -113,11 +253,11 @@ export function OptionMenuRow(props: {
           />
         }
       >
-        <OptionRowText label={descriptor.label} value={current} />
-        <ChevronRightIcon
-          aria-hidden="true"
-          className="-me-1 size-3.5 shrink-0 text-muted-foreground"
-        />
+        <OptionName descriptor={descriptor} />
+        <span className="min-w-0 truncate font-medium text-ink in-disabled:text-ink-disabled">
+          {current}
+        </span>
+        <ChevronRightIcon aria-hidden className="size-4 shrink-0" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         ref={popupRef}
@@ -186,31 +326,5 @@ export function OptionMenuRow(props: {
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-/** A two-state option toggles in place; a menu would add a click for nothing. */
-export function OptionSwitchRow(props: {
-  descriptor: BooleanDescriptor
-  traits: TraitsSelection
-  tabStop: boolean
-}) {
-  const { descriptor, traits } = props
-  // A fieldset turns off buttons, but this switch is none.
-  const { disabled } = use(DockedPickerContext)
-  const checked = descriptor.currentValue === true
-  return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: the switch inside is its control
-    <label className={cn(OPTION_ROW, 'has-focus-visible:bg-surface-hover')}>
-      <OptionRowText label={descriptor.label} value={checked ? 'On' : 'Off'} />
-      <Switch
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={(next) => traits.changeBoolean(descriptor.id, next)}
-        aria-label={descriptor.label}
-        data-effort-row
-        tabIndex={props.tabStop ? 0 : -1}
-      />
-    </label>
   )
 }

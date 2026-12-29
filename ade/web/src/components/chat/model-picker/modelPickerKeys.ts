@@ -8,6 +8,7 @@ import type { ProviderInstanceId } from './lib/types'
 
 const MODEL_KEY_PREFIX = 'model:'
 const LEGACY_SECTION_KEY_PREFIX = 'legacy-models:'
+const ALL_MODELS_KEY_PREFIX = 'all-models:'
 const SUB_PROVIDER_SECTION_KEY_PREFIX = 'sub-provider:'
 
 export function modelPickerModelKey(
@@ -61,6 +62,12 @@ export function parseModelPickerLegacySectionKey(
   return key.startsWith(LEGACY_SECTION_KEY_PREFIX)
     ? (key.slice(LEGACY_SECTION_KEY_PREFIX.length) as ProviderInstanceId)
     : null
+}
+
+export function modelPickerAllModelsKey(
+  instanceId: ProviderInstanceId,
+): string {
+  return `${ALL_MODELS_KEY_PREFIX}${instanceId}`
 }
 
 export function modelPickerSubProviderSectionKey(

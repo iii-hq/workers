@@ -34,6 +34,7 @@ const render = (
       <TooltipProvider>
         <ModelPickerSidebar
           selectedInstanceId={selected}
+          chosenInstanceId="iii"
           onSelectInstance={onSelect}
           onFocusSearch={onFocusSearch}
           instanceEntries={instanceEntries}
@@ -66,7 +67,7 @@ it('shows the favorites, then every harness, and which one is open', async () =>
     [...host.querySelectorAll('button')].map((el) =>
       el.getAttribute('aria-label'),
     ),
-  ).toEqual(['Favorites', 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
+  ).toEqual(['Starred', 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
   expect(button('iii').getAttribute('aria-pressed')).toBe('true')
   await act(async () => button('Codex').click())
   expect(onSelect).toHaveBeenCalledWith('acp-codex')
@@ -92,20 +93,22 @@ it('goes right to the search', async () => {
 })
 
 it('marks what is open, also beside a harness that is called favorites', async () => {
-  const top = vi
-    .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
-    .mockImplementation(function (this: HTMLElement) {
-      const rows = [...host.querySelectorAll('[data-model-picker-provider]')]
-      return 100 * (rows.indexOf(this) + 1)
-    })
-  const mark = () =>
-    host
-      .querySelector<HTMLElement>('[data-model-picker-selected-indicator]')
-      ?.style.getPropertyValue('--indicator-y')
+  const open = () =>
+    [...host.querySelectorAll('button[aria-pressed="true"]')].map(
+      (el) => el.textContent,
+    )
   const named = [...entries, entry('favorites', 'Another')]
   await render(undefined, FAVORITES_TAB, named)
-  expect(mark()).toBe('90px')
+  expect(open()).toEqual(['Starred'])
   await render(undefined, 'favorites', named)
-  expect(mark()).toBe('490px')
-  top.mockRestore()
+  expect(open()).toEqual(['Another'])
+})
+
+it('tells the line which harness is the chat’s, whatever is open', async () => {
+  await render(undefined, 'acp-codex')
+  expect(
+    host
+      .querySelector('[data-line-harness="set"]')
+      ?.getAttribute('data-model-picker-provider'),
+  ).toBe('iii')
 })

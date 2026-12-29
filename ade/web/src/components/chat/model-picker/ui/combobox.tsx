@@ -5,7 +5,6 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
-import { Search as SearchIcon } from '@iii-workers/icons'
 import type { ComponentProps, Ref } from 'react'
 import { cn } from '@/lib/utils'
 
@@ -21,13 +20,8 @@ export function ComboboxSearchInput({
 }: ComboboxPrimitive.Input.Props & { ref?: Ref<HTMLInputElement> }) {
   return (
     // biome-ignore lint/a11y/noLabelWithoutControl: the input inside is its control
-    <label className="block min-w-0 shrink-0 cursor-text px-3 pt-2.5">
-      <div className="relative -translate-y-px border-b border-border/70 pb-1.5 transition-colors focus-within:border-ring">
-        <SearchIcon
-          aria-hidden
-          className="pointer-events-none absolute top-1.5 left-0 size-4 shrink-0 text-ink-faint"
-        />
-        <ComboboxPrimitive.Input
+    <label className="block min-w-0 shrink-0 cursor-text px-4 pt-3">
+      <ComboboxPrimitive.Input
           // The wrapping label has no text, so without this the field has no accessible name.
           aria-label={props.placeholder}
           data-slot="combobox-input"
@@ -36,12 +30,11 @@ export function ComboboxSearchInput({
           spellCheck={false}
           className={cn(
             // 16px on a phone, or iOS zooms in on the field.
-            'h-6.5 w-full bg-transparent pl-6 text-base leading-6.5 text-ink outline-none placeholder:text-ink-faint sm:text-sm',
+            'h-8 w-full bg-transparent text-base text-ink outline-none placeholder:text-ink-faint sm:text-sm',
             className,
           )}
           {...props}
         />
-      </div>
     </label>
   )
 }
@@ -58,7 +51,7 @@ export function ComboboxItem({
   return (
     <ComboboxPrimitive.Item
       className={cn(
-        'flex min-h-8 cursor-pointer items-center rounded-sm px-2 py-1 text-sm outline-none not-data-disabled:hover:bg-surface-hover data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-64 data-highlighted:bg-surface-hover pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+        'flex min-h-8 cursor-pointer items-center rounded-sm px-2 py-1 text-sm text-ink/75 outline-none not-data-disabled:hover:text-ink data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:text-ink-disabled data-highlighted:bg-ink/4 data-highlighted:text-ink pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0',
         selectedFill && 'data-selected:bg-surface-selected',
         className,
         'forced-colors:data-highlighted:outline-2 forced-colors:data-highlighted:outline-solid forced-colors:data-highlighted:-outline-offset-2',
@@ -100,7 +93,7 @@ export function ComboboxListVirtualized({
   return (
     <ComboboxPrimitive.List
       className={cn(
-        'size-full min-w-0 not-empty:px-1 not-empty:py-1',
+        'size-full min-w-0',
         className,
       )}
       data-slot="combobox-list"

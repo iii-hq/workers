@@ -1,5 +1,5 @@
 /**
- * The picker without its popup: the harness rail, the search and the rows.
+ * The picker without its popup: the search, the harnesses and the rows.
  *
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
@@ -28,15 +28,19 @@ import {
   shouldOfferModelPickerSetup,
   tallestTabUnits,
 } from './lib/picker-rows'
+import { topModels } from './lib/top-models'
 import type { ProviderInstanceId } from './lib/types'
 import { ModelListRow } from './ModelListRow'
 import { ModelPickerList, type ModelPickerListHandle } from './ModelPickerList'
 import { ModelPickerProviderNotices } from './ModelPickerProviderNotices'
 import {
+  AllModelsRow,
   LegacySectionRow,
   SubProviderSectionRow,
 } from './ModelPickerSectionRow'
 import { ModelPickerSidebar } from './ModelPickerSidebar'
+import { PickerHeading } from './PickerHeading'
+import { PickerLine } from './PickerLine'
 import {
   modelPickerModelKey,
   modelPickerSubProviderSectionKey,
@@ -63,6 +67,13 @@ function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   if (!next.delete(value)) next.add(value)
   return next
 }
+
+/** The chat's own model, then what other chats ran on. */
+const usedLastKeys = (props: ModelPickerContentProps) =>
+  [
+    { instanceId: props.activeInstanceId, model: props.model },
+    ...(props.usedLast ?? []),
+  ].map((one) => modelPickerModelKey(one.instanceId, one.model))
 
 export function ModelPickerContent(props: ModelPickerContentProps) {
   const {
@@ -158,6 +169,11 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
           : [],
       ),
   )
+  const [expandedInstances, setExpandedInstances] = useState<
+    ReadonlySet<ProviderInstanceId>
+  >(NONE)
+  // As it was on opening: a pick must not move the rows under the pointer.
+  const [usedLast, setUsedLast] = useState(() => usedLastKeys(props))
   // The chat's backend opens expanded, so its models show without a click.
   const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState<
     ReadonlySet<string>
@@ -178,6 +194,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
   const focusSearchInput = () =>
     searchInputRef.current?.focus({ preventScroll: true })
   const handleSelectInstance = (next: PickerTab) => {
+    setSearchQuery('')
     setSelectedTab(next)
     highlightedRef.current = null
     // Focusing the search on touch raises the on-screen keyboard on every tap.
@@ -217,7 +234,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       lockedInstanceIds.has(entry.instanceId),
     ),
   ]
-  const showSidebar = !isSearching && sidebarEntries.length > 0
+  const showSidebar = sidebarEntries.length > 0
   const reachableUnavailable = new Set(
     instanceEntries
       .filter(
@@ -235,8 +252,14 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     favorites,
     instanceOrder: instanceEntries.map((entry) => entry.instanceId),
   })
+  const isAllExpanded = tab !== FAVORITES_TAB && expandedInstances.has(tab)
   const rows = pickerRows({
     models: filteredModels,
+    top:
+      tab === FAVORITES_TAB || isSearching
+        ? null
+        : topModels(filteredModels, favorites, usedLast),
+    isAllExpanded,
     tab,
     isSearching,
     favorites,
@@ -278,6 +301,12 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       setExpandedLegacyInstances((set) => toggled(set, legacyInstanceId))
       return
     }
+    if (rows.all?.key === key && tab !== FAVORITES_TAB) {
+      setExpandedInstances((set) => toggled(set, tab))
+      // One picked further down comes up when the list gets short again.
+      if (isAllExpanded) setUsedLast(usedLastKeys(props))
+      return
+    }
     if (rows.subProviders.has(key)) {
       setExpandedSubProviderKeys((set) => toggled(set, key))
       return
@@ -300,16 +329,22 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         disabledInstanceIds: new Set(lockedInstanceIds.keys()),
         selectableUnavailableInstanceIds: reachableUnavailable,
       })
-      setSearchQuery('')
       handleSelectInstance(next)
       announce(
         next === FAVORITES_TAB
-          ? 'Favorites'
+          ? 'Starred'
           : (instanceEntries.find((entry) => entry.instanceId === next)
               ?.displayName ?? next),
       )
     },
   })
+
+  const heading = isSearching
+    ? `${filteredModels.length} found`
+    : tab === FAVORITES_TAB
+      ? 'Starred'
+      : 'Model'
+  const chosenIndex = activeModelKey ? rows.keys.indexOf(activeModelKey) : -1
 
   const onSearchKeyDown = pickerSearchKeys({
     query: searchQuery,
@@ -337,10 +372,10 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     <div
       ref={pickerContentRef}
       className={cn(
-        'relative flex flex-row overflow-hidden',
+        'relative flex flex-col overflow-hidden',
         props.docked
-          ? 'w-screen max-w-90 max-sm:h-auto max-sm:min-h-64 max-sm:shrink-0 max-sm:grow max-sm:basis-64 max-sm:w-full max-sm:max-w-none'
-          : 'max-h-(--picker-max-h) w-90 max-w-(--available-width,100%) max-sm:w-full',
+          ? 'max-sm:h-auto max-sm:min-h-64 max-sm:w-full max-sm:shrink-0 max-sm:grow max-sm:basis-64'
+          : 'max-h-(--picker-max-h) max-w-(--available-width,100%) max-sm:w-full',
         !props.docked &&
           (isSearching ? 'h-(--picker-h)' : 'min-h-(--picker-min-h)'),
       )}
@@ -360,23 +395,8 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       data-model-picker-content
       data-model-tab={isSearching ? 'search' : tab}
     >
+      {props.docked ? null : <PickerLine within={pickerContentRef} />}
       <LiveRegion announcement={announcement} />
-      {showSidebar ? (
-        <ModelPickerSidebar
-          selectedInstanceId={tab}
-          onSelectInstance={handleSelectInstance}
-          onFocusSearch={focusSearchInput}
-          instanceEntries={sidebarEntries}
-          onAddProvider={props.onAddProvider}
-          selectableUnavailableInstanceIds={reachableUnavailable}
-          disabledInstanceIds={
-            isLocked ? new Set(lockedInstanceIds.keys()) : NONE
-          }
-          getDisabledInstanceTooltip={(entry) =>
-            `${entry.displayName}: ${lockedInstanceIds.get(entry.instanceId) ?? ''}`
-          }
-        />
-      ) : null}
       <Combobox<string, boolean>
         inline
         open
@@ -414,12 +434,6 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
             )
         }}
       >
-        <div
-          className={cn(
-            'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-muted/40',
-            showSidebar && 'border-l border-border/70',
-          )}
-        >
           <ComboboxSearchInput
             ref={searchInputRef}
             placeholder="Search models..."
@@ -431,9 +445,30 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
             }}
             onKeyDown={onSearchKeyDown}
           />
+          <div className="relative flex min-h-0 flex-1">
+      {showSidebar ? (
+        <ModelPickerSidebar
+          selectedInstanceId={isSearching ? null : tab}
+          chosenInstanceId={activeInstanceId}
+          onSelectInstance={handleSelectInstance}
+          onFocusSearch={focusSearchInput}
+          instanceEntries={sidebarEntries}
+          onAddProvider={props.onAddProvider}
+          selectableUnavailableInstanceIds={reachableUnavailable}
+          disabledInstanceIds={
+            isLocked ? new Set(lockedInstanceIds.keys()) : NONE
+          }
+          getDisabledInstanceTooltip={(entry) =>
+            `${entry.displayName}: ${lockedInstanceIds.get(entry.instanceId) ?? ''}`
+          }
+        />
+      ) : null}
+            <div className="flex w-62 min-w-0 shrink-0 flex-col pr-0.5 pl-4 max-sm:w-auto max-sm:flex-1">
+              <PickerHeading>{heading}</PickerHeading>
           <ModelPickerList
             listRef={modelListRef}
             itemKeys={rows.keys}
+            chosenIndex={chosenIndex}
             renderItem={(key, index) => {
               if (rows.legacy?.key === key)
                 return (
@@ -441,6 +476,15 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                     index={index}
                     rowKey={key}
                     isExpanded={rows.legacy.isExpanded}
+                  />
+                )
+              if (rows.all?.key === key)
+                return (
+                  <AllModelsRow
+                    index={index}
+                    rowKey={key}
+                    isExpanded={rows.all.isExpanded}
+                    count={rows.all.count}
                   />
                 )
               const section = rows.subProviders.get(key)
@@ -466,7 +510,8 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                     providerModelKey(model.instanceId, model.slug),
                   )}
                   isSelected={selectedModelKeys.has(key)}
-                  favoriteStarOnHover={tab === FAVORITES_TAB && !isSearching}
+                  isActive={key === activeModelKey}
+                  mixed={tab === FAVORITES_TAB || isSearching}
                   jumpLabel={jump >= 0 ? jumpLabel(jump) : null}
                   disabledReason={getModelDisabledReason(
                     model.instanceId,
@@ -481,15 +526,16 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
             setupEntries={setupEntries}
             emptyLabel={
               tab === FAVORITES_TAB && !isSearching
-                ? 'No favorites yet'
+                ? 'Star a model to keep it here'
                 : tab !== FAVORITES_TAB && props.loadingInstanceIds?.has(tab)
                   ? 'Loading models…'
                   : 'No models found'
             }
             onOpenProviderSetup={onOpenProviderSetup}
           />
+            </div>
+          </div>
           {props.listFooter}
-        </div>
       </Combobox>
     </div>
   )

@@ -18,6 +18,8 @@ export interface ModelPickerContentProps {
   /** Harnesses whose list is still being read. */
   loadingInstanceIds?: ReadonlySet<ProviderInstanceId>
   favorites: ReadonlyArray<ModelPick>
+  /** What the person's chats ran on, the last one first. */
+  usedLast?: ReadonlyArray<ModelPick>
   onToggleFavorite: (instanceId: ProviderInstanceId, model: string) => void
   /** Why this chat can't go to a harness that is ready; null when it can. */
   getInstanceDisabledReason?: (entry: ProviderInstanceEntry) => string | null

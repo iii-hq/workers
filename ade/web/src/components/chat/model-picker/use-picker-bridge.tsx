@@ -37,7 +37,6 @@ import { HarnessMark } from '../HarnessMark'
 import { ModelMark } from '../ModelMark'
 import { providerForModel } from '../model-picker-presentation'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
-import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import {
@@ -59,6 +58,7 @@ import {
 } from './lib/iii-reasons'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick } from './lib/picker-props'
+import { modelsUsedLast } from './lib/top-models'
 import type { ProviderOptionSelection } from './lib/types'
 import { PickerNote } from './PickerNote'
 import type { HarnessChoice, ModelPickerAutomatic } from './types'
@@ -412,6 +412,7 @@ export function usePickerBridge(
           .filter((entry) => !entry.off)
           .map((entry) => ({ instanceId: id, model: entry.id })),
       ),
+      usedLast: open ? modelsUsedLast(ctx?.conversations ?? []) : [],
       onToggleFavorite: (instanceId, slug) =>
         savePinnedModels(
           toggleStar(
@@ -481,7 +482,6 @@ export function usePickerBridge(
       ...(showReasoningEffort
         ? {
             effortColumn: <ComposerEffortColumn traits={traits} />,
-            footer: <ComposerPickerFooter traits={traits} />,
           }
         : {}),
     },
