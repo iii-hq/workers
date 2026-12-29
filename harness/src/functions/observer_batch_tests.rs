@@ -119,6 +119,7 @@ async fn a_batch_leaves_the_words_out_of_the_record_too() {
         let mut turn = crate::types::turn::tests::record();
         turn.session_id = "s1".into();
         turn.status = crate::types::turn::TurnStatus::Completed;
+        turn.options.functions = crate::config::WorkerConfig::default().default_functions;
         crate::state::put_turn(&stack.deps.iii, &turn, 1000)
             .await
             .unwrap();
