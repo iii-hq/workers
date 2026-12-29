@@ -37,9 +37,10 @@ const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// ([`Pane::reads_input`]) before the message is typed all the same: a
 /// Claude Code that never says so still gets it.
 const INPUT_WAIT_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
-/// How long the terminal may show neither a prompt nor a dialog before Claude
-/// Code is asked to draw it again, and how often then. Now and then one that
-/// attaches as its session starts shows no prompt before that (2.1.358).
+/// How long the terminal may show no dialog and no prompt that reads its input
+/// before Claude Code is asked to draw it again, and how often then. Now and
+/// then a client that attaches as its session starts gets no screen until then
+/// (2.1.358).
 const REDRAW_MS: u64 = if cfg!(test) { 300 } else { 4_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
@@ -3549,8 +3550,9 @@ impl Worker {
 
     /// Waits until Claude Code shows its prompt in `pane`, with no dialog
     /// over it, and reads its input ([`Pane::reads_input`]; a prompt that
-    /// stays with the input off counts after [`INPUT_WAIT_MS`]). A prompt
-    /// pasted before could land in whatever the terminal shows (a dialog, a
+    /// stays with the input off counts after [`INPUT_WAIT_MS`]). While none
+    /// does, Claude Code is asked to draw its screen again. A prompt pasted
+    /// before could land in whatever the terminal shows (a dialog, a
     /// screen still loading), and the turn would wait for a prompt that never
     /// reached the transcript; a dialog's Enter would choose in it (the
     /// account question's first option is "Exit Claude Code"). The account
@@ -3572,7 +3574,8 @@ impl Worker {
         let mut accepted = 0;
         // Since when the prompt shows with the input still off.
         let mut deaf_since = None;
-        let mut redraw_at = now_ms() + REDRAW_MS;
+        // What the screen showed last, a dialog or a prompt, and since when.
+        let mut shown = (None, now_ms());
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3633,12 +3636,14 @@ impl Worker {
                     sleep_ms(100).await;
                 }
                 until = until.max(now_ms() + READY_TIMEOUT_MS);
+                shown = (None, now_ms());
                 continue;
             }
             if pane::account_question(&screen).is_some() {
                 match self.settle_account_question(id, pane, turn).await {
                     Ok(true) => {
                         until = until.max(now_ms() + READY_TIMEOUT_MS);
+                        shown = (None, now_ms());
                         continue;
                     }
                     Ok(false) => {}
@@ -3646,7 +3651,20 @@ impl Worker {
                 }
             }
             let dialog = pane::open_dialog(&screen);
-            if dialog.is_none() && pane::shows_prompt(&screen) {
+            let prompt = dialog.is_none() && pane::shows_prompt(&screen);
+            let shows = Some((dialog.is_some(), prompt));
+            if shown.0 != shows {
+                shown = (shows, now_ms());
+            } else if dialog.is_none()
+                && !(prompt && reads_input)
+                && now_ms().saturating_sub(shown.1) >= REDRAW_MS
+            {
+                tracing::info!(session = %id, "Claude Code's terminal shows no prompt to type at: it is asked to draw it again");
+                pane.redraw().await;
+                shown.1 = now_ms();
+                continue;
+            }
+            if prompt {
                 let since = *deaf_since.get_or_insert_with(now_ms);
                 if reads_input {
                     return Ok(());
@@ -3683,11 +3701,6 @@ impl Worker {
                         READY_TIMEOUT_MS / 1000
                     ),
                 }));
-            }
-            if dialog.is_none() && now_ms() >= redraw_at {
-                tracing::info!(session = %id, "Claude Code's terminal shows no prompt: it is asked to draw it again");
-                pane.redraw().await;
-                redraw_at = now_ms() + REDRAW_MS;
             }
             sleep_ms(300).await;
         }
@@ -4313,6 +4326,7 @@ mod tests {
             let script = format!(
                 r#"#!/bin/bash
 trap 'stty size >> "{}"; {draws} && printf "{prompt}"' WINCH
+: > "$0.ready"
 while :; do sleep 0.02; done
 "#,
                 sizes.display(),
@@ -4323,7 +4337,20 @@ while :; do sleep 0.02; done
             let w = crate::cli::worker::tests_support::worker(root.path());
             let sess = crate::cli::sess::Sess::new("c1", "/w");
             w.world().sessions.insert("c1".into(), sess);
-            let pane = w.attach("c1", "ab12cd34").await.unwrap();
+            // Another test's process may hold the script open for a moment.
+            let mut pane = w.attach("c1", "ab12cd34").await;
+            for _ in 0..50 {
+                if pane.is_ok() {
+                    break;
+                }
+                sleep_ms(20).await;
+                pane = w.attach("c1", "ab12cd34").await;
+            }
+            let pane = pane.unwrap();
+            let end = now_ms() + 5_000;
+            while !root.path().join("claude.ready").exists() && now_ms() < end {
+                sleep_ms(20).await;
+            }
             let ready = w.wait_ready("c1", &pane, Default::default(), None).await;
             match (draws, ready) {
                 (true, Ok(())) => {}
