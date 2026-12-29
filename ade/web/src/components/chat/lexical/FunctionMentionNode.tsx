@@ -156,7 +156,7 @@ export function FunctionMentionPill({
       data-function-id={functionId}
       className={cn('select-none', pillRef && 'cursor-pointer')}
     >
-      <span aria-hidden className="font-semibold italic">
+      <span aria-hidden className="pe-0.5 font-semibold italic">
         ƒ
       </span>
       <ContextChipLabel>{functionId}</ContextChipLabel>

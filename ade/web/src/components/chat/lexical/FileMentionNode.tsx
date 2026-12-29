@@ -20,6 +20,7 @@ import {
   type Spread,
 } from 'lexical'
 import { type JSX, type RefObject, useContext, useEffect, useRef } from 'react'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import { fileLabel } from '@/lib/file-label'
 import {
   formatFileMention,
@@ -30,7 +31,6 @@ import {
 import { inlineFileIcon } from '@/lib/inline-code-kind'
 import { cn } from '@/lib/utils'
 import { ContextChip, ContextChipLabel } from '../mentions/ContextChip'
-import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import { ComposerMentionContext } from './mention-context'
 
 export type SerializedFileMentionNode = Spread<
@@ -182,7 +182,7 @@ interface PillProps {
 }
 
 /** The symbol in a chip: a folder, or the file's language as the IDE shows it. */
-function PathMark({ path }: { path: string }) {
+export function PathMark({ path }: { path: string }) {
   const icon = path.endsWith('/') ? undefined : inlineFileIcon(path)
   return icon ? <InlineFileMark icon={icon} /> : <PathGlyph path={path} />
 }

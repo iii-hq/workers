@@ -14,6 +14,10 @@
 - **Code wraps** instead of running out of the block, with a button per block to switch it off.
   The language and the buttons stay in view while a long block scrolls by.
 - **A long message of yours folds** to its first lines, with "Show full message" to open it.
+- **What a message names stands out as in T3 Code.** Files, folders, skills, functions and chats are
+  coloured names with their symbol instead of grey boxes; a file is called by its short name, with
+  its path in the tooltip. Links are blue. Inline code, quotes, tables and the colours in code
+  blocks take T3 Code's values.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -48,8 +52,6 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -115,6 +117,7 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
+- An empty line in a code block is drawn again; the lines around it stood together.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

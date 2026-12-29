@@ -24,6 +24,10 @@
   --color-syntax-string: #106a2b;
   --color-syntax-type: #912ba7;
   --color-syntax-attribute: #8f4e17;
+  --syntax-name: #8f4e17;
+  --syntax-property: #a43d23;
+  --syntax-operator: #006781;
+  --syntax-flag: #735b02;
 }
 
 :root[data-theme="dark"]:not([data-theme-id]) .chat-code-block {
@@ -36,6 +40,10 @@
   --color-syntax-string: #5ecc71;
   --color-syntax-type: #d568ea;
   --color-syntax-attribute: #ffa359;
+  --syntax-name: #ffa359;
+  --syntax-property: #ff855e;
+  --syntax-operator: #08c0ef;
+  --syntax-flag: #ffd452;
 }
 
 .chat-code-block__head {
@@ -48,10 +56,9 @@
   gap: 8px;
   padding: 6px 6px 0 12px;
   background: inherit;
-  font-family: var(--font-inter);
+  font-family: var(--font-geist-mono);
   font-size: 12px;
   line-height: 16px;
-  font-weight: var(--font-weight-medium);
   color: color-mix(in srgb, var(--color-ink) 72%, transparent);
 }
 
@@ -149,9 +156,49 @@
   letter-spacing: normal;
 }
 
+/* Upright, over the slant the shared code colours write on it. */
+.chat-code-block .token.comment {
+  font-style: normal !important;
+}
+
 /* The keys of an object, which Prism calls properties. */
 .chat-code-block .token.property:not(.macro) {
-  color: var(--color-syntax-attribute);
+  color: var(--syntax-property, var(--color-syntax-attribute));
+}
+
+/* What the shared colours leave plain or call punctuation: a variable's name,
+   an operator, a command's options. In a theme they stay as they are. */
+.chat-code-block:is(
+  [data-language="c"],
+  [data-language="cpp"],
+  [data-language="go"],
+  [data-language="javascript"],
+  [data-language="js"],
+  [data-language="jsx"],
+  [data-language="kotlin"],
+  [data-language="py"],
+  [data-language="python"],
+  [data-language="rs"],
+  [data-language="rust"],
+  [data-language="swift"],
+  [data-language="ts"],
+  [data-language="tsx"],
+  [data-language="typescript"]
+)
+.token.plain {
+  color: var(--syntax-name, inherit);
+}
+
+.chat-code-block .token.operator {
+  color: var(--syntax-operator, var(--syntax-punctuation)) !important;
+}
+
+.chat-code-block[data-shell] .token.builtin {
+  color: var(--color-syntax-function) !important;
+}
+
+.chat-code-block .token.flag {
+  color: var(--syntax-flag, inherit);
 }
 
 /* Shell: the `$` is a pseudo-element, so it is never selected or copied. */

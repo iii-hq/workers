@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import type { MentionColor } from './appearance'
 import './context-chip.css'
 
-export type ChipKind = 'file' | 'skill' | 'function' | 'secret' | MentionColor
+export type ChipKind = 'file' | 'skill' | 'function' | MentionColor
 
 /** The classes and the kind of a chip, for an element that is already there. */
 export function contextChip(kind: ChipKind, selected = false) {

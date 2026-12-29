@@ -61,9 +61,6 @@
 .context-chip[data-kind="function"] {
   --chip-ink: var(--color-chip-amber);
 }
-.context-chip[data-kind="secret"] {
-  --chip-ink: var(--color-chip-green);
-}
 .context-chip[data-kind="blue"] {
   --chip-ink: var(--color-chip-blue);
 }
@@ -118,5 +115,5 @@
 .chat-link-mark > svg {
   position: absolute;
   left: 0;
-  bottom: 1px;
+  bottom: 0;
 }

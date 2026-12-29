@@ -1,9 +1,9 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
 import {
-  Globe,
   ChevronRight,
   CircleAlert,
   Flag,
+  Globe,
   ImageIcon,
   ImageOff,
   Info,
@@ -12,6 +12,7 @@ import {
 } from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
+  Children,
   type ComponentPropsWithoutRef,
   createContext,
   type MouseEvent,
@@ -32,7 +33,10 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
+import {
+  FileMentionPill,
+  PathMark,
+} from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import {
@@ -277,7 +281,7 @@ function FileReferenceButton({
           look === 'code-head' &&
             'min-w-0 cursor-pointer text-left hover:text-ink',
           look === 'mention' &&
-            'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'inline cursor-pointer rounded-xs focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
         )}
         title={title}
@@ -422,6 +426,15 @@ function goToPlaceInText(event: MouseEvent<HTMLAnchorElement>) {
   target.scrollIntoView({ block: 'center' })
 }
 
+/** Whether a link's words are its file's own name or path. */
+function namesFile(children: ReactNode, { path }: FileMentionRef): boolean {
+  const only =
+    Array.isArray(children) && children.length === 1 ? children[0] : children
+  if (typeof only !== 'string') return false
+  const name = only.replace(LINES, '').replace(/^\.?\//, '')
+  return name !== '' && `/${path}`.endsWith(`/${name}`)
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
 function LinkTarget({
@@ -458,7 +471,14 @@ function LinkTarget({
             : (problem ?? '')
         }
       >
-        {children}
+        {ref && namesFile(children, ref) ? (
+          <ContextChip kind="file" dir="ltr">
+            <PathMark path={ref.path} />
+            <ContextChipLabel>{children}</ContextChipLabel>
+          </ContextChip>
+        ) : (
+          children
+        )}
       </FileReferenceButton>
     )
   }
@@ -483,9 +503,11 @@ function LinkTarget({
       target="_blank"
       rel="noopener noreferrer"
     >
-      <span aria-hidden className="chat-link-mark text-ink-faint">
-        <Globe className="size-4" />
-      </span>
+      {Children.toArray(children).some((part) => typeof part === 'string') ? (
+        <span aria-hidden className="chat-link-mark text-ink-faint">
+          <Globe className="size-4" />
+        </span>
+      ) : null}
       {children}
     </a>
   )

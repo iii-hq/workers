@@ -1,3 +1,4 @@
+import { Package } from '@iii-workers/icons'
 import {
   DecoratorNode,
   type DOMConversion,
@@ -11,7 +12,7 @@ import {
   type Spread,
 } from 'lexical'
 import type { JSX, RefObject } from 'react'
-import { slashCommandLabel } from '@/lib/slash-commands'
+import { SKILL_PREFIX, slashCommandLabel } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { ContextChip, ContextChipLabel } from '../mentions/ContextChip'
 import { usePillSelection } from './use-pill-selection'
@@ -148,9 +149,13 @@ export function SlashCommandPill({ command, selected, pillRef }: PillProps) {
       data-slash-command={command}
       className={cn('select-none', pillRef && 'cursor-pointer')}
     >
-      <span aria-hidden className="font-semibold">
-        /
-      </span>
+      {command.startsWith(SKILL_PREFIX) ? (
+        <Package aria-hidden className="size-4" />
+      ) : (
+        <span aria-hidden className="font-semibold">
+          /
+        </span>
+      )}
       <ContextChipLabel>{slashCommandLabel(command)}</ContextChipLabel>
     </ContextChip>
   )
