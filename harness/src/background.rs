@@ -596,10 +596,6 @@ impl Conversation {
         items
     }
 
-    fn has_live(&self) -> bool {
-        self.jobs.values().any(|known| known.state().is_live())
-    }
-
     /// Keeps the `rev`s going up when the harness starts again under a clock
     /// that went back: what a job wrote is told and not written down, but a mark
     /// above it is, and the next run goes on from there. Whether it has to be

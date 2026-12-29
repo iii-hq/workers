@@ -157,7 +157,7 @@ fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
     let item = &c.items(None)[0];
     assert_eq!(item.ended_at_ms, Some(6_000));
     assert_eq!((item.exit_code, item.stopped_by), (None, None));
-    assert!(!c.has_live());
+    assert!(!c.is_open());
 
     // Lost once, and gone after as long as a shell keeps one that ended.
     let later = |ms| {
@@ -253,7 +253,7 @@ fn an_answer_says_nothing_of_the_sessions_it_was_not_asked_for() {
         asked + Duration::from_secs(1),
         6_000,
     );
-    assert!(changes.is_empty() && c.has_live());
+    assert!(changes.is_empty() && c.is_open());
 }
 
 #[test]
