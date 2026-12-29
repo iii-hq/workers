@@ -585,6 +585,31 @@ async fn a_server_started_during_the_look_runs() {
     }
 }
 
+/// macOS refuses the whole state of a setuid program that ended.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_setuid_command_that_ended_is_over() {
+    let _alone = alone().await;
+    for line in [
+        "ps -p 1",
+        "ps -p 1; true",
+        "top -l 1 -n 0",
+        "crontab -l",
+        "sudo -n true",
+    ] {
+        let job = start(cfg(0), line).await;
+        let status = ended_for_the_agent(&job).await;
+        assert_eq!(job.ended().await["state"], "exited", "{line}: {status}");
+    }
+    // One that runs is no such thing.
+    let job = start(cfg(0), "top -l 0 -s 1 >/dev/null & exit 0").await;
+    ended_for_the_agent(&job).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(job.item().await["state"], "running");
+    job.stop().await.unwrap();
+    assert_eq!(job.ended().await["state"], "stopped");
+}
+
 /// Something that left the job's group holds the output open past its end, in
 /// the middle of a character.
 #[cfg(target_os = "linux")]

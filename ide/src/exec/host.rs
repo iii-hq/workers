@@ -359,14 +359,15 @@ fn whole_list(pids: &[u32], listed: libc::c_int) -> Option<Vec<u32>> {
 fn runs_in(process: u32, _group: u32) -> bool {
     // SAFETY: the call writes at most the size of the struct it is given.
     unsafe {
-        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();
         let size = std::mem::size_of_val(&info) as libc::c_int;
         let into = std::ptr::from_mut(&mut info).cast();
-        let flavor = libc::PROC_PIDTBSDINFO;
-        // 1: one that ended and was not reaped is told of too. Without it, the
-        // un-reaped command itself is no process here.
+        let flavor = libc::PROC_PIDT_SHORTBSDINFO;
+        // The short one: the whole is refused of a setuid program (`ps`, `top`,
+        // `sudo`) that ended and was not reaped. 1: such ones are told of too.
+        // Without it, the un-reaped command itself is no process here.
         if libc::proc_pidinfo(process as libc::pid_t, flavor, 1, into, size) == size {
-            info.pbi_status != libc::SZOMB
+            info.pbsi_status != libc::SZOMB
         } else {
             *libc::__error() != libc::ESRCH
         }
