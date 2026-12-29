@@ -97,7 +97,7 @@ pub fn read<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
     read.map_err(|why| failed(format!("something else than expected: {why}")))
 }
 
-fn failed(message: impl Into<String>) -> Error {
+pub fn failed(message: impl Into<String>) -> Error {
     Error::Remote {
         code: "USAGE_FAILED".into(),
         message: message.into(),
