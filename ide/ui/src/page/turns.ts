@@ -22,6 +22,8 @@ export interface SessionTurnSummary {
   title?: string | null
   file_count: number
   files: TurnFileHead[]
+  /** Why some of what the turn changed may be missing from `files`. */
+  unlisted?: string | null
 }
 
 export interface TurnPreImage {
@@ -75,13 +77,17 @@ export async function fetchSessionTurn(
   return out.turn ?? null
 }
 
-export function turnLabel(turn: { started_at: number; file_count: number }): string {
+/** "3 files", or "400+ files" when the list may lack some. */
+export function fileCount(count: number, hasMore: boolean): string {
+  return `${count}${hasMore ? '+' : ''} ${count === 1 && !hasMore ? 'file' : 'files'}`
+}
+
+export function turnLabel(turn: { started_at: number; file_count: number; unlisted?: string | null }): string {
   const when = new Date(turn.started_at)
   const time = Number.isFinite(when.getTime())
     ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'turn'
-  const files = turn.file_count === 1 ? '1 file' : `${turn.file_count} files`
-  return `${time} · ${files}`
+  return `${time} · ${fileCount(turn.file_count, !!turn.unlisted)}`
 }
 
 /** What a timeline calls a turn: its message preview, else its ordinal. */

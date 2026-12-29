@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeRevert, type RevertFileResult } from '../turn-revert'
+import { describeRevert, describeTurnRevert, type RevertFileResult } from '../turn-revert'
 
 const done = (path: string): RevertFileResult => ({ path, kind: 'modified', action: 'restored', success: true })
 const left = (path: string): RevertFileResult => ({
@@ -58,6 +58,18 @@ describe('the note after undoing a turn', () => {
   it('says when the turn changed more than its list names', () => {
     expect(note([done('/w/a.md')], 'the list was full')).toBe(
       'reverted 1 file. Other changes may still be there: the list was full',
+    )
+  })
+})
+
+describe('the question before undoing a turn', () => {
+  it('says how many files go back, and that what is not listed stays', () => {
+    expect(describeTurnRevert(1)).toMatch(/before it: 1 file\. New files that a command/)
+    expect(describeTurnRevert(400, 'the turn changed more files than its list holds')).toBe(
+      'The files this turn changed go back to how they were before it: 400 files. ' +
+        'It may have changed more, and that stays as it is now: the turn changed more files than its list holds. ' +
+        'New files that a command made or changed stay, and are named afterwards. ' +
+        'Edits made after the turn to the same files are lost.',
     )
   })
 })

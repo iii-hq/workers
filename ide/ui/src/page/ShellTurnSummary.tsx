@@ -2,6 +2,7 @@ import { Eyebrow, type SessionTurnSummaryProps } from '@iii-dev/console-ui'
 import { ChevronDown, Files } from '@iii-workers/icons'
 import { useId, useRef } from 'react'
 import { emitShellReviewFileSelection, useShellReviewSummary } from './review-summary-store'
+import { fileCount } from './turns'
 
 const POPOVER_GAP_PX = 6
 
@@ -25,7 +26,7 @@ export function ShellTurnSummary({ sessionId }: SessionTurnSummaryProps) {
     del += file.del ?? 0
   }
   const withoutTotals = summary.files.length - ready
-  const fileLabel = summary.files.length === 1 ? 'file' : 'files'
+  const files = fileCount(summary.files.length, summary.hasMore)
 
   return (
     <div className="shui-chat-summary">
@@ -44,9 +45,7 @@ export function ShellTurnSummary({ sessionId }: SessionTurnSummaryProps) {
         }}
       >
         <Files aria-hidden className="files-icon" />
-        <span>
-          {summary.files.length} {fileLabel} changed
-        </span>
+        <span>{files} changed</span>
         {ready > 0 ? (
           <>
             <span className="add">+{add}</span>
@@ -75,9 +74,7 @@ export function ShellTurnSummary({ sessionId }: SessionTurnSummaryProps) {
       >
         <div className="shui-chat-summary-head">
           <Eyebrow>Last turn</Eyebrow>
-          <Eyebrow>
-            {summary.files.length} {fileLabel}
-          </Eyebrow>
+          <Eyebrow>{files}</Eyebrow>
         </div>
         <div className="shui-chat-summary-files">
           {summary.files.map((file) => (
