@@ -23,6 +23,7 @@ fn policy(allow: &[&str], deny: &[&str]) -> FunctionPolicy {
         allow: allow.iter().map(|id| id.to_string()).collect(),
         deny: deny.iter().map(|id| id.to_string()).collect(),
         expose: Default::default(),
+        ..Default::default()
     }
 }
 
