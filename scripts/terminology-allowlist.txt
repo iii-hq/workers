@@ -32,6 +32,18 @@ ui-runtime/src/queue.rs:woken
 # system: a suspended GPU is not woken by the monitor.
 system/src/linux/gpu_amd.rs:is not woken
 
+# session-manager, harness: a conversation the person snoozed sleeps, and wakes
+# at its time or when it needs them (`session::snooze`, `session::unsnooze`,
+# `snoozed.woke_at`, `wakes_snoozed`). A person's snooze, not an observer.
+harness/README.md:wakes a snoozed conversation|the conversation wakes it too|A wake that fails \(while
+harness/src/functions/ext_turn_tests.rs:let woken = stack\.eventually\("session::unsnooze"\)|assert(_eq)?!\(woken\["(session_id|since)"\]
+harness/src/side_chat/tests.rs:let woken = fake\.told\(WAKE\)|assert_eq!\(woken(,|\["session_id"\])
+harness/tests/integration/README.md:`snoozed-wakes`
+session-manager/README.md:until somebody wakes it\. `session::snooze|for a caller that wakes a conversation|the harness wakes a conversation that needs|\bwake first, then those
+session-manager/architecture/integration.md:own metadata\.snoozed, the first to wake first
+session-manager/architecture/internals.md:Tells of each snooze that is over
+session-manager/src/service/placement.rs:refuse_child\(&meta, "woken"\)
+
 # Timers and file descriptors.
 crates/python-core/src/runner.rs:epoch deadline is re-armed
 llm-router/src/registry/refresh.rs:re-armed the flush
