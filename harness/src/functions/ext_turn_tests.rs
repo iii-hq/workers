@@ -39,6 +39,8 @@ pub(crate) struct Data {
     pub(crate) fail_limit_swap: bool,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// The provider llm-router picks for any model; unset, it doesn't answer.
+    pub(crate) picked_provider: Option<&'static str>,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -120,6 +122,9 @@ impl Data {
             } else {
                 self.release.clone()
             }),
+            "router::models::get" if self.picked_provider.is_some() => Ok(json!({ "model": {
+                "id": p["id"], "provider": self.picked_provider,
+                "context_window": 1, "max_output_tokens": 1 } })),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
                 self.harness = p["harness"].clone();

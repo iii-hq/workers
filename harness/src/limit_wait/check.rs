@@ -139,7 +139,7 @@ fn of_met<'a>(
 
 /// A send may name a model as `provider::model`, and its record keeps that. Here the two
 /// stand apart, or the same model would look like another one.
-fn part(provider: &mut Option<String>, model: &mut Option<String>) {
+pub(super) fn part(provider: &mut Option<String>, model: &mut Option<String>) {
     let parts = model.as_deref().and_then(|name| name.split_once("::"));
     let Some((named, rest)) = parts.filter(|(named, _)| {
         !named.is_empty()
