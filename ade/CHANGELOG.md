@@ -32,6 +32,8 @@
   a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
   For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
   stands beside the chat it is part of too.
+- **Whose panel is it?** With two chats side by side, a panel that belongs to one of them has that
+  chat's name above it. A sub-agent's has both: its chat's and its own.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

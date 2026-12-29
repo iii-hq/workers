@@ -34,6 +34,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import { PaneOwner } from '@/components/workspace/PaneOwner'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
@@ -1913,6 +1914,7 @@ export function WorkspacePanes({
                         : undefined
                     }
                   >
+                    <PaneOwner tab={activeTab} paneId={paneId} />
                     <PaneScreens
                       tab={activeTab}
                       paneVisible={
