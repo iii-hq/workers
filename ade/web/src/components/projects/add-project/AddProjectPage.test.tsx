@@ -38,6 +38,7 @@ import { forgetHostFolders } from './folder-listing'
 const toast = () => toasts.add.mock.lastCall?.[0]
 
 beforeEach(async () => {
+  forgetHostFolders()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   toasts.add.mockClear()
   toasts.close.mockClear()
@@ -319,6 +320,16 @@ describe('a Git URL', () => {
       expect.objectContaining({ id: 'prj_clone' }),
       '/home/ada/code/shop',
     )
+  })
+
+  it('suggests a folder that is known where the home folder isn’t', async () => {
+    engine.answers['shell::workspace::roots'] = () => ({
+      roots: ['/', '/srv/code'],
+    })
+    await address('acme/web')
+    expect(field().value).toBe('/srv/code/web')
+    await press('Enter')
+    expect(callsOf('harness::projects::clone')[0].path).toBe('/srv/code/web')
   })
 
   it('finds the repository of a page', async () => {
