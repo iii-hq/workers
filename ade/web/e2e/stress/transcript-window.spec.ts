@@ -72,6 +72,37 @@ const expectAtTail = (page: Page) =>
     })
     .toBeLessThan(2)
 
+/** Nothing in the chat has moved or grown for a quarter of a second. */
+const expectStill = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let last = ''
+        let since = performance.now()
+        const look = () => {
+          const now = Array.from(
+            document.querySelectorAll(
+              '[data-message-list], .chat-tool-group__list',
+            ),
+            (list) => `${list.scrollTop}/${list.scrollHeight}`,
+          ).join()
+          if (now !== last) since = performance.now()
+          last = now
+          if (performance.now() - since > 250) resolve()
+          else requestAnimationFrame(look)
+        }
+        look()
+      }),
+  )
+
+/** A burst is on screen: its last reply is in view, and the tail stays put. */
+const expectLanded = async (page: Page, turn: number) => {
+  await expect(page.locator(rowSelector(`reply-${turn}`))).toBeInViewport()
+  await expectAtTail(page)
+  await expectStill(page)
+  await expectAtTail(page)
+}
+
 /** Scroll as a reader does: the wheel event is what pauses the tail. */
 const scrollTo = async (page: Page, top: number) => {
   await page.evaluate((y) => {
@@ -170,6 +201,42 @@ const worstCoverage = async (
     state.stop = true
     return state.min
   })
+}
+
+/** The most rows mounted at any moment while `run` goes, and how long the main
+ *  thread worked. The time has the test's own polling and React's checks of a
+ *  development build in it: compare several runs, not one. */
+const costOf = async (page: Page, run: () => Promise<void>) => {
+  const client = await page.context().newCDPSession(page)
+  await client.send('Performance.enable')
+  const worked = async () => {
+    const { metrics: all } = await client.send('Performance.getMetrics')
+    return (all.find((one) => one.name === 'TaskDuration')?.value ?? 0) * 1000
+  }
+  await page.evaluate((row) => {
+    const stack = document.querySelector('.chat-message-stack')
+    if (!stack) throw new Error('no stack')
+    const state = { rows: 0, stop: () => rows.disconnect() }
+    const look = () => {
+      state.rows = Math.max(state.rows, document.querySelectorAll(row).length)
+    }
+    const rows = new MutationObserver(look)
+    rows.observe(stack, { childList: true })
+    look()
+    ;(window as unknown as { __cost: typeof state }).__cost = state
+  }, ROW)
+  const before = await worked()
+  await run()
+  const work = Math.round((await worked()) - before)
+  const rows = await page.evaluate(() => {
+    const state = (
+      window as unknown as { __cost: { rows: number; stop: () => void } }
+    ).__cost
+    state.stop()
+    return state.rows
+  })
+  await client.detach()
+  return { rows, work }
 }
 
 test.describe('transcript window', () => {
@@ -321,6 +388,29 @@ test.describe('transcript window', () => {
     await expectAtTail(page)
   })
 
+  test('a burst and a fast scroll mount no more rows than the window allows', async ({
+    page,
+  }) => {
+    await open(page, 'turns=300')
+    const burst = await costOf(page, async () => {
+      await page.evaluate(() => window.__transcript?.append(15))
+      await expectLanded(page, 314)
+    })
+    const from = (await metrics(page)).scrollTop
+    await page.hover('[data-message-list]')
+    const scroll = await costOf(page, async () => {
+      for (let step = 0; step < 40; step++) await page.mouse.wheel(0, -900)
+      await expectStill(page)
+    })
+    expect(from - (await metrics(page)).scrollTop).toBeGreaterThan(20_000)
+    console.log(
+      `burst: ${burst.rows} rows, ${burst.work} ms; ` +
+        `fast scroll: ${scroll.rows} rows, ${scroll.work} ms`,
+    )
+    expect(burst.rows).toBeLessThan(MAX_MOUNTED_ROWS)
+    expect(scroll.rows).toBeLessThan(MAX_MOUNTED_ROWS)
+  })
+
   test('no frame of the glide after a burst is shown without its rows', async ({
     page,
   }) => {
@@ -329,12 +419,11 @@ test.describe('transcript window', () => {
       page,
       async () => {
         await page.evaluate(() => window.__transcript?.append(15))
-        await page.waitForTimeout(1200)
+        await expectLanded(page, 74)
       },
       true,
     )
     expect(worst).toBeGreaterThan(0.5)
-    await expectAtTail(page)
   })
 
   test('a burst of rows leaves no empty frame without motion either', async ({
@@ -346,12 +435,11 @@ test.describe('transcript window', () => {
       page,
       async () => {
         await page.evaluate(() => window.__transcript?.append(15))
-        await page.waitForTimeout(600)
+        await expectLanded(page, 74)
       },
       true,
     )
     expect(worst).toBeGreaterThan(0.5)
-    await expectAtTail(page)
   })
 
   test('jumping back to the tail over measured rows keeps the view covered', async ({
@@ -1514,7 +1602,14 @@ test.describe('quiet tool rows', () => {
         (one) => window.__transcript?.startBatch(`one-${one}`, 1),
         index,
       )
-      await page.waitForTimeout(40)
+      await expect(rowOf(page, `one-${index}-0`)).toBeAttached()
+      // Drawn too, so that the next one doesn't arrive in the same frame.
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      )
     }
     await settle(page)
     await expect(rowOf(page, 'one-19-0')).toBeInViewport({ ratio: 0.9 })
@@ -1532,7 +1627,8 @@ test.describe('quiet tool rows', () => {
     await settle(page)
     await expect(rowOf(page, 'long-5')).toHaveCount(0)
     await page.evaluate(() => window.__transcript?.focus('long-5'))
-    await page.waitForTimeout(900)
+    await expect(rowOf(page, 'long-5')).toBeInViewport({ ratio: 0.9 })
+    await expectStill(page)
     await expect(rowOf(page, 'long-5')).toBeInViewport({ ratio: 0.9 })
   })
 
