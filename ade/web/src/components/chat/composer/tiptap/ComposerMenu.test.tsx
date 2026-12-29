@@ -799,6 +799,18 @@ describe('names with spaces behind @', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  // The `/` had taken over; the rest of the name comes out of the clipboard.
+  it('goes on when the rest of a name is pasted behind another sign', async () => {
+    const both = { id: TICKET, label: 'Login / signup' }
+    search.mockImplementation(async () => [both])
+    await keys('@Login /')
+    await paste(' signup')
+    await wait()
+    expect(document.body.textContent).toContain(both.label)
+    await press('Enter')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('goes on when another sign was a slip', async () => {
     await keys('@fix $')
     await act(async () => {
