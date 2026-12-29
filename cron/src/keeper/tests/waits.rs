@@ -621,12 +621,17 @@ async fn an_answer_about_another_target_counts_for_nothing() {
 /// at the pause, nor at the resume, nor before the worker stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pause_ends_the_wait_also_when_only_the_schedule_could_be_written() {
-    for restarted in [false, true] {
+    for (restarted, other_times) in [(false, false), (true, false), (true, true)] {
         let world = with_limits(used_up(in_an_hour()));
         let (mut keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
         world.refuses_runs.store(true, Ordering::SeqCst);
         keeper.pause(&id).await.ok().unwrap();
-        keeper.resume(&id, None).await.ok().unwrap();
+        let on = Wanted {
+            enabled: Some(true),
+            expression: other_times.then(|| HOURLY.to_string()),
+            ..Wanted::default()
+        };
+        keeper.update(&id, None, on).await.ok().unwrap();
         let stored = || !world.record(&runs_of(&id), &id)["waiting"].is_null();
         assert!(stored(), "State still has it");
         assert_eq!(waiting(&keeper, &id), None, "and it counts no more");

@@ -1031,7 +1031,11 @@ impl Keeper {
                 let news = next.runs.iter();
                 let news = news.take_while(|run| Some(&run.id) != last);
                 let passed: Vec<Run> = news.filter(|run| !run.status.started()).cloned().collect();
-                let waits = next.waiting != known.waiting;
+                let told = |log: &Log| {
+                    let waiting = log.waiting.as_ref()?;
+                    Some((waiting.reason, waiting.since, waiting.until, waiting.passed))
+                };
+                let waits = told(&next) != told(&known);
                 Entry::write(&entry.log, next, value);
                 for run in passed.iter().rev() {
                     self.ran(entry, run);
@@ -1044,7 +1048,7 @@ impl Keeper {
             if swap.current.is_null() && !stored.is_null() {
                 // State lost it (it keeps everything in memory, and
                 // restarted). What ran still ran: write all of it again.
-                Entry::write(&entry.log, log.into_owned(), Value::Null);
+                Entry::write(&entry.log, Log::clone(&known), Value::Null);
                 continue;
             }
             // Not what this process last wrote: an answer that was lost, or
@@ -1759,10 +1763,9 @@ impl Keeper {
                 let _ = self
                     .write_log_under(&no_claim, &entry, on_disk, |definition, log| {
                         let mut log = log.clone();
-                        // Other times keep the run it owes.
                         if let Some(waiting) = &mut log.waiting {
+                            waiting.revision = definition.revision;
                             waiting.armed_at = definition.armed_at;
-                            waiting.times_revision = definition.times_revision;
                         }
                         Some(log)
                     })
