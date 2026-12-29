@@ -3140,7 +3140,10 @@ text, `cut` past 6000 characters. A standing observer gets every later end too:
 in a chat somebody writes in, that is nearly every turn's, but for one whose
 next message came before the harness looked. A failure another harness tries
 again is told only once the retry ended. An agent needs the right to read the
-other session (`harness::status`). Two sessions cannot observe each other's end,
+other session (`harness::status`); where that needs the person's yes each time,
+observing its end is refused. `filters` can look at `input.outcome`,
+`input.already`, `input.finished_at` and `input.session_id`, not at the words:
+use a condition for those. Two sessions cannot observe each other's end,
 also not through a third, and a session id nobody has is refused.
 It has no default deadline, because the event comes for certain; give it one if
 the wait should end. A call from a turn omits `session_id`:

@@ -1187,13 +1187,17 @@ async fn handle(
     }
     reject_forbidden_source(&req.function_id)?;
     reject_own_end(&req, session_id)?;
+    reject_filters_on_words(&req)?;
     if let Some(other) = finished_session(&req) {
         // Before the look whether it exists: that is for those who may read it.
         may_read(deps, session_id, policy, other)
             .await
             .map_err(|why| {
                 HarnessError::InvalidRequest(format!(
-                    "waiting for another session's end needs the right to read it: {why}"
+                    "waiting for another session's end needs the right to read it: {why}. The user \
+                     can allow `{}` for this session, or the other session can send this one a \
+                     message with `harness::send` when it is done.",
+                    crate::functions::STATUS_ID
                 ))
             })?;
     }
@@ -1560,6 +1564,50 @@ fn reject_own_end(req: &ObserveRequest, session_id: &str) -> Result<(), HarnessE
         ));
     }
     Ok(())
+}
+
+/// What a filter on another session's end may look at: what
+/// [`crate::finished::readable`] always tells.
+const END_FILTERS: [&str; 4] = [
+    "input.outcome",
+    "input.already",
+    "input.finished_at",
+    "input.session_id",
+];
+
+/// Filters on another session's end look at [`END_FILTERS`]; a condition looks
+/// at the words.
+fn reject_filters_on_words(req: &ObserveRequest) -> Result<(), HarnessError> {
+    if req.function_id != crate::finished::ON_SESSION_FINISHED_FN {
+        return Ok(());
+    }
+    let Some(other) = filter_beside(&req.filters, &END_FILTERS) else {
+        return Ok(());
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`filters` on `{}` can look at `{}` only, not at `{other}`: use `conditions` to look at \
+         what the session answered.",
+        req.function_id,
+        END_FILTERS.join("`, `")
+    )))
+}
+
+/// The first thing `filters` looks at that is none of `paths`, spelled exactly
+/// so. A part that is no filter counts as one: the engine refuses it anyway.
+fn filter_beside(filters: &Value, paths: &[&str]) -> Option<String> {
+    let clauses = match filters {
+        Value::Null => return None,
+        Value::Object(clauses) => clauses,
+        other => return Some(other.to_string()),
+    };
+    clauses.iter().find_map(|(key, value)| match key.as_str() {
+        "$and" | "$or" => match value.as_array() {
+            Some(items) => items.iter().find_map(|item| filter_beside(item, paths)),
+            None => Some(key.clone()),
+        },
+        "$not" => filter_beside(value, paths),
+        path => (!paths.contains(&path)).then(|| path.to_string()),
+    })
 }
 
 /// The operation a Compose progress observer filters on, `input.operation_id`.
@@ -2694,6 +2742,55 @@ pub(crate) mod tests {
         assert!(reject_forbidden_source(CRON_ON_TICK_FN).is_ok());
         assert!(reject_forbidden_source(crate::timer::ON_TIMER_FN).is_ok());
         assert!(reject_forbidden_source(crate::finished::ON_SESSION_FINISHED_FN).is_ok());
+    }
+
+    #[test]
+    fn a_filter_on_another_sessions_end_sees_the_outcome_and_not_the_words() {
+        let with = |filters: Value| {
+            reject_filters_on_words(&req(json!({
+                "function_id": crate::finished::ON_SESSION_FINISHED_FN,
+                "args": { "session_id": "s_other" },
+                "filters": filters,
+            })))
+        };
+        let failed = json!({ "input.outcome": { "$eq": "failed" } });
+        for allowed in [
+            json!({}),
+            failed.clone(),
+            json!({ "input.already": { "$eq": false }, "input.finished_at": { "$gt": 1 } }),
+            json!({ "input.session_id": { "$eq": "s_other" } }),
+            json!({ "$or": [failed, { "$not": { "input.already": { "$eq": true } } }] }),
+        ] {
+            assert!(with(allowed.clone()).is_ok(), "{allowed}");
+        }
+        let word = json!({ "$prefix": "yes" });
+        for refused in [
+            json!({ "input.result": word }),
+            json!({ "input.title": word }),
+            json!({ "input.reason": word }),
+            json!({ "input.turn_id": word }),
+            json!({ "input.added_later": word }),
+            json!({ "input": { "$exists": true } }),
+            json!({ "input.result.verdict": word }),
+            json!({ "input .result": word }),
+            json!({ "input.outcome.x": word }),
+            json!({ "output.result": word }),
+            json!({ "caller.worker_name": word }),
+            json!({ "input.outcome": { "$eq": "failed" }, "input.result": word }),
+            json!({ "$and": [{ "input.outcome": { "$eq": "failed" } }, { "input.result": word }] }),
+            json!({ "$not": { "$or": [{ "input.result": word }] } }),
+            json!({ "$and": { "input.result": word } }),
+            json!({ "$or": ["input.result"] }),
+        ] {
+            let error = with(refused.clone())
+                .expect_err(&refused.to_string())
+                .to_string();
+            assert!(error.contains("`conditions`"), "{error}");
+        }
+        // Any other function's filters are as before.
+        let other =
+            req(json!({ "function_id": "state::on-changed", "filters": { "input.result": word } }));
+        assert!(reject_filters_on_words(&other).is_ok());
     }
 
     #[test]

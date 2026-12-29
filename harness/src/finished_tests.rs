@@ -178,6 +178,7 @@ async fn waiting_for_a_session_needs_the_right_to_read_it() {
         let refused = observe_end(&stack, "me", OTHER, true).await.unwrap_err();
         assert!(refused.contains("the right to read it"), "{refused}");
         assert!(refused.contains(why), "{refused}");
+        assert!(refused.contains("`harness::send`"), "{refused}");
         let looked = stack.calls("session::get");
         assert!(
             looked.iter().all(|c| c["session_id"] != OTHER),
