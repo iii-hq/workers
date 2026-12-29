@@ -44,6 +44,8 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// Deleting a queued message answers an error.
+    pub(crate) fail_queue_delete: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -143,6 +145,9 @@ impl Data {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
                 Ok(json!({}))
+            }
+            "state::delete" if self.fail_queue_delete && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
             }
             "state::delete" => {
                 self.state.remove(&(scope.into(), key.into()));
@@ -4567,7 +4572,7 @@ async fn a_message_about_to_start_is_not_taken_back() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let mut taking = std::pin::pin!(take_back(&stack, run.entry_id));
+        let mut taking = std::pin::pin!(take_back(&stack, run.entry_id.clone()));
         let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
         assert!(early.is_err(), "answered while the message starts");
         drop(topology);
@@ -4586,14 +4591,65 @@ async fn a_message_about_to_start_is_not_taken_back() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[1]["message"]["content"][0]["text"], "a run");
-    // Looking for the account can take seconds: the message is still queued.
+    // It is queued until its turn is written, which waits for the account.
     let calls = stack.data.lock().unwrap().calls.clone();
-    let last = |found: &dyn Fn(&(String, Value)) -> bool| calls.iter().rposition(found).unwrap();
-    let account = last(&|(function, _)| function == "tmux::accounts::list");
-    let gone = last(&|(function, sent)| {
+    let written = calls.iter().position(|(function, sent)| {
+        function == "harness::state::compare-and-set"
+            && sent["scope"] == SCOPE
+            && sent["value"]["user_entry_id"] == json!(run.entry_id)
+    });
+    let gone = calls.iter().rposition(|(function, sent)| {
         function == "state::delete" && sent["scope"] == crate::state::QUEUE_SCOPE
     });
-    assert!(account < gone);
+    assert!(written.is_some() && written < gone);
+}
+
+// Prevents: a message that stays queued, since it could not be deleted, beside
+// a turn that says it runs it and never got to its worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_leave_the_queue_starts_no_turn() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    send_text(&stack, "second").await;
+    let waiting = queued_entries(&stack).await;
+    stack.data.lock().unwrap().fail_queue_delete = true;
+
+    let ended = finalize_locked(&stack.deps, "s1", &first.turn_id, stopped()).await;
+
+    assert!(ended.is_err());
+    let record = stack.record("s1").await;
+    assert_eq!(record.turn_id, first.turn_id);
+    assert_eq!(record.status, TurnStatus::Cancelled);
+    assert_eq!(queued_entries(&stack).await, waiting);
+    assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+}
+
+// Prevents: a message edited or moved while it is taken back told as gone, and
+// run later all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_changes_while_it_is_taken_back_is_taken_back() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    send_text(&stack, "first").await;
+    let run = send_for_now(&stack, "a run").await;
+    let iii = &stack.deps.iii;
+    let mut row = crate::state::list_queued(iii, "s1", 1000)
+        .await
+        .unwrap()
+        .remove(0);
+    let claim = crate::state::claim_queued(iii, &row, 1000).await.unwrap();
+    assert!(claim.is_some());
+    let mut taking = std::pin::pin!(take_back(&stack, run.entry_id));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut taking).await;
+    assert!(early.is_err(), "answered while somebody has the message");
+
+    row.queued_at += 1;
+    crate::state::enqueue_message(iii, &row, 1000)
+        .await
+        .unwrap();
+    drop(claim);
+
+    assert!(taking.await);
+    assert!(queued_entries(&stack).await.is_empty());
 }
 
 // Prevents: the end of a turn starting a message somebody is just taking back,
