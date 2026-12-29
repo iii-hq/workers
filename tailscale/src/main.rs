@@ -103,12 +103,12 @@ async fn serve() -> Result<()> {
         let value: serde_json::Value = serde_yaml_ng::from_str(&contents)
             .map_err(|error| tracing::warn!(path, %error, "ignoring invalid seed YAML"))
             .ok()?;
-        WorkerConfig::from_json(&value)
+        WorkerConfig::seed(&value)
             .map_err(|error| tracing::warn!(path, %error, "ignoring invalid seed config"))
             .ok()
     });
 
-    configuration::register_config(&iii, seed.as_ref())
+    configuration::register_config(&iii, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering tailscale configuration")?;

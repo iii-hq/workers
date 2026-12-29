@@ -181,6 +181,16 @@ impl WorkerConfig {
         serde_json::to_value(self).expect("WorkerConfig serializes")
     }
 
+    /// What a seed file stores: every setting as read, but the guard as written, so that a
+    /// mistake in it can still be named once it is read back.
+    pub fn seed(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut stored = Self::from_json(value)?.to_json();
+        if let Some(written) = value.get("tailscale").unwrap_or(value).get("node_guard") {
+            stored["node_guard"] = written.clone();
+        }
+        Ok(stored)
+    }
+
     pub fn json_schema() -> serde_json::Value {
         serde_json::to_value(schemars::schema_for!(WorkerConfig))
             .expect("WorkerConfig schema serializes")
@@ -303,6 +313,24 @@ mod tests {
         let explicit = serde_json::json!({"console_url": "http://127.0.0.1:3114"});
         let config = WorkerConfig::from_json(&explicit).unwrap();
         assert_eq!(config.console_url, "http://127.0.0.1:3114");
+    }
+
+    #[test]
+    fn a_seed_keeps_the_guard_as_written() {
+        let guard = serde_json::json!({"ports": ["443"]});
+        for file in [
+            serde_json::json!({"allow_funnel": true, "node_guard": guard}),
+            serde_json::json!({"tailscale": {"allow_funnel": true, "node_guard": guard}}),
+        ] {
+            let stored = WorkerConfig::seed(&file).unwrap();
+            assert_eq!(stored["node_guard"], guard);
+            let read = WorkerConfig::from_json(&stored).unwrap();
+            assert_eq!(read, WorkerConfig::from_json(&file).unwrap());
+            let problem = read.node_guard.unwrap().problem.unwrap();
+            assert!(problem.contains("entry 1 of `ports`"), "{problem}");
+        }
+        let without = WorkerConfig::seed(&serde_json::json!({})).unwrap();
+        assert_eq!(without, WorkerConfig::default().to_json());
     }
 
     #[test]

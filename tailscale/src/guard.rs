@@ -215,8 +215,8 @@ pub(crate) fn refused(config: &WorkerConfig, what: &str) -> String {
         ""
     };
     format!(
-        "{refusal}. The setting has a mistake: {problem}. Whoever runs this machine can correct it \
-         in the worker's settings{restart}"
+        "{refusal}. The guard in force has a mistake: {problem}. Whoever runs this machine can \
+         correct it in the worker's settings{restart}"
     )
 }
 
