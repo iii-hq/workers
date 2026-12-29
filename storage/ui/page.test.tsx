@@ -5,7 +5,7 @@ import { Activity, act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import setup from './page'
-import { StoragePage as Page } from './src/page'
+import Page from './page-body'
 import { bucketRow } from './src/useListings'
 
 const confirmReplace = vi.hoisted(() => vi.fn())
@@ -135,13 +135,35 @@ it('keeps the folder and selection, gating transfers until the lists return', as
   }
 })
 
-it('registers a resumable page', () => {
+it('registers the palette and settings before opening the resumable explorer', async () => {
   const register = vi.fn()
+  const registerSource = vi.fn()
+  const registerForm = vi.fn()
+  const importModule = vi.fn().mockResolvedValue({ default: () => <div>Explorer</div> })
   setup({
     pages: { register },
-    configForms: { register: vi.fn() },
+    components: { PageShell: 'div', PageHeader: () => null },
+    palette: { registerSource },
+    configForms: { register: registerForm },
+    importModule,
   } as unknown as Host)
   expect(register).toHaveBeenCalledWith(expect.objectContaining({ id: 'storage-manager', resumable: true }))
+  expect(registerSource).toHaveBeenCalledWith(expect.objectContaining({ id: 'storage-objects' }))
+  expect(registerForm).toHaveBeenCalledWith('storage', expect.any(Function), { layout: 'full' })
+  expect(importModule).not.toHaveBeenCalled()
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const Explorer = register.mock.calls[0][0].render
+  try {
+    await act(async () => root.render(<Explorer />))
+    expect(importModule).toHaveBeenCalledWith('storage/page-body.js')
+    expect(container.textContent).toBe('Explorer')
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
 })
 
 it('uses the bucket name, label and display fields for the list', () => {
