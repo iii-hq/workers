@@ -115,6 +115,8 @@ describe('the shared terminal under tmux', () => {
     expect(broken.onFailed).toHaveBeenCalledOnce()
 
     const closed = open()
+    const known = vi.fn()
+    void closed.screen.measured().then(known)
     const handle = terminal()
     shared.props?.ref(handle)
     closed.screen.dispose()
@@ -123,7 +125,9 @@ describe('the shared terminal under tmux', () => {
     expect(closed.onFailed).not.toHaveBeenCalled()
     expect(handle.dispose).toHaveBeenCalledOnce()
     expect(element.remove).toHaveBeenCalledOnce()
-    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(shared.unmount).toHaveBeenCalledOnce()
+    // Nor is its size known now: a client that waits for it must not open.
+    expect(known).not.toHaveBeenCalled()
   })
 })

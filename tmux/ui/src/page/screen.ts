@@ -110,8 +110,9 @@ export function sharedScreen(
     get rows() {
       return grid.rows
     },
-    // Without a limit: a guessed size would resize the window for every other
-    // client of the session. A terminal that can't be drawn ends in `onFailed`.
+    // Without a limit, and never for one that was closed: a guessed size would
+    // resize the window for every other client of the session. A terminal that
+    // can't be drawn ends in `onFailed`.
     measured: () => settled,
     write: (bytes) => drive((terminal) => terminal.write(bytes)),
     reset: () => drive((terminal) => terminal.reset()),
@@ -128,7 +129,6 @@ export function sharedScreen(
     dispose: () => {
       if (disposed) return
       disposed = true
-      settle()
       handle?.dispose()
       element.remove()
       // The page ends it from an effect, while React is still committing, and
