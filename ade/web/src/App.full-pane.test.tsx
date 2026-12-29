@@ -199,8 +199,11 @@ it('means nothing on a phone, which shows one pane anyway', async () => {
 })
 
 describe('the key where only the chat is left', () => {
-  const chat = (panes: string[], screens: WorkspaceTab['screens'], id = 'tab') =>
-    show(['chat', ...panes], id, ['chat', ...screens])
+  const chat = (
+    panes: string[],
+    screens: WorkspaceTab['screens'],
+    id = 'tab',
+  ) => show(['chat', ...panes], id, ['chat', ...screens])
   const press = async () => {
     const open = vi.fn()
     await act(() => toggleFullPane(activeTab, 'chat', open))

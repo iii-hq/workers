@@ -344,8 +344,7 @@ export function PaletteHost({
       if (id === 'workspace.create') return workspace.canCreate
       if (id === 'panel.split' || id === 'panel.splitLeft') return true
       // A phone shows one panel at a time anyway.
-      if (id === 'panel.full')
-        return !phone && (panes > 1 || opensFull(shown))
+      if (id === 'panel.full') return !phone && (panes > 1 || opensFull(shown))
       if (id === 'panel.next' || id === 'panel.previous') return panes > 1
       return several
     }

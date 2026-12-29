@@ -73,12 +73,13 @@ export function toggleFullPane(
   used: string | undefined,
   open: (screen: TabScreen | null) => void,
 ): void {
-  if (fullPaneOf(tab)) return showAllPanes()
   const ids = tabPaneIds(tab)
-  if (ids.length > 1) return expandPane(tab, used ?? ids[0])
-  if (!opensFull(tab)) return
-  opening = { tabId: tab.id, panes: new Set(ids) }
-  open(closedLast.get(tab.id) ?? null)
+  if (fullPaneOf(tab)) showAllPanes()
+  else if (ids.length > 1) expandPane(tab, used ?? ids[0])
+  else if (opensFull(tab)) {
+    opening = { tabId: tab.id, panes: new Set(ids) }
+    open(closedLast.get(tab.id) ?? null)
+  }
 }
 
 /** Whether the key opens a page here: a page alone fills the tab already. */
