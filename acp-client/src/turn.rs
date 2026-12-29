@@ -833,7 +833,8 @@ impl Turn {
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
-                let subagents = Subagents::new(host, session_id, &harness, batch);
+                let subagents = Subagents::new(host, session_id, &harness, batch)
+                    .tagged(Habits::of(&self.entry).tags_subagents);
                 let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
                 Ok(Some(Live {
                     process,
@@ -2119,9 +2120,16 @@ impl Turn {
             prompt.insert(0, from_iii(&note, quoted.as_ref()));
             live.note_owed = false;
         }
-        let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
-        self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
+        // Kiro's own call to compact, sent and awaited in the prompt's place.
+        let compact = Habits::of(&self.entry).compact_call(&live.values.caps, &prompt);
+        let compact = compact.filter(|_| rpc.wire() != Wire::V2);
+        let compactions = self.mapper.compactions_told();
+        let mut params = json!({"sessionId": live.acp_session_id});
+        if compact.is_none() {
+            params["prompt"] = json!(prompt);
+        }
+        self.said_before_prompt = self.mapper.said();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
         // the states around it.
@@ -2140,7 +2148,7 @@ impl Turn {
             });
             tracker.sent();
         } else {
-            requests.start(&rpc, params);
+            requests.start(&rpc, compact.unwrap_or("session/prompt"), params);
         }
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
@@ -2527,11 +2535,22 @@ impl Turn {
                     self.stop_live(slot).await;
                 }
             }
+            // The session is compacted all the same when the stop came late.
+            if compact.is_some() && habits::compacted(answer).is_ok() {
+                let writes = self.mapper.compacted(compactions, Ok(()));
+                self.write(writes).await;
+            }
             return Ok(StopReason::Aborted);
         }
         if finished {
             // The next message's answer could be to the prompt still open.
             self.stop_live(slot).await;
+        }
+        if compact.is_some() {
+            let end = habits::compacted(answer);
+            let writes = self.mapper.compacted(compactions, end);
+            self.write(writes).await;
+            return Ok(StopReason::End);
         }
         let answer = answer.map_err(|error| {
             let sentence = Habits::of(&self.entry).missing_model(&error);
@@ -2656,6 +2675,13 @@ impl Turn {
                         live.asked.complete(&mut params, &home);
                         if live.once_only {
                             opencode::offer_once(&mut params);
+                        }
+                        let call = params.pointer("/toolCall/toolCallId");
+                        let maker = call.and_then(Value::as_str);
+                        let maker = maker.and_then(|call| live.subagents.maker(call));
+                        if let (Some(name), Some(title)) = (maker, permission::title(&params)) {
+                            let title = format!("{name}: {title}");
+                            params["toolCall"]["title"] = json!(title);
                         }
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)

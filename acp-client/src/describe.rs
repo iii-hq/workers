@@ -7,6 +7,7 @@ use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::descriptors::descriptors;
+use crate::habits::Habits;
 use crate::model_options::NO_EFFORT;
 use crate::options::{Choice, Kind};
 
@@ -52,9 +53,12 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "profiles": false,
             "attachments": true,
             // The command goes to the agent as typed, like any slash command.
-            "compact": cache
-                .and_then(|c| c.available_commands.as_ref())
-                .is_some_and(|commands| commands.iter().any(|c| c["name"] == "compact")),
+            // Kiro has a method for it instead, and lists no such command.
+            "compact": cache.is_some_and(|c| {
+                let mut commands = c.available_commands.iter().flatten();
+                Habits::of(entry).compact(&c.caps).is_some()
+                    || commands.any(|command| command["name"] == "compact")
+            }),
             "stop": true,
             "switch_from": true,
             "switch_to": true,
@@ -459,6 +463,22 @@ mod tests {
                 "{names}"
             );
         }
+    }
+
+    #[test]
+    fn compact_is_declared_when_kiro_has_a_method_for_it() {
+        let kiro = AgentEntry {
+            command: "kiro-cli".into(),
+            ..entry()
+        };
+        let mut cache = probed();
+        let compact = |entry: &AgentEntry, cache: &AgentCache| {
+            describe(entry, Some(cache))["capabilities"]["compact"].clone()
+        };
+        assert_eq!(compact(&kiro, &cache), false);
+        cache.caps.kiro_compact = true;
+        assert_eq!(compact(&kiro, &cache), true);
+        assert_eq!(compact(&entry(), &cache), false);
     }
 
     #[test]

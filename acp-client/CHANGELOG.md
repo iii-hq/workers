@@ -89,6 +89,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Kiro's sub-agents have their own sessions and cards.** On its version 3
+  engine, what a sub-agent says and does goes to a session of its own under
+  the conversation, and the conversation shows a card with its reply, as for
+  Codex, OpenCode and Antigravity. Text that names no sub-agent the worker
+  knows stays in the conversation.
+- **`/compact` compacts a Kiro session.** On its version 3 engine the message
+  runs Kiro's own call, and a line in the chat says it was done or why it
+  failed. `/compact` with more text goes to Kiro as a message, as before.
 - **A permission card says what the agent wants to do.** Some agents ask with
   the bare name of a tool, such as Kiro's "Write File" and "bash" from an
   OpenCode before 1.17. The card now adds the command, the files or the

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::antigravity::{Checklist, Watch};
 use crate::builtin::names_package;
-use crate::cache::{AgentCache, OptionKind};
+use crate::cache::{AgentCache, AgentCaps, KIRO_COMPACT, OptionKind};
 use crate::config::AgentEntry;
 use crate::opencode;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
@@ -45,6 +45,12 @@ pub(crate) struct Habits {
     /// The variable that gives one process its mode, and the modes it takes.
     /// The agent saves nothing of it.
     start_mode: Option<(&'static str, &'static [&'static str])>,
+    /// Its sub-agents work in the chat's own session, and each update of
+    /// theirs names its sub-agent in `_meta.kiro` (see [`crate::launch`]).
+    pub(crate) tags_subagents: bool,
+    /// It answers `/compact` as chat, and compacts its session through a
+    /// method of its own, which not every version of it has.
+    own_compact: bool,
     pub(crate) modes: Modes,
     /// How this program can take a message on ACP version 1.
     pub(crate) steer: Option<Steer>,
@@ -127,6 +133,8 @@ const NONE: Habits = Habits {
     asks_at_start: None,
     keeps_mode: &[],
     start_mode: None,
+    tags_subagents: false,
+    own_compact: false,
     modes: CODEX,
 };
 
@@ -165,6 +173,8 @@ const KIRO: Habits = Habits {
     models_come_late: true,
     names_missing_model: true,
     drops_early_cancel: true,
+    tags_subagents: true,
+    own_compact: true,
     modes: Modes {
         mode_is_other: true,
         ..AUTOPILOT
@@ -311,6 +321,20 @@ impl Habits {
         };
         let mut known = self.keeps_mode.iter().take(most);
         mode.is_some_and(|mode| known.any(|known| *known == mode))
+    }
+
+    /// The agent's own method that compacts a session, where it has one.
+    pub(crate) fn compact(&self, caps: &AgentCaps) -> Option<&'static str> {
+        (self.own_compact && caps.kiro_compact).then_some(KIRO_COMPACT)
+    }
+
+    /// The same, where `prompt` is `/compact` and nothing else: the method
+    /// takes neither files nor what to keep, so with either the message goes
+    /// to the agent as any other.
+    pub(crate) fn compact_call(&self, caps: &AgentCaps, prompt: &[Value]) -> Option<&'static str> {
+        let [only] = prompt else { return None };
+        let text = only["text"].as_str().map(str::trim_end);
+        self.compact(caps).filter(|_| text == Some("/compact"))
     }
 
     /// The agent's own sentence about a model it can't use.
@@ -474,6 +498,16 @@ pub(crate) fn begun(message: &Inbound, session: &str) -> bool {
     }
 }
 
+/// How Kiro's own call to compact ended: `{success}`, or an error whose
+/// sentence is meant for the person.
+pub(crate) fn compacted(answer: Result<Value, RpcError>) -> Result<(), String> {
+    match answer {
+        Ok(answer) if answer["success"] == true => Ok(()),
+        Err(RpcError::Remote { message, .. }) => Err(message),
+        Ok(_) | Err(RpcError::Closed) => Err(String::new()),
+    }
+}
+
 /// A value in a word, a switch's as `on` or `off`.
 fn word(value: &OptionValue) -> &str {
     match value {
@@ -551,6 +585,28 @@ mod tests {
         assert_eq!(runs("/opt/bin/pi-acp", &[]), &PI);
         assert_eq!(runs("npx", &["-y", crate::builtin::PI_ACP]), &PI);
         assert_eq!(runs("npx", &["-y", "other-acp"]), &NONE);
+    }
+
+    #[test]
+    fn only_a_bare_compact_is_kiros_own_call_and_only_where_it_has_one() {
+        let has = AgentCaps {
+            kiro_compact: true,
+            ..AgentCaps::default()
+        };
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        for bare in ["/compact", "/compact \n"] {
+            assert_eq!(KIRO.compact_call(&has, &[text(bare)]), Some(KIRO_COMPACT));
+            assert_eq!(
+                KIRO.compact_call(&AgentCaps::default(), &[text(bare)]),
+                None
+            );
+            assert_eq!(NONE.compact_call(&has, &[text(bare)]), None);
+        }
+        for other in ["/compact keep the notes", "/compacted", "compact"] {
+            assert_eq!(KIRO.compact_call(&has, &[text(other)]), None, "{other}");
+        }
+        let file = serde_json::json!({"type": "resource_link", "uri": "file:///a", "name": "a"});
+        assert_eq!(KIRO.compact_call(&has, &[text("/compact"), file]), None);
     }
 
     #[test]

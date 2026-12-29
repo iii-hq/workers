@@ -348,8 +348,34 @@ impl Mapper {
     /// so far, the compactions taken over included: only a growth says that
     /// the agent said something.
     pub fn said(&self) -> usize {
-        let compactions = self.compactions.values().filter(|(_, written)| *written);
-        self.notices as usize + compactions.count()
+        self.notices as usize + self.compactions_told()
+    }
+
+    /// How many compactions have their notice.
+    pub(crate) fn compactions_told(&self) -> usize {
+        let told = self.compactions.values().filter(|(_, written)| *written);
+        told.count()
+    }
+
+    /// The compaction the person asked for ended, by the agent's answer:
+    /// `Err` has its reason, empty for none. Its notice, unless one came
+    /// since there were `told`. One the agent began to report is this one,
+    /// so its end writes nothing more.
+    pub(crate) fn compacted(&mut self, told: usize, end: Result<(), String>) -> Vec<Write> {
+        if self.compactions_told() > told {
+            return vec![];
+        }
+        for (_, written) in self.compactions.values_mut() {
+            *written = true;
+        }
+        const ASKED: &str = "asked";
+        let status = if end.is_ok() { "completed" } else { "failed" };
+        let writes = self.compaction(&json!({
+            "compactionId": ASKED, "status": status, "error": end.err(),
+        }));
+        // The next one the person asks for is another.
+        self.compactions.remove(ASKED);
+        writes
     }
 
     /// A compaction is the session's, not the turn's: the mapper that takes
@@ -2400,6 +2426,36 @@ mod tests {
             update["error"] = json!(error);
         }
         update
+    }
+
+    #[test]
+    fn a_compaction_the_person_asked_for_has_one_notice() {
+        const DONE: &str = "The agent compacted the conversation.";
+        let mut m = Mapper::new("t1");
+        let done = compaction_notice("asked", DONE, "info");
+        // Asked for twice in one conversation, each has its own.
+        for _ in 0..2 {
+            let told = m.compactions_told();
+            assert_eq!(m.compacted(told, Ok(())), done);
+        }
+        let failed = "The agent could not compact the conversation";
+        assert_eq!(
+            m.compacted(0, Err("Nothing to compact.".into())),
+            compaction_notice("asked", &format!("{failed}: Nothing to compact."), "warn")
+        );
+        assert_eq!(
+            m.compacted(0, Err(String::new())),
+            compaction_notice("asked", &format!("{failed}."), "warn")
+        );
+        // The agent told it itself, before the answer.
+        let told = m.compactions_told();
+        m.update(&compaction("a", "completed", None));
+        assert!(m.compacted(told, Ok(())).is_empty());
+        // Or it began to, and tells the end after the answer.
+        let told = m.compactions_told();
+        m.update(&compaction("b", "in_progress", None));
+        assert_eq!(m.compacted(told, Ok(())), done);
+        assert!(m.update(&compaction("b", "completed", None)).is_empty());
     }
 
     fn compaction_notice(id: &str, message: &str, tone: &str) -> Vec<Write> {

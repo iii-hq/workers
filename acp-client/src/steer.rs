@@ -30,9 +30,10 @@ struct Prompt {
 pub(crate) struct Prompts(VecDeque<Prompt>);
 
 impl Prompts {
-    pub(crate) fn start(&mut self, rpc: &RpcClient, params: Value) {
+    /// `method` is the prompt's, or that of Kiro's own `/compact`.
+    pub(crate) fn start(&mut self, rpc: &RpcClient, method: &str, params: Value) {
         self.0.push_back(Prompt {
-            answer: Box::pin(rpc.send_now("session/prompt", params)),
+            answer: Box::pin(rpc.send_now(method, params)),
             plain: None,
         });
     }
