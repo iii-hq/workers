@@ -287,7 +287,7 @@
 }
 
 .chat-prose strong {
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
 }
 
 /* Lines under the rows and no frame: the first column starts where the text
