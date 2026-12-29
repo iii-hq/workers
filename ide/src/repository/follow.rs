@@ -395,9 +395,12 @@ impl<'a> Follow<'a> {
 
     /// The size of all of it, at the end.
     pub async fn whole(&mut self) -> Result<(), Failure> {
-        let measured = self.measure(ALL);
         let total = self.cfg.repositories.max_secs;
         let left = Duration::from_secs(total).saturating_sub(self.began.elapsed());
+        if total > 0 && left.is_zero() {
+            return Err(too_long(total));
+        }
+        let measured = self.measure(ALL);
         tokio::select! {
             biased;
             why = stopped(self.stop) => Err(why),
