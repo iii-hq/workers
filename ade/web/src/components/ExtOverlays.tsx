@@ -8,6 +8,8 @@ import { type RegisteredOverlay, useExtOverlays } from '@/lib/ui-slots'
  * an agent is browsing, say). The layer covers the shell but lets pointer
  * events through; each overlay positions itself and opts back in. It sits
  * above panes and below every popup (dialogs, sheets, menus are `z-50`).
+ * On a phone it is out of sight while the chat list or a drawer is open
+ * (index.css).
  * Each overlay is told the active chat, the way a page is.
  *
  * The layer publishes `--overlay-inset-top` (index.css): where the shell's

@@ -113,4 +113,28 @@ describe('ExtOverlays', () => {
     expect(Number(phone?.[1])).toBe(56 + 56 + 1)
     expect(Number(desktop?.[1])).toBe(48 + 44 + 1)
   })
+
+  it('leaves the chat list or an open drawer on a phone to itself', () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '../index.css'),
+      'utf8',
+    )
+    const rule = css.match(
+      /@media \(max-width: 639px\) \{\s*body:has\(([^{]+)\)\s+\[data-ext-overlays\] \{\s*visibility: hidden;/,
+    )
+    const inTheWay = (html: string) => {
+      const page = document.createElement('div')
+      page.innerHTML = html
+      return page.querySelectorAll(rule?.[1] ?? '').length > 0
+    }
+    expect(inTheWay('<aside data-phone-list="true"></aside>')).toBe(true)
+    expect(inTheWay('<aside data-drawer="open"></aside>')).toBe(true)
+    expect(inTheWay('<aside data-drawer="closed"></aside>')).toBe(false)
+    expect(inTheWay('<aside data-narrow=""></aside>')).toBe(false)
+    // In a tab behind the shown one, and in the panel a phone doesn't show.
+    for (const behind of ['aria-hidden="true"', 'data-phone-hidden="true"']) {
+      const list = `<div ${behind}><aside data-phone-list="true"></aside></div>`
+      expect(inTheWay(list)).toBe(false)
+    }
+  })
 })

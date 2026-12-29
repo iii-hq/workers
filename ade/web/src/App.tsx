@@ -1658,6 +1658,7 @@ export function WorkspacePanes({
               )}
               data-workspace-panel={column}
               data-workspace-pane-id={paneId}
+              data-phone-hidden={!selectedOnMobile || undefined}
               onPointerDownCapture={() => onPaneInteraction(paneId)}
               onFocusCapture={() => onPaneInteraction(paneId)}
               data-panel-drag-state={
