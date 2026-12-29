@@ -139,6 +139,14 @@ fn from_the_harness(answer: Value) -> Value {
     answer
 }
 
+/// What starts again after a write that failed.
+#[derive(Debug, Clone, Copy)]
+enum After {
+    Nothing,
+    Worker,
+    State,
+}
+
 /// A worker, and the world it is in.
 struct Usage {
     world: Arc<Mutex<World>>,
@@ -168,10 +176,23 @@ impl Usage {
         self.keeper.read(now).await.unwrap();
     }
 
+    /// As the worker reads: once more after a failure.
+    async fn read_again(&mut self, now: i64, after: After) {
+        while self.keeper.read(now).await.is_err() {
+            match after {
+                After::Nothing => {}
+                After::Worker => self.start_again(),
+                // It knows what was on disk.
+                After::State => self.world(|world| world.rows = world.saved.clone()),
+            }
+        }
+    }
+
     async fn ask(&self, from: Option<&str>, to: Option<&str>, now: i64) -> Result<Report, Error> {
         let asked = ReportRequest {
             from: from.map(str::to_string),
             to: to.map(str::to_string),
+            ..ReportRequest::default()
         };
         report(&Wire(self.world.clone()), &self.keeper, &asked, now).await
     }
@@ -196,6 +217,7 @@ impl Usage {
             from: given(from),
             to: given(to),
             all: from.is_empty() && to.is_empty(),
+            ..ForgetRequest::default()
         };
         forget(&self.keeper, &asked, now).await
     }
@@ -248,8 +270,8 @@ async fn a_lost_answer_changes_nothing() {
     // The day ends as it should, or is not read around its end.
     for (last, first) in [(-1, 1), (-30, 10)] {
         let mut without = None;
-        for cut in 0..=7 {
-            for again in [false, true] {
+        for cut in 0..=9 {
+            for after in [After::Nothing, After::Worker, After::State] {
                 let mut usage = Usage::new();
                 usage.read(NOON - DAY_MS).await;
                 for (at, calls) in [
@@ -263,12 +285,7 @@ async fn a_lost_answer_changes_nothing() {
                         usage.world(|world| world.lost_write = (cut > 0).then_some(cut));
                     }
                     usage.called("a::b", calls);
-                    // As the worker does after a failure: once more.
-                    while usage.keeper.read(at).await.is_err() {
-                        if again {
-                            usage.start_again();
-                        }
-                    }
+                    usage.read_again(at, after).await;
                 }
                 // A report whose own reading loses its answer says "at least",
                 // and the one after it is right.
@@ -286,7 +303,7 @@ async fn a_lost_answer_changes_nothing() {
                 let days = usage.days(now).await;
                 usage.world(|world| assert_eq!(world.saved, world.rows, "cut {cut}: not on disk"));
                 let without = without.get_or_insert_with(|| days.clone());
-                assert_eq!(&days, without, "cut {cut}, started again: {again}");
+                assert_eq!(&days, without, "cut {cut}, then {after:?}");
             }
         }
         let days = without.unwrap();
@@ -385,6 +402,57 @@ async fn what_is_thrown_away_stays_away_and_counting_goes_on() {
     assert_eq!(usage.world.lock().unwrap().rows.len(), 1);
 }
 
+/// Prevents: a slip in a field's name that throws away or shows something else.
+#[tokio::test]
+async fn a_field_that_does_not_exist_is_refused() {
+    let usage = Usage::new();
+    usage.read(NOON).await;
+    let slip = json!({ "all": true, "form": "2026-12-01" });
+    let slip = serde_json::from_value(slip).unwrap();
+    assert_eq!(
+        code(forget(&usage.keeper, &slip, NOON).await),
+        "USAGE_BAD_REQUEST"
+    );
+    let slip = serde_json::from_value(json!({ "form": "2026-12-01" })).unwrap();
+    let wire = Wire(usage.world.clone());
+    assert_eq!(
+        code(report(&wire, &usage.keeper, &slip, NOON).await),
+        "USAGE_BAD_REQUEST"
+    );
+    // The engine says who calls.
+    let engines = json!({ "all": true, "_caller_worker_id": "w" });
+    let engines = serde_json::from_value(engines).unwrap();
+    let forgotten = forget(&usage.keeper, &engines, NOON).await;
+    assert_eq!(forgotten.unwrap().days, 1);
+}
+
+/// Prevents: calls counted twice or lost when a clock goes back to a day before
+/// and a write fails, whoever starts again after it.
+#[tokio::test]
+async fn a_clock_that_goes_back_and_a_lost_write_change_nothing() {
+    let mut without = None;
+    for cut in 0..=14 {
+        for after in [After::Nothing, After::Worker, After::State] {
+            let mut usage = Usage::new();
+            usage.read(NOON).await;
+            usage.read(NIGHT - 2 * MIN).await;
+            usage.world(|world| world.lost_write = (cut > 0).then_some(cut));
+            // Over midnight and back, twice.
+            for (minute, calls) in [(1, 10), (-2, 100), (1, 1_000), (-1, 10_000), (2, 100_000)] {
+                usage.called("a::b", calls);
+                usage.read_again(NIGHT + minute * MIN, after).await;
+            }
+            usage.world(|world| world.lost_write = None);
+            let days = usage.days(NIGHT + 3 * MIN).await;
+            usage.world(|world| assert_eq!(world.saved, world.rows, "cut {cut}: not on disk"));
+            let without = without.get_or_insert_with(|| days.clone());
+            assert_eq!(&days, without, "cut {cut}, then {after:?}");
+        }
+    }
+    // What was called while the clock went back is of no day.
+    assert_eq!(without.unwrap(), ["12-28 1010+", "12-29 100000+"]);
+}
+
 /// Prevents: a clock that is wrong once taking away what was kept.
 #[tokio::test]
 async fn the_oldest_days_go_and_a_wrong_clock_takes_no_more() {
@@ -394,10 +462,10 @@ async fn the_oldest_days_go_and_a_wrong_clock_takes_no_more() {
         usage.read(NOON + day * DAY_MS).await;
     }
     let kept = || usage.world.lock().unwrap().rows.len();
-    assert_eq!(kept(), KEPT_DAYS + 1);
+    assert_eq!(kept(), KEPT_DAYS);
     usage.read(NOON + 9 * days * DAY_MS).await;
     usage.read(NOON + (days + 1) * DAY_MS).await;
-    assert_eq!(kept(), KEPT_DAYS + 1);
+    assert_eq!(kept(), KEPT_DAYS);
     let said = usage.report(NOON + (days + 1) * DAY_MS).await;
     assert_eq!(said.calls.days.len(), 30);
 }

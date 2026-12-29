@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::days::{DAY_MS, day_of, label, parse};
 use crate::engine::Engine;
@@ -27,6 +27,23 @@ pub struct ReportRequest {
     pub from: Option<String>,
     /// The last day. Left out: today.
     pub to: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub other: Other,
+}
+
+/// What a request has beside the fields there are.
+pub type Other = BTreeMap<String, Value>;
+
+/// Refuses a field that doesn't exist: with a slip in its name, something else
+/// would be done than what was asked for. The engine's own begin with `_`.
+pub fn only(there_are: &str, other: &Other) -> Result<(), Error> {
+    match other.keys().find(|name| !name.starts_with('_')) {
+        Some(name) => Err(bad_request(format!(
+            "no field `{name}`: there are {there_are}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -171,6 +188,7 @@ pub async fn report(
     asked: &ReportRequest,
     now: i64,
 ) -> Result<Report, Error> {
+    only("`from` and `to`", &asked.other)?;
     let today = day_of(now);
     let (from, to) = window(asked, today)?;
     let (rows, models) = tokio::join!(keeper.rows(from, to, now), models(engine, from, to, now));
