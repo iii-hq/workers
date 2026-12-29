@@ -125,6 +125,9 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **Text copied together with a picture keeps its text.** Cells from Excel and text from Word bring a
+  picture of themselves, and the message box attached that picture and dropped the text. The text is
+  pasted now. A message copied with its photo brings both, and a picture alone is attached as before.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
