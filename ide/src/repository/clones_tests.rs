@@ -230,7 +230,7 @@ async fn a_folder_that_is_taken_is_refused_before_anything_is_fetched() {
     assert_eq!(w.ended(&id).await.state, State::Done);
     // It is this repository already, however its address is written.
     let mut same = w.ask("web");
-    same.url = "git@git.test:Acme/web.git".into();
+    same.url = "ssh://git@git.test:2222/acme/web.git".into();
     assert_eq!(refused(same, cfg()).await, "S228");
     let mut other = w.ask("web");
     other.url = "https://git.test/acme/other".into();
