@@ -71,12 +71,25 @@ pub fn register_end_sessions(iii: &Arc<IIIClient>, state: &ProxyState, ids: &Fun
                     });
                 }
                 // Names are per namespace.
-                if !is_in_default(&state.iii, call.as_ref()).await {
-                    return Err(Error::Remote {
-                        code: "FORBIDDEN".into(),
-                        message: "only a worker of the default namespace may end sessions".into(),
-                        stacktrace: None,
-                    });
+                match is_in_default(&state.iii, call.as_ref()).await {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(Error::Remote {
+                            code: "FORBIDDEN".into(),
+                            message: "only a worker of the default namespace may end sessions"
+                                .into(),
+                            stacktrace: None,
+                        });
+                    }
+                    None => {
+                        return Err(Error::Remote {
+                            code: "CALLER_NOT_VERIFIED".into(),
+                            message: "the engine gave no list of its workers, so the caller could \
+                                      not be checked and no session was ended; call again"
+                                .into(),
+                            stacktrace: None,
+                        });
+                    }
                 }
                 if !is_digest(&input.key_digest) {
                     return Err(Error::Remote {

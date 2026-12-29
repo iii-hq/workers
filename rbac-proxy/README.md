@@ -499,6 +499,8 @@ await worker.call({ function_id: "rbac-proxy::end-sessions", payload: { key_dige
 - **Channels** (`/ws/channels/*`) are checked by the engine, not signed in here.
   One that was opened with the same bearer ends with it, and one that was opened
   without a bearer stays.
+- `CALLER_NOT_VERIFIED` means that the engine gave no list of its workers to
+  check the caller against. No session was ended: call again.
 - Keep `session_max_age_ms` set beside it, for the case that this call never
   arrives.
 - A proxy started with an instance name has it under

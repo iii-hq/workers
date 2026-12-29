@@ -44,34 +44,29 @@ pub fn may_end(named: Option<&str>, call: Option<&InvocationCtx>) -> bool {
 }
 
 /// Whether the connection that made this call is, as the engine lists it, the
-/// worker the call names, in `default`. No answer is a no.
-pub async fn is_in_default(iii: &IIIClient, call: Option<&InvocationCtx>) -> bool {
-    let Some(caller) = call.and_then(|call| call.caller.as_ref()) else {
-        return false;
-    };
+/// worker the call names, in `default`. `None` when the engine gave no list.
+pub async fn is_in_default(iii: &IIIClient, call: Option<&InvocationCtx>) -> Option<bool> {
     let mut request = CallRequest::new("engine::workers::list", json!({}));
     request.timeout_ms = Some(3_000);
-    match iii.call(request.namespace(DEFAULT_NAMESPACE)).await {
-        Ok(list) => is_listed(
-            &list,
-            caller.worker_id.as_deref(),
-            caller.worker_name.as_deref(),
-        ),
-        Err(_) => false,
-    }
+    let list = iii.call(request.namespace(DEFAULT_NAMESPACE)).await.ok()?;
+    let caller = call.and_then(|call| call.caller.as_ref());
+    is_listed(
+        &list,
+        caller.and_then(|caller| caller.worker_id.as_deref()),
+        caller.and_then(|caller| caller.worker_name.as_deref()),
+    )
 }
 
-fn is_listed(list: &Value, id: Option<&str>, name: Option<&str>) -> bool {
+fn is_listed(list: &Value, id: Option<&str>, name: Option<&str>) -> Option<bool> {
+    let workers = list["workers"].as_array()?;
     let (Some(id), Some(name)) = (id, name) else {
-        return false;
+        return Some(false);
     };
-    list["workers"].as_array().is_some_and(|workers| {
-        workers.iter().any(|worker| {
-            worker["id"] == id
-                && worker["name"] == name
-                && worker["namespace"].as_str().unwrap_or(DEFAULT_NAMESPACE) == DEFAULT_NAMESPACE
-        })
-    })
+    Some(workers.iter().any(|worker| {
+        worker["id"] == id
+            && worker["name"] == name
+            && worker["namespace"].as_str().unwrap_or(DEFAULT_NAMESPACE) == DEFAULT_NAMESPACE
+    }))
 }
 
 /// Whether `function_id` is this function, under any proxy's id.
@@ -125,12 +120,18 @@ mod tests {
             { "id": "2", "name": "keys", "namespace": "laptop" },
             { "id": "3", "name": "other", "namespace": "default" },
         ] });
-        assert!(is_listed(&list, Some("1"), Some("keys")));
-        assert!(!is_listed(&list, Some("2"), Some("keys")));
-        assert!(!is_listed(&list, Some("3"), Some("keys")));
-        assert!(!is_listed(&list, Some("4"), Some("keys")));
-        assert!(!is_listed(&list, None, Some("keys")));
-        assert!(!is_listed(&json!({}), Some("1"), Some("keys")));
+        assert_eq!(is_listed(&list, Some("1"), Some("keys")), Some(true));
+        for (id, name) in [
+            (Some("2"), Some("keys")),
+            (Some("3"), Some("keys")),
+            (Some("4"), Some("keys")),
+            (None, Some("keys")),
+            (Some("1"), None),
+        ] {
+            assert_eq!(is_listed(&list, id, name), Some(false), "{id:?} {name:?}");
+        }
+        // An answer without a list says nothing about the caller.
+        assert_eq!(is_listed(&json!({}), Some("1"), Some("keys")), None);
     }
 
     #[test]
