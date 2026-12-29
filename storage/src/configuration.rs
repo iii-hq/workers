@@ -241,6 +241,7 @@ impl StorageRuntime {
         let previous = state.catalog.read().await.clone();
         let mut new_backends = HashMap::new();
         let mut new_fingerprints = HashMap::new();
+        let mut identities = HashMap::new();
         let mut materials = HashMap::new();
         let mut errors = HashMap::new();
         for (name, invalid) in &cfg.invalid {
@@ -255,6 +256,7 @@ impl StorageRuntime {
                     if !matches!(cfg.buckets.get(&name), Some(BucketConfig::Local(_))) {
                         new_fingerprints.insert(name.clone(), bucket.fingerprint);
                     }
+                    identities.insert(name.clone(), bucket.identity);
                     new_backends.insert(name.clone(), bucket.backend);
                     materials.insert(name, bucket.material);
                 }
@@ -314,7 +316,9 @@ impl StorageRuntime {
         // the multi-resource publication atomic from their perspective.
         let _publish = state.reconfigure_gate.write().await;
         self.local.commit(local_update).await;
-        state.latest.configure(&cfg, &errors, &new_backends);
+        state
+            .latest
+            .configure(&cfg, &errors, &new_backends, &identities);
         *state.backends.write().await = new_backends;
         *self.wired_buckets.write().await = new_wired_buckets;
         // Under the gate: an observer admitted from here on sees the new set.
@@ -454,7 +458,17 @@ fn bucket_names(cfg: &WorkerConfig) -> BTreeSet<&String> {
 struct BuiltBucket {
     backend: Arc<dyn Backend>,
     fingerprint: u64,
+    identity: u64,
     material: Material,
+}
+
+/// Which bucket `name` is: its entry with every reference resolved
+/// (`fingerprint`), and a local one's directory. The same references may come
+/// to mean another account, whose files are not this one's.
+fn identity(cfg: &WorkerConfig, name: &str, fingerprint: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (fingerprint, cfg.generation(name)).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Build every bucket concurrently (a slow provider costs one wait, not
@@ -476,6 +490,7 @@ async fn build_buckets(
             }
             let material = Material::resolve(bucket, |key| state.secrets.lookup(key))?;
             let fingerprint = material::fingerprint(name, bucket, &material);
+            let identity = identity(cfg, name, fingerprint);
             if !matches!(bucket, BucketConfig::Local(_))
                 && let (Some(backend), Some(previous)) = (current.get(name), fingerprints.get(name))
                 && *previous == fingerprint
@@ -483,6 +498,7 @@ async fn build_buckets(
                 return Ok(BuiltBucket {
                     backend: backend.clone(),
                     fingerprint,
+                    identity,
                     material,
                 });
             }
@@ -502,7 +518,7 @@ async fn build_buckets(
                 BucketConfig::Local(_) => backend,
                 _ => Arc::new(Watched::new(
                     name.clone(),
-                    cfg.generation(name),
+                    identity,
                     backend,
                     state.latest.clone(),
                 )),
@@ -515,6 +531,7 @@ async fn build_buckets(
             Ok(BuiltBucket {
                 backend,
                 fingerprint,
+                identity,
                 material,
             })
         }
@@ -1317,6 +1334,63 @@ mod tests {
         runtime.on_secret_changed(&state, "secret://B").await;
         assert!(state.backend("b").await.is_ok());
         assert!(state.catalog_snapshot().await.errors.is_empty());
+        runtime.shutdown().await;
+    }
+
+    /// The configuration names an account by reference: the same words may
+    /// come to mean another one, whose files are not the first one's.
+    #[tokio::test]
+    async fn the_newest_files_of_an_account_go_with_it() {
+        use crate::backend::mock::{Hold, Memory, MemoryBackend};
+        let fake = crate::secrets::testing::FakeSecrets::default();
+        fake.set("env://ACCOUNT", Ok(&"1".repeat(32)));
+        fake.set("secret://KEY", Ok("k1"));
+        let state = AppState::with_secrets(HashMap::new(), Arc::new(fake.cache()));
+        let runtime = test_runtime(&state);
+        let cfg = WorkerConfig::from_json_isolating(&serde_json::json!({
+            "buckets": { "a": {
+                "provider": "r2", "account_id": "env://ACCOUNT",
+                "access_key_id": "k", "secret_access_key": "secret://KEY"
+            } }
+        }))
+        .unwrap();
+        runtime.apply_config(&state, cfg).await.unwrap();
+        let names = ["a".to_string()];
+        let shown = || {
+            let query = crate::latest::page::Query {
+                limit: 9,
+                ..Default::default()
+            };
+            state.latest.answer(&names, &query).0.len()
+        };
+        // What a question does, with an account that answers.
+        let one = MemoryBackend::with([("one.txt".to_string(), 1)]);
+        let read = |refresh| {
+            let backend = Arc::new(Memory(one.clone()));
+            state.latest.want("a", backend, refresh);
+            state.latest.settle(&names, refresh)
+        };
+        read(false).await;
+        assert_eq!(shown(), 1);
+        runtime.reapply(&state).await.unwrap();
+        runtime.on_secret_changed(&state, "env://ACCOUNT").await;
+        assert_eq!(shown(), 1, "read again and still the same account");
+
+        fake.set("env://ACCOUNT", Ok(&"2".repeat(32)));
+        runtime.on_secret_changed(&state, "env://ACCOUNT").await;
+        assert_eq!(shown(), 0);
+
+        // A reading of the old account ends with it.
+        let hold = Hold::default();
+        *one.hold_list.lock().unwrap() = Some(hold.clone());
+        let reading = read(false);
+        hold.reached().await;
+        fake.set("secret://KEY", Ok("k2"));
+        runtime.on_secret_changed(&state, "secret://KEY").await;
+        hold.release();
+        reading.await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(shown(), 0);
         runtime.shutdown().await;
     }
 

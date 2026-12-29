@@ -10,9 +10,11 @@
 //! bucket's commits and the notifications sources report their object events
 //! ([`Latest::committed`], [`Latest::heard`]).
 //!
-//! A reading belongs to the configuration its bucket had when it began:
-//! publishing another one ([`Latest::configure`]) forgets the bucket and ends
-//! its reading, so nothing of the old bucket enters the new one.
+//! A reading belongs to the bucket as it was reached when it began: when a
+//! published configuration reaches another one under the same name, be it
+//! only that a reference now holds another account ([`Latest::configure`]),
+//! what was known is forgotten and the reading ends, so nothing of the old
+//! bucket enters the new one.
 
 pub mod changes;
 pub mod index;
@@ -131,8 +133,9 @@ struct Table {
 /// One configured bucket.
 #[derive(Default)]
 struct Bucket {
-    /// [`WorkerConfig::generation`]: what the bucket is.
-    generation: Option<u64>,
+    /// Which bucket it is, its references resolved; `None` while it cannot be
+    /// used.
+    identity: Option<u64>,
     /// A local bucket's directory. Two names may share one.
     directory: Option<PathBuf>,
     /// Why it cannot be used at all.
@@ -230,12 +233,15 @@ impl Latest {
     }
 
     /// The configuration being published, under the reconfigure gate: a
-    /// bucket that changed is forgotten and its reading ends.
+    /// bucket that changed is forgotten and its reading ends. `identities`
+    /// tells one bucket from another for each that can be used, the values
+    /// its references hold included.
     pub fn configure(
         &self,
         config: &WorkerConfig,
         errors: &HashMap<String, BucketError>,
         backends: &HashMap<String, Arc<dyn Backend>>,
+        identities: &HashMap<String, u64>,
     ) {
         let mut touched = Vec::new();
         {
@@ -246,8 +252,9 @@ impl Latest {
                 touched.extend(table.buckets.drain().map(|(name, _)| name));
             }
             table.buckets.retain(|name, bucket| {
-                let same = bucket.generation == config.generation(name)
-                    && (bucket.generation.is_some() || config.invalid.contains_key(name));
+                let configured =
+                    config.buckets.contains_key(name) || config.invalid.contains_key(name);
+                let same = configured && bucket.identity == identities.get(name).copied();
                 if !same {
                     touched.push(name.clone());
                 }
@@ -258,7 +265,7 @@ impl Latest {
                 let bucket = table.buckets.entry(name.clone()).or_insert_with(|| {
                     touched.push(name.clone());
                     Bucket {
-                        generation: config.generation(name),
+                        identity: identities.get(name).copied(),
                         unavailable: unavailable.clone(),
                         ..Bucket::default()
                     }
@@ -498,11 +505,11 @@ impl Latest {
         (entries, summaries, next)
     }
 
-    /// A write of this worker through `bucket`'s client, which was built from
-    /// `generation`.
-    pub fn wrote(&self, bucket: &str, generation: Option<u64>, change: Change) {
+    /// A write of this worker through `bucket`'s client, which was built for
+    /// the bucket `identity` names.
+    pub fn wrote(&self, bucket: &str, identity: u64, change: Change) {
         self.apply(change, None, |name, entry| {
-            name == bucket && entry.generation == generation
+            name == bucket && entry.identity == Some(identity)
         });
     }
 

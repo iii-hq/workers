@@ -24,9 +24,8 @@ pub struct Watched {
 #[derive(Clone)]
 struct Writes {
     bucket: String,
-    /// The bucket's configuration the client was built from
-    /// ([`crate::config::WorkerConfig::generation`]).
-    generation: Option<u64>,
+    /// The bucket the client was built for ([`Latest::configure`]).
+    identity: u64,
     latest: Arc<Latest>,
 }
 
@@ -42,7 +41,7 @@ impl Writes {
             content_type: content_type.map(str::to_string),
         };
         self.latest
-            .wrote(&self.bucket, self.generation, Change::Put(file));
+            .wrote(&self.bucket, self.identity, Change::Put(file));
     }
 
     fn gone(&self, key: &str) {
@@ -50,14 +49,14 @@ impl Writes {
             key: key.to_string(),
             at: Utc::now(),
         };
-        self.latest.wrote(&self.bucket, self.generation, change);
+        self.latest.wrote(&self.bucket, self.identity, change);
     }
 }
 
 impl Watched {
     pub fn new(
         bucket: String,
-        generation: Option<u64>,
+        identity: u64,
         inner: Arc<dyn Backend>,
         latest: Arc<Latest>,
     ) -> Self {
@@ -65,7 +64,7 @@ impl Watched {
             inner,
             writes: Writes {
                 bucket,
-                generation,
+                identity,
                 latest,
             },
         }

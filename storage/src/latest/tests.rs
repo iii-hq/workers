@@ -53,12 +53,16 @@ async fn publish(state: &AppState, config: Value, buckets: &[Bucket<'_>]) {
         let error = BucketError::new(Stage::Config, invalid.message.clone());
         errors.insert(name.clone(), error);
     }
+    let identities: HashMap<String, u64> = buckets
+        .iter()
+        .map(|(name, _)| (name.to_string(), config.generation(name).unwrap()))
+        .collect();
     let backends: HashMap<String, Arc<dyn Backend>> = buckets
         .iter()
         .map(|(name, memory)| {
             let watched = Watched::new(
                 name.to_string(),
-                config.generation(name),
+                identities[*name],
                 Arc::new(Memory((*memory).clone())),
                 state.latest.clone(),
             );
@@ -66,7 +70,8 @@ async fn publish(state: &AppState, config: Value, buckets: &[Bucket<'_>]) {
         })
         .collect();
     let _gate = state.reconfigure_gate.write().await;
-    state.latest.configure(&config, &errors, &backends);
+    let latest = &state.latest;
+    latest.configure(&config, &errors, &backends, &identities);
     *state.backends.write().await = backends;
     *state.catalog.write().await = Catalog {
         config,
