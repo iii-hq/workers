@@ -103,6 +103,19 @@ async fn a_branch_two_worktrees_have_keeps_both() {
 }
 
 /// Its branches are files in the very folder git runs in.
+// Prevents: a local branch that is called like a remote's, taken for that one.
+#[tokio::test]
+async fn a_default_branch_called_like_a_remotes_counts() {
+    let r = repos();
+    sh(&r.repo, &["remote", "remove", "origin"]);
+    sh(&r.repo, &["branch", "-m", "origin/main"]);
+    sh(&r.repo, &["config", "init.defaultBranch", "origin/main"]);
+    let folder = made(&r, "a").await;
+    let tip = commit(&folder, "new.txt", "new");
+    sh(&r.repo, &["merge", "-q", "--ff-only", &tip]);
+    goes(&folder).await;
+}
+
 #[tokio::test]
 async fn a_bare_repository_is_judged_the_same() {
     let mut r = repos();
@@ -161,6 +174,13 @@ async fn a_merge_driver_is_not_started() {
         ("own", ".git/info/attributes", "renamed.txt merge=own\n"),
         ("text", ".git/info/attributes", ""),
         ("text", ".git/info/attributes", "list.txt merge=text\n"),
+        // As git calls an attribute without a value, and one that is not there.
+        ("set", ".git/info/attributes", "list.txt merge=set\n"),
+        (
+            "unspecified",
+            ".git/info/attributes",
+            "list.txt merge=unspecified\n",
+        ),
     ] {
         let r = repos();
         let ran = r.repo.with_file_name("ran");

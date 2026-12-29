@@ -10,7 +10,7 @@ use std::path::Path;
 use super::elsewhere::{Known, left_behind, only_here, stash};
 use super::git::{At, LOOK_LIMIT, QUICK, git};
 use super::ignored::ignored;
-use super::list::{Listed, gone, real};
+use super::list::{Listed, gone, listed, real};
 use crate::fs::error::FsError;
 
 /// What git leaves in the worktree's own folder of it until it is done.
@@ -57,13 +57,7 @@ pub async fn losses(
         lost.push("is locked".to_string());
     }
     lost.extend(at_work(admin));
-    let inside = |other: &&Listed| real(&other.path).starts_with(&folder) && !gone(&other.path);
-    if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(inside) {
-        lost.push(format!(
-            "has another worktree inside it, {}",
-            other.path.display()
-        ));
-    }
+    lost.extend(inside(all, &folder, &folder));
     let twin = |other: &&Listed| other.branch.is_some() && other.branch == wt.branch;
     if let Some(other) = all.iter().filter(|o| o.path != wt.path).find(twin) {
         lost.push(format!(
@@ -77,6 +71,7 @@ pub async fn losses(
     };
     if gone(&wt.path) {
         lost.extend(without_folder(repo, &folder, admin).await?);
+        lost.extend(submodule_kept(admin));
     } else {
         let worktree = At {
             dir: &wt.path,
@@ -126,6 +121,8 @@ pub async fn last_look(
 ) -> Result<Vec<String>, FsError> {
     let worktree = At { dir: place, ..repo };
     let mut lost = at_work(admin);
+    // Git lists one that came into it by the folder's old name.
+    lost.extend(inside(&listed(repo).await?, &real(&wt.path), place));
     lost.extend(in_folder(worktree, repo.dir, admin).await?);
     let head = git(worktree, &["rev-parse", "--verify", "HEAD"], QUICK).await?;
     if head.line() != wt.head.as_deref() {
@@ -135,6 +132,17 @@ pub async fn last_look(
     lost.extend(left_behind(repo, admin, remotes).await?);
     lost.extend(stash(repo, wt.branch.as_deref(), remotes).await?);
     Ok(lost)
+}
+
+/// Another worktree inside `folder`, which is at `place` now.
+fn inside(all: &[Listed], folder: &Path, place: &Path) -> Option<String> {
+    let is_in = |other: &&Listed| {
+        let path = real(&other.path);
+        let within = path.strip_prefix(folder).ok();
+        within.is_some_and(|rest| !rest.as_os_str().is_empty() && !gone(&place.join(rest)))
+    };
+    let other = all.iter().find(is_in)?.path.display();
+    Some(format!("has another worktree inside it, {other}"))
 }
 
 /// What git has begun there and not ended.
@@ -232,11 +240,16 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
     }
     if let Some(name) = submodule {
         lost.push(format!("has a submodule checked out, {name}"));
-    } else if !gone(&admin.join("modules")) {
-        // Outlives the submodule's files, and can hold commits.
-        lost.push("has the repository of a submodule".into());
+    } else {
+        lost.extend(submodule_kept(admin));
     }
     Ok(lost)
+}
+
+/// Outlives the submodule's files, and can hold commits.
+fn submodule_kept(admin: &Path) -> Option<String> {
+    let kept = !gone(&admin.join("modules"));
+    kept.then(|| "has the repository of a submodule".into())
 }
 
 /// No such folder, or nothing in it: a submodule that is not checked out.

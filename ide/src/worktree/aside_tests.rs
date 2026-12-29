@@ -98,6 +98,17 @@ async fn what_appears_after_the_first_look_keeps_it() {
     is_back(&r, &folder);
     fs::remove_file(&env).unwrap();
 
+    // Git's status says nothing of this one, nor of what is in it.
+    ignore(&r, "node_modules/\n");
+    let inner = folder.join("node_modules/inner");
+    let path = inner.to_string_lossy();
+    let add = ["worktree", "add", "-q", "-b", "inner", &path];
+    let found = delete_after(&r, &folder, || drop(sh(&r.repo, &add))).await;
+    let why = "has another worktree inside it";
+    assert!(found.iter().any(|lost| lost.starts_with(why)), "{found:?}");
+    assert!(inner.join("base.txt").exists());
+    sh(&r.repo, &["worktree", "remove", &path]);
+
     sh(&folder, &["switch", "-q", "--detach"]);
     let late = || drop(commit(&folder, "late.txt", "late"));
     let found = delete_after(&r, &folder, late).await;
