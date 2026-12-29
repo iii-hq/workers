@@ -19,6 +19,9 @@
   its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
   code `llm.auth_expired`; where the provider or the agent has a code of its own for
   that, the failure's `details` say `signed_out`.
+- **A chat at its usage limit looks again as soon as there is room.** When another
+  chat on the same model and account gets an answer, the ones that wait for that limit
+  try at once instead of at the time the provider named, every 30 minutes at most.
 - **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
   (internal) says whether a chat, or a new one with a given model, would run into a
   usage limit the harness knows of, and when to ask again.

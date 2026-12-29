@@ -463,3 +463,56 @@ fn a_failure_nobody_explains_is_final_for_a_send() {
     let limited = tried_by(waiting(None), Trier::Harness);
     assert!(next(Some(&limited), &ended(unexplained), true, NOW).is_some());
 }
+
+// Prevents: a chat that waits for hours although another one on the same account gets
+// its answers; and one that loses its time, or a try, because it looked in vain.
+#[test]
+fn a_chat_looks_early_when_there_is_room_and_goes_back_when_not() {
+    let reset = NOW + 3 * HOUR;
+    let met = waiting(Some(reset));
+    let mut wait = met.clone();
+    // That turn began before the limit was met here: it says nothing.
+    room_again(&mut wait, NOW - HOUR, NOW);
+    assert_eq!(wait, met);
+
+    room_again(&mut wait, NOW - 1, NOW);
+    assert_eq!(stands(&wait), (WaitState::Waiting, Some(NOW), None));
+    assert!(is_due(&wait, NOW) && !is_late(&wait, reset + HOUR));
+
+    let tried = tried_by(wait.clone(), Trier::Harness);
+    for how in [
+        at_limit(None),
+        at_limit(Some(reset)),
+        How::Unreached,
+        How::Unclear,
+    ] {
+        let back = next(Some(&tried), &ended(how), true, NOW + 5).unwrap();
+        assert_eq!(stands(&back), (WaitState::Waiting, Some(reset), None));
+        assert_eq!((back.refused, back.shown.tries, back.early), (0, 0, None));
+    }
+    // The provider names another time, and that one counts.
+    let later = Some(reset + HOUR);
+    let back = again(&tried, later, NOW + 5);
+    assert_eq!(stands(&back), (WaitState::Waiting, later, None));
+    // It got through.
+    assert_eq!(next(Some(&tried), &ended(How::Over), true, NOW + 5), None);
+
+    // Not at each answer another chat gets: a pool can go on refusing this one.
+    let mut back = again(&tried, None, NOW + 5);
+    room_again(&mut back, NOW + 6, NOW + 10 * MINUTE_MS);
+    assert_eq!(back.shown.due_at_ms, Some(reset));
+    room_again(&mut back, NOW + 6, NOW + 31 * MINUTE_MS);
+    assert_eq!(back.shown.due_at_ms, Some(NOW + 31 * MINUTE_MS));
+}
+
+// Prevents: a chat that nobody asked to wait started because another one got an answer.
+#[test]
+fn room_starts_no_chat_that_does_not_wait() {
+    let limit = ended(at_limit(Some(NOW + HOUR)));
+    let mut off = next(None, &limit, false, NOW - HOUR).unwrap();
+    room_again(&mut off, NOW - 1, NOW);
+    assert_eq!(stands(&off), (WaitState::Off, None, None));
+    assert!(off.has_room(), "but a new message may go there");
+    // Met again: that is what counts now.
+    assert!(!again(&off, None, NOW + 1).has_room());
+}

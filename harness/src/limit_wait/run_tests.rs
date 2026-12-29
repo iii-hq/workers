@@ -7,7 +7,8 @@ use crate::limit_wait::tests::{
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
 use crate::limit_wait::{
-    CarryOnRequest, TryAccount, carry_on, foreign_turn_ended, starting, try_account, turn_ended,
+    CarryOnRequest, CheckRequest, TryAccount, carry_on, check, foreign_turn_ended, starting,
+    try_account, turn_ended,
 };
 use serde_json::json;
 
@@ -900,4 +901,42 @@ async fn what_an_agent_says_of_its_failure_is_no_work() {
             assert_eq!((provider.until_ms, provider.tries), (due, 0));
         }
     }
+}
+
+// Prevents: a chat that stands for hours while others on its account get answers; and one
+// started by an answer of another model, account or harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_in_another_chat_starts_the_ones_that_wait() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let named = |name: &str| Some(name.to_string());
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        (wait.shown.provider, wait.shown.model) = (named("p"), named("m"));
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+    let mut other = stack.record("s1").await;
+    (other.provider, other.model) = (named("p"), named("m"));
+    (other.session_id, other.status) = ("s2".into(), TurnStatus::Completed);
+    other.failure = None;
+    other.started_at = AgentMessage::now_ms() + 1;
+    let asked = |other: &crate::functions::ext_turn::ExtTurnRecord| CheckRequest {
+        harness: Some(other.harness.clone()),
+        provider: other.provider.clone(),
+        model: other.model.clone(),
+        ..Default::default()
+    };
+    let ready = async || check(&stack.deps, asked(&other)).await.unwrap().ready;
+    let mut elsewhere = other.clone();
+    elsewhere.model = named("another");
+    foreign_turn_ended(&stack.deps, &elsewhere).await;
+    assert!(round(&stack).await.is_some() && !ready().await);
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    foreign_turn_ended(&stack.deps, &other).await;
+    assert!(ready().await, "a schedule need not wait either");
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
 }

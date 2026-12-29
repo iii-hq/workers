@@ -123,7 +123,8 @@ fn of_met<'a>(
     answered_at_ms: Option<i64>,
     now: i64,
 ) -> CheckResponse {
-    let lifted = |wait: &&Wait| answered_at_ms.is_some_and(|at| wait.met_at_ms() <= at);
+    let lifted =
+        |wait: &&Wait| wait.has_room() || answered_at_ms.is_some_and(|at| wait.met_at_ms() <= at);
     let (timed, untimed): (Vec<_>, Vec<_>) = waits
         .filter(|wait| wait.shown.reason.is_limit() && !lifted(wait))
         .partition(|wait| wait.shown.resets_at_ms.is_some());
@@ -164,7 +165,7 @@ fn elsewhere(shown: &LimitWait, req: &CheckRequest) -> bool {
 
 /// Whether the limit is certainly the one the message would meet. An account
 /// that only one side names is not certain.
-fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
+pub(super) fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
     req.provider.is_some()
         && req.model.is_some()
         && shown.provider == req.provider
@@ -173,10 +174,15 @@ fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
         && shown.account == req.account
 }
 
+/// What is compared, each in its own field.
+pub(super) fn apart(shown: &mut LimitWait) {
+    part(&mut shown.provider, &mut shown.model);
+}
+
 fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {
     let mut waits = waits.to_vec();
     for wait in &mut waits {
-        part(&mut wait.shown.provider, &mut wait.shown.model);
+        apart(&mut wait.shown);
     }
     part(&mut req.provider, &mut req.model);
     req.harness = req.harness.filter(|id| !id.trim().is_empty() && id != III);

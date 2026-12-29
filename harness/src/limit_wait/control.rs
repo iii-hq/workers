@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::check::CheckRequest;
 use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, check, decide, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -383,6 +384,39 @@ pub(crate) async fn sign_in_changed(deps: &Deps, provider: &str) {
         });
         if let Err(error) = looked.await {
             tracing::warn!(session_id = %shown.session_id, %error, "could not wake a chat that waits for a sign-in");
+        }
+    }
+}
+
+/// A turn of the chat `session_id`, begun at `began`, got an answer on what `ran` names.
+/// The chats that wait for the same limit look again now, if they met it before that.
+pub(super) async fn room_again(deps: &Deps, session_id: &str, mut ran: CheckRequest, began: i64) {
+    if !deps.limit_waits.any() {
+        return;
+    }
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats that wait for a usage limit");
+            return;
+        }
+    };
+    check::part(&mut ran.provider, &mut ran.model);
+    let now = AgentMessage::now_ms();
+    for wait in waits {
+        let mut shown = wait.shown.clone();
+        check::apart(&mut shown);
+        if shown.session_id == session_id || !check::same(&shown, &ran) {
+            continue;
+        }
+        let looked = store::update(deps, &shown.session_id, |wait| {
+            Ok(wait.cloned().map(|mut wait| {
+                decide::room_again(&mut wait, began, now);
+                wait
+            }))
+        });
+        if let Err(error) = looked.await {
+            tracing::warn!(session_id = %shown.session_id, %error, "could not tell a chat at its usage limit that there is room again");
         }
     }
 }

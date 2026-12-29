@@ -1,7 +1,7 @@
 //! What a chat does at its usage limit. No clock and no store: everything it
 //! depends on is handed in, so every rule is tested as it stands.
 
-use super::{AskedBy, Ended, How, Limit, LimitWait, NotReady, Trier, Wait, WaitState};
+use super::{AskedBy, Early, Ended, How, Limit, LimitWait, NotReady, Trier, Wait, WaitState};
 
 const MINUTE_MS: i64 = 60_000;
 
@@ -29,6 +29,9 @@ const MAX_REFUSED: u32 = 20;
 pub(super) const WORKED_MS: i64 = STEPS_MS[2];
 /// How soon it looks again at what could not start, and how often at the clock.
 pub(super) const LOOK_AGAIN_MS: i64 = MINUTE_MS;
+/// How often a chat looks before its time, at most. Several accounts behind one can
+/// answer one chat and refuse the next.
+const EARLY_EVERY_MS: i64 = 30 * MINUTE_MS;
 
 /// The chat's record after a turn of it `ended`: `None` when it stands at no
 /// limit, and waits for nothing else. `carry_on` is the Chat setting.
@@ -47,6 +50,9 @@ pub(super) fn next(
         asked_by_send: ended.asked_by_send && !ended_meanwhile,
         ..ended.clone()
     };
+    if let Some(wait) = previous.and_then(|wait| too_early(wait, ended, now)) {
+        return Some(wait);
+    }
     // What the chat did about an earlier message is not what this one's send asked for.
     let previous = previous.filter(|wait| !ended.asked_by_send || waits_for_send(wait));
     if ended.asked_by_send || previous.is_some_and(|wait| waits_for_send(&wait)) {
@@ -75,6 +81,41 @@ pub(super) fn next(
         }
         How::SignedOut | How::Over => None,
     }
+}
+
+/// The limit still holds for a chat that looked before its time: it goes back to
+/// that, as if it had not looked. `None` where that is not what happened, or the time
+/// has come meanwhile.
+fn too_early(wait: &Wait, ended: &Ended, now: i64) -> Option<Wait> {
+    let was = wait.early?;
+    let shown = &wait.shown;
+    let the_same = shown.harness == ended.harness
+        && shown.provider == ended.provider
+        && shown.model == ended.model
+        && shown.account == ended.account;
+    // Another limit, or a message whose own send asked to be carried on.
+    if !the_same || ended.asked_by_send && shown.by != AskedBy::Send {
+        return None;
+    }
+    let limit = match &ended.how {
+        How::Limit(limit) if !ended.worked && ended.can_carry_on => Some(limit),
+        How::Unreached | How::Unclear if wait.shown.trying == Some(Trier::Harness) => None,
+        _ => return None,
+    };
+    let at = limit.and_then(|limit| named(limit, now));
+    let (at, step) = match at {
+        Some(at) => (at, None),
+        None => (Some(was.due_at_ms).filter(|due| *due > now)?, was.step),
+    };
+    let mut wait = wait.clone();
+    if let Some(limit) = limit {
+        describe(&mut wait, ended, limit, now);
+    }
+    wait.shown.turn_id = ended.turn_id.clone();
+    wait.shown.trying = None;
+    wait.shown.last_tried_at_ms = Some(now);
+    wait_until(&mut wait, at, step);
+    Some(wait)
 }
 
 /// Why a turn that ended so got no answer, when that may pass.
@@ -147,6 +188,8 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         picked: None,
         met_at_ms: None,
         untimed_since_ms: None,
+        room_at_ms: None,
+        early: None,
     }
 }
 
@@ -268,6 +311,7 @@ fn named(limit: &Limit, now: i64) -> Option<i64> {
 }
 
 fn wait_until(wait: &mut Wait, at: i64, step: Option<u8>) {
+    wait.early = None;
     wait.shown.state = WaitState::Waiting;
     wait.shown.due_at_ms = Some(at);
     wait.shown.step = step;
@@ -298,6 +342,28 @@ pub(super) fn signed_in(wait: &mut Wait, now: i64) {
     }
 }
 
+/// Another chat's turn, begun at `began`, got an answer where this one met its limit:
+/// there is room again, so it looks now. Not every time: see [`EARLY_EVERY_MS`].
+pub(super) fn room_again(wait: &mut Wait, began: i64, now: i64) {
+    if wait.shown.reason != NotReady::Limit || began <= wait.met_at_ms() {
+        return;
+    }
+    if !wait.has_room() {
+        wait.room_at_ms = Some(began);
+    }
+    let tried = wait.shown.last_tried_at_ms.filter(|at| *at <= now);
+    if wait.shown.state != WaitState::Waiting
+        || wait.shown.trying.is_some()
+        || tried.is_some_and(|at| now - at < EARLY_EVERY_MS)
+    {
+        return;
+    }
+    if let Some(due_at_ms) = wait.shown.due_at_ms.filter(|due| *due > now) {
+        let step = wait.shown.step;
+        wait.early = Some(Early { due_at_ms, step });
+        wait.shown.due_at_ms = Some(now);
+    }
+}
 /// Wait for the time the provider named, for `by`. False, and nothing
 /// changed, when there is none ahead.
 pub(super) fn wait_for_reset(wait: &mut Wait, by: AskedBy, now: i64) -> bool {
@@ -311,6 +377,7 @@ pub(super) fn wait_for_reset(wait: &mut Wait, by: AskedBy, now: i64) -> bool {
 
 /// Nothing starts by itself any more: `state` says why.
 pub(super) fn end_wait(wait: &mut Wait, state: WaitState) {
+    wait.early = None;
     wait.shown.state = state;
     wait.shown.due_at_ms = None;
     wait.shown.step = None;
@@ -333,8 +400,9 @@ pub(super) fn is_due(wait: &Wait, now: i64) -> bool {
 }
 
 pub(super) fn is_late(wait: &Wait, now: i64) -> bool {
-    let due = wait.shown.due_at_ms;
-    due.is_some_and(|due| now - due > MAX_LATE_MS)
+    let due = wait.early.map(|early| early.due_at_ms);
+    due.or(wait.shown.due_at_ms)
+        .is_some_and(|due| now - due > MAX_LATE_MS)
 }
 
 #[cfg(test)]

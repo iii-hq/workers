@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::json;
 
+use super::check::CheckRequest;
 use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -87,6 +88,15 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
         record.updated_at,
     )
     .await;
+    if record.status == TurnStatus::Completed {
+        let ran = CheckRequest {
+            provider: record.options.provider.clone(),
+            model: Some(record.options.model.clone()),
+            account: record.account.as_ref().map(|account| account.id.clone()),
+            ..Default::default()
+        };
+        control::room_again(deps, &record.session_id, ran, record.created_at).await;
+    }
     // A stop that came while the turn was ending found neither a turn to
     // cancel nor, before the write above, a wait to end.
     let since = record.written_at.max(Some(record.created_at));
@@ -112,6 +122,16 @@ async fn consults(deps: &Deps, session_id: &str) -> bool {
 /// [`turn_ended`] for a turn another harness ran.
 pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
     let session_id = record.session_id.as_str();
+    if record.status == TurnStatus::Completed {
+        let ran = CheckRequest {
+            harness: Some(record.harness.clone()),
+            provider: record.provider.clone(),
+            model: record.model.clone(),
+            account: record.account.as_ref().map(|account| account.id.clone()),
+            ..Default::default()
+        };
+        control::room_again(deps, session_id, ran, record.started_at).await;
+    }
     let notice = record.error_notice.as_deref();
     let not_started = notice == Some("harness_start_failed");
     let failure = record.failure.as_ref();

@@ -199,6 +199,20 @@ struct Wait {
     /// Since when it tries without a time from the provider.
     #[serde(default)]
     untimed_since_ms: Option<i64>,
+    /// When a turn of another chat began that got an answer where this limit
+    /// was met. After [`Wait::met_at_ms`], the limit may be over.
+    #[serde(default)]
+    room_at_ms: Option<i64>,
+    /// It looks before its time because of that: what it goes back to.
+    #[serde(default)]
+    early: Option<Early>,
+}
+
+/// What a chat waited for before it looked early ([`decide::room_again`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Early {
+    due_at_ms: i64,
+    step: Option<u8>,
 }
 
 impl Wait {
@@ -206,6 +220,11 @@ impl Wait {
     /// has just begun moves too, and one that never got through.
     fn met_at_ms(&self) -> i64 {
         self.met_at_ms.unwrap_or(self.shown.since_ms)
+    }
+
+    /// Whether an answer has got through there since the limit was met.
+    fn has_room(&self) -> bool {
+        self.room_at_ms.is_some_and(|at| at > self.met_at_ms())
     }
 }
 
