@@ -1219,7 +1219,7 @@ export function FunctionCallCard({
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.eachTime ? (
               <>
                 {' Approve always also allows every later call of '}
                 <span className="font-geist-mono text-xs wrap-anywhere text-ink">
