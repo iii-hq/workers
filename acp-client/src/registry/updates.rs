@@ -134,7 +134,9 @@ impl Source {
         if self.repository != new.repository || self.script != new.script {
             return false;
         }
-        if mac && (self.team.is_none() || self.team != new.team) {
+        // Nobody signs a script from npm: its package and `bin` say whose it is.
+        let signed = self.npm.is_none() || !self.script;
+        if mac && signed && (self.team.is_none() || self.team != new.team) {
             return false;
         }
         self.same_packages(new)
@@ -253,6 +255,32 @@ mod tests {
         for version in ["1.9.9", "1.9.8", "2.0.0", "latest", "1.10.0-rc.1"] {
             assert!(!newer("1.9.9", version));
         }
+    }
+
+    // Prevents: an npm agent that never updates by itself on a Mac, and a
+    // download there that does without a known signer.
+    #[test]
+    fn on_a_mac_only_a_script_from_npm_does_without_a_team() {
+        let npm = NpmIdentity {
+            bin: BTreeMap::new(),
+            scripts: BTreeSet::new(),
+            hooks: Some(BTreeSet::new()),
+        };
+        let source = |npm: Option<&NpmIdentity>, script, team: Option<&str>| Source {
+            repository: None,
+            npm: npm.cloned(),
+            team: team.map(str::to_string),
+            script,
+        };
+        let from_npm = source(Some(&npm), true, None);
+        assert!(from_npm.permits(&from_npm, true));
+        for unsigned in [source(None, true, None), source(Some(&npm), false, None)] {
+            assert!(!unsigned.permits(&unsigned, true));
+            assert!(unsigned.permits(&unsigned, false));
+        }
+        let signed = source(Some(&npm), false, Some("ABCDE12345"));
+        assert!(signed.permits(&signed, true));
+        assert!(!signed.permits(&source(Some(&npm), false, Some("OTHER12345")), true));
     }
 
     #[test]
