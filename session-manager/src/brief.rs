@@ -61,9 +61,13 @@ pub(crate) fn of(message: &AgentMessage) -> Option<ResultBrief> {
     let bytes = size(&content, &details);
     // Also when a part of it does, as in `{ job: { exit_code: 1 } }`.
     let parts = details.as_object();
+    // Cutting a long status can turn it into a short label the row would show.
+    let status = details.get("status").and_then(Value::as_str);
     if bytes <= WHOLE_UP_TO
         || failed(&details)
         || parts.is_some_and(|parts| parts.values().any(failed))
+        || status.is_some_and(|text| text.chars().nth(2 * LINE_CHARS).is_some())
+        || has_picture(&details, 0)
     {
         return None;
     }
@@ -102,6 +106,24 @@ fn failed(value: &Value) -> bool {
         || is("timed_out", true)
         || code.is_some_and(|code| code.as_i64() != Some(0))
         || matches!(status, Some("failed" | "error" | "timeout" | "denied"))
+}
+
+/// A batch can carry pictures inside its results, even past the list cut.
+/// Unlike content blocks, these have no separate attachment to fetch.
+fn has_picture(value: &Value, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match value {
+        Value::String(text) => text.starts_with("data:image/"),
+        Value::Array(items) => items.iter().any(|item| has_picture(item, depth + 1)),
+        Value::Object(fields) => {
+            (fields.get("type").and_then(Value::as_str) == Some("image")
+                && fields.get("data").is_some_and(Value::is_string))
+                || fields.values().any(|field| has_picture(field, depth + 1))
+        }
+        _ => false,
+    }
 }
 
 fn cut(value: &Value, depth: usize) -> Value {

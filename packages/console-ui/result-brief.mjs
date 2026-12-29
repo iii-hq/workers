@@ -65,10 +65,21 @@ function cut(value, depth) {
 /** Also when a part of it does, as in `{ job: { exit_code: 1 } }`. */
 const anyFailed = (details) => failed(details) || (isRecord(details) && Object.values(details).some(failed))
 
+// A batch can carry pictures inside its results, even past the list cut.
+function hasPicture(value, depth) {
+  if (depth > MAX_DEPTH) return false
+  if (typeof value === 'string') return value.startsWith('data:image/')
+  if (!value || typeof value !== 'object') return false
+  if (value.type === 'image' && typeof value.data === 'string') return true
+  return Object.values(value).some((field) => hasPicture(field, depth + 1))
+}
+
 /** The brief of a result that is no error, or null when it travels whole. */
 export function briefOf({ content, details }) {
   const bytes = sizeOf(content, details)
   if (bytes <= WHOLE_UP_TO || anyFailed(details)) return null
+  if (typeof details?.status === 'string' && Array.from(details.status).length > 2 * LINE_CHARS) return null
+  if (hasPicture(details, 0)) return null
   const brief = {
     bytes,
     content: content.map((block) => cut(block, 0)),
