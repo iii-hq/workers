@@ -30,7 +30,7 @@ class ControlPlaneContractTests(unittest.TestCase):
         for text in (
             "its cards opening with `Depends on: <the keys it needs>` and the same keys in `after` (an item that needs none has no `after`).",
             "a write that puts a key on a `Depends on:` line, or takes one off, passes it in `after` (create), `add_after` or `remove_after` (update), at most 10 a card (of more, the first 10).",
-            "It only informs and people may change it: Step C goes by the line. A write refused over one of these keys is sent again without that one; the line keeps it.",
+            "It only informs and people may change it: Step C goes by the line. A write refused over one of these keys is sent again without that one, and one refused because the card would come after more than 10 is sent again without its new keys; the line keeps them.",
             "Keep the ready tickets: every key on the card's `Depends on:` line is in `done`",
             "`Depends on: <the keys of its after entries>`, and those keys in the call's `after`.",
             "gets `Depends on: <its key>` and `add_after`)",
