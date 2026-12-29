@@ -2877,13 +2877,18 @@ impl TurnLog {
         // was in it before goes back into it.
         // Where another file of the project came to stand comes last: by then that one is
         // back at its own place.
-        // What a tool moved away from a place comes before what else happened there.
+        // What a tool moved away from a place comes before what else happened there, and
+        // before what it had been moved there by. Not where something new has come to that
+        // place since, as after a backup: that has to go first, and the times say so.
         let moved_to: HashMap<String, String> = turn
             .files
             .iter()
             .filter_map(|file| Some((file.from.clone()?, file.path.clone())))
             .collect();
         let moves_before = |path: &str| {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return 0;
+            }
             let mut at = path;
             let mut count = 0;
             let next = |at: &str| {
@@ -2919,11 +2924,17 @@ impl TurnLog {
         let mut results: Vec<RevertFileResult> = Vec::new();
         let mut left: Vec<String> = Vec::new();
         let mut undone: Vec<String> = Vec::new();
+        // The places to which this undo moved something back.
+        let mut home: HashSet<String> = HashSet::new();
         for (_, _, _, file) in files {
             if !is_wanted(&file.path) {
                 continue;
             }
+            let is_there = tokio::fs::symlink_metadata(&file.path).await.is_ok();
             let mut step = revert_step(&file);
+            if step == RevertStep::Remove && file.kind == "deleted" && !is_there {
+                step = RevertStep::Skip;
+            }
             if step == RevertStep::Remove && !knows_before {
                 step = RevertStep::Unavailable(
                     "the turn was recorded by an older version, which took files for new \
@@ -2946,14 +2957,12 @@ impl TurnLog {
             if step == RevertStep::Remove && !Before::is_as_tools_left_it(&file).await {
                 step = RevertStep::Unavailable(NEW_AND_STAYS);
             }
-            let is_there = tokio::fs::symlink_metadata(&file.path).await.is_ok();
-            if step == RevertStep::Remove && file.kind == "deleted" && !is_there {
-                step = RevertStep::Skip;
-            }
-            if step == RevertStep::Skip && is_there {
-                step = RevertStep::Unavailable(
-                    "it was deleted, and something is there again, which stays",
-                );
+            // A folder is there again as soon as something in it is.
+            if step == RevertStep::Skip && is_there && !Path::new(&file.path).is_dir() {
+                step = RevertStep::Unavailable(match home.contains(&file.path) {
+                    true => NEW_AND_STAYS,
+                    false => "it was deleted, and something is there again, which stays",
+                });
             }
             if before.holds_another(&file, &step, start).await {
                 let is_safe = disk::held(&file.path).await.is_some_and(|now| {
@@ -3007,10 +3016,11 @@ impl TurnLog {
             if let (RevertStep::Restore { .. }, Ok(())) = (&step, &outcome) {
                 back.extend(disk::held(&file.path).await);
             }
-            let was_new = before.new.contains(&file.path)
-                || file.before.as_ref().is_some_and(|before| before.missing);
-            if outcome.is_ok() && was_new {
+            if outcome.is_ok() && before.new.contains(&file.path) {
                 undone.push(file.path.clone());
+            }
+            if let (RevertStep::MoveBack { from, .. }, Ok(())) = (&step, &outcome) {
+                home.insert(from.clone());
             }
             let action = match &step {
                 RevertStep::Remove => "removed",

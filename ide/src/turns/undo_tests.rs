@@ -1200,6 +1200,45 @@ async fn what_tools_made_and_moved_goes() {
     }
 }
 
+// Prevents: a command's new file that a tool moved on, and that nobody names once it is
+// back at its first place.
+#[tokio::test]
+async fn a_commands_file_that_came_back_is_left() {
+    let turn = beside(3_600_000).await;
+    turn.command("a.md", "created", "a command's\n").await;
+    turn.seen("a.md", "created").await;
+    turn.tool_moves("a.md", "b.md").await;
+    turn.seen("a.md", "deleted").await;
+    turn.log.on_post_turn(turn.hook(None)).await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+    let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+    assert_eq!((out.reverted, out.failed), (1, 0), "{out:?}");
+    assert_eq!(out.left, [turn.path("a.md")], "{out:?}");
+}
+
+// Prevents: a backup that a tool made and that can't go back, because what the tool then
+// wrote at the old place is still there.
+#[tokio::test]
+async fn a_backup_goes_back_to_its_place() {
+    // Without a snapshot, and with one that leaves the file out.
+    for min_free in [0, u64::MAX] {
+        let turn = Turn::starts(min_free, |root| {
+            std::fs::write(root.join(".gitignore"), ".env*\n").unwrap();
+            std::fs::write(root.join(".env"), "old\n").unwrap();
+        })
+        .await;
+        turn.saved(".env", 3_600_000).await;
+        turn.tool_moves(".env", ".env.bak").await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        turn.tool(".env", "a tool's\n").await;
+        turn.log.on_turn_completed("s", "t").await.unwrap();
+        let out = turn.log.revert("s", "t", None, &|_| Ok(())).await.unwrap();
+        assert_eq!(turn.read(".env").as_deref(), Some("old\n"), "{out:?}");
+        assert_eq!(turn.read(".env.bak"), None, "{out:?}");
+        assert_eq!((out.failed, out.left.len()), (0, 0), "{out:?}");
+    }
+}
+
 // Prevents: the only copy of a file written over where the watch tells nothing: a command
 // moved it over an ignored one that a tool had edited, and added to it.
 #[tokio::test]
