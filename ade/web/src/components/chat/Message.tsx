@@ -219,7 +219,11 @@ function MessageBody({
       ) : message.validation ? (
         <ValidationNudgeMessage message={message} />
       ) : (
-        <UserMessage message={message} sessionId={sessionId} />
+        // Always there, so a mark that comes later mounts nothing again.
+        <div className="flex flex-col gap-1">
+          <SteerMark messageId={message.id} />
+          <UserMessage message={message} sessionId={sessionId} />
+        </div>
       )
     case 'assistant':
       return (
@@ -670,7 +674,6 @@ function UserMessage({
       className="chat-message group flex flex-col items-end gap-2"
       data-message-role="user"
     >
-      <SteerMark messageId={message.id} />
       {quoted && sideQuotes ? (
         <Pressable
           onClick={() => sideQuotes.jump(quoted.quote)}
