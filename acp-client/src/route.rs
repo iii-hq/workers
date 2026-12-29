@@ -61,7 +61,16 @@ impl Route {
         &self,
         spec: &SpawnSpec,
     ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
-        let started = process::spawn_direct(spec, self.direct);
+        self.spawn_at(spec, None)
+    }
+
+    /// A bridge may need the session at process start, before ACP resume.
+    pub(crate) fn spawn_at(
+        &self,
+        spec: &SpawnSpec,
+        resume: Option<&str>,
+    ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+        let started = process::spawn_direct(spec, self.direct, resume);
         if let (Some(program), Err(error)) = (self.direct, &started) {
             tracing::info!(
                 program = program.program(),

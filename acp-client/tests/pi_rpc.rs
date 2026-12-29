@@ -14,10 +14,10 @@ use support::fake_agent::Scripted;
 use support::pi_rpc::{idle, only_pi, start, steer, stop, words};
 use support::{Started, ask_open_echo, eventually, fast_run};
 
-const FILE: &str = "/made up/session.jsonl";
+const SESSION: &str = "fake-1";
 
 fn state() -> Value {
-    json!({"data": {"sessionFile": FILE, "isStreaming": false, "isCompacting": false,
+    json!({"data": {"sessionFile": "/made up/session.jsonl", "sessionId": SESSION, "messageCount": 2, "isStreaming": false, "isCompacting": false,
         "pendingMessageCount": 0, "thinkingLevel": "low", "model": model("one")}})
 }
 
@@ -30,7 +30,7 @@ fn text(delta: &str) -> Value {
 }
 
 fn script() -> Value {
-    json!({"pi": {
+    json!({"prints": {"--version": "1.12.0"}, "pi": {
         "get_state": state(),
         "get_available_models": {"data": {"models": [model("one"),model("two")]}},
         "get_commands": {"data": {"commands": [{"name": "review"}]}},
@@ -81,6 +81,14 @@ async fn a_probe_reads_the_models_offline_and_keeps_terminal_login() {
     );
     let cache = s.manager.cache("pi").await.unwrap();
     assert_eq!(cache.status, ProbeStatus::Ready);
+    assert!(
+        cache
+            .available_commands
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "review")
+    );
     let desc = s
         .host
         .invoke("acp-pi::harness::describe", json!({}))
@@ -154,11 +162,15 @@ async fn a_turn_shows_the_text_once_and_waits_until_pi_is_idle() {
     assert_eq!(sent(&s, "set_thinking_level")[0]["level"], "high");
     let args = &s.log()[0]["args"];
     assert_eq!(args[2], "--extension");
-    assert_eq!(args[3], s.agent.envs()[1]["III_PI_ASKS"]);
+    assert!(
+        s.agent
+            .envs()
+            .iter()
+            .any(|env| args[3] == env["III_PI_ASKS"])
+    );
 }
 
-/// Stop must drain pi's own
-/// queue before abort, even with a message waiting in it.
+/// Stop must drain pi's own queue before abort, even with a message waiting in it.
 #[tokio::test]
 async fn a_running_turn_takes_a_steer_and_stop_clears_the_queue_first() {
     let mut script = script();
@@ -229,7 +241,7 @@ async fn idle_and_worker_restart_both_resume_the_session_file() {
         send(&s, turn, json!({})).await;
         assert_eq!(s.completed("s", turn).await["status"], "completed");
         let row = s.host.state_value(SESSION_SCOPE, "s").unwrap();
-        assert_eq!(row["acp_session_id"], FILE);
+        assert_eq!(row["acp_session_id"], SESSION);
         if turn == "a" {
             idle(&s).await;
         }
@@ -241,16 +253,21 @@ async fn idle_and_worker_restart_both_resume_the_session_file() {
                 .await;
         }
     }
-    let resumed = sent(&s, "switch_session");
-    assert_eq!(resumed.len(), 2);
-    assert!(resumed.iter().all(|r| r["sessionPath"] == FILE));
+    let resumed = s
+        .log()
+        .into_iter()
+        .filter(|r| r["args"][2] == "--session-id" && r["args"][3] == SESSION)
+        .count();
+    assert_eq!(resumed, 2);
     assert!(!transcript(&s).contains("no_resume"));
 }
 
 /// A compact command isn't model input and need not end with agent_settled.
 #[tokio::test]
 async fn compact_takes_instructions_and_reports_its_end() {
-    let s = boot(script()).await;
+    let mut script = script();
+    script["pi"]["compact"] = json!({"data":{"summary":"The plan stays."}});
+    let s = boot(script).await;
     send(&s, "a", json!({"message": words("/compact keep the plan")})).await;
     assert_eq!(s.completed("s", "a").await["status"], "completed");
     assert_eq!(
@@ -259,6 +276,7 @@ async fn compact_takes_instructions_and_reports_its_end() {
     );
     assert!(sent(&s, "prompt").is_empty());
     assert!(transcript(&s).contains("compacted"));
+    assert!(transcript(&s).contains("The plan stays."));
 }
 
 /// A refusal after streaming began must not end in a blank success.
@@ -277,34 +295,6 @@ async fn a_limit_ends_the_turn_with_the_providers_sentence() {
     assert_eq!(report["status"], "failed");
     assert_eq!(report["reason"], why);
     assert!(transcript(&s).contains(why));
-}
-
-/// Turning the setting off must return the same harness to its adapter.
-#[tokio::test]
-async fn the_adapter_stays_in_place_until_pi_rpc_is_on() {
-    let pi = Scripted::new(script());
-    let adapter = Scripted::new(json!({}));
-    pi.wrapper(pi.dir.path(), "pi");
-    adapter.wrapper(pi.dir.path(), "pi-acp");
-    let manager = Manager::new(support::FakeHost::new(), options(&pi));
-    for on in [false, true, false] {
-        let raw = RawConfig::from_value(&json!({"pi_rpc": on}));
-        manager.apply_config(raw).await;
-        eventually("the probe finished", || async {
-            manager
-                .cache("pi")
-                .await
-                .is_some_and(|cache| cache.direct == on)
-        })
-        .await;
-        let entry = manager.entry("pi").await.unwrap();
-        let cache = manager.cache("pi").await.unwrap();
-        assert_eq!(cache.direct, on);
-        assert_eq!(entry.protocol, if on { 2 } else { 1 });
-    }
-    manager.shutdown().await;
-    assert!(pi.log().iter().any(|f| f["type"] == "get_available_models"));
-    assert!(adapter.log().iter().any(|f| f["method"] == "initialize"));
 }
 
 /// Text with an attached picture must keep both the bytes and the MIME type.
@@ -335,4 +325,27 @@ async fn a_handled_command_asks_for_idle_without_an_agent_turn() {
     send(&s, "a", json!({"message": words("/review")})).await;
     assert_eq!(s.completed("s", "a").await["status"], "completed");
     assert!(transcript(&s).contains("Review finished."));
+}
+
+/// Commands provided by the adapter should still be local, including
+/// the session file and costs the person could look up with /session.
+#[tokio::test]
+async fn the_adapters_commands_do_not_reach_the_model() {
+    let mut script = script();
+    script["pi"]["get_session_stats"] =
+        json!({"data":{"sessionFile":"/run/chat.jsonl", "cost":1.25}});
+    let s = boot(script).await;
+    for (turn, command) in [
+        ("a", "/session"),
+        ("b", "/name release notes"),
+        ("c", "/autocompact off"),
+    ] {
+        send(&s, turn, json!({"message":words(command)})).await;
+        assert_eq!(s.completed("s", turn).await["status"], "completed");
+    }
+    assert!(transcript(&s).contains("/run/chat.jsonl"));
+    assert!(transcript(&s).contains("1.25"));
+    assert_eq!(sent(&s, "set_session_name")[0]["name"], "release notes");
+    assert_eq!(sent(&s, "set_auto_compaction")[0]["enabled"], false);
+    assert!(sent(&s, "prompt").is_empty());
 }

@@ -32,7 +32,7 @@ fn command(prompt: &Value, steer: bool) -> Value {
     let images: Vec<_> = blocks.filter(|b| b["type"] == "image").collect();
     if !steer
         && images.is_empty()
-        && let Some(args) = message.strip_prefix("/compact")
+        && let Some(args) = message.trim_start().strip_prefix("/compact")
         && (args.is_empty() || args.starts_with(char::is_whitespace))
     {
         let mut call = json!({"type": "compact"});
@@ -82,6 +82,14 @@ impl Bridge {
         }
         // A state requested before this message can't say whether pi took it.
         self.invalidate();
+        if first
+            && call["images"].is_null()
+            && let Some(message) = call["message"].as_str()
+            && let Some((request, reply)) =
+                super::commands::local(message, self.version.as_deref().unwrap_or_default())
+        {
+            return self.request(request, Pending::Local(id, reply));
+        }
         self.request(call, Pending::Prompt { id, first, compact });
     }
 
@@ -107,6 +115,11 @@ impl Bridge {
         if compact && !turn.compacted {
             turn.compacted = true;
             self.compaction(&Value::Null).await;
+        }
+        if compact
+            && let Some(summary) = event["data"]["summary"].as_str().filter(|s| !s.is_empty())
+        {
+            self.update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":summary}})).await;
         }
         self.schedule();
     }
@@ -181,7 +194,7 @@ impl Bridge {
         let Some(turn) = &self.turn else { return };
         let waiting = self.pending.values().any(|p| match p {
             Pending::Idle => true,
-            Pending::Prompt { .. } => !turn.stopped,
+            Pending::Prompt { .. } | Pending::Local(..) => !turn.stopped,
             _ => false,
         });
         if turn.settled && !turn.compacting && !waiting && self.abort_at.is_none() {
@@ -207,7 +220,11 @@ impl Bridge {
 
     pub(super) async fn idle(&mut self, ok: bool, state: &Value) {
         self.check_at = None;
-        if !ok || !state["isStreaming"].is_boolean() {
+        if !ok
+            || !state["isStreaming"].is_boolean()
+            || !state["isCompacting"].is_boolean()
+            || !state["pendingMessageCount"].is_u64()
+        {
             self.schedule();
             return;
         }

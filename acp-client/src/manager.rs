@@ -944,6 +944,19 @@ impl Manager {
         }
     }
 
+    /// pi RPC has no list or history replay. Keep import through an
+    /// installed adapter, without downloading one just to show the list.
+    pub(crate) fn import_route(&self, entry: &AgentEntry) -> Route {
+        let mut route = self.route(entry);
+        if route.is_pi()
+            && route.missing.is_none()
+            && crate::builtin::fallback_of(self.options.builtins, entry).is_none()
+        {
+            route.direct = None;
+        }
+        route
+    }
+
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;

@@ -102,7 +102,7 @@ impl Manager {
             }
             None => None,
         };
-        let mut route = self.route(&entry);
+        let mut route = self.import_route(&entry);
         if let Some(missing) = route.blocked() {
             return Ok(failed(missing));
         }

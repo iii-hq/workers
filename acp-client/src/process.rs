@@ -335,11 +335,12 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
 pub(crate) fn spawn_direct(
     spec: &SpawnSpec,
     direct: Option<Direct>,
+    resume: Option<&str>,
 ) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     match direct {
         Some(Direct::Codex(command)) => spawn_codex(spec, command),
         Some(Direct::Pi(program)) => {
-            let args = crate::pi::args(spec);
+            let args = crate::pi::args(spec, resume);
             let command = crate::pi::program(program, spec.env);
             let spec = SpawnSpec {
                 command,
@@ -347,7 +348,7 @@ pub(crate) fn spawn_direct(
                 ..*spec
             };
             let (mut agent, inbound) = start(&spec, |stdout, stdin| {
-                crate::pi::bridge::connect(stdout, stdin, spec.session.is_some())
+                crate::pi::bridge::connect(stdout, stdin, &spec)
             })?;
             agent.pi_rpc = true;
             Ok((agent, inbound))

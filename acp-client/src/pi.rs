@@ -12,10 +12,12 @@ use tokio::time::{Instant, sleep};
 use crate::probe;
 
 pub(crate) mod bridge;
+mod commands;
 mod dialog;
 mod events;
 mod models;
 mod pipe;
+mod session;
 pub(crate) use models::learn;
 mod turn;
 
@@ -35,15 +37,46 @@ pub(crate) fn rpc(cache: &crate::cache::AgentCache) -> bool {
         .is_some_and(|info| info.name == "pi-rpc")
 }
 
-pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>) -> Vec<String> {
+pub(crate) fn args(spec: &crate::process::SpawnSpec<'_>, resume: Option<&str>) -> Vec<String> {
     let mut args = vec!["--mode".into(), "rpc".into()];
     if spec.session.is_none() {
         args.extend(["--offline".into(), "--no-session".into()]);
+    } else if let Some(id) = resume {
+        // Like pi-acp, keep pi's own id. --session-id searches only this
+        // project, by exact id. --session also accepts prefixes elsewhere.
+        args.extend(["--session-id".into(), id.into()]);
     }
     if let Some(file) = spec.env.get(ASKS) {
         args.extend(["--extension".into(), file.clone()]);
     }
     args
+}
+
+/// Older releases can answer get_state but never send agent_settled.
+/// Keep the minimum at the oldest release exercised by real-agents.sh.
+fn version(spec: &crate::process::SpawnSpec<'_>) -> impl Future<Output = Option<String>> + use<> {
+    let program = PathBuf::from(spec.command);
+    let env = crate::process::env_of(spec);
+    let cwd = spec.cwd.to_path_buf();
+    async move {
+        let output = crate::process::read_output(
+            &program,
+            &["--version"],
+            &env,
+            &cwd,
+            4096,
+            Duration::from_secs(5),
+            "\0",
+        )
+        .await
+        .ok()?;
+        let version = output.trim().trim_start_matches('v');
+        let mut parts = version.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next()?.parse::<u32>().ok()?;
+        parts.next()?.parse::<u32>().ok()?;
+        ((major, minor) >= (1, 12) && parts.next().is_none()).then(|| version.to_string())
+    }
 }
 
 /// The program pi-acp starts as pi.

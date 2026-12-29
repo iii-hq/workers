@@ -17,7 +17,7 @@ use crate::rpc::{Inbound, RpcClient};
 pub(crate) fn connect<R, W>(
     reader: R,
     writer: W,
-    chat: bool,
+    spec: &crate::process::SpawnSpec<'_>,
 ) -> (RpcClient, UnboundedReceiver<Inbound>)
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -32,16 +32,20 @@ where
         })
         .await;
     });
-    pipe::connect(|worker| run(worker, out, events, chat))
+    let chat = spec.session.is_some();
+    let version = super::version(spec);
+    pipe::connect(|worker| async move { run(worker, out, events, chat, version.await).await })
 }
 
 /// What waits for a Pi response. The value is the worker's request id.
 pub(super) enum Pending {
     Initialize(Value),
-    Switch(Value, String),
+    New(Value),
     State(Value, Option<String>),
-    Models(Value),
+    Hello(Value),
+    Levels(Value, bool),
     Commands(Value),
+    Local(Value, super::commands::Reply),
     Pick(Value),
     Picked(Value),
     Prompt {
@@ -62,8 +66,9 @@ pub(super) struct Bridge {
     pub questions: HashMap<u64, Value>,
     pub session: String,
     pub models: Models,
-    chat: bool,
-    switched: bool,
+    pub chat: bool,
+    pub version: Option<String>,
+    resumed: bool,
     pub turn: Option<Turn>,
     pub check_at: Option<Instant>,
     pub abort_at: Option<Instant>,
@@ -74,6 +79,7 @@ async fn run(
     pi: UnboundedSender<String>,
     mut events: UnboundedReceiver<Value>,
     chat: bool,
+    version: Option<String>,
 ) {
     let (input, output) = tokio::io::split(worker);
     let mut lines = BufReader::new(input).lines();
@@ -86,7 +92,8 @@ async fn run(
         session: String::new(),
         models: Models::default(),
         chat,
-        switched: false,
+        version,
+        resumed: false,
         turn: None,
         check_at: None,
         abort_at: None,
@@ -158,24 +165,18 @@ impl Bridge {
                 self.request(json!({"type": "get_state"}), Pending::Initialize(id));
             }
             Some("session/new") => {
-                if self.switched {
-                    self.request(
-                        json!({"type": "new_session"}),
-                        Pending::Switch(id, String::new()),
-                    );
+                if self.resumed {
+                    self.request(json!({"type": "new_session"}), Pending::New(id));
                 } else {
                     self.request(json!({"type": "get_state"}), Pending::State(id, None));
                 }
             }
             Some("session/resume") => {
-                let file = params["sessionId"].as_str().unwrap_or_default();
-                if !std::path::Path::new(file).is_absolute() {
-                    return self.fail(id, "This is not a pi session file.").await;
-                }
-                self.switched = true;
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                self.resumed = true;
                 self.request(
-                    json!({"type": "switch_session", "sessionPath": file}),
-                    Pending::Switch(id, file.into()),
+                    json!({"type": "get_state"}),
+                    Pending::State(id, Some(session.into())),
                 );
             }
             Some("session/close") => self.answer(id, json!({})).await,
@@ -209,90 +210,60 @@ impl Bridge {
             Pending::Clear => self.abort(),
             Pending::Abort => {}
             Pending::Idle => self.idle(ok, data).await,
+            Pending::Local(id, reply) => self.local_reply(id, reply, &event).await,
             Pending::Commands(id) => self.opened(id, data).await,
+            Pending::Levels(id, opening) => {
+                self.models.reported_levels(data);
+                if opening {
+                    self.request(json!({"type": "get_commands"}), Pending::Commands(id));
+                } else {
+                    self.answer(id, json!({"configOptions": self.models.options()}))
+                        .await;
+                }
+            }
             Pending::Initialize(id)
-            | Pending::Switch(id, _)
+            | Pending::New(id)
             | Pending::State(id, _)
-            | Pending::Models(id)
+            | Pending::Hello(id)
             | Pending::Pick(id)
             | Pending::Picked(id)
                 if !ok =>
             {
                 self.fail(id, why).await;
             }
-            Pending::Initialize(id) => {
-                let hello = json!({
-                    "protocolVersion": 2,
-                    "info": {"name": "pi-rpc", "title":"pi"},
-                    "capabilities":{"session":{"prompt":{"image":{}}}},
-                    "authMethods":[{"methodId":"login", "type":"terminal", "name":"Sign in to pi",
-                        "description":"Type /login in pi."}]
-                });
-                self.answer(id, hello).await;
-            }
-            Pending::Switch(id, path) => {
+            Pending::Initialize(id) => self.initialize(id, data).await,
+            Pending::Hello(id) => self.hello(id, data).await,
+            Pending::New(id) => {
                 if data["cancelled"] == true {
                     return self.fail(id, "pi cancelled the change of session.").await;
                 }
-                self.request(
-                    json!({"type": "get_state"}),
-                    Pending::State(id, (!path.is_empty()).then_some(path)),
-                );
+                self.request(json!({"type": "get_state"}), Pending::State(id, None));
             }
             Pending::State(id, expected) => {
-                let file = data["sessionFile"].as_str().unwrap_or_default();
-                if expected.is_some_and(|path| path != file) {
-                    return self.fail(id, "pi opened another session.").await;
+                let session = data["sessionId"].as_str().unwrap_or_default();
+                // --session-id creates an empty session if the file is gone.
+                // Let the worker open a new one with the earlier messages.
+                if expected.is_some_and(|wanted| {
+                    wanted != session || data["messageCount"].as_u64().unwrap_or_default() == 0
+                }) {
+                    return self
+                        .fail(id, "pi could not reopen this conversation.")
+                        .await;
                 }
-                self.session = if self.chat {
-                    file.into()
-                } else {
-                    "probe".into()
-                };
-                self.models.state(data);
-                self.request(json!({"type": "get_available_models"}), Pending::Models(id));
-            }
-            Pending::Models(id) => {
-                if let Err(why) = self.models.read(data) {
-                    return self.fail(id, why).await;
+                if session.is_empty() {
+                    return self.fail(id, "pi did not name a session.").await;
                 }
-                if self.session.is_empty() {
-                    return self.fail(id, "pi did not name a session file.").await;
+                if self.models.signed_out() {
+                    return self
+                        .fail(id, "pi has no signed-in provider. Run pi and use /login.")
+                        .await;
                 }
-                self.request(json!({"type": "get_commands"}), Pending::Commands(id));
+                self.session = session.into();
+                self.levels(id, data, true);
             }
             // A model change also changes thinking. Ask for both again.
             Pending::Pick(id) => self.request(json!({"type": "get_state"}), Pending::Picked(id)),
-            Pending::Picked(id) => {
-                self.models.state(data);
-                self.answer(id, json!({"configOptions": self.models.options()}))
-                    .await;
-            }
+            Pending::Picked(id) => self.levels(id, data, false),
         }
-    }
-
-    async fn opened(&mut self, id: Value, data: &Value) {
-        let mut commands =
-            vec![json!({"name": "compact", "description": "Compact the conversation"})];
-        for command in data["commands"].as_array().into_iter().flatten() {
-            if let Some(name) = command["name"].as_str().filter(|name| *name != "compact") {
-                commands.push(json!({"name": name, "description": command["description"]}));
-            }
-        }
-        if !self.chat
-            && let Some(size) = self.models.window
-        {
-            self.update(json!({"sessionUpdate": "usage_update", "size": size}))
-                .await;
-        }
-        self.update(
-            json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}),
-        )
-        .await;
-        self.answer(
-            id,
-            json!({"sessionId": self.session, "configOptions": self.models.options()}),
-        )
-        .await;
     }
 }

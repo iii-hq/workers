@@ -34,6 +34,7 @@ pub(super) struct Models {
     list: Vec<Value>,
     current: String,
     thinking: String,
+    reported: Option<Vec<&'static str>>,
     pub window: Option<u64>,
 }
 
@@ -43,10 +44,23 @@ impl Models {
             return Err("pi did not return a model list.");
         };
         self.list = list.iter().filter(|m| name(m).is_some()).cloned().collect();
-        if self.list.is_empty() {
-            return Err("pi has no signed-in provider. Run pi and use /login.");
+        if !list.is_empty() && self.list.is_empty() {
+            return Err("pi did not name any of its models.");
         }
         Ok(())
+    }
+
+    pub fn signed_out(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn reported_levels(&mut self, data: &Value) {
+        self.reported = data["levels"].as_array().map(|list| {
+            LEVELS
+                .into_iter()
+                .filter(|level| list.iter().any(|choice| choice == *level))
+                .collect()
+        });
     }
 
     pub fn changed(&self, state: &Value) -> bool {
@@ -55,6 +69,7 @@ impl Models {
     }
 
     pub fn state(&mut self, state: &Value) {
+        self.reported = None;
         self.current = name(&state["model"]).unwrap_or_default();
         self.thinking = state["thinkingLevel"].as_str().unwrap_or_default().into();
         self.window = state["model"]["contextWindow"].as_u64();
@@ -86,7 +101,9 @@ impl Models {
     }
 
     fn levels(&self) -> Vec<&'static str> {
-        self.find(&self.current).map(levels).unwrap_or_default()
+        self.reported
+            .clone()
+            .unwrap_or_else(|| self.find(&self.current).map(levels).unwrap_or_default())
     }
 
     pub fn pick(&self, params: &Value) -> Option<Value> {

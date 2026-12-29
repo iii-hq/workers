@@ -728,8 +728,7 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
-        // Cleared when this computer's Codex is missing or too old for it:
-        // the adapter brings its own.
+        // Keep the setting for reuse, even if this launch falls back.
         let mut route = self.manager.route(&self.entry);
         let app_server = route.direct;
         let (process, inbound, opened, folder) = loop {
@@ -755,7 +754,12 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
-            let (process, mut inbound) = match route.spawn(&spec) {
+            let resume = self.row.acp_session_id.as_deref().filter(|_| {
+                self.row.fingerprint == entry.fingerprint()
+                    && self.row.home.as_deref() == self.placed.folder()
+                    && !self.moved(cwd)
+            });
+            let (process, mut inbound) = match route.spawn_at(&spec, resume) {
                 Ok(spawned) => spawned,
                 // Not there, or not one this computer can run.
                 Err(_) if route.direct.is_some() => {
@@ -911,7 +915,7 @@ impl Turn {
 
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
     /// the row names when the agent can resume or load it, else a new one,
-    /// which the last value tells. `direct`: through Codex's app server.
+    /// which the last value tells. `direct`: through a built-in bridge.
     /// What that says isn't kept once the setting is off, for an agent whose
     /// turns the adapter runs from then on.
     async fn open(
@@ -923,10 +927,7 @@ impl Turn {
         direct: bool,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
-        let mut fingerprint = self.entry.fingerprint();
-        if process.pi_rpc {
-            fingerprint = format!("pi-rpc-{fingerprint}");
-        }
+        let fingerprint = self.entry.fingerprint();
         let mut values = AgentCache::new(&fingerprint);
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;

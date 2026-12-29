@@ -23,21 +23,29 @@ struct Real {
 }
 
 impl Real {
+    async fn rpc() -> Self {
+        let mut options = acp_client::manager::ManagerOptions::default();
+        options.run.idle = Some(Duration::from_secs(2));
+        let placeholder = support::fake_agent::Scripted::new(json!({}));
+        let s = pi_rpc::start(placeholder, options).await;
+        let row = &s.manager.list().await.agents[0];
+        assert_eq!(row.state, "ready", "{row:?}");
+        assert!(
+            s.manager.cache("pi").await.unwrap().direct,
+            "pi fell back to its adapter"
+        );
+        ask_open_echo(&s.host);
+        Self {
+            s,
+            agent: "pi-rpc".into(),
+            folders: tempfile::tempdir().unwrap(),
+        }
+    }
+
     async fn boot() -> Self {
         let agent = std::env::var("REAL_AGENT").expect("real-agents.sh names the program");
         if agent == "pi-rpc" {
-            let mut options = acp_client::manager::ManagerOptions::default();
-            options.run.idle = Some(Duration::from_secs(2));
-            let placeholder = support::fake_agent::Scripted::new(json!({}));
-            let s = pi_rpc::start(placeholder, options).await;
-            let row = &s.manager.list().await.agents[0];
-            assert_eq!(row.state, "ready", "{row:?}");
-            ask_open_echo(&s.host);
-            return Self {
-                s,
-                agent,
-                folders: tempfile::tempdir().unwrap(),
-            };
+            return Self::rpc().await;
         }
         let entry = match agent.as_str() {
             "pi" => json!({"command": "pi-acp", "args": [], "env": {"PI_SKIP_VERSION_CHECK": "1"}}),
@@ -271,18 +279,18 @@ async fn pi_rpc_steers_stops_and_resumes_the_same_conversation() {
     real.say(("old", "one"), &folder, "remember the marker", false)
         .await;
     assert!(shown("old").contains("Marker saved."), "{}", shown("old"));
-    let file = || {
+    let session_id = || {
         s.host
             .state_value(acp_client::runtime::SESSION_SCOPE, "old")
             .unwrap()["acp_session_id"]
             .clone()
     };
-    let saved = file();
-    assert!(Path::new(saved.as_str().unwrap()).is_file());
+    let saved = session_id();
+    assert!(saved.as_str().is_some_and(|id| !id.is_empty()));
     pi_rpc::idle(s).await;
     real.say(("old", "two"), &folder, "which marker?", false)
         .await;
-    assert_eq!(file(), saved);
+    assert_eq!(session_id(), saved);
     assert!(shown("old").contains("Marker found."), "{}", shown("old"));
 
     for session in ["steer", "stop"] {
@@ -306,5 +314,48 @@ async fn pi_rpc_steers_stops_and_resumes_the_same_conversation() {
             );
         }
     }
+    s.manager.shutdown().await;
+}
+
+/// pi-acp must find a session it did not create. After it writes a
+/// message, direct pi must be able to find that same session again.
+#[tokio::test]
+#[ignore = "needs both real programs: tests/real-agents.sh pinned pi"]
+async fn a_real_session_survives_both_switches() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("pi") {
+        return;
+    }
+    let real = Real::rpc().await;
+    real.on("manual");
+    let s = &real.s;
+    let folder = real.folder("both", json!({}));
+    real.say(("both", "a"), &folder, "remember the marker", false)
+        .await;
+    let session = || {
+        s.host
+            .state_value(acp_client::runtime::SESSION_SCOPE, "both")
+            .unwrap()["acp_session_id"]
+            .clone()
+    };
+    let id = session();
+    for (turn, on) in [("b", false), ("c", true)] {
+        let config = json!({"pi_rpc":on,"login_shell_path":false});
+        s.manager
+            .apply_config(acp_client::config::RawConfig::from_value(&config))
+            .await;
+        eventually("the other program answered", || async {
+            s.manager
+                .cache("pi")
+                .await
+                .is_some_and(|cache| cache.direct == on)
+        })
+        .await;
+        real.say(("both", turn), &folder, "which marker?", false)
+            .await;
+        assert_eq!(session(), id);
+    }
+    let shown = json!(s.host.transcript("both")).to_string();
+    assert_eq!(shown.matches("Marker found.").count(), 2, "{shown}");
+    assert!(!shown.contains("no_resume"), "{shown}");
     s.manager.shutdown().await;
 }

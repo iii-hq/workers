@@ -558,7 +558,7 @@ impl Manager {
         agent_session_id: &str,
         cwd: &str,
     ) -> Loaded {
-        let mut route = self.route(entry);
+        let mut route = self.import_route(entry);
         if let Some(missing) = route.blocked() {
             return Loaded::Failed(missing.to_string());
         }

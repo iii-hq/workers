@@ -184,7 +184,7 @@ async fn run(
         }
         cache.direct = route.direct.is_some();
         if cache.direct {
-            // It lists no commands, so the adapter's don't stay either.
+            // A bridge that lists none should not keep the adapter's.
             cache.available_commands.get_or_insert_default();
         }
         if route.is_pi() && outcome.is_ok() {
