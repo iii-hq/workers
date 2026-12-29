@@ -145,6 +145,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: it puts a background command
+            // in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",

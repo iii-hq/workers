@@ -363,6 +363,7 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::background::read",
             "shell::background::stop",
             "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.

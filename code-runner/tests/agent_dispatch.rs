@@ -45,6 +45,7 @@ const FORBIDDEN: &[&str] = &[
     "acp-x::background::stop",
     "iii::background::list",
     "iii::background::stop",
+    "harness::background::on-job-changed",
     "shell::background::list",
     "shell::background::read",
     "shell::background::stop",
