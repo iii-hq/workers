@@ -204,6 +204,8 @@ interface MessageListProps {
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
   workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  /** Another number opens the headline's picker. */
+  workingDirOpenRequest?: number
   workingDirPending?: boolean
   /** The chat has nothing in it yet and is the person's to start. */
   welcome?: boolean
@@ -575,6 +577,7 @@ export function MessageList({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
   workingDirPending,
   welcome,
   defaultOpenCalls,
@@ -1700,6 +1703,7 @@ export function MessageList({
             defaultWorkingDir,
             worktreePicker,
             workingDirNoProject,
+            workingDirOpenRequest,
             workingDirPending,
             welcome,
           },
@@ -2671,6 +2675,7 @@ export function resolveEmptyState(
     | 'defaultWorkingDir'
     | 'worktreePicker'
     | 'workingDirNoProject'
+    | 'workingDirOpenRequest'
     | 'workingDirPending'
     | 'welcome'
   >,

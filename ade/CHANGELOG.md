@@ -38,6 +38,11 @@
   logo, the headline and the line under it. The project's name opens the project picker, on a phone
   too, and "or start without a project" stands under it. The composer starts a little over the
   middle and keeps its place whatever appears under it.
+- **A new chat has one quiet row under its message box,** on a phone too: the machine when there are
+  several, the branch, and the permissions. The row above the box is gone there, since the headline
+  names the project, or it is in the row while there is no project yet. With the first message the
+  row goes, and the permissions are where they were: in the box, on a phone behind the "+".
+  "Change folder" in the palette opens the headline's picker.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

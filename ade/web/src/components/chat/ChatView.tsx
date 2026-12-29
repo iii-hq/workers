@@ -17,6 +17,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { useNoProjects } from '@/components/projects/NoProjectsHero'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -3800,6 +3801,7 @@ export function ChatView({
       conversation.workingDir,
       conversation.workingDirPrefilled,
       conversation.workingDirAwaits,
+      workingDirEnabled,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
@@ -4592,6 +4594,12 @@ export function ChatView({
     !!projectControls &&
     (folderRow || folderInPane)
   const [folderRequest, setFolderRequest] = useState<FolderRequest>()
+  const noProjects = useNoProjects(conversation.id)
+  const [headlineRequest, setHeadlineRequest] = useState(0)
+  const openInHeadline = useCallback(
+    () => setHeadlineRequest((seq) => seq + 1),
+    [],
+  )
   const askFolder = useCallback(
     (part: FolderRequest['part']) => {
       if (folderRow) {
@@ -5496,6 +5504,7 @@ export function ChatView({
                           defaultWorkingDir={defaultWorkingDir}
                           worktreePicker={worktreePicker}
                           workingDirNoProject={workingDirNoProject}
+                          workingDirOpenRequest={headlineRequest}
                           workingDirPending={draftFolderPending}
                           welcome={
                             !readOnly && freshChat && !transcriptLoadFailed
@@ -5794,6 +5803,8 @@ export function ChatView({
                 workingDirError={folderError}
                 folderRow={folderRow}
                 folderRequest={folderRequest}
+                folderInRow={noProjects}
+                openInHeadline={openInHeadline}
                 defaultWorkingDir={defaultWorkingDir}
                 onWorkingDirChange={handleWorkingDirChange}
                 worktreePicker={worktreePicker}

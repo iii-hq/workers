@@ -200,7 +200,13 @@ it('shows a sub-agent its own project and never moves it when the folder is gone
 })
 
 it('gives a new chat whose folder is gone the default one', async () => {
-  await open({ ...conversation(), draft: true, started: undefined })
+  // Only filled in, not picked.
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   await act(async () => {
     await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
   })
@@ -230,7 +236,13 @@ it('starts a new chat in the default folder, also when it has started meanwhile'
         )
       }),
   )
-  await open({ ...conversation(), draft: true, started: undefined })
+  // Only filled in, not picked.
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   let sent: Promise<void> | undefined
   await act(async () => {
     sent = mocks.composerSubmit?.({ text: 'hello', attachments: [] })
@@ -256,7 +268,13 @@ it('asks for a new chat too when there is no default folder', async () => {
     status: 'recovered',
     path: null,
   })
-  await open({ ...conversation(), draft: true, started: undefined })
+  // Only filled in, not picked.
+  await open({
+    ...conversation(),
+    draft: true,
+    started: undefined,
+    workingDirPrefilled: true,
+  })
   await act(async () => {
     await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
   })

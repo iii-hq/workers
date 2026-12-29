@@ -17,9 +17,9 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 
 /** No project and no folder yet, and nobody has said "without one" either. */
-function useNoProjects(chatId: string | undefined): boolean {
+export function useNoProjects(chatId: string | undefined): boolean {
   const ctx = useConversationsCtxOptional()
-  const enabled = ctx?.shellAvailable === true && ctx.backend.id === 'real'
+  const enabled = ctx?.shellAvailable === true && ctx.backend?.id === 'real'
   const { available, loaded, error, projects } = useChatProjects(enabled)
   const none = enabled && available && loaded && !error && projects.length === 0
   const [noFolders, setNoFolders] = useState(false)

@@ -69,6 +69,8 @@ export interface EmptyStateProps {
   worktreePicker?: DirectoryPickerProps['worktrees']
   /** The picker's "No project" row, for a chat that has not started. */
   workingDirNoProject?: DirectoryPickerProps['noProject']
+  /** Another number opens the picker (the palette's "Change folder"). */
+  workingDirOpenRequest?: number
   /** The folder a new chat starts in is still being looked up. */
   workingDirPending?: boolean
   /**
@@ -89,6 +91,7 @@ type HeadlineProps = Pick<
   | 'defaultWorkingDir'
   | 'worktreePicker'
   | 'workingDirNoProject'
+  | 'workingDirOpenRequest'
 >
 
 const HARNESS_INSTALL_COMMAND = 'iii call compose::add worker=harness'
@@ -171,6 +174,7 @@ export function EmptyState({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
   workingDirPending,
   welcome = true,
   wrapHero = (hero) => hero,
@@ -210,6 +214,7 @@ export function EmptyState({
                 defaultWorkingDir={defaultWorkingDir}
                 worktreePicker={worktreePicker}
                 workingDirNoProject={workingDirNoProject}
+                workingDirOpenRequest={workingDirOpenRequest}
               />,
             )
           ) : (
@@ -262,6 +267,7 @@ function WelcomeHeadline({
   defaultWorkingDir,
   worktreePicker,
   workingDirNoProject,
+  workingDirOpenRequest,
 }: HeadlineProps) {
   const newChatMode = useNewChatMode()
   const named = Boolean(workingDir)
@@ -274,6 +280,7 @@ function WelcomeHeadline({
       defaultDir={defaultWorkingDir}
       worktrees={worktreePicker}
       noProject={workingDirNoProject}
+      openRequest={workingDirOpenRequest}
       triggerAppearance="inline"
       emptyLabel={workingDirPending ? 'Project' : 'Choose a project'}
     />

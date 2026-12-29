@@ -159,7 +159,8 @@ async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
   await settle()
 }
 
-const row = () => host.querySelector('.composer-tray')
+/** Under the box in a new chat, on top of it after that. */
+const row = () => host.querySelector('.composer-tray, .composer-context-row')
 const notice = () => host.querySelector('[data-missing-folder]')
 const editor = () => host.querySelector<HTMLElement>('.composer-editor')
 const folderNamed = (name: string) =>
