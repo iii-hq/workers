@@ -1774,6 +1774,7 @@ impl FsBackend for HostFsBackend {
             // directory form this is the walk that previously stalled the
             // executor; the recursive=false-on-dir guard and the io errors
             // keep the same S-codes they had on the executor.
+            let walked = recursive && matches!(source, SedSource::Dir(_));
             let files: Vec<String> = match source {
                 SedSource::Files(fs) => fs,
                 SedSource::Dir(root) => {
@@ -1818,7 +1819,14 @@ impl FsBackend for HostFsBackend {
                 if let Some(own) = &own
                     && own.holds(&lexical_operand_with(f, scope_root_canon.as_deref()), false)
                 {
-                    return Err(FsError::new("S220", own_files_refusal(f)));
+                    let mut refusal = own_files_refusal(f);
+                    if walked {
+                        refusal.push_str(
+                            " The other files here are yours to change: pass a narrower path, or \
+                             an include_glob such as *.md that leaves iii's own out.",
+                        );
+                    }
+                    return Err(FsError::new("S220", refusal));
                 }
                 let canon = confine_path_with_scope_root(
                     f,
@@ -2671,6 +2679,33 @@ mod tests {
         let settings = dir.path().join("config/default-database.yaml");
         let (_, text) = &before[&settings];
         assert_eq!(std::fs::read_to_string(&settings).ok(), *text);
+    }
+
+    /// A refused `sed` of a whole folder says that a smaller one may run, and
+    /// it does; one that names the file has nothing to leave out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_folder_sed_says_how_to_leave_own_files_out() {
+        use crate::filesystem_access::fixture;
+        let dir = fixture::project();
+        let h = stub_backend(HostFsConfig::default()).in_project(dir.path());
+        let sed = async |mut args: serde_json::Value| {
+            args["pattern"] = "manual".into();
+            args["replacement"] = "x".into();
+            let scope = fixture::agent(dir.path(), &[], crate::fs::FsBoundary::Workspace);
+            args["fs_scope"] = serde_json::json!(scope);
+            h.sed(serde_json::from_value(args).unwrap()).await
+        };
+        let whole = serde_json::json!({ "path": ".", "recursive": true });
+        let refused = sed(whole.clone()).await.unwrap_err().message;
+        assert!(refused.contains("include_glob"), "{refused}");
+        let named = serde_json::json!({ "files": ["config/default-harness.yaml"] });
+        let refused = sed(named).await.unwrap_err().message;
+        assert!(!refused.contains("include_glob"), "{refused}");
+
+        let mut narrowed = whole;
+        narrowed["include_glob"] = serde_json::json!(["*.md"]);
+        assert_eq!(sed(narrowed).await.unwrap().total_replacements, 1);
     }
 
     #[test]

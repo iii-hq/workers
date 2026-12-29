@@ -3655,6 +3655,7 @@ pub(crate) mod tests {
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
+            ("configuration::set", json!(["default-approval-gate", {}])),
         ] {
             for namespace in [None, Some("other")] {
                 // No engine is connected: a refusal must not wait on a dispatch.

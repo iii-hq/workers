@@ -196,8 +196,9 @@
   inside), and in `data/` the chat projects, the saved folders, `state/`,
   `session-manager/`, `queue/`, `shell/` and `configuration/`. A delete, move or
   chmod of `config/`, `data/` or the whole project folder is refused as well,
-  and a recursive `sed` that would reach one of them changes nothing. The answer
-  is `C220`/`S220`, opens no card and tells the agent what to ask the person.
+  and a recursive `sed` that would reach one of them changes nothing and asks for
+  a narrower `path` or an `include_glob`. The answer is `C220`/`S220`, opens no
+  card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
 - **A `C211` from `coder::*` names where the protected paths are listed.**

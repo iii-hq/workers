@@ -1132,10 +1132,15 @@ async fn chain_post_turn(
                 binding.result_into.as_deref().unwrap_or("/value"),
                 result.clone(),
             );
-            match invoker
-                .invoke_value(binding, HookPoint::PostTurn.input_name(), payload)
-                .await
-            {
+            let refused = crate::limits::persons_only_without_folder(&binding.target, &payload);
+            let answer = match refused {
+                Some(reason) => Err(reason),
+                None => {
+                    let point = HookPoint::PostTurn.input_name();
+                    invoker.invoke_value(binding, point, payload).await
+                }
+            };
+            match answer {
                 Ok(response) => match validation_verdict(&response) {
                     Some(true) => {}
                     Some(false) => {
@@ -2274,6 +2279,38 @@ mod tests {
         assert_eq!(outcome.decision, ChainDecision::Deny);
         assert_eq!(outcome.prompt.as_deref(), Some("Only 4 rows."));
         assert_eq!(invoker.calls()[0].1["value"], json!({ "rows": 4 }));
+    }
+
+    /// A validator is a call an observer delivers: it changes nothing that only
+    /// a person changes, whether the template says it or the turn's result, and
+    /// writes no file, since it carries no folder.
+    #[tokio::test]
+    async fn a_template_validator_changes_nothing_that_only_a_person_changes() {
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let file = json!({ "files": [{ "path": "a.md", "content": "x" }] });
+        for (target, template, into, result, called) in [
+            ("configuration::set", gate.clone(), "/value", json!({}), 0),
+            ("configuration::set", json!({}), "", gate, 0),
+            (
+                "state::set",
+                json!({}),
+                "",
+                json!(["approval_settings", "s_1", {}]),
+                0,
+            ),
+            ("coder::create-file", file, "/value", json!({}), 0),
+            ("fp::pipe", json!({ "through": [] }), "", json!([[]]), 0),
+            ("fp::pipe", json!({ "through": [] }), "/value", json!([]), 1),
+        ] {
+            let invoker = Scripted::new(&[]);
+            let mut validator = binding(target, 0);
+            validator.functions = None;
+            validator.payload = Some(template);
+            validator.result_into = Some(into.into());
+            let input = json!({ "point": "post_turn", "session_id": "s_1", "result": result });
+            run_chain(HookPoint::PostTurn, &invoker, vec![validator], input).await;
+            assert_eq!(invoker.calls().len(), called, "{target}");
+        }
     }
 
     fn ids_of(calls: &[(String, Value)]) -> Vec<&str> {

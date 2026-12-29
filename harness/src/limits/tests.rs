@@ -746,10 +746,91 @@ fn persons_own_calls() -> Vec<(&'static str, Value)> {
             SHELL,
             json!({ "command": "iii", "args": ["call", "state::set", "scope=approval_settings"] }),
         ),
+        ("harness::folders::upsert", json!({ "path": "/x" })),
+        ("harness::folders::delete", json!({ "path": "/x" })),
+        // What no agent calls itself, no other call makes for it.
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "approval::set-mode", "data": { "session_id": MAIN } }),
+        ),
+        (
+            "fp::batch",
+            json!({ "calls": [step("harness::function::resolve", json!({}))] }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call approval::set-mode mode=full" }),
+        ),
+    ]
+}
+
+/// Calls whose fields stand in the order the worker knows, without a name.
+fn calls_by_place() -> Vec<(&'static str, Value)> {
+    let gate = json!(["default-approval-gate", { "mode": "full" }]);
+    let state = json!(["approval_settings", MAIN, {}]);
+    let steps = json!([{ "function": LOOK, "payload": {} }]);
+    let written = json!([{ "kind": "host" }, "notes/a.md", "x", "0644", false]);
+    vec![
+        ("configuration::set", gate.clone()),
+        ("laptop::configuration::set", gate.clone()),
+        ("state::set", state.clone()),
+        ("shell::fs::write", written),
+        ("coder::move", json!([[{ "from": "a", "to": "b" }]])),
+        (SHELL, json!(["ls", ["-la"]])),
+        ("fp::pipe", json!([steps])),
+        ("fp::batch", json!([steps])),
+        (
+            "fp::batch",
+            json!({ "calls": [step("state::set", state.clone())] }),
+        ),
+        ("fp::batch", json!({ "calls": [[null, "state::set", {}]] })),
+        ("fp::pipe", json!({ "through": [["state::set", {}]] })),
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "configuration::set", "data": gate }),
+        ),
+        ("queue::enqueue", json!(["default", LOOK, {}, "m1"])),
+        ("bridge.invoke", json!([LOOK, {}])),
+        ("cron::schedules::create", json!({ "target": [LOOK] })),
+        (
+            SHELL,
+            json!({ "command": "iii", "args": ["call", "state::set", "--json", state.to_string()] }),
+        ),
+    ]
+}
+
+/// A file write reaches the ide with the conversation's folder on it only as
+/// the agent's own call, or as a step of its own pipe or batch.
+fn writes_without_the_folder() -> Vec<(&'static str, Value)> {
+    let files = json!({ "files": [{ "path": "notes/a.md", "content": "x" }] });
+    let queued = |id: &str| json!({ "function_id": id, "data": {} });
+    vec![
+        (
+            "engine::queue::enqueue",
+            json!({ "function_id": "coder::create-file", "data": files }),
+        ),
+        ("queue::enqueue", queued("coder::delete-file")),
+        ("queue::enqueue", queued("laptop::shell::fs::write")),
+        ("queue::enqueue", queued("shell::fs::mv")),
+        ("queue::enqueue", queued("shell::turns::revert")),
+        (
+            "queue::enqueue",
+            json!({
+                "function_id": "fp::batch",
+                "data": { "calls": [step("coder::create-file", files.clone())] },
+            }),
+        ),
+        ("bridge.invoke", queued("coder::update-file")),
+        (
+            SHELL,
+            json!({ "command": "iii call shell::fs::rm path=notes" }),
+        ),
     ]
 }
 
 /// The person answers no card about these, since the answer is always no.
+/// Neither about a call these limits could not read, or one that would write
+/// files without the conversation's folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_person_changes_projects_and_permission_settings() {
     let (fake, mut turn) = limited().await;
@@ -757,11 +838,15 @@ async fn only_a_person_changes_projects_and_permission_settings() {
     let ask = json!({ "allow": [], "ask": ["*"] });
     for functions in [Value::Null, from_chats(), all, ask] {
         turn.options.functions = serde_json::from_value(functions.clone()).unwrap();
-        for (function, args) in persons_own_calls() {
+        let nested = [calls_by_place(), writes_without_the_folder()].concat();
+        for (function, args) in persons_own_calls().into_iter().chain(nested) {
             for namespace in ["default", "other"] {
-                let args = args.clone();
-                let outcome = called_in(&fake.deps, &turn, function, namespace, args, true).await;
-                assert!(denied(&outcome), "{functions} {function}: {outcome:?}");
+                let given = args.clone();
+                let outcome = called_in(&fake.deps, &turn, function, namespace, given, true).await;
+                assert!(
+                    denied(&outcome),
+                    "{functions} {function} {args}: {outcome:?}"
+                );
             }
         }
     }
@@ -797,6 +882,23 @@ async fn only_a_person_changes_projects_and_permission_settings() {
             ] }),
         ),
         (SHELL, json!({ "command": "iii compose status | cat" })),
+        ("harness::folders::list", json!({})),
+        // The folder is on these: on the call, and from it on each step.
+        ("coder::create-file", json!({ "files": [] })),
+        (
+            "fp::batch",
+            json!({ "calls": [step("coder::create-file", json!({ "files": [] }))] }),
+        ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "coder::read-file" }),
+        ),
+        // Anybody's own function may take a list.
+        (LOOK, json!([1, 2])),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "shop::refund", "data": [1, 2] }),
+        ),
     ] {
         let outcome = called(&fake.deps, &turn, function, args.clone()).await;
         assert!(runs(&outcome), "{function} {args}: {outcome:?}");

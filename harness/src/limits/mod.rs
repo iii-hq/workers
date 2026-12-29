@@ -135,6 +135,26 @@ fn writes_state(function_id: &str) -> bool {
         .is_some_and(|function| !["get", "list", "list_keys", "entries"].contains(&function))
 }
 
+/// Whether `function_id` changes files through the ide. One that is added there
+/// counts until it is listed here among those that only read.
+fn writes_files(function_id: &str) -> bool {
+    const CODER: [&str; 7] = [
+        "info",
+        "read-file",
+        "search",
+        "list-folder",
+        "tree",
+        "list-templates",
+        "change-diff",
+    ];
+    let is_not = |family: &str, reads: &[&str]| {
+        function_of(family, function_id).is_some_and(|function| !reads.contains(&function))
+    };
+    is_not("coder::", &CODER)
+        || is_not("shell::fs::", &["ls", "stat", "grep", "read"])
+        || function_of("shell::turns::", function_id) == Some("revert")
+}
+
 /// Why a call that would write what this harness and approval-gate keep of
 /// their conversations is refused, whatever the policy says: with it an agent
 /// writes itself another policy, or the person's yes.
@@ -170,12 +190,20 @@ fn is_permission_entry(id: &str) -> bool {
 
 /// Why no agent makes this call, whatever its policy says and whoever would
 /// allow it: it changes what only a person changes, in the console. In every
-/// namespace: another one's harness answers to the same person.
+/// namespace: another one's harness answers to the same person. A payload that
+/// can't be read for that ([`judged::by_place`]) is refused too.
 fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
+    if judged::by_place(function_id, payload) {
+        return Some(format!(
+            "{function_id} was not called: write what it is given, and each call in it, as an \
+             object with its fields by name, not as a list."
+        ));
+    }
     let is = |family: &str, functions: &[&str]| {
         function_of(family, function_id).is_some_and(|function| functions.contains(&function))
     };
-    let what = if function_of("harness::projects::", function_id).is_some_and(|f| f != "list") {
+    let changes = |family| function_of(family, function_id).is_some_and(|f| f != "list");
+    let what = if changes("harness::projects::") || changes("harness::folders::") {
         "the chat projects".to_string()
     } else if is("harness::chat-settings::", &["set"]) {
         "the Chat settings".to_string()
@@ -200,13 +228,22 @@ fn persons_own(function_id: &str, payload: &Value) -> Option<String> {
 /// [`persons_own`], of the call and of every call its payload names plainly.
 /// For each conversation, with limits or without.
 pub(crate) fn persons_only(function_id: &str, payload: &Value) -> Option<String> {
+    refused(function_id, payload, true)
+}
+
+/// [`persons_only`], of a call that carries no folder: a validator's.
+pub(crate) fn persons_only_without_folder(function_id: &str, payload: &Value) -> Option<String> {
+    refused(function_id, payload, false)
+}
+
+fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String> {
     let namespace = &crate::clients::engine::resolve_namespace(function_id, None);
     let call = Called {
         function_id,
         namespace,
         payload,
     };
-    judged::persons_only(call, 0)
+    judged::persons_only(call, in_folder, 0)
 }
 
 /// What no agent calls, whatever it would give it.

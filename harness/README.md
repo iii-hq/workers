@@ -1450,12 +1450,20 @@ Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
 `include_internal: true`). Agents may call `harness::projects::list` by id;
 the writes are denied to them, whatever their policy and approvals say. So are
-`harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
+those of `harness::folders`, `harness::chat-settings::set`, `harness::filesystem::grant`, the configuration
 worker's writes on the entries `approval-gate`, `harness` and `harness-chat`
 of any namespace, and state writes in the scopes `harness_*` and `approval_*`:
-a person changes those, in the console. A call an observer delivers and one
-named inside another (a pipe, a batch, a schedule, a queued message, a bridge,
-a plain `iii call` in iii's shell) are held to the same.
+a person changes those, in the console. A call an observer delivers, a
+post-turn validator's too, and one named inside another (a pipe, a batch, a
+schedule, a queued message, a bridge, a plain `iii call` in iii's shell) are
+held to the same.
+
+A call named inside another is refused as well when no agent makes it itself
+(`approval::*`), and when it writes files (`coder::*`, `shell::fs::*`,
+`shell::turns::revert`) anywhere but in a step of the agent's own `fp::pipe` or
+`fp::batch`: only these carry the chat's folder on. `configuration::*`,
+`state::*`, `coder::*`, `shell::*` and the calls that make others are read by
+the names of their fields, so a payload that is a list is refused.
 
 A conversation belongs to a project through `metadata.project_id`; `"none"`
 keeps it out on purpose. `bring_existing` stamps the root conversations whose

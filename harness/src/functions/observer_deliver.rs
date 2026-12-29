@@ -1879,6 +1879,11 @@ mod tests {
                 "fp::pipe",
                 json!({ "through": [{ "function": "state::set", "payload": scope }] }),
             ),
+            // An event that is a list, as the whole payload.
+            ("configuration::set", json!(["default-harness", {}])),
+            ("state::set", json!(["approval_settings", "s", {}])),
+            ("shell::fs::write", json!([{ "kind": "host" }, "a.md", "x"])),
+            ("fp::pipe", json!([[{ "function": "shell::fs::rm" }]])),
         ] {
             let call = call_target(&deps, &binding, target, payload.clone());
             let delivered = tokio::time::timeout(std::time::Duration::from_millis(100), call);

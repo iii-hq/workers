@@ -180,7 +180,10 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 functions, and no approval changes that. The same for
 `harness::filesystem::grant` and for `configuration::set` (`register`,
 `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
-`harness-chat`: tell the person what to change in the console.
+`harness-chat`: tell the person what to change in the console. Write files with
+your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
+`fp::batch`; from a queued message, a bridge or `iii call` in a shell it is
+refused.
 
 Internal — the harness drives these; never call them directly:
 `harness::turn` (the durable loop step), `harness::function::call` /

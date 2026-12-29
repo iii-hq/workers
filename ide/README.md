@@ -151,12 +151,12 @@ The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `she
 - `workspace`: `coder::*`, `shell::fs::*` and an exec `cwd` stay inside `root` plus `grants` (`C220`/`S220` for a path in an allowed root but outside the session, `C215`/`S215` otherwise).
 - `configured_roots`: `root` only anchors relative paths and is the default exec `cwd`; `fs.host_roots` is the jail.
 
-**What only a person changes.** With a `fs_scope`, every call that writes a file (`coder::*`, `shell::fs::*`, `shell::turns::revert`) leaves iii's own files in the folder it runs in alone, whatever `root`, `grants` and `boundary` are:
+**What only a person changes.** An agent's calls that write files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) leave iii's own files in the folder it runs in alone, whatever `root`, `grants` and `boundary` are:
 
 - in `config/`, the permission and Chat settings: the entries `approval-gate`, `harness` and `harness-chat`, by their name alone or after `<namespace>-`. The `id` in a file counts as well as its name, as for the engine;
 - in `data/`: `harness-projects.json`, `harness-folders.json`, `state/`, `session-manager/`, `queue/`, `shell/` and `configuration/`.
 
-A delete, a move or a chmod of a folder that holds one of them is refused too. The answer is `C220`/`S220` without a folder request, so there is no card, and it tells the agent what to ask the person. The other settings files in `config/`, reads, and calls without a `fs_scope` (the IDE page, the console) are as before.
+A delete, a move or a chmod of a folder that holds one of them is refused too. The answer is `C220`/`S220` without a folder request, so there is no card, and it tells the agent what to ask the person. A recursive `shell::fs::sed` over such a folder needs a narrower `path` or an `include_glob`. The other settings files in `config/`, reads, and what a person does in the IDE page and the console are as before.
 
 What a host `shell::exec`/`exec_bg` process writes is a separate switch: with `fs.exec_confinement: landlock`, a scoped exec may write only under `root`, `grants`, the root's git dir and `fs.exec_writable`, in either mode. Reads stay open, and setuid binaries do not work in a confined exec. Without Landlock the exec fails closed with `S222`. Unscoped execs (the console terminal, other workers) and sandbox targets are never confined.
 

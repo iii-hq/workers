@@ -83,10 +83,8 @@ fn is_permission_entry(id: &str) -> bool {
 /// An agent's file calls leave them alone, whatever its folder and its grants
 /// are. Other settings files in `config/` stay the agent's to edit.
 ///
-/// shortcut: a folder moved by a setting (`projects_file_path`, the engine's
-/// configuration directory, a worker's data folder), an entry with a
-/// `config_name` of its own, and an older name cut at 47 characters are not
-/// known here; read them from the settings when somebody needs it.
+/// shortcut: only the default places and names are known here; read them from
+/// the settings when somebody needs it.
 pub struct OwnFiles {
     /// Kept whole, with everything in them.
     kept: Vec<PathBuf>,
