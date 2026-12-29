@@ -17,6 +17,9 @@
   that is read, and at the bottom of the screen while that chat is out of sight.
   Speed and volume change what is heard at once, on every voice, without making
   the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Pause and stop on the lock screen.** While something is read aloud, a phone's lock screen and a
+  computer's media panel show it with pause, go on and stop. They say "Reading aloud", never what is
+  read. It needs a browser with the Media Session API.
 - **The word you hear lights up.** While a reply, a selection or a voice chat is
   read in the chat, its words light up one after another and the chat goes
   along; a click on a word reads on from there. A long reply is read in clips of

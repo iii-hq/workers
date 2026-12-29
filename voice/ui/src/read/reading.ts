@@ -6,6 +6,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { speak } from '../lib/client'
+import { showOnLockScreen } from '../lib/lock-screen'
 import { BrowserPlayback } from '../lib/playback'
 import { readingSettings, subscribeReading } from '../lib/reading-settings'
 import type { PreparedSpeech } from '../lib/streaming-speech'
@@ -31,9 +32,11 @@ export class Reading {
     }
     sound()
     const settings = subscribeReading(sound)
+    const leaveLockScreen = showOnLockScreen(this.playback, () => this.stop())
     this.detach = () => {
       follow()
       settings()
+      leaveLockScreen()
     }
   }
 

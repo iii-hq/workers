@@ -688,6 +688,8 @@ The chat footer has three independent controls:
 - **Read aloud** reads the last final assistant reply, in clips of whole
   sentences of at most 600 characters (or the configured speech cap, whichever
   is smaller), with one clip made ahead.
+  While it reads, a phone's lock screen and a computer's media panel have pause,
+  go on and stop too, without saying what is read.
 - **Read selection** appears when you highlight a passage in this conversation's
   messages. It reads only that passage, not selections in other panes or forms.
   The Voice → Read aloud text area also supports selecting only a passage.
