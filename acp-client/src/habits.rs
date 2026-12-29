@@ -28,13 +28,21 @@ pub(crate) struct Habits {
     /// It drops a `session/cancel` that comes before it began the prompt, and
     /// runs the turn to its end.
     pub(crate) drops_early_cancel: bool,
-    /// After a stop its next answer can belong to the message before, so the
-    /// conversation goes on in a new process.
-    pub(crate) ends_with_a_stop: bool,
+    pub(crate) after_stop: AfterStop,
     /// It keeps the steps of a conversation in a database of its own, which
     /// says more about a prompt's end than its answer does ([`Watch`]).
     keeps_steps: bool,
     pub(crate) modes: Modes,
+}
+
+/// What to do once the cancelled prompt has answered.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AfterStop {
+    Keep,
+    /// Antigravity's next answer can belong to the message before.
+    Restart,
+    /// fx stops waiting for reports on cancel. Close stops the sub-agents.
+    CloseAndRestart,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -79,7 +87,7 @@ const NONE: Habits = Habits {
     models_come_late: false,
     names_missing_model: false,
     drops_early_cancel: false,
-    ends_with_a_stop: false,
+    after_stop: AfterStop::Keep,
     keeps_steps: false,
     modes: CODEX,
 };
@@ -87,7 +95,7 @@ const NONE: Habits = Habits {
 /// It reports a model before one is set, and the first prompt then fails.
 const ANTIGRAVITY: Habits = Habits {
     writes: &[OptionKind::Model],
-    ends_with_a_stop: true,
+    after_stop: AfterStop::Restart,
     keeps_steps: true,
     ..NONE
 };
@@ -97,6 +105,7 @@ const ANTIGRAVITY: Habits = Habits {
 /// person's own for every new session, their terminal's included: those get
 /// only what the person picks.
 const FX: Habits = Habits {
+    after_stop: AfterStop::CloseAndRestart,
     writes: &[OptionKind::Mode],
     // `code` has fx review its own calls.
     modes: Modes {

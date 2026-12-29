@@ -186,6 +186,15 @@ impl Between {
 }
 
 impl Live {
+    /// The process stops even if the agent refuses or never answers.
+    pub(crate) async fn close_session(&mut self) {
+        if self.values.caps.close && !self.process.rpc.is_closed() {
+            let params = json!({"sessionId": self.acp_session_id});
+            let close = self.process.rpc.request("session/close", params);
+            let _ = timeout(CLOSE_TIMEOUT, close).await;
+        }
+    }
+
     /// The process in `slot` stops: what the agent said between turns
     /// closes, and every sub-agent still working ends as lost. It stays in
     /// `slot` until only the kill is left, so a caller aborted meanwhile
@@ -322,10 +331,8 @@ async fn read(
     }
     // A turn that wakes the task from here on starts its own process at once.
     drop(ending);
-    if idled && live.values.caps.close && !live.process.rpc.is_closed() {
-        let params = json!({"sessionId": live.acp_session_id});
-        let close = live.process.rpc.request("session/close", params);
-        let _ = timeout(CLOSE_TIMEOUT, close).await;
+    if idled {
+        live.close_session().await;
     }
     Live::stop(&mut Some(live), timings.stop_grace).await;
 }

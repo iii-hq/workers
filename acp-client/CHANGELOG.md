@@ -338,6 +338,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   server's sentence. When the database can't be read, the log says why.
 - **After a stop, Antigravity answers the next message, not the one before.**
   It goes on in a new process, in the same session where it can open that again.
+- **Stop reaches the sub-agents of fx.** After fx answers the cancelled
+  prompt, the worker closes the session where supported and stops the
+  process. The next message reopens the same session when fx can.
 - **A picture's file is the one that was attached.** The app also sends an image
   to show, which may be a smaller copy, and that one was saved under the
   picture's name. The agent's file is now the original. The image's own bytes are

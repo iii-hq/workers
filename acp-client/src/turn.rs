@@ -19,7 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, Habits, Modes};
+use crate::habits::{self, AfterStop, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::limits::{self, Said};
@@ -2274,8 +2274,13 @@ impl Turn {
         }
         if kill_at.is_some() {
             // The row keeps the agent session: the next turn opens it again.
-            if Habits::of(&self.entry).ends_with_a_stop {
-                self.stop_live(slot).await;
+            match Habits::of(&self.entry).after_stop {
+                AfterStop::Keep => {}
+                AfterStop::Restart => self.stop_live(slot).await,
+                AfterStop::CloseAndRestart => {
+                    live.close_session().await;
+                    self.stop_live(slot).await;
+                }
             }
             return Ok(StopReason::Aborted);
         }
