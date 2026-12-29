@@ -6,10 +6,7 @@ use super::{
 const MARK: &str = "part";
 
 /// The parts of the console that come in more than one look.
-const PARTS: [(&str, &str); 2] = [
-    ("console-model-picker", "Model picker"),
-    ("console-chat-list", "Chat list"),
-];
+const PARTS: [(&str, &str); 1] = [("console-chat-list", "Chat list")];
 
 // One entry per part, so two devices can change different ones at once. The
 // looks aren't listed here: workers bring some, and come and go.

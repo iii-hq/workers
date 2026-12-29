@@ -44,10 +44,9 @@
   stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
   the ADE's own list and back. Workers: `host.chat.registerList`; the console's rows and its
   headings, which fold, are theirs to place. Without such a worker nothing changes.
-- **Which look of a part is drawn is one entry in `configuration`,** so every device follows. The
-  entries are `console-model-picker` and `console-chat-list`: `ade:NAME` for one of the console's
-  own looks, `WORKER/ID` for a worker's, `null` while none was chosen. A worker's look chosen on
-  another device asks once before it is drawn on this one.
+- **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device
+  follows: `ade:own` for the console's own, `WORKER/ID` for a worker's, `null` while none was
+  chosen. A worker's list chosen on another device asks once before it is drawn on this one.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

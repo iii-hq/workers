@@ -6,7 +6,6 @@ import {
 
 /** The entries that say which look of a part is drawn (parts.rs). */
 export const partEntries = {
-  modelPicker: 'console-model-picker',
   chatList: 'console-chat-list',
 } as const
 

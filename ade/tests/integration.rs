@@ -218,6 +218,33 @@ async fn engine_ready(client: &IIIClient, max: Duration) -> bool {
     false
 }
 
+/// Start the worker. A second start in the same dir goes on in the same log.
+fn spawn_worker(dir: &Path, engine_url: &str, config_id: &str, http_port: u16) -> Child {
+    let log = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("ade.log"))
+        .expect("create the worker log");
+    Command::new(env!("CARGO_BIN_EXE_ade"))
+        .args([
+            "--url",
+            engine_url,
+            "--config",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/config.yaml"),
+            "--http-port",
+            &http_port.to_string(),
+            "--http-host",
+            "127.0.0.1",
+        ])
+        .current_dir(dir)
+        .env("III_CONFIG_NAME", config_id)
+        .env("III_COMPOSE_DIR", dir)
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .expect("start the ade worker")
+}
+
 async fn boot() -> Option<Harness> {
     let source = match engine_source() {
         Ok(source) => source,
@@ -237,30 +264,10 @@ async fn boot() -> Option<Harness> {
         },
     };
 
-    let worker_bin = env!("CARGO_BIN_EXE_ade");
-    let config_path = format!("{}/config.yaml", env!("CARGO_MANIFEST_DIR"));
     let config_id = format!("console-integration-{}", Uuid::new_v4());
     let http_port = free_port();
     let rebound_http_port = free_port();
-    let worker_log = std::fs::File::create(dir.join("ade.log")).expect("create the worker log");
-    let worker = Command::new(worker_bin)
-        .args([
-            "--url",
-            &engine_url,
-            "--config",
-            &config_path,
-            "--http-port",
-            &http_port.to_string(),
-            "--http-host",
-            "127.0.0.1",
-        ])
-        .current_dir(&dir)
-        .env("III_CONFIG_NAME", &config_id)
-        .env("III_COMPOSE_DIR", &dir)
-        .stdout(Stdio::null())
-        .stderr(worker_log)
-        .spawn()
-        .expect("start the ade worker");
+    let worker = spawn_worker(&dir, &engine_url, &config_id, http_port);
 
     let client = register_worker(&engine_url, InitOptions::default());
     let harness = Harness {
@@ -860,6 +867,69 @@ async fn console_assets_served(client: &IIIClient) {
 /// content fetch) reaches that observer alone, and reaches it in the shape
 /// of every other call of the function: the envelope for a default
 /// observer, the same envelope with only `output` for a `capture: [output]` one.
+/// One call of the engine's configuration worker.
+async fn configuration(client: &IIIClient, function: &str, payload: Value) -> Result<Value, Error> {
+    client
+        .call(CallRequest {
+            function_id: format!("configuration::{function}"),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+}
+
+/// The entry that says which chat list is drawn: registered by the worker
+/// itself, and not reset when a new one registers it again.
+#[tokio::test]
+async fn the_chosen_chat_list_outlives_a_restart_of_the_worker() {
+    if !in_private_home("the_chosen_chat_list_outlives_a_restart_of_the_worker") {
+        return;
+    }
+    let Some(mut harness) = boot().await else {
+        return;
+    };
+    let get = json!({ "id": "console-chat-list", "raw": true });
+    let set = |value: Value| json!({ "id": "console-chat-list", "value": value });
+    let client = &harness.client;
+
+    let first = configuration(client, "get", get.clone())
+        .await
+        .expect("the worker registered the entry");
+    // An engine that was running already can have a choice from before.
+    if harness.engine.is_some() {
+        assert_eq!(first["value"], Value::Null);
+    }
+    configuration(client, "set", set(json!("chat-lists/focus")))
+        .await
+        .expect("store a choice");
+
+    let _ = harness.worker.kill();
+    let _ = harness.worker.wait();
+    harness.worker = spawn_worker(
+        &harness.dir,
+        &harness.engine_url,
+        &harness.config_id,
+        harness.http_port,
+    );
+    assert!(
+        wait_for_listen(harness.http_port, Duration::from_secs(20)).await,
+        "the second worker never listened"
+    );
+
+    for wrong in [json!("focus"), json!("a/b/c"), json!(1)] {
+        let answer = configuration(client, "set", set(wrong.clone())).await;
+        assert!(answer.is_err(), "{wrong} was stored");
+    }
+    let kept = configuration(client, "get", get)
+        .await
+        .expect("read the choice");
+    assert_eq!(kept["value"], json!("chat-lists/focus"));
+    configuration(client, "set", set(Value::Null))
+        .await
+        .expect("take the choice back");
+}
+
 #[tokio::test]
 async fn a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event() {
     if !in_private_home("a_call_for_one_observer_reaches_it_alone_in_the_shape_of_every_event") {

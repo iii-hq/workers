@@ -9,7 +9,7 @@ import {
   storePartChoice,
 } from './part-entries'
 
-const id = partEntries.modelPicker
+const id = partEntries.chatList
 const ours = { id, metadata: { iii_console: 'part' } }
 
 it("reads the console's own looks and a worker's, and nothing else", () => {
