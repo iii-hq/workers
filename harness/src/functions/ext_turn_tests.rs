@@ -5164,6 +5164,24 @@ mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
 
+/// Ends the turn `turn_id` hours ago, with 216k tokens in the window.
+async fn long_and_cold(stack: &Stack, turn_id: &str) {
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn_id, "kind": "progress",
+            "context": { "used": 216_000, "size": 1_000_000 }
+        })),
+    )
+    .await
+    .unwrap();
+    complete_turn(stack, turn_id).await;
+    let key = (SCOPE.to_string(), "s1".to_string());
+    let mut data = stack.data.lock().unwrap();
+    let record = data.state.get_mut(&key).unwrap();
+    record["ended_at"] = json!(record["ended_at"].as_i64().unwrap() - 3 * 3_600_000);
+}
+
 // Prevents: a message that asked to compact first running on the whole
 // conversation because the agent's own compaction was not waited for, or an
 // agent that cannot compact losing the message.
@@ -5178,7 +5196,7 @@ async fn a_message_waits_behind_the_compaction_it_asked_for() {
                 "capabilities":{"compact":takes_compact}}),
         );
         let first = send_text(&stack, "hello").await;
-        complete_turn(&stack, &first.turn_id).await;
+        long_and_cold(&stack, &first.turn_id).await;
         let ran = || -> Vec<String> {
             let turns = stack.calls("acp-fake::harness::turn");
             let text = |turn: &Value| turn["message"]["content"][0]["text"].clone();
@@ -5269,6 +5287,31 @@ async fn an_agents_conversation_somebody_went_on_with_is_not_compacted() {
         };
         assert_eq!(turns[1]["message"]["content"][0]["text"], ran, "{case}");
     }
+}
+
+// Prevents: a history given up on the word of a page that was behind, for an
+// agent that never told how long the conversation is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_conversation_of_unknown_size_stays_whole() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().describe.insert(
+        "acp-fake".into(),
+        json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+            "capabilities":{"compact":true}}),
+    );
+    let first = send_text(&stack, "hello").await;
+    complete_turn(&stack, &first.turn_id).await;
+    let sent = handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "And the docs.",
+            "options": { "compact_first": true } })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent.queued, None);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[1]["message"]["content"][0]["text"], "And the docs.");
 }
 
 // Prevents: the agent compacting twice when the message is `/compact` itself.
