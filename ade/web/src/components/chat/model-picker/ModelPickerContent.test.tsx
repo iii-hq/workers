@@ -82,23 +82,23 @@ const open = (over: Partial<ModelPickerContentProps> = {}) =>
   act(async () =>
     root.render(
       <PickerLookContext value={look}>
-       <TooltipProvider>
-        <ModelPickerContent
-          activeInstanceId="iii"
-          model="openai::luna"
-          instanceEntries={entries}
-          modelOptionsByInstance={optionsOf()}
-          favorites={[]}
-          onToggleFavorite={onStar}
-          onInstanceModelChange={onPick}
-          onRequestClose={onClose}
-          onFocusEffort={onFocusEffort}
-          onOpenProviderSetup={onSetup}
-          searchInputRef={searchRef}
-          docked
-          {...over}
-        />
-       </TooltipProvider>
+        <TooltipProvider>
+          <ModelPickerContent
+            activeInstanceId="iii"
+            model="openai::luna"
+            instanceEntries={entries}
+            modelOptionsByInstance={optionsOf()}
+            favorites={[]}
+            onToggleFavorite={onStar}
+            onInstanceModelChange={onPick}
+            onRequestClose={onClose}
+            onFocusEffort={onFocusEffort}
+            onOpenProviderSetup={onSetup}
+            searchInputRef={searchRef}
+            docked
+            {...over}
+          />
+        </TooltipProvider>
       </PickerLookContext>,
     ),
   )
@@ -155,269 +155,273 @@ afterEach(async () => {
 })
 
 describe.each(BOTH)('in the look %s', (drawn) => {
-beforeEach(() => {
-  look = drawn
-})
-
-describe('the tabs', () => {
-  it('opens on the chat’s harness, and on the favorites once one can be picked', async () => {
-    await open()
-    expect(rows()).toEqual(['openai::luna', 'openai::astra', 'Show more'])
-    await act(async () => root.unmount())
-    root = createRoot(host)
-    await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
-    expect(rows()).toEqual(['codex::sol'])
+  beforeEach(() => {
+    look = drawn
   })
 
-  it('looking at another harness picks nothing, its model does', async () => {
-    await open()
-    await tab('Codex')
-    expect(rows()).toEqual(['codex::astra', 'codex::sol'])
-    expect(onPick).not.toHaveBeenCalled()
-    await click('[data-model-option="codex::sol"]')
-    expect(onPick).toHaveBeenCalledWith('acp-codex', 'codex::sol')
-  })
-
-  it('leads to what a signed-out harness needs', async () => {
-    await open()
-    await tab('Grok')
-    expect(get('[data-provider-setup]').textContent).toContain('Sign in first')
-    await click('[data-provider-setup] button')
-    // Whoever opens it closes the picker, where that is needed.
-    expect(onClose).not.toHaveBeenCalled()
-    expect(onSetup).toHaveBeenCalledWith('acp-grok')
-  })
-
-  it('keeps a harness the chat can’t go to shut, and says why', async () => {
-    await open({
-      favorites: [favorite('acp-codex', 'codex::sol')],
-      getInstanceDisabledReason: (entry) =>
-        entry.instanceId === 'acp-codex' ? 'This chat can’t switch yet' : null,
+  describe('the tabs', () => {
+    it('opens on the chat’s harness, and on the favorites once one can be picked', async () => {
+      await open()
+      expect(rows()).toEqual(['openai::luna', 'openai::astra', 'Show more'])
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
+      expect(rows()).toEqual(['codex::sol'])
     })
-    expect(rows()[0]).toBe('openai::luna')
-    const codex = get('[aria-label="Codex: This chat can’t switch yet"]')
-    await act(async () => codex.click())
-    expect(rows()[0]).toBe('openai::luna')
-    await type('sol')
-    expect(rows()).toEqual([])
-  })
 
-  it('says that a list is still being read, instead of that there is none', async () => {
-    await open({
-      modelOptionsByInstance: new Map([['iii', III]]),
-      loadingInstanceIds: new Set(['acp-codex']),
+    it('looking at another harness picks nothing, its model does', async () => {
+      await open()
+      await tab('Codex')
+      expect(rows()).toEqual(['codex::astra', 'codex::sol'])
+      expect(onPick).not.toHaveBeenCalled()
+      await click('[data-model-option="codex::sol"]')
+      expect(onPick).toHaveBeenCalledWith('acp-codex', 'codex::sol')
     })
-    await tab('Codex')
-    expect(host.textContent).toContain('Loading models…')
-  })
-})
 
-describe('the rows', () => {
-  it('puts starred models first and keeps an older one that is starred', async () => {
-    await open({
-      favorites: [favorite('iii', 'openai::relic')],
-      getInstanceDisabledReason: (entry) =>
-        entry.instanceId === 'iii' ? null : 'no',
-    })
-    expect(rows()).toEqual(['openai::relic', 'openai::luna', 'openai::astra'])
-  })
-
-  it('folds older models away, open from the start for a chat on one', async () => {
-    await open()
-    const fold = [...host.querySelectorAll<HTMLElement>('[role="option"]')].at(
-      -1,
-    )
-    await act(async () => fold?.click())
-    expect(rows()).toContain('openai::relic')
-    await act(async () => root.unmount())
-    root = createRoot(host)
-    await open({ model: 'openai::relic' })
-    expect(rows().slice(-2)).toEqual(['openai::relic', 'Show less'])
-  })
-
-  it('stars without picking', async () => {
-    await open()
-    await click('[data-model-option="openai::astra"] [data-model-star]')
-    expect(onStar).toHaveBeenCalledWith('iii', 'openai::astra')
-    expect(onPick).not.toHaveBeenCalled()
-  })
-
-  it('lists backends under headings, the chat’s open, one that is away with its reason', async () => {
-    const iii = providerInstanceEntry(
-      harness('iii', 'iii'),
-      {
-        models: [
-          model('a::1', 'One', { subProvider: 'Acme' }),
-          model('b::1', 'Two', { subProvider: 'Borealis' }),
-        ],
-        state: 'ready',
-        subProviders: [
-          { name: 'Acme' },
-          { name: 'Borealis' },
-          { name: 'Dune', unavailableReason: 'No key yet' },
-        ],
-      },
-      'iii',
-    )
-    await open({
-      model: 'a::1',
-      instanceEntries: [iii],
-      modelOptionsByInstance: optionsOf([iii]),
-    })
-    expect(rows()).toEqual([
-      'Acme1 model',
-      'a::1',
-      'Borealis1 model',
-      'DuneUnavailableNo key yet',
-    ])
-    // The heading says it already. A search has no headings, so there it stands
-    // under the name.
-    const providers = () =>
-      [...host.querySelectorAll('[data-model-provider]')].map(
-        (one) => one.textContent,
+    it('leads to what a signed-out harness needs', async () => {
+      await open()
+      await tab('Grok')
+      expect(get('[data-provider-setup]').textContent).toContain(
+        'Sign in first',
       )
-    expect(providers()).toEqual([])
-    await type('one')
-    expect(rows()).toEqual(['a::1'])
-    expect(providers()).toEqual(['Acme'])
+      await click('[data-provider-setup] button')
+      // Whoever opens it closes the picker, where that is needed.
+      expect(onClose).not.toHaveBeenCalled()
+      expect(onSetup).toHaveBeenCalledWith('acp-grok')
+    })
+
+    it('keeps a harness the chat can’t go to shut, and says why', async () => {
+      await open({
+        favorites: [favorite('acp-codex', 'codex::sol')],
+        getInstanceDisabledReason: (entry) =>
+          entry.instanceId === 'acp-codex'
+            ? 'This chat can’t switch yet'
+            : null,
+      })
+      expect(rows()[0]).toBe('openai::luna')
+      const codex = get('[aria-label="Codex: This chat can’t switch yet"]')
+      await act(async () => codex.click())
+      expect(rows()[0]).toBe('openai::luna')
+      await type('sol')
+      expect(rows()).toEqual([])
+    })
+
+    it('says that a list is still being read, instead of that there is none', async () => {
+      await open({
+        modelOptionsByInstance: new Map([['iii', III]]),
+        loadingInstanceIds: new Set(['acp-codex']),
+      })
+      await tab('Codex')
+      expect(host.textContent).toContain('Loading models…')
+    })
   })
 
-  const many = Array.from({ length: 2000 }, (_, n) =>
-    model(`m::${n}`, `Model ${n}`),
-  )
-  const allOf = (list = many) =>
-    act(async () => {
-      const row = [
+  describe('the rows', () => {
+    it('puts starred models first and keeps an older one that is starred', async () => {
+      await open({
+        favorites: [favorite('iii', 'openai::relic')],
+        getInstanceDisabledReason: (entry) =>
+          entry.instanceId === 'iii' ? null : 'no',
+      })
+      expect(rows()).toEqual(['openai::relic', 'openai::luna', 'openai::astra'])
+    })
+
+    it('folds older models away, open from the start for a chat on one', async () => {
+      await open()
+      const fold = [
         ...host.querySelectorAll<HTMLElement>('[role="option"]'),
-      ].find((one) => one.textContent === `All ${list.length} models`)
-      if (!row) throw new Error('no way to all of them')
-      row.click()
+      ].at(-1)
+      await act(async () => fold?.click())
+      expect(rows()).toContain('openai::relic')
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await open({ model: 'openai::relic' })
+      expect(rows().slice(-2)).toEqual(['openai::relic', 'Show less'])
     })
 
-  it('starts a long list with the starred models, then the ones used last', async () => {
-    await open({
-      model: 'm::40',
-      modelOptionsByInstance: new Map([['iii', many]]),
-      favorites: [favorite('iii', 'm::900')],
-      usedLast: [
-        favorite('acp-codex', 'codex::sol'),
-        favorite('iii', 'm::70'),
-        favorite('iii', 'm::gone'),
-        favorite('iii', 'm::900'),
-      ],
+    it('stars without picking', async () => {
+      await open()
+      await click('[data-model-option="openai::astra"] [data-model-star]')
+      expect(onStar).toHaveBeenCalledWith('iii', 'openai::astra')
+      expect(onPick).not.toHaveBeenCalled()
     })
-    // It opens on the starred ones.
-    await tab('iii')
-    const top = [
-      'm::900',
-      'm::40',
-      'm::70',
-      ...['m::0', 'm::1', 'm::2', 'm::3', 'm::4'],
-      'All 2000 models',
-    ]
-    expect(rows()).toEqual(top)
-    // The others come under them, each once, and nothing above moves.
-    await allOf()
-    expect(rows().slice(0, 10)).toEqual([...top, 'm::5'])
-    await allOf()
-    expect(rows()).toEqual(top)
-    // A search goes over all of them.
-    await type('model 1234')
-    expect(rows()).toEqual(['m::1234'])
-  })
 
-  it('keeps its rows in place after a pick, until the list is folded again', async () => {
-    const list = many.slice(0, 40)
-    const over = { modelOptionsByInstance: new Map([['iii', list]]) }
-    await open({ ...over, model: 'm::0' })
-    await allOf(list)
-    const before = rows()
-    await open({ ...over, model: 'm::30' })
-    expect(rows()).toEqual(before)
-    await allOf(list)
-    expect(rows()[0]).toBe('m::30')
-  })
-
-  it('draws a long list in part only', async () => {
-    await open({ modelOptionsByInstance: new Map([['iii', many]]) })
-    await allOf()
-    expect(rows().length).toBeGreaterThan(5)
-    expect(rows().length).toBeLessThan(100)
-  })
-})
-
-describe('search and keys', () => {
-  it('searches every harness, also by its name', async () => {
-    await open()
-    await type('codex')
-    expect(rows()).toEqual(['codex::astra', 'codex::sol'])
-    // None is open: it goes over all of them.
-    expect(
-      host.querySelector('[data-model-picker-sidebar] [aria-pressed="true"]'),
-    ).toBeNull()
-    await press('Enter')
-    expect(onPick).toHaveBeenCalledWith('acp-codex', 'codex::astra')
-  })
-
-  it('takes no model nobody chose for Enter right after opening', async () => {
-    await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
-    act(() => search().focus())
-    await press('Enter')
-    expect(onPick).not.toHaveBeenCalled()
-  })
-
-  it('picks by number, over the rows that can be picked', async () => {
-    await open({
-      getModelDisabledReason: (_, slug) =>
-        slug === 'openai::luna' ? 'No key' : null,
+    it('lists backends under headings, the chat’s open, one that is away with its reason', async () => {
+      const iii = providerInstanceEntry(
+        harness('iii', 'iii'),
+        {
+          models: [
+            model('a::1', 'One', { subProvider: 'Acme' }),
+            model('b::1', 'Two', { subProvider: 'Borealis' }),
+          ],
+          state: 'ready',
+          subProviders: [
+            { name: 'Acme' },
+            { name: 'Borealis' },
+            { name: 'Dune', unavailableReason: 'No key yet' },
+          ],
+        },
+        'iii',
+      )
+      await open({
+        model: 'a::1',
+        instanceEntries: [iii],
+        modelOptionsByInstance: optionsOf([iii]),
+      })
+      expect(rows()).toEqual([
+        'Acme1 model',
+        'a::1',
+        'Borealis1 model',
+        'DuneUnavailableNo key yet',
+      ])
+      // The heading says it already. A search has no headings, so there it stands
+      // under the name.
+      const providers = () =>
+        [...host.querySelectorAll('[data-model-provider]')].map(
+          (one) => one.textContent,
+        )
+      expect(providers()).toEqual([])
+      await type('one')
+      expect(rows()).toEqual(['a::1'])
+      expect(providers()).toEqual(['Acme'])
     })
-    act(() => search().focus())
-    await press('1', { ctrlKey: true })
-    expect(onPick).toHaveBeenCalledWith('iii', 'openai::astra')
-    await click('[data-model-option="openai::luna"]')
-    expect(onPick).toHaveBeenCalledTimes(1)
-    await press('2', { ctrlKey: true, repeat: true })
-    expect(onPick).toHaveBeenCalledTimes(1)
+
+    const many = Array.from({ length: 2000 }, (_, n) =>
+      model(`m::${n}`, `Model ${n}`),
+    )
+    const allOf = (list = many) =>
+      act(async () => {
+        const row = [
+          ...host.querySelectorAll<HTMLElement>('[role="option"]'),
+        ].find((one) => one.textContent === `All ${list.length} models`)
+        if (!row) throw new Error('no way to all of them')
+        row.click()
+      })
+
+    it('starts a long list with the starred models, then the ones used last', async () => {
+      await open({
+        model: 'm::40',
+        modelOptionsByInstance: new Map([['iii', many]]),
+        favorites: [favorite('iii', 'm::900')],
+        usedLast: [
+          favorite('acp-codex', 'codex::sol'),
+          favorite('iii', 'm::70'),
+          favorite('iii', 'm::gone'),
+          favorite('iii', 'm::900'),
+        ],
+      })
+      // It opens on the starred ones.
+      await tab('iii')
+      const top = [
+        'm::900',
+        'm::40',
+        'm::70',
+        ...['m::1999', 'm::0', 'm::1', 'm::2', 'm::3'],
+        'All 2000 models',
+      ]
+      expect(rows()).toEqual(top)
+      // The others come under them, each once, and nothing above moves.
+      await allOf()
+      expect(rows().slice(0, 10)).toEqual([...top, 'm::4'])
+      await allOf()
+      expect(rows()).toEqual(top)
+      // A search goes over all of them.
+      await type('model 1234')
+      expect(rows()).toEqual(['m::1234'])
+    })
+
+    it('keeps its rows in place after a pick, until the list is folded again', async () => {
+      const list = many.slice(0, 40)
+      const over = { modelOptionsByInstance: new Map([['iii', list]]) }
+      await open({ ...over, model: 'm::0' })
+      await allOf(list)
+      const before = rows()
+      await open({ ...over, model: 'm::30' })
+      expect(rows()).toEqual(before)
+      await allOf(list)
+      expect(rows()[0]).toBe('m::30')
+    })
+
+    it('draws a long list in part only', async () => {
+      await open({ modelOptionsByInstance: new Map([['iii', many]]) })
+      await allOf()
+      expect(rows().length).toBeGreaterThan(5)
+      expect(rows().length).toBeLessThan(100)
+    })
   })
 
-  it('goes left to the rail, right to the effort, and by shortcut to the next harness', async () => {
-    await open()
-    act(() => search().focus())
-    await press('ArrowLeft')
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('iii')
-    act(() => search().focus())
-    await press('ArrowRight')
-    expect(onFocusEffort).toHaveBeenCalled()
-    await press('ArrowDown', { ctrlKey: true, shiftKey: true })
-    expect(rows()).toEqual(['codex::astra', 'codex::sol'])
-  })
+  describe('search and keys', () => {
+    it('searches every harness, also by its name', async () => {
+      await open()
+      await type('codex')
+      expect(rows()).toEqual(['codex::astra', 'codex::sol'])
+      // None is open: it goes over all of them.
+      expect(
+        host.querySelector('[data-model-picker-sidebar] [aria-pressed="true"]'),
+      ).toBeNull()
+      await press('Enter')
+      expect(onPick).toHaveBeenCalledWith('acp-codex', 'codex::astra')
+    })
 
-  it('leaves the keys of an input method alone', async () => {
-    await open()
-    await type('astra')
-    await press('Enter', { isComposing: true })
-    await press('Escape', { isComposing: true })
-    expect(onPick).not.toHaveBeenCalled()
-    expect(onClose).not.toHaveBeenCalled()
-    await press('Escape')
-    expect(onClose).toHaveBeenCalled()
+    it('takes no model nobody chose for Enter right after opening', async () => {
+      await open({ favorites: [favorite('acp-codex', 'codex::sol')] })
+      act(() => search().focus())
+      await press('Enter')
+      expect(onPick).not.toHaveBeenCalled()
+    })
+
+    it('picks by number, over the rows that can be picked', async () => {
+      await open({
+        getModelDisabledReason: (_, slug) =>
+          slug === 'openai::luna' ? 'No key' : null,
+      })
+      act(() => search().focus())
+      await press('1', { ctrlKey: true })
+      expect(onPick).toHaveBeenCalledWith('iii', 'openai::astra')
+      await click('[data-model-option="openai::luna"]')
+      expect(onPick).toHaveBeenCalledTimes(1)
+      await press('2', { ctrlKey: true, repeat: true })
+      expect(onPick).toHaveBeenCalledTimes(1)
+    })
+
+    it('goes left to the rail, right to the effort, and by shortcut to the next harness', async () => {
+      await open()
+      act(() => search().focus())
+      await press('ArrowLeft')
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('iii')
+      act(() => search().focus())
+      await press('ArrowRight')
+      expect(onFocusEffort).toHaveBeenCalled()
+      await press('ArrowDown', { ctrlKey: true, shiftKey: true })
+      expect(rows()).toEqual(['codex::astra', 'codex::sol'])
+    })
+
+    it('leaves the keys of an input method alone', async () => {
+      await open()
+      await type('astra')
+      await press('Enter', { isComposing: true })
+      await press('Escape', { isComposing: true })
+      expect(onPick).not.toHaveBeenCalled()
+      expect(onClose).not.toHaveBeenCalled()
+      await press('Escape')
+      expect(onClose).toHaveBeenCalled()
+    })
+    it('keeps typed keys to itself, but not the palette’s', async () => {
+      await open()
+      const heard = vi.fn()
+      document.addEventListener('keydown', heard)
+      search().focus()
+      await press('k')
+      expect(heard).not.toHaveBeenCalled()
+      const mac = shortcutPlatform() === 'mac'
+      await press('k', { metaKey: mac, ctrlKey: !mac })
+      expect(heard).toHaveBeenCalledTimes(1)
+      get('[data-model-star]').focus()
+      await press('k')
+      expect(heard).toHaveBeenCalledTimes(1)
+      await press('k', { metaKey: mac, ctrlKey: !mac })
+      expect(heard).toHaveBeenCalledTimes(2)
+      document.removeEventListener('keydown', heard)
+    })
   })
-  it('keeps typed keys to itself, but not the palette’s', async () => {
-    await open()
-    const heard = vi.fn()
-    document.addEventListener('keydown', heard)
-    search().focus()
-    await press('k')
-    expect(heard).not.toHaveBeenCalled()
-    const mac = shortcutPlatform() === 'mac'
-    await press('k', { metaKey: mac, ctrlKey: !mac })
-    expect(heard).toHaveBeenCalledTimes(1)
-    get('[data-model-star]').focus()
-    await press('k')
-    expect(heard).toHaveBeenCalledTimes(1)
-    await press('k', { metaKey: mac, ctrlKey: !mac })
-    expect(heard).toHaveBeenCalledTimes(2)
-    document.removeEventListener('keydown', heard)
-  })
-})
 })

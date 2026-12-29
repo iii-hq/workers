@@ -97,132 +97,134 @@ afterEach(async () => {
 })
 
 describe.each(BOTH)('in the look %s', (drawn) => {
-beforeEach(() => {
-  look = drawn
-})
+  beforeEach(() => {
+    look = drawn
+  })
 
-it('lists the levels, marks the default and takes a pick', async () => {
-  await open()
-  expect(
-    [...host.querySelectorAll('[data-effort-level]')].map((el) =>
-      el.getAttribute('data-effort-level'),
-    ),
-  ).toEqual(['Medium', 'High', 'Extra High'])
-  expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
-  await click(get('[data-effort-level="Extra High"]'))
-  expect(chosenFor('effort')).toBe('xhigh')
-})
+  it('lists the levels, marks the default and takes a pick', async () => {
+    await open()
+    expect(
+      [...host.querySelectorAll('[data-effort-level]')].map((el) =>
+        el.getAttribute('data-effort-level'),
+      ),
+    ).toEqual(['Medium', 'High', 'Extra High'])
+    expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
+    await click(get('[data-effort-level="Extra High"]'))
+    expect(chosenFor('effort')).toBe('xhigh')
+  })
 
-it('prints what must be known of a level under it, and only there', async () => {
-  const words = 'Keep working on long-running tasks'
-  await open([
-    {
-      id: 'effort',
-      label: 'Reasoning',
-      type: 'select',
-      options: [
-        { id: 'ultra', label: 'Ultra', description: 'The most' },
-        { id: 'persistent', label: 'Persistent', description: words },
-      ],
-    },
-  ])
-  expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
-  const level = get('[data-effort-level="Persistent"]')
-  expect(level.ariaLabel).toBe('Persistent')
-  const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
-  // The model's own words are the tooltip, as for every level.
-  expect(said.textContent).toBe(
-    'Works by itself for hours or days. Can use a lot of your limit.',
-  )
-  expect(level.textContent).not.toContain(words)
-  // A narrow composer hides the level by this class, but never this one.
-  const onButton = () =>
-    renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
-  await click(get('[data-effort-level="Ultra"]'))
-  expect(onButton()).toContain('composer-model-effort')
-  expect(onButton()).not.toContain('level-stays')
-  await click(level)
-  expect(chosenFor('effort')).toBe('persistent')
-  expect(onButton()).toContain('Persistent')
-  expect(onButton()).toContain('data-model-picker-level-stays')
-  expect(onButton()).not.toContain('composer-model-effort')
-})
-
-it.each([
-  ['Default (Medium)', [], 'Medium'],
-  ['Default', [], ''],
-  ['High', [], 'High'],
-  // With several levels it takes the name from their bars.
-  ['Default (Medium)', ['low', 'high'], 'Medium'],
-  ['Default', ['low', 'high'], ''],
-])(
-  'the button calls the level "%s" beside %j "%s"',
-  async (label, more, said) => {
+  it('prints what must be known of a level under it, and only there', async () => {
+    const words = 'Keep working on long-running tasks'
     await open([
       {
         id: 'effort',
         label: 'Reasoning',
         type: 'select',
         options: [
-          { id: 'default', label, isDefault: true },
-          ...more.map((id) => ({ id, label: id })),
+          { id: 'ultra', label: 'Ultra', description: 'The most' },
+          { id: 'persistent', label: 'Persistent', description: words },
         ],
       },
     ])
-    const { suffix } = describeComposerEffort(traits, 'label', 'sm')
-    const button = document.createElement('div')
-    button.innerHTML = renderToStaticMarkup(suffix)
-    expect(button.textContent).toBe(said)
-    // No bars either, which would call an unknown default the lowest level.
-    expect(button.childElementCount).toBe(said ? 1 : 0)
-  },
-)
+    expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
+    const level = get('[data-effort-level="Persistent"]')
+    expect(level.ariaLabel).toBe('Persistent')
+    const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
+    // The model's own words are the tooltip, as for every level.
+    expect(said.textContent).toBe(
+      'Works by itself for hours or days. Can use a lot of your limit.',
+    )
+    expect(level.textContent).not.toContain(words)
+    // A narrow composer hides the level by this class, but never this one.
+    const onButton = () =>
+      renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
+    await click(get('[data-effort-level="Ultra"]'))
+    expect(onButton()).toContain('composer-model-effort')
+    expect(onButton()).not.toContain('level-stays')
+    await click(level)
+    expect(chosenFor('effort')).toBe('persistent')
+    expect(onButton()).toContain('Persistent')
+    expect(onButton()).toContain('data-model-picker-level-stays')
+    expect(onButton()).not.toContain('composer-model-effort')
+  })
 
-it('has Ultracode and Fast a click away', async () => {
-  await open()
-  const hand = () => handOf(look, (one) => document.querySelector(one))
-  await click(hand().toggle('Ultracode', true))
-  await click(hand().fast('Fast Mode'))
-  expect(chosenFor('ultracode')).toBe(true)
-  expect(chosenFor('fastMode')).toBe(true)
-  expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
-    'Ultracode',
+  it.each([
+    ['Default (Medium)', [], 'Medium'],
+    ['Default', [], ''],
+    ['High', [], 'High'],
+    // With several levels it takes the name from their bars.
+    ['Default (Medium)', ['low', 'high'], 'Medium'],
+    ['Default', ['low', 'high'], ''],
+  ])(
+    'the button calls the level "%s" beside %j "%s"',
+    async (label, more, said) => {
+      await open([
+        {
+          id: 'effort',
+          label: 'Reasoning',
+          type: 'select',
+          options: [
+            { id: 'default', label, isDefault: true },
+            ...more.map((id) => ({ id, label: id })),
+          ],
+        },
+      ])
+      const { suffix } = describeComposerEffort(traits, 'label', 'sm')
+      const button = document.createElement('div')
+      button.innerHTML = renderToStaticMarkup(suffix)
+      expect(button.textContent).toBe(said)
+      // No bars either, which would call an unknown default the lowest level.
+      expect(button.childElementCount).toBe(said ? 1 : 0)
+    },
   )
-  await click(hand().toggle('Ultracode', false))
-  expect(chosenFor('ultracode')).toBe(false)
-})
 
-it('draws an option it has never heard of', async () => {
-  await open()
-  const mode = get('[aria-label="Mode: Ask first"]')
-  expect(mode.textContent).toContain('Ask first')
-  const hand = handOf(look, (one) => document.querySelector(one))
-  await click(hand.toggle('Show thinking', true))
-  expect(chosenFor('thinkingNotes')).toBe(true)
-})
+  it('has Ultracode and Fast a click away', async () => {
+    await open()
+    const hand = () => handOf(look, (one) => document.querySelector(one))
+    await click(hand().toggle('Ultracode', true))
+    await click(hand().fast('Fast Mode'))
+    expect(chosenFor('ultracode')).toBe(true)
+    expect(chosenFor('fastMode')).toBe(true)
+    expect(describeComposerEffort(traits, 'label', 'sm').detail).toContain(
+      'Ultracode',
+    )
+    await click(hand().toggle('Ultracode', false))
+    expect(chosenFor('ultracode')).toBe(false)
+  })
 
-it('moves by arrows and by a letter', async () => {
-  await open()
-  const press = (key: string) =>
-    act(async () => {
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent('keydown', { key, bubbles: true }),
-      )
-    })
-  act(() => get('[data-effort-level="Medium"]').focus())
-  await press('ArrowDown')
-  expect(document.activeElement?.getAttribute('data-effort-level')).toBe('High')
-  await press('e')
-  expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
-    'Extra High',
-  )
-})
+  it('draws an option it has never heard of', async () => {
+    await open()
+    const mode = get('[aria-label="Mode: Ask first"]')
+    expect(mode.textContent).toContain('Ask first')
+    const hand = handOf(look, (one) => document.querySelector(one))
+    await click(hand.toggle('Show thinking', true))
+    expect(chosenFor('thinkingNotes')).toBe(true)
+  })
 
-it('says so when there is nothing to choose', async () => {
-  await open([])
-  expect(host.textContent).toContain('No effort levels')
-  expect(host.querySelector('[role="radiogroup"]')).toBeNull()
-})
+  it('moves by arrows and by a letter', async () => {
+    await open()
+    const press = (key: string) =>
+      act(async () => {
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true }),
+        )
+      })
+    act(() => get('[data-effort-level="Medium"]').focus())
+    await press('ArrowDown')
+    expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
+      'High',
+    )
+    await press('e')
+    expect(document.activeElement?.getAttribute('data-effort-level')).toBe(
+      'Extra High',
+    )
+  })
+
+  it('says so when there is nothing to choose', async () => {
+    await open([])
+    expect(host.textContent).toContain('No effort levels')
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+  })
 })
 
 it('draws as many bars as there are levels', async () => {

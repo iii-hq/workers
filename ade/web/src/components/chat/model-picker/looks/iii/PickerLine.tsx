@@ -90,7 +90,7 @@ export function PickerLine({
     <>
       <svg
         ref={svgRef}
-        aria-hidden
+        aria-hidden="true"
         data-picker-line
         className="group/line pointer-events-none absolute inset-0 size-full fill-none stroke-current text-ink/60"
         strokeWidth={1.25}

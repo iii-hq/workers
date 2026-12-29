@@ -29,7 +29,10 @@ pub async fn register_model_picker(iii: &IIIClient) -> Result<(), String> {
         .as_array()
         .ok_or("missing configuration list")?;
     if config_id() == ID || !can_register(ID, KIND, registered) {
-        tracing::warn!(id = ID, "model picker preference unavailable: configuration id already in use");
+        tracing::warn!(
+            id = ID,
+            "model picker preference unavailable: configuration id already in use"
+        );
         return Ok(());
     }
     ensure_configuration(iii, entry()).await

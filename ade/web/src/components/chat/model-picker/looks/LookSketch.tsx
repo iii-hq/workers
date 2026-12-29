@@ -7,7 +7,7 @@ export function LookSketch({ look }: { look: PickerLookId }) {
   return (
     <svg
       viewBox="0 0 96 56"
-      aria-hidden
+      aria-hidden="true"
       className="h-14 w-24 rounded-sm bg-popover ring-1 ring-popover-edge"
       fill="currentColor"
     >
@@ -15,9 +15,15 @@ export function LookSketch({ look }: { look: PickerLookId }) {
         <>
           {ROWS.map((y, row) => (
             <g key={y} opacity={0.35}>
-              {row === 2 ? null : <rect x="8" y={y} width="15" height="2.5" rx="1" />}
-              {row === 0 ? null : <rect x="36" y={y} width="18" height="2.5" rx="1" />}
-              {row === 1 ? null : <rect x="72" y={y} width="14" height="2.5" rx="1" />}
+              {row === 2 ? null : (
+                <rect x="8" y={y} width="15" height="2.5" rx="1" />
+              )}
+              {row === 0 ? null : (
+                <rect x="36" y={y} width="18" height="2.5" rx="1" />
+              )}
+              {row === 1 ? null : (
+                <rect x="72" y={y} width="14" height="2.5" rx="1" />
+              )}
             </g>
           ))}
           <rect x="8" y="34" width="15" height="2.5" rx="1" />

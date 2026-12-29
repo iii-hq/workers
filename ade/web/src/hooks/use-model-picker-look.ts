@@ -5,7 +5,10 @@ import {
   rememberedPickerLook,
   rememberPickerLook,
 } from '@/lib/model-picker-look'
-import { isPickerLookConfiguration, PICKER_LOOK_ENTRY } from '@/lib/model-picker-look-entry'
+import {
+  isPickerLookConfiguration,
+  PICKER_LOOK_ENTRY,
+} from '@/lib/model-picker-look-entry'
 import { subscribeObserved } from '@/lib/observe-events'
 import {
   getConfiguration,

@@ -34,7 +34,10 @@ export function LevelRow(props: LevelRowProps) {
         </span>
       ) : null}
       {props.note ? (
-        <span id={noteId} className="w-full pl-6 font-normal text-ink-faint text-xs">
+        <span
+          id={noteId}
+          className="w-full pl-6 font-normal text-ink-faint text-xs"
+        >
           {props.note}
         </span>
       ) : null}

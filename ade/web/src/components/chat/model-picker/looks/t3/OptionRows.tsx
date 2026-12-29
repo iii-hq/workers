@@ -6,12 +6,7 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { ChevronRight as ChevronRightIcon } from '@iii-workers/icons'
-import {
-  type ComponentProps,
-  use,
-  useRef,
-  useState,
-} from 'react'
+import { type ComponentProps, use, useRef, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,

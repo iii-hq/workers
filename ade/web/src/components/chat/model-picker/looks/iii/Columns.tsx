@@ -36,34 +36,43 @@ export function Columns({ picker }: { picker: Picker }) {
             {...picker.list}
             className="pb-2"
             renderItem={(key, index) => {
-            const row = picker.rowOf(key)
-            switch (row?.kind) {
-              case 'older':
-                return (
-                  <LegacySectionRow
-                    index={index}
-                    rowKey={key}
-                    isExpanded={row.isExpanded}
-                  />
-                )
-              case 'all':
-                return (
-                  <AllModelsRow
-                    index={index}
-                    rowKey={key}
-                    isExpanded={row.isExpanded}
-                    count={row.count}
-                  />
-                )
-              case 'section':
-                return (
-                  <SubProviderSectionRow index={index} section={row.section} />
-                )
-              case 'model':
-                return <ModelListRow index={index} {...row} mixed={picker.isSearching || isStarred} />
-              default:
-                return null
-            }
+              const row = picker.rowOf(key)
+              switch (row?.kind) {
+                case 'older':
+                  return (
+                    <LegacySectionRow
+                      index={index}
+                      rowKey={key}
+                      isExpanded={row.isExpanded}
+                    />
+                  )
+                case 'all':
+                  return (
+                    <AllModelsRow
+                      index={index}
+                      rowKey={key}
+                      isExpanded={row.isExpanded}
+                      count={row.count}
+                    />
+                  )
+                case 'section':
+                  return (
+                    <SubProviderSectionRow
+                      index={index}
+                      section={row.section}
+                    />
+                  )
+                case 'model':
+                  return (
+                    <ModelListRow
+                      index={index}
+                      {...row}
+                      mixed={picker.isSearching || isStarred}
+                    />
+                  )
+                default:
+                  return null
+              }
             }}
           />
           <ModelPickerProviderNotices

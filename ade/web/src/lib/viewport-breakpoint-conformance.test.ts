@@ -84,22 +84,35 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: 'phone chrome: the levels start under the models',
   },
-  'components/chat/model-picker/looks/iii/ModelListRow.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/looks/iii/ModelListRow.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
   'components/chat/model-picker/looks/iii/ModelPickerSidebar.tsx': {
     max: 2,
-    reason: 'phone chrome: as wide as the levels under it are moved in, a swipe goes on to the page around it',
+    reason:
+      'phone chrome: as wide as the levels under it are moved in, a swipe goes on to the page around it',
   },
-  'components/chat/model-picker/looks/iii/SearchInput.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/looks/iii/SearchInput.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
   'components/chat/model-picker/looks/iii/index.tsx': {
     max: 12,
     reason: 'phone chrome: the levels go under the models on a phone',
   },
-  'components/chat/model-picker/looks/t3/ModelListRow.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/looks/t3/ModelListRow.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
   'components/chat/model-picker/looks/t3/ModelPickerSidebar.tsx': {
     max: 1,
     reason: 'phone chrome: a swipe goes on to the page around it',
   },
-  'components/chat/model-picker/looks/t3/SearchInput.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/looks/t3/SearchInput.tsx': {
+    max: 1,
+    reason: TOUCH,
+  },
   'components/chat/model-picker/looks/t3/index.tsx': {
     max: 11,
     reason: 'phone chrome: the effort goes under the models on a phone',

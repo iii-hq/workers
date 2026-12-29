@@ -81,7 +81,9 @@ it('starts with iii’s own look, and keeps the one that is chosen on the engine
   )
   expect(shown()).toBe('t3')
   await settle()
-  expect(writes).toHaveBeenCalledWith(expect.objectContaining({ id, value: 't3' }))
+  expect(writes).toHaveBeenCalledWith(
+    expect.objectContaining({ id, value: 't3' }),
+  )
   await close()
 })
 

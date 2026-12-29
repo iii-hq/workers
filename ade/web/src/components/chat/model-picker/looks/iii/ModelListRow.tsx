@@ -61,33 +61,33 @@ export function ModelListRow(
           'absolute right-0 opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 has-focus-visible:opacity-100 pointer-coarse:opacity-100',
       )}
     >
-          <RowTooltip
-            render={
-              <Button
-                size="icon-xs"
-                variant="quiet"
-                onClick={(event) => {
-                  event.stopPropagation()
-                  props.onToggleFavorite(model.instanceId, model.slug)
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key !== 'Escape' &&
-                    !matchesKeybinding('palette.toggle', event.nativeEvent)
-                  )
-                    event.stopPropagation()
-                }}
-                disabled={Boolean(props.disabledReason)}
-                data-model-star={props.isFavorite ? 'on' : 'off'}
-                aria-label={`${starLabel}: ${name}`}
-              />
-            }
-            label={starLabel}
-          >
-            <StarIcon
-              className={cn('size-3.5', !props.isFavorite && STAR_OUTLINE)}
-            />
-          </RowTooltip>
+      <RowTooltip
+        render={
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            onClick={(event) => {
+              event.stopPropagation()
+              props.onToggleFavorite(model.instanceId, model.slug)
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key !== 'Escape' &&
+                !matchesKeybinding('palette.toggle', event.nativeEvent)
+              )
+                event.stopPropagation()
+            }}
+            disabled={Boolean(props.disabledReason)}
+            data-model-star={props.isFavorite ? 'on' : 'off'}
+            aria-label={`${starLabel}: ${name}`}
+          />
+        }
+        label={starLabel}
+      >
+        <StarIcon
+          className={cn('size-3.5', !props.isFavorite && STAR_OUTLINE)}
+        />
+      </RowTooltip>
     </span>
   )
   const row = (

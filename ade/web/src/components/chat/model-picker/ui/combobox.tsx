@@ -58,10 +58,7 @@ export function ComboboxListVirtualized({
 }: ComponentProps<typeof ComboboxPrimitive.List>) {
   return (
     <ComboboxPrimitive.List
-      className={cn(
-        'size-full min-w-0',
-        className,
-      )}
+      className={cn('size-full min-w-0', className)}
       data-slot="combobox-list"
       {...props}
     />

@@ -22,9 +22,11 @@ export function ModelPickerProviderNotices({
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined
 }) {
   if (setupEntries.length === 0)
-    return <ComboboxEmpty className="empty:h-0">
+    return (
+      <ComboboxEmpty className="empty:h-0">
         {isLoading ? 'Loading models…' : emptyLabel}
       </ComboboxEmpty>
+    )
   return (
     <div className="max-h-44 shrink-0 overflow-y-auto p-1 in-data-[picker-look=t3]:border-t in-data-[picker-look=t3]:border-border/70 in-data-[picker-look=t3]:p-2">
       {setupEntries.map((entry) => (

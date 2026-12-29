@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { modelsUsedLast } from './top-models'
+import { modelsUsedLast, newestOfEach } from './top-models'
 
 const chat = (model: string | null, updatedAt: number, over = {}) => ({
   model,
@@ -22,5 +22,28 @@ it('takes the models of the person’s own chats, the last one first, each once'
     { instanceId: 'iii', model: 'a::2' },
     { instanceId: 'iii', model: 'a::1' },
     { instanceId: 'acp-codex', model: 'a::1' },
+  ])
+})
+
+it('knows the newest of each line of models by its name, in any order', () => {
+  const names = [
+    'GPT-6.2 Astra',
+    'GPT-6 Luna',
+    'GPT-6.3 Astra',
+    'Claude 4.6 Opus',
+    'Opus 4.10',
+    'Claude Opus 5.6',
+    'Claude Opus 5',
+    'Opus 4.9',
+    'Automatic',
+  ]
+  expect(
+    newestOfEach(names.map((name) => ({ name }))).map(({ name }) => name),
+  ).toEqual([
+    'GPT-6 Luna',
+    'GPT-6.3 Astra',
+    'Opus 4.10',
+    'Claude Opus 5.6',
+    'Automatic',
   ])
 })

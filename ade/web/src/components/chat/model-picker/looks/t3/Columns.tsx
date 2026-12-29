@@ -59,7 +59,13 @@ export function Columns({ picker }: { picker: Picker }) {
                   <SubProviderSectionRow index={index} section={row.section} />
                 )
               case 'model':
-                return <ModelListRow index={index} {...row} inFavorites={inFavorites} />
+                return (
+                  <ModelListRow
+                    index={index}
+                    {...row}
+                    inFavorites={inFavorites}
+                  />
+                )
               default:
                 return null
             }

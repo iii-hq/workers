@@ -5,7 +5,9 @@
 import type { ProviderInstanceEntry } from '../lib/instances'
 
 /** Why a harness can't be opened. */
-export function describeUnavailableInstance(entry: ProviderInstanceEntry): string {
+export function describeUnavailableInstance(
+  entry: ProviderInstanceEntry,
+): string {
   const label = entry.displayName
   // An unavailable instance (a driver this build lacks or the policy leaves out) says why instead.
   if ((!entry.enabled && entry.isAvailable) || entry.status === 'disabled') {

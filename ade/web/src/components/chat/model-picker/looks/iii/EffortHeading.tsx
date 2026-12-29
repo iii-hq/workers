@@ -1,5 +1,9 @@
 import { PickerHeading } from './PickerHeading'
 
+// viewport: phone chrome — the max-sm utility here is the console's
+// phone-vs-desktop presentation (stacked columns), not pane layout; see
+// viewport-breakpoint-conformance.test.ts.
+
 export function EffortHeading(props: {
   label: string
   modelLabel: string | null

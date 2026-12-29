@@ -68,7 +68,7 @@ function moveBetweenSpeeds(event: KeyboardEvent<HTMLElement>) {
   const speeds = [
     ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
   ]
-  const at = speeds.findIndex((one) => one === event.target)
+  const at = speeds.indexOf(event.target as HTMLElement)
   if (at < 0) return
   event.preventDefault()
   event.stopPropagation()

@@ -1,7 +1,7 @@
 /**
  * A harness can offer hundreds of models, and one uses a handful. The list
  * starts with those: the starred ones, then the ones used last, filled up with
- * the harness's own first ones. The others are one row away.
+ * the newest of each line of models. The others are one row away.
  */
 import { conversationHarnessId } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
@@ -35,6 +35,37 @@ export function modelsUsedLast(
     })
 }
 
+const VERSION = /\d+(?:\.\d+)*/
+
+/**
+ * Of Opus 4.8, 5 and 5.6 only 5.6: a catalogue gives no dates, and may list its
+ * models in any order, but a name says which one follows which.
+ */
+export function newestOfEach<T extends { name: string }>(
+  models: ReadonlyArray<T>,
+): T[] {
+  const newest = new Map<string, { model: T; version: string }>()
+  for (const model of models) {
+    const version = model.name.match(VERSION)?.[0] ?? ''
+    // "Claude 4.6 Opus" and "Claude Opus 5" are one line.
+    const line = model.name
+      .replace(VERSION, ' ')
+      .toLowerCase()
+      .split(/[\s-]+/)
+      .filter(Boolean)
+      .sort()
+      .join(' ')
+    const known = newest.get(line)
+    if (
+      !known ||
+      version.localeCompare(known.version, 'en', { numeric: true }) > 0
+    )
+      newest.set(line, { model, version })
+  }
+  const kept = new Set([...newest.values()].map(({ model }) => model))
+  return models.filter((model) => kept.has(model))
+}
+
 /**
  * The first rows of a long list, or null for one that is short. `models` come
  * starred ones first; `usedLast` as picker keys, the chat's own model first.
@@ -53,9 +84,13 @@ export function topModels(
       model.isFixed ||
       favorites.has(providerModelKey(model.instanceId, model.slug)),
   )
+  const offered = models.filter(
+    (model) => !model.isLegacy && !model.isUnavailable,
+  )
   const others = [
     ...usedLast.flatMap((key) => byKey.get(key) ?? []),
-    ...models.filter((model) => !model.isLegacy && !model.isUnavailable),
+    ...newestOfEach(offered),
+    ...offered,
   ].filter((model) => !always.includes(model))
   const room = Math.max(HANDFUL - always.length, 1)
   return [...always, ...[...new Set(others)].slice(0, room)]

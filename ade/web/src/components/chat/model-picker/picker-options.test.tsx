@@ -103,28 +103,28 @@ function Docked(props: {
   const traits = traitsOf(props.options)
   return (
     <PickerLookContext value={look}>
-     <TooltipProvider>
-      <DockedModelPicker
-        activeInstanceId="iii"
-        model="a::m"
-        modelLabel="M"
-        instanceEntries={[
-          providerInstanceEntry(
-            BUILT_IN_HARNESS,
-            { models: traits.models, state: 'ready' },
-            'iii',
-          ),
-        ]}
-        modelOptionsByInstance={new Map([['iii', traits.models]])}
-        favorites={[]}
-        onToggleFavorite={() => {}}
-        onInstanceModelChange={() => {}}
-        searchInputRef={searchInputRef}
-        optionsDisabled={props.disabled}
-        effortColumn={<ComposerEffortColumn traits={traits} />}
-        footer={<ComposerPickerFooter traits={traits} />}
-      />
-     </TooltipProvider>
+      <TooltipProvider>
+        <DockedModelPicker
+          activeInstanceId="iii"
+          model="a::m"
+          modelLabel="M"
+          instanceEntries={[
+            providerInstanceEntry(
+              BUILT_IN_HARNESS,
+              { models: traits.models, state: 'ready' },
+              'iii',
+            ),
+          ]}
+          modelOptionsByInstance={new Map([['iii', traits.models]])}
+          favorites={[]}
+          onToggleFavorite={() => {}}
+          onInstanceModelChange={() => {}}
+          searchInputRef={searchInputRef}
+          optionsDisabled={props.disabled}
+          effortColumn={<ComposerEffortColumn traits={traits} />}
+          footer={<ComposerPickerFooter traits={traits} />}
+        />
+      </TooltipProvider>
     </PickerLookContext>
   )
 }
@@ -151,58 +151,60 @@ afterEach(async () => {
 })
 
 describe.each(BOTH)('in the look %s', (drawn) => {
-beforeEach(() => {
-  look = drawn
-})
-
-describe('options that can only be looked at', () => {
-  it('take no click', async () => {
-    await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
-    const controls = [
-      ...all('[data-model-picker-effort] button'),
-      ...all('[role="radio"]:not(input)'),
-      handOf(look, (one) => document.querySelector(one)).toggle(
-        'Ultracode',
-        true,
-      ),
-    ]
-    expect(controls.length).toBeGreaterThan(6)
-    for (const control of controls) {
-      expect(control.matches(':disabled'), control.textContent ?? '').toBe(true)
-      await act(async () => control.click())
-    }
-    expect(onChange).not.toHaveBeenCalled()
+  beforeEach(() => {
+    look = drawn
   })
 
-  it('close a menu that was open', async () => {
-    await show([EFFORT, MODE])
-    const row = all('[aria-label="Style: Usual"]')[0]
-    await act(async () => row?.click())
-    expect(all('[role="menuitemradio"]').length).toBe(3)
-    await show([EFFORT, MODE], true)
-    expect(row?.getAttribute('aria-expanded')).toBe('false')
-    // Not again by itself once a turn has ended.
-    await show([EFFORT, MODE])
-    expect(row?.getAttribute('aria-expanded')).toBe('false')
-  })
-})
+  describe('options that can only be looked at', () => {
+    it('take no click', async () => {
+      await show([EFFORT, CONTEXT, TIERS, ULTRACODE], true)
+      const controls = [
+        ...all('[data-model-picker-effort] button'),
+        ...all('[role="radio"]:not(input)'),
+        handOf(look, (one) => document.querySelector(one)).toggle(
+          'Ultracode',
+          true,
+        ),
+      ]
+      expect(controls.length).toBeGreaterThan(6)
+      for (const control of controls) {
+        expect(control.matches(':disabled'), control.textContent ?? '').toBe(
+          true,
+        )
+        await act(async () => control.click())
+      }
+      expect(onChange).not.toHaveBeenCalled()
+    })
 
-it('leave Fast Mode a place when a model lists both', async () => {
-  await show([TIERS, FAST])
-  const hand = handOf(look, (one) => document.querySelector(one))
-  await act(async () =>
-    (hand.columnHasSpeed
-      ? hand.fast('Fast Mode')
-      : hand.toggle('Fast Mode', true)
-    ).click(),
-  )
-  expect(onChange).toHaveBeenLastCalledWith(
-    expect.arrayContaining([{ id: 'fastMode', value: true }]),
-    'fastMode',
-  )
-  // And the speeds are there too.
-  expect(document.body.textContent).toContain('Standard')
-})
+    it('close a menu that was open', async () => {
+      await show([EFFORT, MODE])
+      const row = all('[aria-label="Style: Usual"]')[0]
+      await act(async () => row?.click())
+      expect(all('[role="menuitemradio"]').length).toBe(3)
+      await show([EFFORT, MODE], true)
+      expect(row?.getAttribute('aria-expanded')).toBe('false')
+      // Not again by itself once a turn has ended.
+      await show([EFFORT, MODE])
+      expect(row?.getAttribute('aria-expanded')).toBe('false')
+    })
+  })
+
+  it('leave Fast Mode a place when a model lists both', async () => {
+    await show([TIERS, FAST])
+    const hand = handOf(look, (one) => document.querySelector(one))
+    await act(async () =>
+      (hand.columnHasSpeed
+        ? hand.fast('Fast Mode')
+        : hand.toggle('Fast Mode', true)
+      ).click(),
+    )
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.arrayContaining([{ id: 'fastMode', value: true }]),
+      'fastMode',
+    )
+    // And the speeds are there too.
+    expect(document.body.textContent).toContain('Standard')
+  })
 })
 
 describe('the speeds of T3 Code’s look', () => {

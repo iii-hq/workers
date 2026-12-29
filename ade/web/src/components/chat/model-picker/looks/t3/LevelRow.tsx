@@ -15,10 +15,7 @@ export function LevelRow(props: LevelRowProps) {
   const noteId = useId()
   const row = {
     ...levelAttributes(props, noteId),
-    className: cn(
-      COLUMN_ROW,
-      props.note && 'h-auto flex-wrap gap-y-0.5 py-1',
-    ),
+    className: cn(COLUMN_ROW, props.note && 'h-auto flex-wrap gap-y-0.5 py-1'),
   }
   const content = (
     <>

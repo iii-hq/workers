@@ -171,8 +171,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 <StarIcon
                   className={cn(
                     'size-4 shrink-0',
-                    props.selectedInstanceId !== FAVORITES_TAB &&
-                      STAR_OUTLINE,
+                    props.selectedInstanceId !== FAVORITES_TAB && STAR_OUTLINE,
                   )}
                   aria-hidden
                 />

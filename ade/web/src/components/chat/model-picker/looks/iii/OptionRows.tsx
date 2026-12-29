@@ -93,8 +93,11 @@ function valuesOf(
   const choices = selectableProviderOptionChoices(control.descriptor)
   const name = KNOWN[descriptor.id]?.name ?? descriptor.label
   const letters = choices.reduce((sum, { label }) => sum + label.length, 0)
-  if (choices.length !== 2 ||
-    Math.max(name.length, SHORTEST_NAME) + letters > ROOM) return null
+  if (
+    choices.length !== 2 ||
+    Math.max(name.length, SHORTEST_NAME) + letters > ROOM
+  )
+    return null
   const value = traits.selectValue(control.descriptor)
   return choices.map((choice) => ({
     id: choice.id,
@@ -142,7 +145,7 @@ function moveBetweenValues(event: KeyboardEvent<HTMLElement>) {
   const values = [
     ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
   ]
-  const next = values[values.findIndex((one) => one === event.target) + step]
+  const next = values[values.indexOf(event.target as HTMLElement) + step]
   if (!next && step < 0) return
   event.preventDefault()
   event.stopPropagation()

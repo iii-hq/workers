@@ -368,7 +368,9 @@ export function allPickerRowKeys(
   const older = models.filter((model) => model.isLegacy)
   return [
     ...models.map(keyOf),
-    ...new Set(models.map((model) => modelPickerAllModelsKey(model.instanceId))),
+    ...new Set(
+      models.map((model) => modelPickerAllModelsKey(model.instanceId)),
+    ),
     ...new Set(
       older.map((model) => modelPickerLegacySectionKey(model.instanceId)),
     ),

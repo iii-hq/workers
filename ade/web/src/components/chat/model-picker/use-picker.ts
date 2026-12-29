@@ -183,9 +183,8 @@ export function usePicker(
           : [],
       ),
   )
-  const [expandedInstances, setExpandedInstances] = useState<
-    ReadonlySet<ProviderInstanceId>
-  >(NONE)
+  const [expandedInstances, setExpandedInstances] =
+    useState<ReadonlySet<ProviderInstanceId>>(NONE)
   // As it was on opening: a pick must not move the rows under the pointer.
   const [usedLast, setUsedLast] = useState(() => usedLastKeys(props))
   // The chat's backend opens expanded, so its models show without a click.

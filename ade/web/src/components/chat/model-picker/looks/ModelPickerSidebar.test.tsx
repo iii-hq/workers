@@ -67,52 +67,52 @@ describe.each([
   ['iii', OfIii, 'Starred'],
   ['t3', OfT3, 'Favorites'],
 ] as const)('in the look %s', (_, sidebar, starred) => {
-beforeEach(() => {
-  ModelPickerSidebar = sidebar
-})
-
-it('shows the favorites, then every harness, and which one is open', async () => {
-  await render()
-  expect(
-    [...host.querySelectorAll('button')].map((el) =>
-      el.getAttribute('aria-label'),
-    ),
-  ).toEqual([starred, 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
-  expect(button('iii').getAttribute('aria-pressed')).toBe('true')
-  await act(async () => button('Codex').click())
-  expect(onSelect).toHaveBeenCalledWith('acp-codex')
-})
-
-it('opens a harness that is not ready only where it can be set up', async () => {
-  await render()
-  await act(async () => button('Grok').click())
-  expect(onSelect).not.toHaveBeenCalled()
-  await render(new Set(['acp-grok']))
-  await act(async () => button('Grok').click())
-  expect(onSelect).toHaveBeenCalledWith('acp-grok')
-})
-
-it('goes right to the search', async () => {
-  await render()
-  await act(async () => {
-    button('iii').dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
-    )
+  beforeEach(() => {
+    ModelPickerSidebar = sidebar
   })
-  expect(onFocusSearch).toHaveBeenCalled()
-})
 
-it('marks what is open, also beside a harness that is called favorites', async () => {
-  const open = () =>
-    [...host.querySelectorAll('button[aria-pressed="true"]')].map(
-      (el) => el.getAttribute('aria-label'),
-    )
-  const named = [...entries, entry('favorites', 'Another')]
-  await render(undefined, FAVORITES_TAB, named)
-  expect(open()).toEqual([starred])
-  await render(undefined, 'favorites', named)
-  expect(open()).toEqual(['Another'])
-})
+  it('shows the favorites, then every harness, and which one is open', async () => {
+    await render()
+    expect(
+      [...host.querySelectorAll('button')].map((el) =>
+        el.getAttribute('aria-label'),
+      ),
+    ).toEqual([starred, 'iii', 'Codex', 'Grok: Unavailable. Sign in first'])
+    expect(button('iii').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => button('Codex').click())
+    expect(onSelect).toHaveBeenCalledWith('acp-codex')
+  })
+
+  it('opens a harness that is not ready only where it can be set up', async () => {
+    await render()
+    await act(async () => button('Grok').click())
+    expect(onSelect).not.toHaveBeenCalled()
+    await render(new Set(['acp-grok']))
+    await act(async () => button('Grok').click())
+    expect(onSelect).toHaveBeenCalledWith('acp-grok')
+  })
+
+  it('goes right to the search', async () => {
+    await render()
+    await act(async () => {
+      button('iii').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      )
+    })
+    expect(onFocusSearch).toHaveBeenCalled()
+  })
+
+  it('marks what is open, also beside a harness that is called favorites', async () => {
+    const open = () =>
+      [...host.querySelectorAll('button[aria-pressed="true"]')].map((el) =>
+        el.getAttribute('aria-label'),
+      )
+    const named = [...entries, entry('favorites', 'Another')]
+    await render(undefined, FAVORITES_TAB, named)
+    expect(open()).toEqual([starred])
+    await render(undefined, 'favorites', named)
+    expect(open()).toEqual(['Another'])
+  })
 })
 
 it('tells the line which harness is the chat’s, whatever is open', async () => {

@@ -166,27 +166,36 @@ export function levelBars(descriptor: SelectDescriptor) {
 const WIDE_BARS = 5
 const MAX_LEVEL_BARS = 8
 
-export function LevelBars({ count, filled }: { count: number; filled: number }) {
+export function LevelBars({
+  count,
+  filled,
+}: {
+  count: number
+  filled: number
+}) {
   if (count < 2 || count > MAX_LEVEL_BARS) return null
   const width = count > WIDE_BARS ? 1 : 2
   const heights = effortBarHeights(count, 12)
   return (
     <svg
-      aria-hidden
+      aria-hidden="true"
       viewBox="0 0 16 16"
       className="size-4 fill-current"
       data-level-bars={`${filled}/${count}`}
     >
-      {heights.map((height, index) => (
-        <rect
-          key={index * (width + 1)}
-          x={index * (width + 1) + 1}
-          y={14 - height}
-          width={width}
-          height={height}
-          opacity={index < filled ? 1 : 0.3}
-        />
-      ))}
+      {heights.map((height, index) => {
+        const x = index * (width + 1) + 1
+        return (
+          <rect
+            key={x}
+            x={x}
+            y={14 - height}
+            width={width}
+            height={height}
+            opacity={index < filled ? 1 : 0.3}
+          />
+        )
+      })}
     </svg>
   )
 }

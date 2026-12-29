@@ -6,15 +6,19 @@ export const BOTH: PickerLookId[] = ['iii', 't3']
 type Find = (selector: string) => HTMLElement | null
 
 const byText = (find: Find, group: string, text: string) =>
-  [...(find(`[role="radiogroup"][aria-label="${group}"]`)?.children ?? [])].find(
-    (one) => one.textContent === text,
-  )
+  [
+    ...(find(`[role="radiogroup"][aria-label="${group}"]`)?.children ?? []),
+  ].find((one) => one.textContent === text)
 
 const HANDS: Record<
   PickerLookId,
   {
     /** What to press to turn an option on or off. */
-    toggle: (find: Find, name: string, on: boolean) => Element | null | undefined
+    toggle: (
+      find: Find,
+      name: string,
+      on: boolean,
+    ) => Element | null | undefined
     fast: (find: Find, name: string) => Element | null | undefined
     /** Whether a model's speeds stand among its other options. */
     columnHasSpeed: boolean
@@ -29,9 +33,9 @@ const HANDS: Record<
     toggle: (find, name) =>
       find(`[role="switch"][aria-label="${name}"]`) ??
       [
-        ...(find('[data-model-picker-docked]') ?? document.body).querySelectorAll(
-          'button[aria-pressed]',
-        ),
+        ...(
+          find('[data-model-picker-docked]') ?? document.body
+        ).querySelectorAll('button[aria-pressed]'),
       ].find((one) => one.textContent === name),
     fast: (find, name) => byText(find, name, 'Fast'),
     columnHasSpeed: false,
