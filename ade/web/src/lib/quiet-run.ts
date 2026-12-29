@@ -5,12 +5,21 @@ type Row = Pick<Conversation, 'sessionMetadata' | 'serverStatusUpdatedAt'> & {
   createdAt?: number
 }
 
+/** A schedule's lasting chat, or one made for a single run. */
+export function ofSchedule(c: Pick<Conversation, 'sessionMetadata'>): boolean {
+  const metadata = c.sessionMetadata
+  return (
+    typeof metadata?.cron_schedule === 'string' ||
+    typeof metadata?.cron_schedule_run === 'string'
+  )
+}
+
 /** A verdict can arrive after the next answer. Its interval still tells us
  * which finishes to forget, but only the latest verdict moves the row. */
 export function quietRun(c: Row) {
   const mark = c.sessionMetadata?.cron_quiet
   if (
-    typeof c.sessionMetadata?.cron_schedule !== 'string' ||
+    !ofSchedule(c) ||
     !mark ||
     typeof mark !== 'object' ||
     !('through' in mark) ||

@@ -23,8 +23,16 @@ pub(crate) async fn read(bus: &dyn Bus, session_id: &str, timeout: Duration) -> 
         .cloned()
 }
 
+/// The schedule a chat belongs to: its lasting one, or one made for a single run.
+fn schedule_of(chat: &Value) -> Option<&str> {
+    let metadata = &chat["metadata"];
+    metadata["cron_schedule"]
+        .as_str()
+        .or_else(|| metadata["cron_schedule_run"].as_str())
+}
+
 fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
-    let schedule = after["metadata"]["cron_schedule"].as_str()?;
+    let schedule = schedule_of(after)?;
     if after["status"] != "done" || after["status_reason"] == "stopped" {
         return None;
     }
@@ -33,7 +41,7 @@ fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
     let (previous, count, awaiting) = if before.is_null() {
         (created, 0, false)
     } else {
-        if before["metadata"]["cron_schedule"] != schedule
+        if schedule_of(before) != Some(schedule)
             || before["created_at"] != created
             || before["status"] == "working"
         {
@@ -128,5 +136,19 @@ mod tests {
         assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 7);
         next["message_count"] = json!(5);
         assert!(mark(&chat, &next, &messages).is_none());
+    }
+
+    #[test]
+    fn a_chat_made_for_one_quiet_run_is_marked_too() {
+        let messages = [
+            json!({"message":{"role":"user"}}),
+            json!({"message":{"role":"assistant"}}),
+        ];
+        let chat = json!({
+            "created_at": 1, "updated_at": 5, "status": "done", "message_count": 2,
+            "metadata": { "cron_schedule_run": "s" }
+        });
+        let quiet = mark(&Value::Null, &chat, &messages).unwrap();
+        assert_eq!(quiet, json!({"previous":1, "through":5}));
     }
 }

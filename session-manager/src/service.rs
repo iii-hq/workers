@@ -2797,7 +2797,10 @@ fn before_quiet_run(meta: &SessionMeta) -> Option<i64> {
         return None;
     }
     let md = meta.metadata.as_ref()?;
-    md.get("cron_schedule")?.as_str()?;
+    // A schedule's lasting chat, or one made for a single run.
+    md.get("cron_schedule")
+        .or_else(|| md.get("cron_schedule_run"))?
+        .as_str()?;
     let quiet = md.get("cron_quiet")?;
     let previous = quiet["previous"].as_i64()?;
     (quiet["through"] == meta.updated_at && (meta.created_at..=meta.updated_at).contains(&previous))
@@ -4224,10 +4227,16 @@ mod tests {
 
     #[tokio::test]
     async fn chat_list_keeps_quiet_runs_in_place_before_paging() {
+        for key in ["cron_schedule", "cron_schedule_run"] {
+            quiet_run_stays_in_place(key).await;
+        }
+    }
+
+    async fn quiet_run_stays_in_place(key: &str) {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
         let service = ticking_service(&dir);
-        let chat = session_with(&service, "daily", json!({"cron_schedule": "s"}), &[]).await;
+        let chat = session_with(&service, "daily", json!({(key): "s"}), &[]).await;
         let previous = service.get_meta(&chat).await.unwrap().unwrap().updated_at;
         let other = session_with(&service, "other", json!({}), &[]).await;
         let status = |status| SetStatusRequest {

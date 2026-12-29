@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { storageKeys } from '@/lib/engine-storage'
-import { quietRun } from '@/lib/quiet-run'
+import { ofSchedule, quietRun } from '@/lib/quiet-run'
 import type { Conversation } from '@/types/chat'
 
 /** Older consoles read and write only the plain list of ids. */
@@ -59,7 +59,7 @@ function write(key: string, value: string | null): boolean {
 function scheduled(c: Row): boolean {
   // A new chat can finish before its metadata arrives.
   return (
-    typeof c.sessionMetadata?.cron_schedule === 'string' ||
+    ofSchedule(c) ||
     (!c.sessionMetadata && c.serverStatusUpdatedAt !== undefined)
   )
 }

@@ -191,3 +191,17 @@ it('keeps a finding in this tab when storage fills up', () => {
   reader.show(chat('done', 50), true)
   expect(reader.state()).toBe('read')
 })
+
+it('takes a chat made for one run like the lasting one', () => {
+  const oneRun = (at: number, verdict?: typeof quiet): Conversation => ({
+    ...chat('done', at, verdict),
+    sessionMetadata: { cron_schedule_run: 'daily', cron_quiet: verdict },
+  })
+  const device = tab()
+  device.show(chat('working', 20))
+  device.show(oneRun(30))
+  expect(device.state()).toBe('unread')
+  device.show(oneRun(30, quiet))
+  expect(device.state()).toBe('read')
+  expect(chatListRow(oneRun(30, quiet)).updatedAt).toBe(10)
+})
