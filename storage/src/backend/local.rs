@@ -1190,6 +1190,7 @@ impl Backend for LocalBackend {
             etag: metadata.etag,
             last_modified: metadata.last_modified,
             size: metadata.size,
+            kms_key: false,
         })
     }
 
@@ -1555,6 +1556,10 @@ impl Backend for LocalBackend {
 
     fn provider(&self) -> &'static str {
         "local"
+    }
+
+    fn source(&self) -> String {
+        super::source_name("local", None, &[&self.store.bucket_root.to_string_lossy()])
     }
 }
 

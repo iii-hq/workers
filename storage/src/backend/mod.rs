@@ -182,6 +182,12 @@ pub trait Backend: Send + Sync {
     /// Provider tag used in error envelopes.
     fn provider(&self) -> &'static str;
 
+    /// The bucket itself, whatever the configuration calls it: the provider,
+    /// where it answers, and the bucket there. The same after a restart, or
+    /// with another key of the account. It goes to disk (hashed), so nothing
+    /// of a credential is in it.
+    fn source(&self) -> String;
+
     /// The directory a local bucket keeps its objects in; two bucket names
     /// may share one.
     fn directory(&self) -> Option<&std::path::Path> {
@@ -575,6 +581,21 @@ fn fill_piece(buffer: &mut Vec<u8>, bytes: &[u8], piece: usize, left: u64) {
     buffer.extend_from_slice(bytes);
 }
 
+/// A [`Backend::source`]. A URL may hold a password, so of the endpoint only
+/// where it leads is told.
+fn source_name(provider: &str, endpoint: Option<&str>, rest: &[&str]) -> String {
+    let endpoint = endpoint
+        .and_then(|endpoint| url::Url::parse(endpoint).ok())
+        .map(|url| format!("{}{}", url.origin().ascii_serialization(), url.path()))
+        .unwrap_or_default();
+    let mut name = format!("{provider}\n{endpoint}");
+    for part in rest {
+        name.push('\n');
+        name.push_str(part);
+    }
+    name
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeadReq {
     pub key: String,
@@ -592,6 +613,9 @@ pub struct HeadResp {
     pub etag: String,
     pub last_modified: DateTime<Utc>,
     pub size: u64,
+    /// Encrypted with a key of the provider's key service. Its bytes take a
+    /// right on that key, which no HEAD asks for.
+    pub kms_key: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1097,6 +1121,10 @@ pub mod mock {
         fn provider(&self) -> &'static str {
             "mock"
         }
+
+        fn source(&self) -> String {
+            "mock".into()
+        }
     }
 
     /// A bucket in memory that really holds what is written, listed by key in
@@ -1110,12 +1138,20 @@ pub mod mock {
         pub fail_list: Mutex<Option<BackendError>>,
         /// How long each listing takes.
         pub list_takes: Mutex<std::time::Duration>,
+        /// Stops every write, once the object is there and before it answers.
+        pub hold_put: Mutex<Option<Hold>>,
         /// Stops every read before it looks at the object.
         pub hold_get: Mutex<Option<Hold>>,
         /// How long each read takes.
         pub get_takes: Mutex<std::time::Duration>,
         /// What asking for one object's size answers instead.
         pub fail_head: Mutex<Option<BackendError>>,
+        /// What a read answers instead.
+        pub fail_get: Mutex<Option<BackendError>>,
+        /// Whether its objects are encrypted with a key of a key service.
+        pub kms_key: std::sync::atomic::AtomicBool,
+        /// Which bucket it is ([`Backend::source`]).
+        pub source: Mutex<String>,
         /// How many reads there were.
         pub gets: std::sync::atomic::AtomicUsize,
         /// How many times the first page was asked for.
@@ -1147,6 +1183,17 @@ pub mod mock {
         /// An object with these bytes, written now.
         pub fn add_bytes(&self, key: &str, body: Vec<u8>) {
             self.store(key, body, Utc::now());
+        }
+
+        /// An object with these bytes, written then.
+        pub fn add_bytes_at(&self, key: &str, body: Vec<u8>, second: i64) {
+            self.store(key, body, Self::at(second));
+        }
+
+        /// The listing tells its content type.
+        pub fn set_type(&self, key: &str, content_type: &str) {
+            let mut objects = self.objects.lock().unwrap();
+            objects.get_mut(key).unwrap().0.content_type = Some(content_type.into());
         }
 
         /// Somebody else deletes it.
@@ -1224,7 +1271,10 @@ pub mod mock {
     #[async_trait]
     impl Backend for Memory {
         async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
-            Ok(self.0.store(&req.key, req.body, Utc::now()))
+            let done = self.0.store(&req.key, req.body, Utc::now());
+            let hold = self.0.hold_put.lock().unwrap().clone();
+            Hold::pass(hold).await;
+            Ok(done)
         }
 
         async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
@@ -1236,6 +1286,9 @@ pub mod mock {
             tokio::time::sleep(takes).await;
             let hold = self.0.hold_get.lock().unwrap().clone();
             Hold::pass(hold).await;
+            if let Some(error) = self.0.fail_get.lock().unwrap().clone() {
+                return Err(error);
+            }
             let (summary, body) = self.0.body(&req.key)?;
             let (start, end) = match req.range {
                 Some(range) => range.span(summary.size)?,
@@ -1267,6 +1320,7 @@ pub mod mock {
                 etag: summary.etag,
                 last_modified: summary.last_modified,
                 size: summary.size,
+                kms_key: self.0.kms_key.load(std::sync::atomic::Ordering::SeqCst),
             })
         }
 
@@ -1374,6 +1428,10 @@ pub mod mock {
         fn provider(&self) -> &'static str {
             "memory"
         }
+
+        fn source(&self) -> String {
+            self.0.source.lock().unwrap().clone()
+        }
     }
 
     // BackendError doesn't derive Clone (thiserror doesn't), so we add a manual
@@ -1469,6 +1527,7 @@ mod backend_tests {
             etag: "\"abc123\"".to_string(),
             last_modified: Utc::now(),
             size: 42,
+            kms_key: false,
         };
         m.responses.lock().unwrap().head = Some(Ok(canned.clone()));
         let resp = m

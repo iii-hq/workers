@@ -687,7 +687,9 @@ or 1280, and never more than the picture's own.
   apart by their bytes and not by the key or the content type. It answers a
   JPEG, or a PNG when the picture has transparency.
 - The copy is upright (the EXIF orientation is applied) and in sRGB, and has
-  none of the original's metadata: no position, no camera, no profile.
+  none of the original's metadata: no position, no camera, no profile. The
+  colours come from the picture's profile: a PNG that has none and only tells
+  its gamma (`gAMA`) is read as sRGB.
 - `THUMBNAIL_UNSUPPORTED {bucket, key, reason}` when there is none to make: not
   such a picture, broken, over 40 MB or 64 megapixels, or one that takes more
   memory than it may. Asking again for the same `etag` changes nothing.
@@ -701,8 +703,13 @@ or 1280, and never more than the picture's own.
   asking again after a timeout waits for the same work.
 - They are kept in `data/storage/thumbnails` under the engine's directory, up to
   256 MB, the ones used longest ago leaving first. Each belongs to one version of
-  the object, and the object is asked for (a HEAD) before a kept one is answered.
-  The folder can be deleted at any time.
+  the object in one bucket, told by its provider, endpoint, region and name there:
+  a bucket entry that comes to mean another one starts afresh, and a new key for
+  the same one does not. The folder can be deleted at any time.
+- The object is asked for (a HEAD) before a kept one is answered, so who can no
+  longer read it gets nothing. A HEAD does not take the right to decrypt: of an
+  object encrypted with a key of AWS KMS or Google Cloud KMS one byte is read as
+  well, each time.
 
 ## Object events
 

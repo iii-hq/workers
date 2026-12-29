@@ -237,6 +237,7 @@ mod tests {
             etag: "\"src\"".into(),
             last_modified: Utc::now(),
             size: 5,
+            kms_key: false,
         }
     }
 

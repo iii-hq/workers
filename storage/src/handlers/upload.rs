@@ -1257,6 +1257,7 @@ mod tests {
             etag: "\"x\"".into(),
             last_modified: Utc::now(),
             size: 1,
+            kms_key: false,
         }));
         let error = start(
             &state,

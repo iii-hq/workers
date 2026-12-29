@@ -240,6 +240,10 @@ impl Backend for Watched {
         self.inner.provider()
     }
 
+    fn source(&self) -> String {
+        self.inner.source()
+    }
+
     fn directory(&self) -> Option<&Path> {
         self.inner.directory()
     }

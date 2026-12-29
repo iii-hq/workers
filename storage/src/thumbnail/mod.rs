@@ -118,7 +118,8 @@ impl Thumbnails {
 
     /// The thumbnail of `key` with its longest side at most `edge`. Asks the
     /// bucket for the object first, so a kept one is only for who can still
-    /// read it.
+    /// read it. A HEAD takes the right to read the object, but not the one on
+    /// the key it is encrypted with: there, one byte is read too.
     pub async fn get(
         self: &Arc<Self>,
         backend: Arc<dyn Backend>,
@@ -137,6 +138,8 @@ impl Thumbnails {
             bucket: bucket.to_string(),
             key: key.to_string(),
             name: Cache::name(&[
+                // The same name may come to mean another account's bucket.
+                &backend.source(),
                 bucket,
                 key,
                 &head.etag,
@@ -161,6 +164,9 @@ impl Thumbnails {
         let (cache, name) = (self.cache.clone(), of.name.clone());
         let kept = tokio::task::spawn_blocking(move || cache.get(&name)).await;
         if let Ok(Some(kept)) = kept {
+            if head.kms_key {
+                piece(&*backend, &of, 0, 1).await?;
+            }
             return Ok(Arc::new(kept));
         }
         self.make_once(backend, of).await
@@ -304,32 +310,43 @@ impl Of {
 /// The object's bytes, [`PIECE`] at a time, all of the version `of` names.
 /// Stops at the first piece when it is no picture.
 async fn read(backend: &dyn Backend, of: &Of) -> Result<Vec<u8>, StorageError> {
-    let failed = |error| backend_error_to_storage(error, backend.provider(), &of.bucket, &of.key);
     let mut bytes = Vec::new();
     while (bytes.len() as u64) < of.size {
         let offset = bytes.len() as u64;
-        let piece = backend
-            .get(GetReq {
-                key: of.key.clone(),
-                version_id: None,
-                max_inline_bytes: Some(PIECE),
-                range: Some(ByteRange {
-                    offset,
-                    length: Some(PIECE.min(of.size - offset)),
-                }),
-            })
-            .await
-            .map_err(failed)?;
-        if piece.etag != of.etag || piece.size != of.size || piece.body.is_empty() {
-            return Err(failed(BackendError::SourceChanged));
-        }
+        let piece = piece(backend, of, offset, PIECE.min(of.size - offset)).await?;
         if offset == 0 {
-            picture::format(&piece.body).map_err(|reason| of.unsupported(reason))?;
+            picture::format(&piece).map_err(|reason| of.unsupported(reason))?;
             bytes.reserve_exact(of.size as usize);
         }
-        bytes.extend_from_slice(&piece.body);
+        bytes.extend_from_slice(&piece);
     }
     Ok(bytes)
+}
+
+/// At most `length` bytes of the version `of` names, from `offset`.
+async fn piece(
+    backend: &dyn Backend,
+    of: &Of,
+    offset: u64,
+    length: u64,
+) -> Result<Vec<u8>, StorageError> {
+    let failed = |error| backend_error_to_storage(error, backend.provider(), &of.bucket, &of.key);
+    let piece = backend
+        .get(GetReq {
+            key: of.key.clone(),
+            version_id: None,
+            max_inline_bytes: Some(length),
+            range: Some(ByteRange {
+                offset,
+                length: Some(length),
+            }),
+        })
+        .await
+        .map_err(failed)?;
+    if piece.etag != of.etag || piece.size != of.size || piece.body.is_empty() {
+        return Err(failed(BackendError::SourceChanged));
+    }
+    Ok(piece.body)
 }
 
 #[cfg(test)]

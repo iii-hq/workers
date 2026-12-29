@@ -197,6 +197,88 @@ async fn a_kept_one_is_not_read_again_until_the_object_changes() {
     );
 }
 
+/// A HEAD answers without the right on the key: the bytes do not come.
+#[tokio::test]
+async fn a_kept_one_of_an_encrypted_object_takes_the_right_on_its_key() {
+    for kms_key in [true, false] {
+        let shelf = shelf();
+        let encrypted = &shelf.objects.kms_key;
+        encrypted.store(kms_key, std::sync::atomic::Ordering::SeqCst);
+        shelf.objects.add_bytes("a.jpg", jpeg(400, 200));
+        let first = get(&shelf, "a.jpg").await.unwrap();
+        assert_eq!(shelf.objects.gets(), 1);
+        // One more read, and nothing is made again.
+        assert_eq!(get(&shelf, "a.jpg").await.unwrap(), first);
+        assert_eq!(shelf.objects.gets(), 1 + usize::from(kms_key));
+        let refused = BackendError::AuthFailed("kms:Decrypt".into());
+        *shelf.objects.fail_get.lock().unwrap() = Some(refused);
+        let answer = get(&shelf, "a.jpg").await;
+        if kms_key {
+            assert_eq!(code(&answer.unwrap_err()), "PROVIDER_AUTH_FAILED");
+        } else {
+            assert_eq!(answer.unwrap(), first, "no key, no read");
+        }
+    }
+}
+
+/// The name of a bucket may come to mean another account's, whose object looks
+/// the same from outside.
+#[tokio::test]
+async fn another_bucket_of_the_same_name_gets_its_own() {
+    let old = shelf();
+    let shelf_of = |source: &str, width: u32| {
+        let objects = Arc::new(MemoryBackend::default());
+        *objects.source.lock().unwrap() = source.into();
+        let mut bytes = jpeg(width, 320);
+        bytes.resize(10_000, 0);
+        objects.add_bytes_at("a.jpg", bytes, 0);
+        objects
+    };
+    let state = |objects: &Arc<MemoryBackend>| {
+        let backend: Arc<dyn Backend> = Arc::new(Memory(objects.clone()));
+        let mut state = AppState::new(HashMap::from([("shelf".to_string(), backend)]));
+        state.thumbnails = old.state.thumbnails.clone();
+        state
+    };
+    let request = || json!({ "bucket": "shelf", "key": "a.jpg", "edge": 320 });
+    // The same size in bytes, version and instant.
+    let (first, second) = (shelf_of("one", 320), shelf_of("two", 319));
+    let looks = async |objects: &Arc<MemoryBackend>| {
+        let client = Memory(objects.clone());
+        let head = client.head(HeadReq {
+            key: "a.jpg".into(),
+            ..HeadReq::default()
+        });
+        let head = head.await.unwrap();
+        (head.size, head.etag, head.last_modified)
+    };
+    assert_eq!(looks(&first).await, looks(&second).await);
+
+    // While the first one's is being made, and once it is kept.
+    let hold = Hold::default();
+    *first.hold_get.lock().unwrap() = Some(hold.clone());
+    let (one, two) = (state(&first), state(&second));
+    let mut made = Box::pin(ask(&one, request()));
+    tokio::select! {
+        _ = &mut made => unreachable!("it waits for the bytes"),
+        () = hold.reached() => {}
+    }
+    let answer = tokio::time::timeout(Duration::from_secs(5), ask(&two, request()));
+    assert_eq!(answer.await.unwrap().unwrap().source_width, 319);
+    hold.release();
+    assert_eq!(made.await.unwrap().source_width, 320);
+    assert_eq!(ask(&two, request()).await.unwrap().source_width, 319);
+    assert_eq!((first.gets(), second.gets()), (1, 1));
+
+    // The same bucket under another client: a key that was changed.
+    let again = shelf_of("one", 320);
+    assert_eq!(
+        ask(&state(&again), request()).await.unwrap().source_width,
+        320
+    );
+    assert_eq!(again.gets(), 0, "kept");
+}
+
 #[tokio::test]
 async fn a_folder_that_cannot_be_written_only_costs_time() {
     let shelf = shelf();

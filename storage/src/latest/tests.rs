@@ -358,6 +358,9 @@ async fn a_list_that_panics_or_never_answers_ends_the_reading() {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
+        fn source(&self) -> String {
+            String::new()
+        }
         fn provider(&self) -> &'static str {
             "panics"
         }
