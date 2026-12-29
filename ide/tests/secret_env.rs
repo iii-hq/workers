@@ -12,6 +12,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use ide::background;
 use ide::calls::CallFwd;
 use ide::config::ShellConfig;
 use ide::functions::types::{
@@ -159,7 +160,7 @@ fn with_once(changes: Value) -> Value {
 /// The job's record once `ready` holds.
 async fn record_when(id: &str, ready: impl Fn(&jobs::JobHandle) -> bool) -> JobRecord {
     let handle = jobs::get(id).await.expect("the job exists");
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             {
                 let job = handle.lock().await;
@@ -569,6 +570,51 @@ async fn a_job_shows_no_value_while_it_runs_or_after() {
     assert_eq!(ended.stderr, "err [TOKEN]\n");
     // The whole record, which `shell::status` returns.
     assert!(!serde_json::to_string(&ended).unwrap().contains(VALUE));
+}
+
+/// What the person's Chat reads of the job, the whole output so far.
+async fn in_the_chat(id: &str) -> String {
+    let session_ids = vec!["s_made_up".to_string()];
+    let request = json!({ "session_ids": session_ids, "id": id, "after": 0 });
+    let answer = background::read(serde_json::from_value(request).unwrap()).await;
+    answer.unwrap().text
+}
+
+// Prevents: a value in the output that the person's Chat shows of a job, also in what a
+// program writes that the command left running and that outlives the agent's job.
+#[tokio::test]
+async fn the_persons_chat_shows_no_value_either() {
+    let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
+    let go = tempfile::tempdir().unwrap();
+    let leave = "(while [ ! -e \"$1/go\" ]; do sleep 0.05; done; echo \"later $TOKEN\") & \
+                 echo \"up $TOKEN\"; echo \"err $TOKEN\" >&2";
+    let request = with_once(json!({
+        "command": "sh", "args": ["-c", leave, "sh", go.path()], "session_id": "s_made_up",
+    }));
+    let request: ExecBgRequest = serde_json::from_value(request).unwrap();
+    let harness = json!({ "__harness_session": "s_made_up" });
+    let request = exec_bg::vouched(request, Some(&harness));
+    let started = exec_bg::handle_with(Arc::new(config()), iii(), &secrets, request);
+    let id = started.await.unwrap().job_id;
+    // The command has ended, and the job with it, after a while for its output.
+    let ended = record_when(&id, |job| job.finalized).await;
+    let first = in_the_chat(&id).await;
+    std::fs::write(go.path().join("go"), "").unwrap();
+    let whole = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let text = in_the_chat(&id).await;
+            if text.contains("later") && text.ends_with('\n') {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    let whole = whole.await.expect("what was left running writes on");
+    forget(&id).await;
+    assert_eq!(ended.stdout, "up [TOKEN]\n");
+    assert!(first.contains("up [TOKEN]\n"), "{first}");
+    assert!(first.contains("err [TOKEN]\n"), "{first}");
+    assert_eq!(whole, format!("{first}later [TOKEN]\n"));
 }
 
 #[tokio::test]

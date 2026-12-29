@@ -175,6 +175,8 @@ fp::batch { calls: [
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
   metadata reads `list`/`get`/`status`/`detect` (credentials), `identity::*`
   except `team::get` and `servers::list` (who is on a team is a person's to say),
+  `chat-client::*` except `status` and `person::list` and `chat-server::*` except
+  `status` (the team would read an agent's message as the person's),
   `router::*`/`provider::*` (model spend; the catalog reads
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn

@@ -52,7 +52,7 @@ The worker needs these on the machine:
   call would run without saying that an agent asked. An agent fixing a project that uses a queue or a
   schedule can't try one from that chat with a call of its own. It can once you write in that chat from
   the console or the iii app: your message brings that screen's own list of what is closed. The code it
-  gives to `code-runner` always can. Other chats have them as before.
+  gives to `code-runner` always has the queue and the topics. Other chats have them as before.
 - A schedule can no longer deploy, promote, restart, go back or change values in iii cloud. It answers
   `PERSON_ONLY`, one of your own too: a schedule can't show who made it, and an agent can have one made
   with your name. Do it on the screen.
@@ -317,7 +317,7 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   observer that one of those made. `iii call` in a shell is not. An agent can also put that shell in a queue
   (`shell::exec` through `engine::queue::enqueue`). When it does so with a call of its own and approvals are on, you are
   asked first, and the question names `shell::exec`. With approvals off nobody asks. And the code it gives to
-  `code-runner` puts any function in a queue or in a schedule with approvals on or off, and nobody asks.
+  `code-runner` puts any function that worker doesn't refuse in a queue with approvals on or off, and nobody asks.
 - **"Always allow" given to `engine::queue::enqueue` is given to every function.** An agent then queues any of them and
   nobody asks, also one it is asked about when it calls it itself (`shell::exec`). Say yes to it once at a time.
 
