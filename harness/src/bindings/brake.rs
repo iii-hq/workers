@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn a_stopped_rule_counts_what_it_misses() {
         let mut brake = Brake {
-            echoes: MAX_ECHOES,
+            echoes: MAX_ECHOES + 1,
             probed: Some(MAX_ECHOES),
             held: Some(Held {
                 events: vec!["1".into()],
