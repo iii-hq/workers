@@ -2253,7 +2253,8 @@ same model, harness and account, begun after the limit was met here, got an
 answer (one to a `/name` or a `!` command says nothing). That happens where several
 accounts stand behind one. It does so every 30 minutes at most, and refused, it
 goes back to the time it waited for: no `step` is used up, and no refusal counted
-unless the provider names a later time. `check` is `ready` then too.
+unless the provider names a later time. `check` is `ready` then too, but
+not for a chat that waits: that one starts by itself.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
