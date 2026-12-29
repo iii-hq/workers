@@ -3,23 +3,13 @@
  * pull requests it already lists: issues, tickets, and pull requests of other
  * services.
  */
-import {
-  Ban,
-  CircleCheck,
-  CircleDot,
-  GitPullRequest,
-  Plus,
-  Unlink,
-} from '@iii-workers/icons'
+import { Plus, Unlink } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   foreignHost,
-  isDropped,
-  isPullRequest,
   type LinkedItem,
-  type LinkedItemCategory,
-  STATE_LABEL,
+  linkedItemState,
 } from '@/lib/linked-items'
 import {
   copyLinkEntry,
@@ -28,6 +18,7 @@ import {
   menuIcons,
 } from './context-items-rows'
 import { LinkItemDialog, type ReadPullRequest } from './LinkItemDialog'
+import { linkedItemLook } from './linked-item-look'
 
 const PROVIDER_NAMES: Record<string, string> = {
   github: 'GitHub',
@@ -48,37 +39,17 @@ export function providerName(provider: string): string {
 const placeName = (item: LinkedItem) =>
   foreignHost(item) ?? providerName(item.provider)
 
-const STATE_COLOR: Record<LinkedItemCategory, string | undefined> = {
-  open: 'green',
-  draft: undefined,
-  merged: 'purple',
-  closed: 'rose',
-}
-
-/** A closed issue is finished work, and wears what a merged request does. */
-function look(item: LinkedItem) {
-  const category = item.state?.category
-  const color = category && STATE_COLOR[category]
-  if (isPullRequest(item))
-    return { icon: <GitPullRequest aria-hidden />, color }
-  if (isDropped(item)) return { icon: <Ban aria-hidden /> }
-  if (category === 'closed' || category === 'merged') {
-    return { icon: <CircleCheck aria-hidden />, color: STATE_COLOR.merged }
-  }
-  return { icon: <CircleDot aria-hidden />, color }
-}
-
 /**
  * What a linked item's row shows, for the panel's own `Row`. `named` is the
  * title the conversation has for it, until its worker says one.
  */
 export function linkedItemRow(item: LinkedItem, named?: string) {
-  const state = item.state
-    ? (item.state.name ?? STATE_LABEL[item.state.category])
-    : null
+  const state = linkedItemState(item)
+  const { Icon, color } = linkedItemLook(item)
   const title = item.title ?? named ?? item.scope
   return {
-    ...look(item),
+    icon: <Icon aria-hidden />,
+    color,
     label: (
       <>
         <span className="mr-1.5 font-mono text-xs text-ink-faint">
