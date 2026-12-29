@@ -135,8 +135,9 @@ describe('the worker in this project', () => {
   /** An engine whose operation and worker are only there once said so. */
   function setup() {
     vi.useFakeTimers()
-    const now = { added: false, there: false }
+    const now = { added: false, there: false, lost: false }
     const fake = engine((id) => {
+      if (now.lost) throw new Error('timeout: Invocation timed out after 10000ms')
       if (id === 'compose::operation') return { status: now.added ? 'succeeded' : 'running' }
       if (id === 'document::detect' && !now.there) throw new Error('Function document::detect not found')
       return {}
@@ -181,12 +182,27 @@ describe('the worker in this project', () => {
     expect([setupNote(), left()]).toEqual([null, 0])
   })
 
-  it('looks again when the connection is back, for what it missed', async () => {
-    const { host, connect, now } = setup()
-    const done = bringWorker(host, { is: 'absent', file: FILE })
+  it('looks again when the connection is back, and once more when it hears events again', async () => {
+    const { host, connect, now, asked, left } = setup()
+    const done = bringWorker(host, { is: 'starting' })
     await settle()
-    Object.assign(now, { added: true, there: true })
     connect()
+    await settle()
+    expect(asked('document::detect')).toBe(2)
+    // It came up before the page was an observer again.
+    now.there = true
+    await vi.advanceTimersByTimeAsync(3_000)
+    await done
+    expect([asked('document::detect'), left()]).toEqual([3, 0])
+  })
+
+  it('goes on when an answer is lost', async () => {
+    const { host, emit, now } = setup()
+    now.lost = true
+    const done = bringWorker(host, { is: 'starting' })
+    await settle()
+    Object.assign(now, { lost: false, there: true })
+    emit('engine::on-functions-changed')
     await settle()
     await done
   })

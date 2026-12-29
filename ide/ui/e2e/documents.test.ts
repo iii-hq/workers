@@ -50,7 +50,7 @@ const freePort = () =>
   })
 
 it.runIf(III_E2E_REQUIRE)('has the programs it needs', () => {
-  expect([III_BIN, III_DOCUMENT_BIN]).toEqual([expect.any(String), expect.any(String)])
+  expect([III_BIN, III_DOCUMENT_BIN].filter(Boolean)).toHaveLength(2)
 })
 
 describe.runIf(III_BIN && III_DOCUMENT_BIN)('with the real document worker', () => {

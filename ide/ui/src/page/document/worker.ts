@@ -2,11 +2,13 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { composeOperations, GIVE_UP_MS } from '../new-worker'
-import { isMissingFunction } from './read'
+import { isMissingFunction, problemOf } from './read'
 
 const WORKER = 'document'
 const ASK_MS = 10_000
 const START_MS = 90_000
+/** By then a page that is connected again hears events again. */
+const HEARS_AGAIN_MS = 3_000
 
 export interface WorkerState {
   /** `starting`: Compose runs it, its functions are not there yet. */
@@ -68,6 +70,7 @@ function waitUntil(
       if (over) return
       over = true
       clearTimeout(timer)
+      clearTimeout(afterwards)
       for (const off of offs) off()
       settle()
     }
@@ -76,7 +79,12 @@ function waitUntil(
       if (over || looking) return
       looking = true
       try {
-        if (await look()) end(resolve)
+        // An answer that got lost says nothing.
+        const done = await look().catch((error) => {
+          if (problemOf(error).problem === 'silent') return false
+          throw error
+        })
+        if (done) end(resolve)
         else if (due) end(() => reject(new Error(late)))
       } catch (error) {
         end(() => reject(error))
@@ -89,12 +97,17 @@ function waitUntil(
       due = true
       void check()
     }, ms)
+    let afterwards: ReturnType<typeof setTimeout> | undefined
     // Before the first look, so that nothing happens unseen between the two.
     const offs = [
       listen(() => void check()),
-      // What happened while the connection was gone is not sent again.
+      // What happened while the connection was gone is not sent again, nor what
+      // happens until the page is heard as an observer again.
       host.iii.addConnectionStateListener((state) => {
-        if (state === 'connected') void check()
+        if (state !== 'connected') return
+        void check()
+        clearTimeout(afterwards)
+        afterwards = setTimeout(() => void check(), HEARS_AGAIN_MS)
       }),
     ]
     void check()
