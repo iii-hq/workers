@@ -1221,6 +1221,7 @@ export function ChatAside({
             text={forkStripText({
               at: forkEntry?.createdAt ?? openSince,
               fromUser: forkEntry?.role === 'user',
+              sender: forkEntry?.role === 'user' ? forkEntry.sender : undefined,
               parentTitle: conversation.title,
               compact: phone,
             })}

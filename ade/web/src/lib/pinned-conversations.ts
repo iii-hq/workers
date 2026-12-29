@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 /**
  * Pinned chats: a per-browser list of conversation ids the reader keeps at
@@ -60,6 +60,9 @@ export function movePinnedId(
   return next.every((x, i) => x === ids[i]) ? ids : next
 }
 
+/** Every mounted reader: a pin set in the chat's header shows in the list. */
+const readers = new Set<(ids: readonly string[]) => void>()
+
 export function usePinnedConversations(): {
   pinnedIds: readonly string[]
   pinned: ReadonlySet<string>
@@ -69,17 +72,34 @@ export function usePinnedConversations(): {
   const [pinnedIds, setPinnedIds] = useState<readonly string[]>(
     loadPinnedConversationIds,
   )
+  const latest = useRef(pinnedIds)
   useEffect(() => {
-    savePinnedConversationIds(pinnedIds)
-  }, [pinnedIds])
-  const togglePin = useCallback((id: string) => {
-    setPinnedIds((current) => togglePinnedId(current, id))
+    const read = (ids: readonly string[]) => {
+      latest.current = ids
+      setPinnedIds(ids)
+    }
+    readers.add(read)
+    return () => {
+      readers.delete(read)
+    }
   }, [])
-  const movePin = useCallback(
-    (id: string, targetId: string, place: 'before' | 'after') => {
-      setPinnedIds((current) => movePinnedId(current, id, targetId, place))
+  const update = useCallback(
+    (change: (current: readonly string[]) => readonly string[]) => {
+      const next = change(latest.current)
+      if (next === latest.current) return
+      savePinnedConversationIds(next)
+      for (const read of [...readers]) read(next)
     },
     [],
+  )
+  const togglePin = useCallback(
+    (id: string) => update((current) => togglePinnedId(current, id)),
+    [update],
+  )
+  const movePin = useCallback(
+    (id: string, targetId: string, place: 'before' | 'after') =>
+      update((current) => movePinnedId(current, id, targetId, place)),
+    [update],
   )
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds])
   return { pinnedIds, pinned, togglePin, movePin }

@@ -371,6 +371,39 @@ describe('MessageList paged history', () => {
     expect(html).toContain('beginning of conversation')
   })
 
+  it('says there who started the chat, once its beginning is loaded', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy="Started by the schedule “Morning check”"
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by the schedule “Morning check”<')
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
+  })
+
+  it('names there the chat that started it, as a button', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy={{ sessionId: 's_1', title: 'Fix login bug' }}
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by <')
+    expect(at(false)).toMatch(
+      /<button[^>]*data-chat-name="s_1"[^>]*>Fix login bug<\/button>/,
+    )
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
+  })
+
   it('offers a retry when the last page failed', () => {
     const html = renderToStaticMarkup(
       <MessageList

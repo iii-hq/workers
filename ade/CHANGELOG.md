@@ -17,11 +17,41 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- A pin or an archived chat shows in every open chat list of the tab at once. Two lists side by side
+  each kept their own, and the last one to change saved over the other.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **You see which chat stopped a run.** "Stopped by Fix login bug", with the name to click, in
+  place of the general notice.
+- **You see which chat sent a message.** One that another chat sent into this chat is folded to
+  one line with that chat's name and its first words, so your own messages stand out. The name opens
+  the chat, and says its title as it is now. Click the line to read the message in place; copy,
+  find in page and "Show in conversation" reach a folded one too. A chat that wrote to itself says
+  so. The Markdown export and the handoff summary name such a message as another chat's, not as
+  yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
+  older messages look as before.
+- **You see which schedule, workflow or worker sent a message.** A prompt a schedule sends into a
+  chat stood there as if you had typed it. It is folded to one line now, under the schedule's name,
+  as another chat's message is. A sender this console doesn't know changes nothing. The schedule's
+  name opens it on the schedules page.
+- **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
+  chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
+  started it. A click opens it, and it folds to "…" when there is no room. The project starts a new
+  chat in it. The title opens the chat's menu, the same as in the list, with **Conversation
+  details** in it; a double-click or F2 renames the chat in place. A chat that a schedule started
+  says so behind its title and opens the schedule. The project's chip under the header is gone.
+- **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
+  begins: the name is that chat's title of now, and opens it.
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

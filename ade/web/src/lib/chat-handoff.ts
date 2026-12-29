@@ -18,6 +18,7 @@
 import { resolveRunParams } from '@/lib/backend/real'
 import { readAnswer } from '@/lib/chat-title'
 import type { IiiClient } from '@/lib/iii-client'
+import { senderKind } from '@/lib/sessions/sender'
 import type { Message, ModelId } from '@/types/chat'
 
 /** The tail of the transcript that goes to the summariser. */
@@ -47,7 +48,8 @@ function line(message: Message): string | null {
       const attached =
         files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''
       const text = message.content.trim()
-      return text || attached ? `Person: ${text}${attached}` : null
+      const who = message.sender ? senderKind(message.sender) : 'Person'
+      return text || attached ? `${who}: ${text}${attached}` : null
     }
     case 'assistant': {
       const text = message.content.trim()
