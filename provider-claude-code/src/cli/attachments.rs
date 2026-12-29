@@ -759,6 +759,7 @@ esac
                 entry_id: "e2".into(),
                 turn_id: "t1".into(),
                 text: None,
+                typed: None,
                 held: false,
             })
         });
@@ -800,6 +801,7 @@ esac
                 entry_id: "e2".into(),
                 turn_id: "t1".into(),
                 text: None,
+                typed: None,
                 held: false,
             });
             w.world().sessions.insert("s1".into(), s);

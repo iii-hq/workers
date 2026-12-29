@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -142,6 +143,26 @@ class TestPendingStages:
         assert release.pending_stages([], "@x/p", set()) == []
 
 
+class TestOverdueStage:
+    NOW = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+
+    def stage(self, version, created, status="pending"):
+        return {"id": f"id-{version}", "packageName": "@x/p", "version": version, "status": status, "createdAt": created}
+
+    def test_the_oldest_that_waited_for_more_than_a_day(self):
+        items = [self.stage("0.6.0", "2026-12-28T11:59:00Z"), self.stage("0.5.0", "2026-12-01T00:00:00.123Z")]
+        assert release.overdue_stage(items, "@x/p", set(), self.NOW)["version"] == "0.5.0"
+        assert release.overdue_stage(items, "@x/p", {"0.5.0"}, self.NOW)["version"] == "0.6.0"
+
+    def test_a_new_one_a_closed_one_and_one_with_no_date_are_not_late(self):
+        items = [
+            self.stage("0.5.0", "2026-12-28T12:01:00Z"),
+            self.stage("0.4.0", "2026-12-01T00:00:00Z", "rejected"),
+            self.stage("0.3.0", None),
+        ]
+        assert release.overdue_stage(items, "@x/p", set(), self.NOW) is None
+
+
 class TestTarballContents:
     def test_ignores_version_dev_dependencies_and_git_head(self):
         published = tarball(
@@ -171,6 +192,15 @@ class TestTarballContents:
         )
 
 
+    def test_the_version_in_the_code_is_no_change_and_the_rest_of_its_file_is(self):
+        def packed(version, more=""):
+            code = f"export const SDK_VERSION = '{version}'\n{more}"
+            return release.tarball_contents(tarball({"package.json": {"version": version}, "src/version.ts": code}))
+
+        assert packed("0.3.0") == packed("0.4.0")
+        assert packed("0.3.0") != packed("0.3.0", "export const MORE = 1\n")
+
+
 class TestWriteVersion:
     def test_rewrites_only_the_package_version(self, tmp_path):
         text = '{\n  "name": "x",\n  "version": "0.4.0",\n  "dependencies": {\n    "version": "1.0.0"\n  }\n}\n'
@@ -182,6 +212,21 @@ class TestWriteVersion:
         (tmp_path / "package.json").write_text('{"name": "x", "version": "0.4.0"}')
         with pytest.raises(ValueError):
             release.write_version(tmp_path, "0.5")
+
+    def test_the_version_in_the_code_follows(self, tmp_path):
+        (tmp_path / "package.json").write_text('{\n  "version": "0.1.0"\n}\n')
+        (tmp_path / "src").mkdir()
+        source = tmp_path / "src" / "version.ts"
+        source.write_text("/** Sent in `ready`. */\nexport const SDK_VERSION = '0.1.0'\n")
+        release.write_version(tmp_path, "0.2.0")
+        assert source.read_text() == "/** Sent in `ready`. */\nexport const SDK_VERSION = '0.2.0'\n"
+
+    def test_a_version_file_it_cannot_read_stops_the_release(self, tmp_path):
+        (tmp_path / "package.json").write_text('{\n  "version": "0.1.0"\n}\n')
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "version.ts").write_text("export const SDK_VERSION = read()\n")
+        with pytest.raises(ValueError, match="SDK_VERSION"):
+            release.write_version(tmp_path, "0.2.0")
 
 
 class TestHistory:
@@ -224,6 +269,15 @@ class TestWorkflow:
         text = WORKFLOW.read_text(encoding="utf-8")
         assert "--message 'chore(release): sync package manifests to published versions'" in text
         assert "gh workflow run deploy-descriptor-index.yml --ref main" in text
+
+    def test_the_sync_commit_takes_every_file_the_version_is_in(self):
+        assert '--message "$NAME@$SYNC" -- "$PACKAGE_DIR"\n' in WORKFLOW.read_text()
+
+    def test_native_ui_says_its_version_where_the_release_writes_it(self):
+        package = ROOT / "packages" / "native-ui"
+        version = release.read_manifest(package)["version"]
+        said = release.SOURCE_VERSION_RE.findall((package / release.SOURCE_VERSION).read_text())
+        assert [v for _, v, _ in said] == [version]
 
     def test_the_token_only_stages_and_an_hourly_run_syncs_approvals(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))

@@ -36,7 +36,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pytest-xdist pyyaml
-      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS), and
+      # those ask pnpm.
+      - run: npm install --global --silent pnpm@11
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
