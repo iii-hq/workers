@@ -151,11 +151,13 @@ async fn main() -> Result<()> {
     // The queue worker may already have restored the harness-turn consumer
     // from durable configuration. Seed discovery before registering
     // harness::turn, because target registration is what releases any held
-    // delivery waiting for this worker to come back.
-    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
-    discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    // delivery waiting for this worker to come back. Changes are observed
+    // first, the skills' too: one that comes while a seed reads is read after it.
+    let changes =
+        discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms, &changes).await;
+    harness::skills::observe_skill_changes(&iii, skills_cell.clone(), cfg.dispatch_timeout_ms);
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
-    harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
     // Before anything serves or changes the Needs-you index
     // (`harness::needs-you::list`, the ask writers, recovery): its revision

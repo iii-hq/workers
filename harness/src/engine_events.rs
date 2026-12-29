@@ -184,14 +184,14 @@ pub fn register(deps: &Arc<Deps>) {
 
 /// Refresh the function registry (re-reading every schema, which a worker
 /// restart may have changed without changing the id set) and the skill
-/// catalog once per announce.
+/// catalog once per announce, and again when not all of the registry was read.
 pub async fn run_catalog(deps: Arc<Deps>) {
     loop {
         deps.kicks.catalog.notified().await;
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-        let count = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
+        let read = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
         tracing::debug!(
-            count,
+            count = read.count,
             "function-registry cache refreshed on worker announce"
         );
         // A shell back from a restart is only known to answer from here on.
@@ -199,6 +199,11 @@ pub async fn run_catalog(deps: Arc<Deps>) {
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
         // Only now does the registry know what the worker brought.
         deps.limit_waits.look_again();
+        // A contract that changed under an unchanged id is read only here.
+        if !read.whole {
+            tokio::time::sleep(crate::discovery::READ_AGAIN_AFTER).await;
+            deps.kicks.catalog.notify_one();
+        }
     }
 }
 
