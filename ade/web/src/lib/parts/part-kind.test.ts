@@ -103,7 +103,9 @@ describe('a part with more than one look', () => {
     const part = kind()
     const off = part.offer(theirs('1'))
     part.choose('worker/mine')
+    part.receive('worker/mine')
     part.receive('ade:new')
+    expect(part.view().wanted).toBe('ade:new')
     part.receive('worker/mine')
     expect(part.view().wanted).toBe('worker/mine')
     part.receive('ade:new')
@@ -128,6 +130,8 @@ describe('a part with more than one look', () => {
       if (!runs) offOther()
       const off = part.offer(theirs('1'))
       part.choose('worker/mine')
+      // The engine has it; then somebody switches.
+      part.receive('worker/mine')
       part.receive(own ? 'ade:old' : 'worker/other')
       expect(part.view().wanted).not.toBe('worker/mine')
       part.offer(theirs('2'))
