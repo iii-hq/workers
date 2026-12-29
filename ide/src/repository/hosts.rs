@@ -41,10 +41,19 @@ pub fn typed(address: &Address, cfg: &ShellConfig) -> Result<(), String> {
         return Ok(());
     }
     let not = format!("Repositories cannot be cloned from {} here", named(&place));
-    Err(match open(cfg) {
+    let mut said = match open(cfg) {
         Some(open) => format!("{not}, only from {open} (setting repositories.hosts)."),
         None => format!("{not}: it is not in the setting repositories.hosts."),
-    })
+    };
+    // Not which: one can hold a login.
+    let odd = |entry: &&String| read(entry).is_none();
+    let odd = cfg.repositories.hosts.iter().filter(odd).count();
+    if odd > 0 {
+        said.push_str(&format!(
+            " {odd} of its entries can't be read: write host, host:port or ssh://host."
+        ));
+    }
+    Err(said)
 }
 
 fn named(place: &Place) -> String {
@@ -166,7 +175,10 @@ mod tests {
              ssh://own.test (setting repositories.hosts)."
         );
         assert!(said(&["a.b"; 7]).contains("a.b, a.b, a.b, a.b, a.b and 2 more (setting"));
-        assert!(said(&["*"]).contains("it is not in the setting repositories.hosts."));
+        let odd = said(&["*", "me:secret@git.test", "git.test"]);
+        assert!(odd.contains("only from git.test (setting repositories.hosts). 2 of its entries"));
+        assert!(!odd.contains("secret"));
+        assert!(said(&["*"]).contains("it is not in the setting repositories.hosts. 1 of its"));
 
         cfg.repositories.hosts = vec!["www.github.com".into(), "www.git.test".into()];
         assert!(open(&cfg, "acme/web") && open(&cfg, "https://www.git.test/a/b"));
