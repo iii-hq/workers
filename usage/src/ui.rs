@@ -26,7 +26,10 @@ mod tests {
     fn the_console_takes_the_page() {
         let _ = console_ui();
         assert!(PAGE_JS.contains("usage::report"));
-        assert!(!PAGE_JS.contains("__SECRET_INTERNALS_DO_NOT_USE"), "React is the console's");
+        assert!(
+            !PAGE_JS.contains("__SECRET_INTERNALS_DO_NOT_USE"),
+            "React is the console's"
+        );
         assert!(STYLES_CSS.contains("data-iii-ui"));
     }
 }

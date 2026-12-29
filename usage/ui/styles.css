@@ -58,7 +58,7 @@
 [data-iii-ui='usage'] .usage-ui-totals > strong {
   color: var(--color-ink);
   font-size: 28px;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -102,7 +102,7 @@
 
 [data-iii-ui='usage'] .usage-ui-readout > strong {
   color: var(--color-ink);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 [data-iii-ui='usage'] .usage-ui-key {
