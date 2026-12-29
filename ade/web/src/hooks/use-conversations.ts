@@ -2893,7 +2893,7 @@ export function useConversations(
             }
             // A child whose parent is not listed may belong to a conversation
             // archived before this client knew it: read up its chain first.
-            let isAncestryKnown = true
+            let isAncestryKnown: boolean | undefined
             if (
               meta &&
               !inArchivedTree(archiveRef.current, sessionId, meta.metadata)
@@ -2915,8 +2915,6 @@ export function useConversations(
                 options.readParent ?? getSession,
                 began,
               )
-              if (isAncestryKnown) unsureAncestryRef.current.delete(sessionId)
-              else unsureAncestryRef.current.add(sessionId)
               if (
                 sessionMetaLookupGenerationRef.current.get(sessionId) !==
                 generation
@@ -2930,6 +2928,9 @@ export function useConversations(
             ) {
               return
             }
+            if (isAncestryKnown) unsureAncestryRef.current.delete(sessionId)
+            else if (isAncestryKnown === false)
+              unsureAncestryRef.current.add(sessionId)
             setConversationLoadErrors((current) => {
               if (current[sessionId] !== 'Unable to load this conversation.')
                 return current
@@ -3012,7 +3013,7 @@ export function useConversations(
               )
             })
             // Else the next break asks from before this change again.
-            if (!isAncestryKnown) return
+            if (isAncestryKnown === false) return
             if (!tree) options.onSettled?.()
             else
               void tree.then((complete) => {
