@@ -38,11 +38,15 @@ export const SEARCH_URL = 'https://www.google.com/search?q='
 const WITH_PASSWORD =
   /^[^\s:/?#]+:(?:\S+@[^\s@]+$|\S.*@(?:localhost|\[[0-9a-f:]+\]|[^\s@:/?#]+(?:\.[^\s@:/?#]+|:\d+))(?![^\s:/?#]))/i
 
+/** `react@19.0.0`: a package and its version, which would open as a name at an
+ * IP address. Three numbers and nothing behind them, so a real address stays one. */
+const PACKAGE_VERSION = /^[a-z\d-][\w.-]*@\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/i
+
 /** The console's address bar, the way a browser's reads what you type: an
  * address (a scheme, a local host, a dot or a port in the host) goes
  * through `toUrl`; anything else — words with spaces, a lone word, a time
- * (`10:30`), a piece of code (`Promise.all()`), an address with words behind
- * its host — is a search. */
+ * (`10:30`), a piece of code (`Promise.all()`), a package's version, an
+ * address with words behind its host — is a search. */
 export function toUrlOrSearch(draft: string): string {
   const url = draft.trim()
   if (!url) return ''
@@ -50,6 +54,7 @@ export function toUrlOrSearch(draft: string): string {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url) || url.startsWith('about:')) {
     return /^https?:\/\/[^/?#]*\/?\s/i.test(url) && !url.includes('@') ? search : url
   }
+  if (PACKAGE_VERSION.test(url)) return search
   if (WITH_PASSWORD.test(url)) return toUrl(url)
   const hostPort = url.split(/[/?#]/)[0] ?? ''
   const host = hostPort.replace(/:\d+$/, '')
