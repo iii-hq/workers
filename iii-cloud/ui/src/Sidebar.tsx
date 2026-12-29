@@ -15,8 +15,9 @@ import {
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { AlertRows, useAlerts } from './AlertOverlay'
+import { AlertRows } from './AlertOverlay'
 import { type Cloud, Feeds, useCloud } from './api'
+import { useBell } from './bell'
 import * as cl from './cloud'
 import { nextAction, servingOf } from './EnvOverview'
 import { blockingCount } from './findings'
@@ -221,7 +222,8 @@ export function ProjectShell({
     )
   }, [])
   // The bell counts the worker's own alerts: a second reader of the book the overlay draws.
-  const alerts = useAlerts(host, 'bell')
+  const book = useBell(host, status.connection)
+  const alerts = book.data?.alerts ?? []
   const project = status.project
   const selectedEnv = project?.environment?.id ?? ''
   const restarting = useRestarting(selectedEnv)
@@ -507,8 +509,13 @@ export function ProjectShell({
         {alerts.length ? <span className="cl-bell-n">{alerts.length}</span> : null}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={`${menuClass} cl-bellmenu`} aria-label="Alerts">
+        {book.data && !book.fresh ? (
+          <div className="iii-cloud-desc iii-cloud-menunote">
+            {book.loading ? 'Updating…' : 'Could not update alerts'}
+          </div>
+        ) : null}
         {alerts.length ? (
-          <AlertRows host={host} alerts={alerts} />
+          <AlertRows host={host} alerts={alerts} disabled={!book.fresh} />
         ) : (
           <div className="iii-cloud-desc iii-cloud-menunote">Nothing from iii cloud right now</div>
         )}

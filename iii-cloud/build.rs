@@ -1,7 +1,7 @@
 //! Build script for the `iii-cloud` worker: builds the embedded frontends when
 //! they are missing or stale.
 //!
-//! - `src/ui.rs` embeds the console UI, `ui/dist/page.js` and `styles.css`;
+//! - `src/ui.rs` embeds the console UI, `ui/dist/page.js`, `page-body.js` and `styles.css`;
 //! - `src/native_ui.rs` embeds the native app for the iii app,
 //!   `native-ui/dist/native.js` and `native.widgets.json`.
 //!
@@ -11,7 +11,7 @@
 mod ui_build;
 
 fn main() {
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "native-ui",
         assets: &["dist/native.js", "dist/native.widgets.json"],
