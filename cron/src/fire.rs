@@ -137,13 +137,9 @@ impl Firing<'_> {
     }
 
     async fn call(&self, bus: &dyn Bus, target: &FunctionWork) -> Outcome {
-        let call = Outgoing::new(
-            target.function_id.clone(),
-            target.input.clone(),
-            self.timeout(),
-        )
-        .in_namespace(target.namespace.clone())
-        .traced(self.run_id);
+        let call = Outgoing::new(target.function_id.clone(), input_of(target), self.timeout())
+            .in_namespace(target.namespace.clone())
+            .traced(self.run_id);
         match bus.call(call).await {
             Ok(_) => Outcome::Ok,
             Err(error) => failed(&error, self.timeout()),
@@ -365,6 +361,24 @@ async fn disconnected(bus: &dyn Bus) {
     }
 }
 
+/// What a function is called with. A message to a chat says that nobody is
+/// there, as an agent's prompt does, unless it answers that itself.
+fn input_of(target: &FunctionWork) -> Value {
+    let mut input = target.input.clone();
+    if target.function_id == HARNESS_SEND_FN
+        && let Some(send) = input.as_object_mut()
+    {
+        let options = send.entry("options").or_insert(Value::Null);
+        if options.is_null() {
+            *options = json!({});
+        }
+        if let Some(options) = options.as_object_mut() {
+            options.entry("unattended").or_insert(json!(true));
+        }
+    }
+    input
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -464,6 +478,26 @@ mod tests {
         }
         .run(harness)
         .await
+    }
+
+    #[test]
+    fn a_message_to_a_chat_says_that_nobody_is_there() {
+        let input = |function_id: &str, input: Value| {
+            input_of(&FunctionWork {
+                function_id: function_id.to_string(),
+                namespace: None,
+                input,
+            })
+        };
+        let send = json!({ "session_id": "chat-7", "message": "Look" });
+        let mut said = send.clone();
+        said["options"] = json!({ "unattended": true });
+        assert_eq!(input(HARNESS_SEND_FN, send.clone()), said);
+        let mut own = send.clone();
+        own["options"] = json!({ "unattended": false, "force": true });
+        assert_eq!(input(HARNESS_SEND_FN, own.clone()), own);
+        assert_eq!(input("shell::exec", send.clone()), send);
+        assert_eq!(input(HARNESS_SEND_FN, Value::Null), Value::Null);
     }
 
     #[tokio::test(start_paused = true)]
