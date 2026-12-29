@@ -1765,6 +1765,114 @@ fn run_key(run_id: &str) -> String {
     format!("{}/{run_id}", workflow::state::SCOPE_RUN)
 }
 
+/// Prevents: burying a held run, hiding a failed approval check or showing
+/// another chat's runs to an agent.
+#[tokio::test]
+async fn list_all_orders_two_chats_by_approval_and_reports_a_failed_check() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = objective_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let caller = register_worker(&engine.url, named("workflow-test-list"));
+    let list = functions::list_all::ID;
+    wait_registered(&caller, list).await;
+
+    for chat in ["chat-a", "chat-b"] {
+        stack.store.lock().unwrap().insert(
+            format!("harness_turn/{chat}"),
+            json!({"session_id": chat, "options": {"functions": {"allow": ["shell::*"]}}}),
+        );
+    }
+    let start = |extra: Value| functions::start::handle(&deps, objective_start(extra));
+    let older = start(json!({
+        "caller_session_id": "chat-a", "title": "Draft a report",
+        "nodes": {
+            "a": {"task": "Read", "model": "m"},
+            "b": {"task": "Write", "model": "m", "reads": "a"}
+        }
+    }))
+    .await
+    .unwrap()
+    .run_id;
+    first_tick(&deps, &older).await;
+    let newer = start(json!({"caller_session_id": "chat-b", "title": "Check tests"}))
+        .await
+        .unwrap()
+        .run_id;
+    first_tick(&deps, &newer).await;
+    // Keep the order independent of the clock's resolution.
+    for (id, at) in [(&older, 100), (&newer, 200)] {
+        stack.store.lock().unwrap().get_mut(&run_key(id)).unwrap()["created_at"] = json!(at);
+    }
+
+    let page = || call(&caller, list, json!({}));
+    let no_gate = page().await.unwrap();
+    assert!(no_gate.get("approvals_unknown").is_none(), "{no_gate}");
+    assert_eq!(no_gate["runs"][0]["run_id"], newer);
+    assert_eq!(no_gate["runs"][1]["run_id"], older);
+    assert_eq!(no_gate["runs"][0]["waiting_approval"], false);
+    assert_eq!(no_gate["runs"][1]["waiting_approval"], false);
+
+    let failing = Arc::new(AtomicBool::new(false));
+    let fail = failing.clone();
+    let held = workflow::ids::attempt_session_id(&older, "a", 0);
+    stack.client.register_function(
+        workflow::holds::LIST_PENDING_FN,
+        RegisterFunction::new(move |_: Value| {
+            if fail.load(Ordering::SeqCst) {
+                return Err(Error::Handler("approval check failed".into()));
+            }
+            Ok(json!({"pending": [{
+                "session_id": held, "function_call_id": "fc", "function_id": "shell::run",
+                "pending_at": 300
+            }]}))
+        }),
+    );
+    wait_registered(&caller, workflow::holds::LIST_PENDING_FN).await;
+    let checked = page().await.unwrap();
+    assert_eq!(
+        checked,
+        json!({
+            "total": 2,
+            "runs": [
+                {
+                    "run_id": older, "caller_session_id": "chat-a", "title": "Draft a report",
+                    "created_at": 100, "status": "awaiting_nodes", "paused": false,
+                    "waiting_approval": true, "done": 0, "steps": 2, "result_error": null
+                },
+                {
+                    "run_id": newer, "caller_session_id": "chat-b", "title": "Check tests",
+                    "created_at": 200, "status": "awaiting_nodes", "paused": false,
+                    "waiting_approval": false, "done": 0, "steps": 1, "result_error": null
+                }
+            ]
+        })
+    );
+
+    failing.store(true, Ordering::SeqCst);
+    let mut expected = no_gate;
+    expected["approvals_unknown"] = json!(true);
+    assert_eq!(page().await.unwrap(), expected);
+    failing.store(false, Ordering::SeqCst);
+    assert_eq!(page().await.unwrap(), checked);
+
+    let refused = caller
+        .call(CallRequest::new(list, json!({})).metadata(json!({"__harness_session": "chat-a"})))
+        .await
+        .expect_err("a chat must use its own list");
+    assert!(
+        refused
+            .to_string()
+            .contains("Use workflow::list from a chat"),
+        "{refused}"
+    );
+
+    caller.shutdown_async().await;
+    host.shutdown_async().await;
+    stack.client.shutdown_async().await;
+}
+
 /// T7. Real: the engine, the worker's start, tick and status. Stand-ins: the
 /// harness ledger (as the contract describes it), state and the queue.
 #[tokio::test]
