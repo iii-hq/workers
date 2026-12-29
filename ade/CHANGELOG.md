@@ -32,6 +32,9 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **Tables, documents, slides, notebooks and e-books named in a reply open with a click.** A name
+  in backticks such as `data/orders.csv` or `plan.docx` had no mark and stayed plain code. An
+  ending alone, as in "export it as `.csv`", is no longer taken for a file.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

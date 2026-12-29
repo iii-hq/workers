@@ -18,6 +18,13 @@ export type InlineCodeKind =
 const URL_RE = /^https?:\/\/[^\s<>"'`]+$/i
 /** A path or file name: no spaces, no call parentheses, no operators. */
 const FILE_TOKEN_RE = /^[\w@~.\-/[\]+]+$/
+/** `editor.doc`, `view.state.doc`, `rows[0].doc`: a property, however deep. */
+const MEMBER_DOC_RE = /^[a-z$_][\w$.[\]]*\.doc$/i
+/** `d3.csv`, `spark.read.csv`, `df.write.csv`, `rows[0].csv`: a call. */
+const CSV_CALL_RE = /^(?:d3|.*\.(?:read|write)|.*\])\.(?:csv|tsv)$/i
+/** `.bashrc`, `.dockerignore`: the ending is the whole name of a real file. */
+const DOTFILE_RE =
+  /^(?:\w*(?:rc|ignore|profile|env|_?log(?:in|out)|_aliases)|tool-versions|config)$/
 /**
  * Extensions that double as member names in code (`console.log`,
  * `res.json`, `event.key`): a mark only when the token is clearly a file.
@@ -89,6 +96,11 @@ export function inlineFileIcon(token: string): string | null {
     const ext = base.slice(dot + 1)
     const icon = INLINE_FILE_ICON_BY_EXT[ext]
     if (!icon) continue
+    if (slash === -1) {
+      // `.csv` alone names a kind of file, no file.
+      if (dot === 0 && !DOTFILE_RE.test(ext)) return null
+      if (MEMBER_DOC_RE.test(base) || CSV_CALL_RE.test(base)) return null
+    }
     const stem = base.slice(0, dot)
     if (AMBIGUOUS_EXT.has(ext) && slash === -1 && /^[a-z$][\w$]*$/i.test(stem))
       return null

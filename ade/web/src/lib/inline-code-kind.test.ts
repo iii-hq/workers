@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { inlineCodeKind, inlineFileIcon } from './inline-code-kind'
+import {
+  inlineCodeKind,
+  inlineFileIcon,
+  inlineFileIconSvg,
+} from './inline-code-kind'
 
 describe('inlineCodeKind', () => {
   it('links a bare web address', () => {
@@ -25,7 +29,52 @@ describe('inlineCodeKind', () => {
     expect(inlineFileIcon('logs/app.log')).toBe('log')
   })
 
+  it('marks the files an agent hands over as results', () => {
+    for (const [name, icon] of [
+      ['data/orders.csv', 'table'],
+      ['orders.tsv', 'table'],
+      ['stall.xlsx', 'table'],
+      ['plan.docx', 'word'],
+      ['talk.pptx', 'powerpoint'],
+      ['notes.txt', 'document'],
+      ['sales.ipynb', 'python'],
+      ['orchard.epub', 'document'],
+      ['docs/flow.mmd', 'image'],
+      ['docs/flow.mermaid', 'image'],
+    ]) {
+      expect(inlineCodeKind(name)).toEqual({ kind: 'file', icon })
+      expect(inlineFileIconSvg(icon)).not.toBeNull()
+    }
+  })
+
   it('leaves code that only looks like a file name alone', () => {
+    for (const text of [
+      'editor.doc',
+      'view.state.doc',
+      'rows[0].doc',
+      '_view.doc',
+      'd3.csv',
+      'spark.read.csv',
+      'df.write.tsv',
+      'rows[0].csv',
+    ])
+      expect(inlineFileIcon(text)).toBeNull()
+    expect(inlineFileIcon('plans/orchard.doc')).toBe('word')
+    for (const text of ['.csv', '.txt', '.ipynb', '.ts'])
+      expect(inlineFileIcon(text)).toBeNull()
+    for (const text of [
+      '.gitignore',
+      '.eslintrc.json',
+      '.bashrc',
+      '.bash_profile',
+      '.profile',
+      '.zshenv',
+      '.zlogin',
+      '.dockerignore',
+      '.tool-versions',
+      'data/.csv',
+    ])
+      expect(inlineFileIcon(text)).not.toBeNull()
     expect(inlineFileIcon('console.log')).toBeNull()
     expect(inlineFileIcon('res.json')).toBeNull()
     expect(inlineFileIcon('event.key')).toBeNull()
