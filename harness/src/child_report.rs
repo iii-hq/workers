@@ -1393,7 +1393,7 @@ pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value
 }
 
 /// What `ended`, the turn a report tells of, was held to: a rule of the
-/// sub-agent's own may have woken it. `None` for any other binding, and for a
+/// sub-agent's own may have notified it. `None` for any other binding, and for a
 /// turn of another harness. It asks when that turn can no longer be read: the
 /// person may have started the next one since.
 pub(crate) async fn mark(deps: &Deps, b: &Binding, ended: Option<&str>) -> Option<AtMost> {
