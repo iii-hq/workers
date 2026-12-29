@@ -39,6 +39,7 @@ use crate::cli::bg;
 use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
 use crate::cli::sess::{Deleted, Left, Sess};
+use crate::cli::window::AutoCompact;
 use crate::cli::worker::{Worker, World};
 
 /// How old a temporary file is that nobody is writing any more.
@@ -76,14 +77,21 @@ impl Worker {
         &self,
         id: &str,
         waits_ms: Option<u64>,
+        auto_compact: Option<AutoCompact>,
     ) -> Result<()> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, waits_ms, auto_compact)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        waits_ms: Option<u64>,
+        auto_compact: Option<AutoCompact>,
+    ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -91,6 +99,11 @@ impl Worker {
         // conversation's shell has that one's.
         let waits = waits_ms.map(|ms| ms.to_string()).unwrap_or_default();
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
+        if let Some(auto) = auto_compact {
+            let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
+            let files = crate::cli::rules::settings_files(&cwd, &self.claude_config(id));
+            auto.apply(&mut settings, &crate::cli::window::own_settings(&files));
+        }
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
@@ -115,7 +128,7 @@ impl Worker {
         if self.settings.get().is_none() {
             return;
         }
-        let own: Vec<(String, bool, Option<u64>)> = {
+        let own: Vec<(String, bool, Option<u64>, Option<AutoCompact>)> = {
             let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
             let live = w.sessions.values().filter(|s| {
@@ -129,12 +142,13 @@ impl Worker {
             // The deadline its start recorded: the cards say when a message
             // expires by it.
             let waits = |s: &Sess| s.launch.as_ref().and_then(|l| l.waits_ms);
-            live.map(|s| (s.session_id.clone(), s.delegated, waits(s)))
-                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None)))
+            let auto = |s: &Sess| s.launch.as_ref().and_then(|l| l.auto_compact);
+            live.map(|s| (s.session_id.clone(), s.delegated, waits(s), auto(s)))
+                .chain(deleted.map(|d| (d.session_id.clone(), d.delegated, None, None)))
                 .collect()
         };
-        for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+        for (id, delegated, waits_ms, auto_compact) in own {
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, auto_compact) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -735,7 +749,7 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, None).unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -772,7 +786,7 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana", None).unwrap();
+        w.write_conversation_settings("s_ana", None, None).unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -794,7 +808,7 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana", None).is_err());
+        assert!(w.write_conversation_settings("s_ana", None, None).is_err());
         assert!(!file.exists());
     }
 
@@ -808,7 +822,7 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, None).unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -843,7 +857,7 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id, None).unwrap();
+                w.write_conversation_settings(id, None, None).unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }

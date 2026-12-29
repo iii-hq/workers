@@ -25,6 +25,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

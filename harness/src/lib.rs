@@ -20,6 +20,7 @@ pub mod budget;
 pub mod call;
 pub mod call_card;
 pub mod child_report;
+pub mod claude_auto_compact;
 pub mod clients;
 pub mod compaction;
 pub mod composer_args;

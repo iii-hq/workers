@@ -66,6 +66,10 @@ pub struct Launch {
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// Where it was told to compact by itself (`window.rs`). None: Claude
+    /// Code decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 impl Launch {
@@ -97,6 +101,9 @@ pub struct Want {
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The turn's `auto_compact` (`window.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
 #[derive(Debug, Clone)]
@@ -1002,6 +1009,7 @@ mod tests {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            auto_compact: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

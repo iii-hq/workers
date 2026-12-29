@@ -565,6 +565,28 @@ not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
 
+### Where it compacts by itself
+
+Every turn says where Claude Code compacts the conversation by itself
+(`auto_compact { tokens, default? }`, resolved by the harness from iii's
+Auto-compact setting). It goes into the settings file the conversation has for
+itself; nobody's own files change.
+
+- A size chosen in iii, or the model's limit (`tokens: null`), is
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before the person's settings. Under
+  100,000 Claude Code takes 100,000. A changed one, or one taken back, restarts an
+  idle Claude Code with the next message; a busy one keeps going, and takes it later.
+  So does a session from before each conversation had its own settings file.
+- `default: true` is 400,000 for the models with a 1M window, as `modelSettings`,
+  and only when the person's settings (their own, or the folder's) name no size.
+  Claude Code picks that itself since 2.1.334, but keeps 1M where it can't read
+  its feature flags. It applies from the next start.
+
+The Chat's meter shows that size. Claude Code compacts a little before it, to keep
+room for the summary, and not at all where its auto-compact is switched off
+(`autoCompactEnabled: false`). A turn without the key (an older harness) leaves it
+to Claude Code.
+
 ### Skipping permission prompts
 
 The Chat can run Claude Code with `--dangerously-skip-permissions`, as many

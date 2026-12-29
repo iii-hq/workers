@@ -213,6 +213,7 @@ const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
     keywords: [
       'compact',
       'autocompact',
+      'claude code',
       'context',
       'tokens',
       'summary',
