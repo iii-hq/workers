@@ -48,7 +48,7 @@ import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
-import { useOpenMessageFile } from '@/lib/file-navigation'
+import { FilesOpenContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
@@ -56,6 +56,11 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  findProsePaths,
+  pathMayFollow,
+  shortPathLabel,
+} from '@/lib/prose-paths'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -85,18 +90,37 @@ const MENTION_RE = new RegExp(
 )
 
 /* Inline rehype plugin: walks the hast tree and splits any `text` node that
- contains `@fn(<id>)`, `#file(<path>)` or `/skill:<id>` into a mix of
- leftover text + a marker `span` element carrying the mention payload. The
+ contains `@fn(<id>)`, `#file(<path>)`, `/skill:<id>` or a whole path with
+ a line into a mix of leftover text + a marker `span` element carrying the mention payload. The
  actual pill rendering happens in the `span` component override below.
  Code / pre subtrees stay verbatim; anchors are skipped to avoid nesting
  interactive mentions inside links. */
 /** Transform prose mentions into pills while leaving literal code and link labels intact. */
-function rehypeFnMention() {
-  return (tree: Root) => walk(tree)
+function rehypeFnMention({ writing = false } = {}) {
+  return (tree: Root, file: { value?: unknown }) => {
+    const source = typeof file.value === 'string' ? file.value : ''
+    walk(tree, true, writing ? source.length : -1)
+  }
 }
 
-/** Rewrite mention text without creating nested interactive elements or modifying code blocks. */
-function walk(node: Root | Element): void {
+/**
+ * Whether a path may begin where this node does. Markdown cuts
+ * `src/__tests__/a/b.ts:3` or `src/<name>/a/b.ts:3` into pieces, and the last
+ * one only looks like a whole path. `first` is the answer for the start of the
+ * parent.
+ */
+function pathMayBegin(before: RootContent | undefined, first: boolean) {
+  if (!before) return first
+  if (before.type === 'text') return pathMayFollow(before.value)
+  if (before.type === 'element') return before.tagName === 'br'
+  return 'value' in before && /^<br\s*\/?>$/i.test(String(before.value))
+}
+
+/**
+ * Rewrite mention text without creating nested interactive elements or
+ * modifying code blocks. `end` is where a text still being written ends.
+ */
+function walk(node: Root | Element, first: boolean, end: number): void {
   if (
     node.type === 'element' &&
     (node.tagName === 'code' || node.tagName === 'pre' || node.tagName === 'a')
@@ -106,14 +130,18 @@ function walk(node: Root | Element): void {
   const children = node.children as RootContent[]
   for (let i = 0; i < children.length; i++) {
     const child = children[i]
+    const begins = pathMayBegin(children[i - 1], first)
     if (child.type === 'text') {
-      const parts = splitMention(child.value)
+      const last = child.position?.end.offset === end
+      const parts = splitMention(child.value, begins, last)
       if (parts.length > 0) {
         children.splice(i, 1, ...parts)
         i += parts.length - 1
       }
     } else if (child.type === 'element') {
-      walk(child)
+      // A pair of `~` around text is often two home folders: `~/a and ~/b`.
+      const inline = child.tagName === 'em' || child.tagName === 'strong'
+      walk(child, child.tagName !== 'del' && (!inline || begins), end)
     }
   }
 }
@@ -200,8 +228,40 @@ function workerMentionSpans(value: string): MentionSpan[] {
   }))
 }
 
-function splitMention(value: string): Array<Text | Element> {
-  const spans = [...builtinMentionSpans(value), ...workerMentionSpans(value)]
+/* A file named by its whole path and a line. The text stays inside, so where
+ no chat can open it, it reads as it was written. */
+function prosePathSpans(
+  value: string,
+  begins: boolean,
+  unfinished: boolean,
+): MentionSpan[] {
+  // The end of a text still being written may be half a line number.
+  const end = unfinished ? value.replace(/[-–:]$/, '').length : Infinity
+  const found = findProsePaths(value).filter(
+    ({ index, text }) => (begins || index > 0) && index + text.length < end,
+  )
+  return found.map(({ index, text }) => ({
+    index,
+    length: text.length,
+    element: {
+      type: 'element',
+      tagName: 'span',
+      properties: { className: ['prose-path'] },
+      children: [{ type: 'text', value: text }],
+    },
+  }))
+}
+
+function splitMention(
+  value: string,
+  begins: boolean,
+  unfinished: boolean,
+): Array<Text | Element> {
+  const spans = [
+    ...builtinMentionSpans(value),
+    ...workerMentionSpans(value),
+    ...prosePathSpans(value, begins, unfinished),
+  ]
   if (spans.length === 0) return []
   spans.sort((a, b) => a.index - b.index)
   const out: Array<Text | Element> = []
@@ -558,6 +618,22 @@ function InlineCode({
 function markAll(event: MouseEvent<HTMLElement>) {
   if (event.currentTarget.closest('a, button')) return
   document.getSelection()?.selectAllChildren(event.currentTarget)
+}
+
+/** A path with a line in running text: its short name, opening the file. */
+function ProsePathLink({ text }: { text: string }) {
+  const filesOpen = useContext(FilesOpenContext)
+  const ref = findProsePaths(text)[0]?.ref
+  if (!filesOpen || !ref) return text
+  return (
+    <FileReferenceButton
+      reference={ref}
+      look="link"
+      title={`open ${text} in the IDE (current file on disk)`}
+    >
+      {shortPathLabel(ref)}
+    </FileReferenceButton>
+  )
 }
 
 /** Make transcript file mentions actionable without turning folder pills into file opens. */
@@ -934,6 +1010,7 @@ const components: Components = {
     if (
       classes.includes('fn-mention') ||
       classes.includes('file-mention') ||
+      classes.includes('prose-path') ||
       classes.includes('skill-mention')
     ) {
       const payload =
@@ -947,6 +1024,9 @@ const components: Components = {
       }
       if (classes.includes('skill-mention')) {
         return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
+      }
+      if (classes.includes('prose-path')) {
+        return <ProsePathLink text={payload} />
       }
       const ref = parseFileMentionInner(payload)
       return <MarkdownFileMention path={ref.path} range={ref.range} />
@@ -1061,6 +1141,7 @@ function remarkListValues() {
 
 const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeFnMention]
+const rehypePluginsWriting = [() => rehypeFnMention({ writing: true })]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1084,7 +1165,7 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     children: source,
     urlTransform,
     remarkPlugins,
-    rehypePlugins,
+    rehypePlugins: keep ? rehypePlugins : rehypePluginsWriting,
     components,
   })
   if (keep) {
