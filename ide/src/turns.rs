@@ -3146,7 +3146,10 @@ impl TurnLog {
             // Its content is nobody's to put back: somebody may have edited it since.
             return match mode {
                 Some(mode) if mode != LINK => {
-                    disk::set_runs(&file.path, mode).await?;
+                    // Where the turn left it alone it is somebody else's change.
+                    if *runs_changed {
+                        disk::set_runs(&file.path, mode).await?;
+                    }
                     // Written again since, or a snapshot from before one took the line
                     // endings as they are.
                     if *runs_changed || read_revision(&file.path).await.as_ref() == Some(revision) {

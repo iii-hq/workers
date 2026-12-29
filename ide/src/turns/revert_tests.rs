@@ -975,6 +975,37 @@ async fn undoing_a_permission_leaves_the_text_alone() {
     assert!(!work.at("run.sh").exists());
 }
 
+/// The other way round: the script runs again, with what was written into it since.
+#[tokio::test]
+async fn a_script_runs_again_with_what_was_written_since() {
+    let work = Work::new().await;
+    work.write("run.sh", "old\n");
+    set_mode(&work.at("run.sh"), 0o755);
+    work.turn(|| set_mode(&work.at("run.sh"), 0o644), &[]).await;
+    work.write("run.sh", "mine\n");
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
+    assert_ne!(mode(&work.at("run.sh")) & 0o111, 0);
+}
+
+/// The turn wrote a script again as it was. Who took its permission away since wants it so.
+#[tokio::test]
+async fn an_undo_leaves_a_permission_the_turn_did_not_change() {
+    let work = Work::new().await;
+    work.write("run.sh", "same\n");
+    set_mode(&work.at("run.sh"), 0o755);
+    let again = || work.write("run.sh", "same\n");
+    work.turn(again, &[("run.sh", "modified")]).await;
+    assert_eq!(work.listed().await.len(), 1);
+    set_mode(&work.at("run.sh"), 0o644);
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(mode(&work.at("run.sh")) & 0o111, 0);
+}
+
 #[tokio::test]
 async fn a_file_the_turn_only_changed_is_never_deleted() {
     let work = Work::new().await;
