@@ -80,6 +80,8 @@ same caller-supplied `request_id`.
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
+| `router::talk` | Somebody talks with a model that hears and speaks at once: `{provider, model?, voice?, instructions, history[{role, text}]?, sample_rate?, input, output}`, where `input` is a stream to read and `output` a stream to write → when it ends, `{provider, model, seconds, reason, confirmed}`. `provider` has no default. See [Talking](#talking). |
+| `router::talk::options` | The providers `router::talk` can use, and whether each can start now: `{provider?, model?}` → `{providers[{provider, name, state: ready\|no_key\|key_refused\|no_model\|unknown, detail?, key_name?, model, models[{id, name, usd_per_minute?}], voice, voices[{id, name, language, gender?}]}]}`. Costs nothing. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
@@ -390,7 +392,8 @@ file. In-run agents may only **read** the catalog and provider list:
   `update_credential`, `router::models::reconcile`),
   `router::provider::check`, and direct `provider::*` calls.
 - **No rule there, so the person is asked:** `router::speak`,
-  `router::transcribe`, `router::transcribe_live` and `router::voices::list`.
+  `router::transcribe`, `router::transcribe_live`, `router::talk`,
+  `router::talk::options` and `router::voices::list`.
 
 Worker-to-worker calls bypass the agent gate, so the harness, context-manager,
 and provider workers reach the full surface — only in-run agents are
@@ -674,6 +677,8 @@ of a modality. A picker then offers two words instead of two ids.
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
 | `provider::<id>::transcribe_live` | `{model?, audio, sample_rate, partials, language?}` | the same as `transcribe` |
+| `provider::<id>::talk` | `{model?, voice?, instructions, history, sample_rate?, input, output}` | `{model, seconds, reason, confirmed}` |
+| `provider::<id>::talk_options` | `{model?}` | what `router::talk::options` says of one provider |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
 | `provider::<id>::voices` | `{model?, language?, search?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::<id>::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?, manage_url?, sample?}` |
@@ -786,6 +791,44 @@ If the call fails, the caller still has the sound, and `router::transcribe`
 takes it whole: what was sent live by then is billed twice. When part of a long
 speech was settled before the failure, the error says up to which second, and
 the last message of `partials` is the text of that part. A provider without the surface answers `router/no_speech_provider`.
+
+### Talking
+
+`router::talk` opens a talk with a model that hears and speaks at the same time
+(OpenAI's GPT-Live, by `provider-openai`): the voice comes while the person
+still says something, and either may cut the other. `router::transcribe` and
+`router::speak` around a chat model do the same job in turns.
+
+`provider` must be named. The person's voice, the instructions and the history
+go to its service, which bills by the minute, so somebody agreed to that one
+service: the router never puts another in its place, and one that does not talk
+answers `router/no_speech_provider`. `router::talk::options` finds those that
+do and asks each, for free, whether its key is there and has the model.
+
+The router passes the two stream refs on, so nothing said goes through it:
+
+- `input`, the `read` end of a stream. Its bytes are what the person says, as
+  16-bit little-endian mono PCM at `sample_rate` (24000 unless the caller says
+  otherwise). Its messages are the caller's: `{type: "tell", id, how, for?,
+  text}` gives the model a text, with `how` `answer` (it says it aloud, in its
+  own words), `progress` (it knows it and says it if asked) or `instruct` (how
+  to behave from now on); `{type: "mute"}` and `{type: "unmute"}`. Its end, or
+  its abort, ends the talk.
+- `output`, the `write` end of a stream. Its bytes are the voice, in the same
+  form, and may come faster than they are played: a caller that is told to stop
+  drops what it holds. Its messages are `started` (`expires_at?`, when the
+  service will end it), `heard` and `spoken` (`text` to append, with `start_ms`
+  and `end_ms`; nothing marks the end of a turn), `asks` (`id`: the model needs
+  something looked up or done, which the caller answers with a `tell` whose
+  `for` is that `id`; what it is about is in the `heard` before it), `told`
+  (the `id` of a `tell` that is known now), `usage` (`seconds` billed so far,
+  and `context`, the part of the model's memory that is full) and `note` (an
+  error that did not end the talk).
+
+The reply has the seconds that the service bills; `confirmed: false` says that
+it hung up without its last word on them. A provider closes the session when
+`input` ends, when nobody reads `output`, and after an hour. Every minute it is
+open is billed, silence too: a caller ends one that nobody uses.
 
 ### Checking a key
 

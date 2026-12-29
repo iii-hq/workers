@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,16 +72,9 @@
 
 ### Fixed
 
-- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
-  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
-  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
-  only the lines both sides have are compared, which is quick and gives as good a diff. What still
-  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
-  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
-  A line above the diff says so. In a file with many long lines those have no code colours. A file
-  that is this slow to compare is edited above its diff instead of in it.
-- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
-  opened again.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -95,6 +90,14 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
@@ -122,6 +125,8 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
