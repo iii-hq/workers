@@ -44,6 +44,24 @@ describe('composer list indentation', () => {
   )
 
   // regression: #54824 Tab over a multi-line selection must indent every selected item
+  // Prevents: YAML between two items that a Tab over both breaks.
+  it.each([
+    [
+      '- a\n```yaml\nsteps:\n  - b\n```\n- c',
+      0,
+      '  - a\n```yaml\nsteps:\n  - b\n```\n  - c',
+    ],
+    // The selection begins inside the block.
+    ['```yaml\n- b\n- c\n```\n- d', 8, '```yaml\n- b\n- c\n```\n  - d'],
+    ['```\n- b\n- c', 4, null],
+  ])(
+    'leaves code between the selected items alone: %j',
+    (value, from, expected) => {
+      const edit = listIndentForTab(value, from, value.length)
+      expect(edit && applyEdit(value, edit)).toBe(expected)
+    },
+  )
+
   it('indents every selected bullet line by one level', () => {
     const value = '- test\n- test\n- test\n  - test\n    - test'
     const end = value.indexOf('\n', 7)
