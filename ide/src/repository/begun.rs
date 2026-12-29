@@ -77,7 +77,7 @@ impl Key {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             read => read,
         };
-        let note = read.and_then(|text| Ok(serde_json::from_slice(&text)?));
+        let note = read.and_then(|text| note::parsed(&text));
         note.map(Some).map_err(|e| {
             let file = file.display();
             let message = format!(

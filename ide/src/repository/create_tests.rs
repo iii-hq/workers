@@ -339,11 +339,12 @@ async fn a_note_that_cannot_be_read_makes_no_second_one() {
     let mut notes = notes.map(|entry| entry.path());
     let note = notes.find(|note| note.extension().is_some_and(|end| end == "json"));
     let note = note.unwrap();
-    write(&note, "{ \"name\":");
+    write(&note, r#"{ "name": "web", "made": "hunter2" }"#);
     let error = create(ask(), &cfg(), &w.data).await.unwrap_err();
     assert_eq!(error.code, "S216");
     let named = note.display().to_string();
     assert!(error.message.contains(&named), "{}", error.message);
+    assert!(!error.message.contains("hunter2"), "{}", error.message);
     assert_eq!(w.in_projects(), ["web"]);
     // As the message says.
     fs::remove_file(&note).unwrap();
