@@ -113,7 +113,7 @@
         }
       },
       "max_sessions": {
-        "description": "Live-tab cap (`max_sessions`).",
+        "description": "Live-tab target (`max_sessions`).",
         "type": "integer",
         "format": "uint64",
         "minimum": 0.0

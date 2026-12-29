@@ -40,7 +40,7 @@ pub struct DoctorOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_source: Option<Source>,
     pub headless_default: bool,
-    /// Live-tab cap (`max_sessions`).
+    /// Live-tab target (`max_sessions`).
     pub max_sessions: u64,
     /// Tabs with a page open right now.
     pub active_sessions: u64,

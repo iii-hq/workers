@@ -58,11 +58,16 @@ mod browsers;
 mod own_browsers;
 mod own_downloads;
 mod own_files;
+mod painting;
 mod profiles;
+mod resume;
 mod saved_tabs;
 mod sign_ins;
+mod sleep;
 pub use own_browsers::OwnBrowsers;
+pub use painting::ActiveSession;
 pub use profiles::AsleepBecause;
+pub(crate) use sleep::hard_limit;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -229,6 +234,10 @@ const NAV_CAP: usize = 100;
 /// How many downloads a tab keeps; the oldest record and its file are
 /// dropped past this, like the other per-session buffers.
 const DOWNLOADS_CAP: usize = 100;
+
+/// How many downloads a tab remembers that ended before it heard of them.
+/// Regular tabs hear of each other's downloads, so most are another tab's.
+const EARLY_ENDS_CAP: usize = 16;
 
 /// How many upload staging directories a session retains while the page may
 /// still read their files.
@@ -484,6 +493,9 @@ pub struct Tab {
     /// Why the worker put the tab to sleep, when it was not for being left
     /// alone; cleared when the tab wakes.
     asleep_because: Mutex<Option<AsleepBecause>>,
+    /// Serialize just this tab's first load and any simultaneous callers.
+    opening: tokio::sync::Mutex<()>,
+    saved_page: Mutex<Option<resume::SavedPage>>,
     /// Bound into an external browser (`sessions::attach`); never persisted
     /// and never put to sleep — inactivity closes it.
     pub attached: bool,
@@ -528,6 +540,9 @@ pub struct Tab {
     /// Downloads Chromium started in this tab, by CDP guid. Empty for
     /// attached tabs, where the worker does not own the download policy.
     pub downloads: Mutex<Vec<DownloadRecord>>,
+    /// Downloads whose end came before their beginning: Chromium's two events
+    /// arrive on streams of their own, in no order between them.
+    early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Where `allowAndName` writes this tab's files (named by guid): the
     /// shared `data_dir/downloads` for regular tabs (the profile's own folder
     /// in one that is not the default), a private temp dir for incognito ones,
@@ -537,6 +552,14 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+}
+
+/// How a download ended that this tab has not heard the beginning of.
+struct EarlyEnd {
+    guid: String,
+    received_bytes: u64,
+    total_bytes: u64,
+    state: String,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -708,19 +731,29 @@ impl Tab {
         }
     }
 
-    /// Note a download beginning; later progress updates it by guid.
+    /// Note a download beginning; later progress updates it by guid. One that
+    /// already ended is noted as that.
     pub fn download_begin(&self, guid: &str, file_name: &str, url: &str) {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if downloads.iter().any(|d| d.guid == guid) {
             return;
         }
+        let ended = {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            let at = early.iter().position(|end| end.guid == guid);
+            at.and_then(|at| early.remove(at))
+        };
+        let (state, received_bytes, total_bytes) = match ended {
+            Some(end) => (end.state, end.received_bytes, end.total_bytes),
+            None => ("in_progress".to_string(), 0, 0),
+        };
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
             url: url.to_string(),
-            state: "in_progress".to_string(),
-            received_bytes: 0,
-            total_bytes: 0,
+            state,
+            received_bytes,
+            total_bytes,
             started_ms: now_ms(),
         });
         if downloads.len() > DOWNLOADS_CAP {
@@ -734,18 +767,32 @@ impl Tab {
         }
     }
 
-    /// Update a download's progress and state by guid. False when the guid
-    /// is not this tab's (another tab in the same browser context).
+    /// Update a download's progress and state by guid. False when this tab has
+    /// not recorded the guid: it is another tab's in the same browser context,
+    /// or its beginning is still to come, so an end is kept for that.
     pub fn download_progress(&self, guid: &str, received: u64, total: u64, state: &str) -> bool {
         let mut downloads = self.downloads.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = downloads.iter_mut().find(|d| d.guid == guid) {
             record.received_bytes = received;
             record.total_bytes = total.max(received);
             record.state = state.to_string();
-            true
-        } else {
-            false
+            return true;
         }
+        // Still under the lock of `downloads`, so a beginning noted at the same
+        // time finds the end, or is found above.
+        if state != "in_progress" {
+            let mut early = self.early_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if early.len() == EARLY_ENDS_CAP {
+                early.pop_front();
+            }
+            early.push_back(EarlyEnd {
+                guid: guid.to_string(),
+                received_bytes: received,
+                total_bytes: total.max(received),
+                state: state.to_string(),
+            });
+        }
+        false
     }
 
     pub fn remove_download_file(&self, guid: &str) {
@@ -980,6 +1027,11 @@ impl SharedBrowser {
 /// to reuse one launch.
 pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How long closing or sleeping a tab waits for a launch in progress before it
+/// answers and leaves the idle browser to be closed after it. A launch takes
+/// up to minutes when a `chromium_provider`'s build has to be downloaded.
+const LAUNCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Each idle period has a unique token. A new render invalidates the old
 /// deadline, and a replacement browser never inherits its predecessor's token.
 #[derive(Default)]
@@ -1151,6 +1203,7 @@ pub struct Session {
     /// The throwaway browser context an incognito page runs in.
     context_id: Option<cdp_browser::BrowserContextId>,
     backing: Backing,
+    painting: painting::Painting,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
     /// device toolbar), so the streamed frame fills the pane with no
@@ -1217,6 +1270,7 @@ pub struct Session {
     mobile: AtomicBool,
     /// Set while a `browser::recording` is capturing `frames`.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
+    playing_audio: AtomicBool,
     pub page: Page,
     pub console: Mutex<RingBuffer<ConsoleEntry>>,
     pub network: Mutex<RingBuffer<NetworkEntry>>,
@@ -1267,6 +1321,7 @@ pub struct Session {
 impl Session {
     pub fn touch(&self) {
         self.tab.touch();
+        self.painting.changed.notify_one();
     }
 
     pub fn last_used_ms(&self) -> i64 {
@@ -2225,9 +2280,10 @@ impl Sessions {
     }
 
     /// The rest of what the worker keeps in `data_dir`.
-    pub fn other_files(&self) -> [PathBuf; 4] {
+    pub fn other_files(&self) -> [PathBuf; 5] {
         [
             self.downloads_dir(),
+            self.recordings.dir().to_path_buf(),
             self.store_path(),
             self.profile_tabs_path(),
             self.data_dir.join("profiles.json"),
@@ -2281,6 +2337,8 @@ impl Sessions {
                 read_only: record.read_only,
                 profile: record.profile,
                 asleep_because: Mutex::new(None),
+                opening: tokio::sync::Mutex::new(()),
+                saved_page: Mutex::new(None),
                 attached: false,
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
@@ -2300,6 +2358,7 @@ impl Sessions {
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
+                early_ends: Mutex::new(VecDeque::new()),
                 downloads_dir: Some(downloads_dir),
                 proxy: None,
             }));
@@ -2404,6 +2463,8 @@ impl Sessions {
             read_only: request.read_only,
             profile: request.profile,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: false,
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
@@ -2421,9 +2482,11 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir,
             proxy: request.proxy,
         });
+        let _opening = tab.opening.lock().await;
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2469,35 +2532,31 @@ impl Sessions {
     }
 
     /// The live session for a tab, opening its page again if it sleeps.
-    /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
-        if let Some(session) = self.get(id) {
-            session.touch();
-            return Ok(session);
-        }
+        Ok(self.begin_call(id).await?.clone())
+    }
+
+    /// Select a tab and keep it drawing through the caller's last action.
+    pub async fn begin_call(self: &Arc<Self>, id: &str) -> Result<ActiveSession, String> {
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
         })?;
-        if tab.attached {
-            return Err(format!(
-                "session '{id}' was attached to an external browser and has closed"
-            ));
-        }
-        // Before `wake`: the blank page it opens reports its own address.
-        let url = tab.url();
-        let session = self.wake(&tab, None).await?;
-        if url != "about:blank" && !url.is_empty() {
-            session.clear_navigation_error();
-            let navigation = session.navigate(&url).await;
-            let _ = session.take_navigation_error();
-            // The caller is about to act on the page: give the load the
-            // default navigation budget before handing the tab over.
-            if matches!(navigation, Ok(None)) {
-                let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
-                let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
+        {
+            let _opening = tab.opening.lock().await;
+            if let Some(session) = self.get(id) {
+                session.touch();
+                return Ok(session.start_work().await);
+            }
+            if tab.attached {
+                return Err(format!(
+                    "session '{id}' was attached to an external browser and has closed"
+                ));
             }
         }
-        Ok(session)
+        let session = tokio::spawn(self.clone().reopen(tab))
+            .await
+            .map_err(|_| "could not reopen the tab".to_string())??;
+        Ok(session.start_work().await)
     }
 
     /// Open the page for `tab` in its profile's browser (launching it if
@@ -2511,6 +2570,9 @@ impl Sessions {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);
+        }
+        if self.tab(&tab.id).is_none() {
+            return Err("the tab was closed".to_string());
         }
         // Never in another profile's browser: a tab whose profile is gone says
         // so instead of opening signed out, or signed in as somebody else.
@@ -2527,7 +2589,7 @@ impl Sessions {
             self.make_room_for_browser(tab.profile_id()).await?;
         }
         self.make_room(tab).await?;
-        let shared = self.ensure_browser(tab.profile_id(), headful).await?;
+        let shared = self.ensure_browser(tab.profile_id(), headful, None).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
@@ -2609,6 +2671,7 @@ impl Sessions {
             incognito: tab.incognito,
             context_id,
             backing: Backing::Shared(shared.clone()),
+            painting: painting::Painting::default(),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
@@ -2629,6 +2692,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            playing_audio: AtomicBool::new(false),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -2678,53 +2742,43 @@ impl Sessions {
         Ok(session)
     }
 
-    /// Put unwatched tabs to sleep, least recently used first, until a page
-    /// for `tab` fits under `max_sessions`, whatever profile they are in.
-    /// Fails only when every live tab is being watched or recorded.
+    /// Ask in order of last use. A busy page gets one vote per opening,
+    /// even when we are already over the target.
     async fn make_room(self: &Arc<Self>, tab: &Tab) -> Result<(), String> {
-        let cap = self.config.load().max_sessions as usize;
-        loop {
-            if self.live_count() < cap {
-                return Ok(());
+        let target = self.config.load().max_sessions;
+        let limit = hard_limit(target);
+        let mut candidates = self.live_sessions();
+        candidates.sort_by_key(|s| s.last_used_ms());
+        for candidate in candidates {
+            if (self.live_count() as u64) < target || target == 0 {
+                break;
             }
-            let mut candidates: Vec<Arc<Session>> = Vec::new();
-            for session in self.live_sessions() {
-                if session.id == tab.id || session.watched() {
-                    continue;
-                }
-                // One that ended by itself only waits for its stop, and
-                // needs the tab no more.
-                let recording = session.recording.lock().await;
-                if recording.as_ref().is_none_or(Recording::over) {
-                    drop(recording);
-                    candidates.push(session);
-                }
-            }
-            candidates.sort_by_key(|s| s.last_used_ms());
-            let Some(victim) = candidates.first() else {
-                return Err(format!(
-                    "tab limit reached ({cap}) and every live tab is being watched; close one \
-                     with browser::sessions::stop or raise max_sessions"
-                ));
-            };
-            tracing::info!(session_id = %victim.id, "sleeping tab to make room");
-            self.sleep_inner(&victim.id.clone(), "idle", false).await;
-            // The tab that opens keeps its own browser running, no other.
-            if victim.tab.profile_id() != tab.profile_id() {
-                self.close_browser_if_idle(victim.tab.profile_id(), None)
+            if let Some(ready) = self.prepare_sleep(&candidate).await
+                && ready.sleep(self, "idle").await
+                && candidate.tab.profile_id() != tab.profile_id()
+            {
+                self.close_browser_if_idle(candidate.tab.profile_id(), None)
                     .await;
             }
         }
+        if self.live_count() as u64 >= limit {
+            return Err(format!(
+                "tab limit reached ({limit}); close one with browser::sessions::stop or raise max_sessions"
+            ));
+        }
+        Ok(())
     }
 
     /// The browser of `profile`, launched on first use. `headful` overrides
     /// the configured mode for a Chromium launch; a running browser keeps its
     /// mode, and Lightpanda and Obscura have no window to show. The caller
-    /// holds `activate_lock`.
+    /// holds `activate_lock`. A launch waits for a `chromium_provider` until
+    /// about `provider_until`.
     async fn ensure_browser(
         self: &Arc<Self>,
         profile: &str,
         headful: Option<bool>,
+        provider_until: Option<tokio::time::Instant>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
         if self.stopping.load(Ordering::SeqCst) {
@@ -2755,7 +2809,13 @@ impl Sessions {
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+                crate::chromium::provider::prepare(
+                    &caller,
+                    provider,
+                    asked_headless,
+                    provider_until,
+                )
+                .await
             }
             _ => {
                 crate::chromium::provider::clear();
@@ -2931,13 +2991,18 @@ impl Sessions {
     /// runs; once the last guard drops with no tab live, the browser closes
     /// after [`RENDER_LINGER`], so pages rendered one after another share
     /// one launch. Chromium only: the other engines have no PDF viewer.
+    /// Its own launch waits for a provider until `provider_until`; one that a
+    /// tab began has the tab's time.
     pub(crate) async fn render_browser(
         self: &Arc<Self>,
+        provider_until: tokio::time::Instant,
     ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
         let _activation = self.activate_lock.lock().await;
         let running = self.running_engine(DEFAULT_ID).await;
         render_engine_check(running.unwrap_or(self.config.load().engine))?;
-        let shared = self.ensure_browser(DEFAULT_ID, None).await?;
+        let shared = self
+            .ensure_browser(DEFAULT_ID, None, Some(provider_until))
+            .await?;
         render_engine_check(shared.engine)?;
         shared
             .renders
@@ -2998,15 +3063,22 @@ impl Sessions {
     /// Put a tab to sleep: close its page, keep the tab. Incognito and
     /// attached tabs cannot sleep — they close (`stop`) instead.
     pub async fn sleep(self: &Arc<Self>, id: &str, reason: &str) {
-        self.sleep_inner(id, reason, true).await;
+        let _guard = self.activate_lock.lock().await;
+        if let Some(session) = self.get(id)
+            && let Some(ready) = self.prepare_sleep(&session).await
+            && ready.sleep(self, reason).await
+        {
+            self.close_browser_if_idle(session.tab.profile_id(), None)
+                .await;
+        }
     }
 
-    async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str, close_browser: bool) {
+    async fn sleep_inner(self: &Arc<Self>, id: &str, reason: &str) {
         let Some(session) = self.get(id) else {
             return;
         };
         if !session.tab.persists() {
-            self.stop_inner(id, reason, close_browser).await;
+            self.stop_inner(id, reason, false).await;
             return;
         }
         self.live
@@ -3015,10 +3087,6 @@ impl Sessions {
             .remove(id);
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
-        if close_browser {
-            self.shutdown_browser_if_idle(session.tab.profile_id(), None)
-                .await;
-        }
     }
 
     /// Attach to an already-running browser over CDP and bind a session to
@@ -3034,10 +3102,10 @@ impl Sessions {
         read_only: bool,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
-        if self.live_count() as u64 >= cfg.max_sessions {
+        let limit = hard_limit(cfg.max_sessions);
+        if self.live_count() as u64 >= limit {
             return Err(format!(
-                "tab limit reached ({}); stop one with browser::sessions::stop",
-                cfg.max_sessions
+                "tab limit reached ({limit}); stop one with browser::sessions::stop"
             ));
         }
         let origin_gate_enabled = origin_gate_configured(&cfg);
@@ -3100,6 +3168,8 @@ impl Sessions {
             read_only,
             profile: None,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: true,
             created_ms: now,
             ttl_ms: None,
@@ -3117,6 +3187,7 @@ impl Sessions {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         });
@@ -3129,6 +3200,7 @@ impl Sessions {
             incognito: false,
             context_id: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
+            painting: painting::Painting::default(),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
@@ -3149,6 +3221,7 @@ impl Sessions {
             cast_frames: AtomicU64::new(0),
             mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
+            playing_audio: AtomicBool::new(false),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
             network: Mutex::new(RingBuffer::new(cfg.network_buffer as usize)),
@@ -3201,6 +3274,13 @@ impl Sessions {
             }
         }
 
+        // Other sessions may have filled the last slot while we connected.
+        let _guard = self.activate_lock.lock().await;
+        if let Err(error) = self.make_room(&tab).await {
+            self.release_adopted_page(&session);
+            session.shutdown().await;
+            return Err(error);
+        }
         self.tabs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3355,7 +3435,7 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle(tab.profile_id(), None).await;
+            self.shutdown_browser_soon(tab.profile_id()).await;
         }
         true
     }
@@ -3496,6 +3576,7 @@ impl Sessions {
     /// acquisitions just bump the count. On a CDP start failure the count is
     /// rolled back so it stays honest.
     pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
+        let _starting = session.start_work().await;
         let cast = session.cast.lock().await;
         let prev = session
             .screencast_consumers
@@ -3925,6 +4006,7 @@ impl Sessions {
         if let Some(refusal) = self.stream_refusal(session) {
             return Err(format!("webrtc live view unavailable: {refusal}"));
         }
+        let _starting = session.start_work().await;
         let shared = session.shared_browser().ok_or("no shared browser")?;
         let host = self.live_host(&shared).await?;
         let cfg = self.config.load_full();
@@ -4378,7 +4460,7 @@ impl Sessions {
         // tab in somebody else's browser, which outlives the worker.
         let pages = futures::future::join_all(
             live.iter()
-                .map(|session| self.sleep_inner(&session.id, "stopped", false)),
+                .map(|session| self.sleep_inner(&session.id, "stopped")),
         );
         if tokio::time::timeout(STOP_PAGES_GRACE, pages).await.is_err() {
             tracing::warn!("a page did not close in time; closing the browser with it open");
@@ -5129,40 +5211,42 @@ fn favicon_ok(icon: &str) -> bool {
 /// changes. Between those events and the deadline nothing wakes.
 fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut last_check = 0;
         loop {
             crate::deadline::until_due(&session.tab.activity, || {
                 let inactive_after_ms = sessions.config.load().inactive_after_ms;
-                // A recording holds a screencast consumer too; a live-view
-                // stream holds the tab like a viewer.
                 if inactive_after_ms == 0 || session.watched() {
                     return None;
                 }
                 let due_ms = session
                     .last_used_ms()
+                    .max(last_check)
                     .saturating_add(inactive_after_ms as i64);
                 let wait = due_ms.saturating_sub(now_ms()).max(0) as u64;
                 Some(tokio::time::Instant::now() + std::time::Duration::from_millis(wait))
             })
             .await;
-            // Due before the page is live (still waking): it is not this
-            // timer's to sleep yet, so wait for the wake's touch and count
-            // again rather than end and leave the tab awake for good.
-            if sessions.get(&session.id).is_some() {
-                break;
-            }
-            session.tab.activity.notified().await;
+            // Shutdown aborts this timer. Finish closing the page on its own
+            // task, and re-arm on a veto without changing the tab's LRU order.
+            let sx = sessions.clone();
+            let page = session.clone();
+            let _ = tokio::spawn(async move {
+                let _guard = sx.activate_lock.lock().await;
+                let idle = || {
+                    let after = sx.config.load().inactive_after_ms;
+                    after != 0 && now_ms().saturating_sub(page.last_used_ms()) >= after as i64
+                };
+                if idle()
+                    && let Some(ready) = sx.prepare_sleep(&page).await
+                    && idle()
+                    && ready.sleep(&sx, "idle").await
+                {
+                    sx.close_browser_if_idle(page.tab.profile_id(), None).await;
+                }
+            })
+            .await;
+            last_check = now_ms();
         }
-        // On its own task: putting the tab to sleep aborts this timer with
-        // the page's other tasks.
-        tokio::spawn(async move {
-            let still_this_page = sessions
-                .get(&session.id)
-                .is_some_and(|live| Arc::ptr_eq(&live, &session));
-            if still_this_page {
-                tracing::info!(session_id = %session.id, "sleeping idle tab");
-                sessions.sleep(&session.id, "idle").await;
-            }
-        });
     })
 }
 
@@ -5403,7 +5487,16 @@ async fn spawn_event_pumps(
         }));
     }
 
+    if session.kind != (SessionKind::Attached { owns_page: false }) {
+        sleep::arm(page).await;
+        tasks.extend(sleep::watch_audio(&session).await);
+    }
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
+    if painting::can_rest(session.kind, session.headless, session.engine()) {
+        tasks.push(tokio::spawn(
+            session.clone().rest_when_idle(sessions.clone()),
+        ));
+    }
 
     // A title the page sets once it parsed, or later: the title watcher
     // reports `document.title` through a binding the moment it changes, and
@@ -5852,6 +5945,7 @@ async fn spawn_event_pumps(
                     } else {
                         s.tab
                             .download_begin(&event.guid, &event.suggested_filename, &event.url);
+                        s.painting.changed.notify_one();
                     }
                     // A navigation waiting on this frame ends here: the url
                     // was a file, not a page.
@@ -5883,8 +5977,9 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    // Progress events carry no frame; a guid this tab never
-                    // recorded belongs to another tab (or was refused).
+                    // Progress events carry no frame; a guid this tab has not
+                    // recorded belongs to another tab, was refused, or begins
+                    // only after this.
                     let recorded = s.tab.download_progress(
                         &event.guid,
                         event.received_bytes as u64,
@@ -5893,6 +5988,9 @@ async fn spawn_event_pumps(
                     );
                     if !recorded {
                         continue;
+                    }
+                    if state != "in_progress" {
+                        s.painting.changed.notify_one();
                     }
                     if state != "in_progress" || last_emit.elapsed().as_millis() >= 250 {
                         last_emit = std::time::Instant::now();
@@ -6276,6 +6374,56 @@ mod tests {
         }
     }
 
+    // Prevents: an idle browser that nobody closes, because the stop that would
+    // have closed it answered while a launch was going on.
+    #[tokio::test]
+    async fn an_idle_browser_is_closed_after_the_launch_a_stop_did_not_wait_for() {
+        if crate::chromium::resolve_executable(&WorkerConfig::default()).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        let profile = create_private_temp_dir("iii-browser-test", "idle", temp_nonce()).unwrap();
+        let cfg = WorkerConfig {
+            data_dir: profile.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        // It never connects: nothing here needs the engine.
+        let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"));
+        let emitter = Arc::new(Emitter::for_iii(iii.clone()));
+        let sessions = Sessions::new(cfg.clone().into_shared(), emitter, iii);
+        // Not through `ensure_browser`, which resets the provider's status for
+        // the whole process, and other tests read it.
+        let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+            .await
+            .unwrap();
+        let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+        let shared = SharedBrowser::new(
+            DEFAULT_ID,
+            browser,
+            BrowserEngine::Chromium,
+            true,
+            1.0,
+            None,
+        );
+        *sessions.browsers.slot(DEFAULT_ID).lock().await = Some(shared);
+
+        let launching = sessions.activate_lock.lock().await;
+        let patience = std::time::Duration::from_secs(15);
+        let stops = sessions.shutdown_browser_soon(DEFAULT_ID);
+        let answered = tokio::time::timeout(patience, stops).await;
+        assert!(answered.is_ok(), "it waits for the launch");
+        assert!(sessions.browser_running().await, "a launch has the browser");
+        drop(launching);
+        let closed = tokio::time::timeout(patience, async {
+            while sessions.browser_running().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        assert!(closed.await.is_ok(), "nobody closed the idle browser");
+        pump.abort();
+        remove_profile(profile).await;
+    }
+
     #[tokio::test]
     async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
         let cfg = WorkerConfig::default();
@@ -6523,6 +6671,8 @@ mod tests {
             read_only: false,
             profile: None,
             asleep_because: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
+            saved_page: Mutex::new(None),
             attached: false,
             created_ms: 1,
             ttl_ms: None,
@@ -6540,9 +6690,53 @@ mod tests {
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
+            early_ends: Mutex::new(VecDeque::new()),
             downloads_dir: None,
             proxy: None,
         }
+    }
+
+    #[test]
+    fn a_download_that_ended_before_it_began_is_not_in_progress() {
+        let tab = tab("https://a.test/", "A");
+        assert!(!tab.download_progress("g-1", 12, 12, "completed"));
+        assert!(!tab.download_progress("g-2", 3, 0, "canceled"));
+        assert!(!tab.download_progress("g-3", 1, 9, "in_progress"));
+        assert!(tab.downloads.lock().unwrap().is_empty());
+
+        for guid in ["g-1", "g-2", "g-3"] {
+            tab.download_begin(guid, "a.txt", "https://a.test/a.txt");
+        }
+        let seen: Vec<_> = tab
+            .downloads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|d| (d.state.clone(), d.received_bytes, d.total_bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("completed".to_string(), 12, 12),
+                ("canceled".to_string(), 3, 3),
+                ("in_progress".to_string(), 0, 0),
+            ]
+        );
+        assert!(tab.early_ends.lock().unwrap().is_empty());
+        // The usual order still works.
+        assert!(tab.download_progress("g-3", 9, 9, "completed"));
+        assert_eq!(tab.downloads.lock().unwrap()[2].state, "completed");
+    }
+
+    #[test]
+    fn only_the_last_downloads_of_other_tabs_are_remembered() {
+        let tab = tab("https://a.test/", "A");
+        for n in 0..=EARLY_ENDS_CAP {
+            assert!(!tab.download_progress(&format!("g-{n}"), 1, 1, "completed"));
+        }
+        assert_eq!(tab.early_ends.lock().unwrap().len(), EARLY_ENDS_CAP);
+        tab.download_begin("g-0", "a.txt", "https://a.test/a.txt");
+        assert_eq!(tab.downloads.lock().unwrap()[0].state, "in_progress");
     }
 
     #[test]

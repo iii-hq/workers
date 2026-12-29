@@ -309,15 +309,16 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
-    /// A worker that supplies the Chromium for interactive sessions, as
-    /// `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking
-    /// it, the engine lookup included). Each launch of the shared browser asks
-    /// `<worker>::browser::launch` for a build (a download with its SHA-256,
-    /// kept in this worker's cache), switches to add or leave out, and
-    /// environment variables for that launch. Unset, or when the provider
-    /// fails, the browser launches its own Chromium as without it. Applies
-    /// the next time the browser process launches; Scrapling's browser tiers
-    /// never use it.
+    /// A worker that supplies the Chromium for interactive sessions and
+    /// `browser::render-pdf-page`, as `{ worker, timeout_ms }` (a plain
+    /// worker name; `timeout_ms` for asking it, the engine lookup included).
+    /// Each launch of the shared browser asks `<worker>::browser::launch` for
+    /// a build (a download with its SHA-256, kept in this worker's cache),
+    /// switches to add or leave out, and environment variables for that
+    /// launch. Unset, or when the provider fails, the browser launches its own
+    /// Chromium as without it. Applies the next time the browser process
+    /// launches; Scrapling's browser tiers and `browser::render-html` never
+    /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
@@ -330,14 +331,14 @@ pub struct WorkerConfig {
     pub data_dir: String,
     /// Launch sessions headless. Set false to watch a real window locally.
     pub headless: bool,
-    /// Maximum tabs kept live (with a page open) at once. Opening or waking
-    /// a tab past this puts the least recently used unwatched tab to sleep;
-    /// it fails only when every live tab is being watched.
+    /// Target number of live tabs. Opening or waking one puts the oldest
+    /// unused pages to sleep first. Up to four more can stay open when
+    /// every tab is busy. Zero disables opening tabs.
     pub max_sessions: u64,
     /// Maximum browser profiles in use at once, 1 or more. Each one runs a
     /// Chromium of its own, with its memory. Opening a tab in one more puts the
-    /// tabs of the profile used longest ago to sleep; it fails only when every
-    /// profile has a tab that is watched, recorded or waits for a person.
+    /// tabs of the profile used longest ago to sleep. A single busy tab
+    /// keeps its whole profile open.
     #[schemars(range(min = 1))]
     pub max_browsers: u64,
     /// Per-session console ring-buffer capacity (entries).

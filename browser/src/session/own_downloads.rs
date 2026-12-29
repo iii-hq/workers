@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::browser as cdp_browser;
 use chromiumoxide::error::CdpError;
@@ -57,6 +58,10 @@ impl UnderWay {
         begun
     }
 }
+
+/// When to look again for what a refused download left: cancelled just as it
+/// ends, Chromium can put the file in its place after it said that it is over.
+const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 
 enum Told {
     Begins(Arc<cdp_browser::EventDownloadWillBegin>),
@@ -184,7 +189,22 @@ impl Sessions {
         });
     }
 
-    fn remove_refused(&self, folder: &Path, guid: &str, refused: Refused) {
+    fn remove_refused(self: &Arc<Self>, folder: &Path, guid: &str, refused: Refused) {
+        self.remove_what_is_there(folder, guid, refused);
+        let sessions = Arc::downgrade(self);
+        let (folder, guid) = (folder.to_path_buf(), guid.to_string());
+        tokio::spawn(async move {
+            for wait in LOOK_AGAIN {
+                tokio::time::sleep(wait).await;
+                let Some(sessions) = sessions.upgrade() else {
+                    break;
+                };
+                sessions.remove_what_is_there(&folder, &guid, refused);
+            }
+        });
+    }
+
+    fn remove_what_is_there(&self, folder: &Path, guid: &str, refused: Refused) {
         if refused.in_profile {
             remove(folder, guid);
         }

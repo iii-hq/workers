@@ -76,16 +76,29 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses. The console opens tabs
   with no lifetime.
-- **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
-  for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
-  closed, the tab is kept and still listed (`active: false`). Any call on it,
-  or selecting it in the console, opens the page again at the url it
-  remembered; back/forward keep working from the tab's own stack. When the
-  last live tab sleeps, Chromium quits and its profile is flushed to disk;
-  the next tab launches it again. `max_sessions` caps *live* tabs: opening
-  one more puts the least recently used unwatched tab to sleep first.
-- **Logins stay.** What a regular tab signs in to is still signed in after
-  every tab slept, after a worker restart, and after a Chromium update.
+- **Sleep.** After `inactive_after_ms` without use (30 minutes by default),
+  the worker checks whether it can close the page. A sleeping tab stays listed
+  (`active: false`). Selecting it or calling it opens the remembered URL again.
+  Back and forward still work. When the last live tab sleeps, Chromium quits
+  and the next tab starts it again.
+- **Work stays open.** A tab stays live while watched, recorded, downloading
+  or waiting for a person through `browser::handoff`. So does a page with text
+  someone typed, a selected file, unmuted media playing or an objection to
+  leaving (`beforeunload`). A page or frame the worker cannot check within
+  half a second stays open too. You can still close any tab yourself.
+- **Room for one more.** At `max_sessions` live tabs (4 by default), opening
+  another one puts the least recently used eligible tab to sleep first. If
+  all are busy, up to four extra tabs can stay open. At that limit, close a
+  tab or finish work in one before opening another.
+- **Returning to a page.** The worker keeps the top page's scroll position and
+  session storage in memory for a sleeping HTTP or HTTPS tab. Only that tab
+  in its original profile gets them back, and only on the same origin
+  (scheme, host and port). Storage is available to the page's first script.
+  Clearing the site's storage or the profile clears the saved storage too.
+  This copy is lost on worker restart. If the storage takes more than 1 MiB
+  as UTF-8 JSON, the tab stays open and sends none of it to the worker.
+- **Cookie logins stay.** A regular tab keeps its cookies after every tab
+  slept, after a worker restart, and after a Chromium update.
   That includes logins a site keeps in a cookie without an expiry, which
   Chromium by itself drops whenever it quits (the worker passes
   `--restore-last-session`; the pages Chromium had open do not come back,
@@ -100,14 +113,14 @@ visited pages, back/forward stack) and come back after a worker restart.
   otherwise the next worker ends it when it starts.
 - **Who can read them.** Whoever can read `data_dir` is signed in wherever
   its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
-  At every start the worker makes `data_dir`, and the profiles, downloads and
-  tab list in it, readable by its own user only, so give it a folder of its
-  own: one that is or holds the project or the home folder, or has the sticky
-  bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
-  with that bit it doesn't change who can read what belongs to another user.
-  If the worker cannot take the access away, it logs a warning too and runs
-  anyway, and `browser::doctor` lists the issue while other users can get at
-  any of it.
+  At every start the worker makes `data_dir`, and the profiles, downloads,
+  recordings and tab list in it, readable by its own user only, so give it a
+  folder of its own: one that is or holds the project or the home folder, or
+  has the sticky bit like `/tmp`, keeps its mode, and the worker logs a
+  warning. In a folder with that bit it doesn't change who can read what
+  belongs to another user. If the worker cannot take the access away, it logs a
+  warning too and runs anyway, and `browser::doctor` lists the issue while
+  other users can get at any of it.
   On Windows the worker does neither: restrict the folder yourself.
   This is so on purpose, also for a folder others could read before: access
   given back by hand is taken again at the next start, `downloads/` included,
@@ -117,10 +130,10 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
-  [recording](#recording-a-tab) somebody asked for, no history kept, not restored
-  after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette,
-  with the word Incognito on the tab.
+  [recording](#recording-a-tab) somebody asked for, no history kept, not
+  restored after a restart. The same checks protect a busy private tab. Once it
+  can sleep, it closes for good. The console shows it in Chrome's dark
+  private-window palette, with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and
@@ -188,12 +201,12 @@ Beside it there may be 24, with names of up to 48 characters, no two the same.
   why.
 - **Each profile in use runs a Chromium of its own**, since Chromium locks the
   profile it runs on. `max_browsers` (3) caps them. One more puts the profile
-  used longest ago to sleep, unless somebody watches or records one of its tabs
-  or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
-  why. Incognito tabs run in the default profile's Chromium and can't sleep:
-  they close with it (`make_room` as the reason on `browser::on-session-stopped`),
-  so that profile is the last choice while it has any. `max_sessions` caps the
-  tabs of all profiles together. When a Chromium dies, only the tabs of its
+  used longest ago to sleep, provided all its tabs can sleep.
+  Its tabs show `asleep_because: "make_room"`. Incognito tabs run in the
+  default profile's Chromium and close with it (`make_room` as the reason
+  on `browser::on-session-stopped`), so that profile is the last choice
+  while it has any. `max_sessions` counts
+  tabs across all profiles together. When a Chromium dies, only the tabs of its
   profile go to sleep (`asleep_because: "crashed"`), and incognito tabs in it
   are gone.
 - **Only Chromium has them.** Lightpanda and Obscura keep one set of cookies
@@ -356,8 +369,9 @@ browser:
     timeout_ms: 10000         # 1000-60000, for asking it; a download is not counted
 ```
 
-Each launch of the shared browser (the first live tab after boot, or after
-every tab went to sleep) first checks with the engine that the named worker
+Each launch of the shared browser (for the first live tab, or a
+[PDF render](#rendering-a-pdf-from-bytes), after boot or after every tab
+went to sleep) first checks with the engine that the named worker
 serves `<worker>::browser::launch`, then calls it with only
 `{ os, arch, headless }`. The worker name is a plain name (letters, digits,
 `.`, `_`, `-`), since it also names the folder its builds are kept in. The
@@ -393,10 +407,16 @@ worker answers:
   still runs them. A launch waits up to two minutes for a download (so the
   first tab after a new build can take that long on top of `timeout_ms`);
   past that the browser launches its own Chromium, the download goes on,
-  and the build is used from the next launch. A build whose install failed
-  is not tried again for ten minutes. Off Linux, where the worker cannot
-  tell which builds are running, a build folder that no longer holds what
-  its id was checked as is never replaced; the error names it, to remove. How far to trust a build is the
+  and the build is used from the next launch. A launch for a PDF render
+  waits for the provider about half of `render_pdf_timeout_ms`, asking
+  included, so that the page is still drawn. Whoever comes while a launch
+  waits gets that launch's browser: a tab behind a render's launch falls back
+  to the browser's own Chromium sooner; a render behind a tab's launch waits
+  as long as the tab does, and can run out of time. A build whose install
+  failed is not tried again for ten minutes. Off Linux, where the worker
+  cannot tell which builds are running, a build folder that no longer holds
+  what its id was checked as is never replaced; the error names it, to
+  remove. How far to trust a build is the
   provider's decision, as `executable` is the operator's: it names the
   hash, the browser holds the download to it.
 - **`args.add`** are `--switch` or `--switch=value`. A switch the browser
@@ -466,8 +486,10 @@ cannot read back (Chromium's usual profile-downgrade limit).
 launch as `provider`: `state` (`unasked`, `asking`, `installing`, `ready`,
 `launched` or `failed`), `build`, `path`, and for a failure a fixed `code`
 with the browser's own `detail` (and `exit_code` for `launch_failed`;
-`settings_changed` when the settings changed while the provider was asked).
-Scrapling's browser tiers never ask the provider.
+`settings_changed` when the settings changed while the provider was asked;
+`launch_cancelled` when the launch was given up while it waited, as when a
+PDF render runs out of time).
+Scrapling's browser tiers and `browser::render-html` never ask the provider.
 
 ### Engines
 
@@ -753,7 +775,8 @@ when the tab is long gone.
 what is too old goes first, then the oldest until the rest fits. The newest
 recording is never deleted for its size, and one being recorded never at all.
 An unfinished film counts like a video.
-`browser::clear-browser-data` leaves recordings alone.
+`browser::clear-browser-data` leaves recordings alone, and so does removing a
+profile: its recordings stay until these limits take them or you delete them.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
 the recording stops. A file that was there is replaced only then, and only by
@@ -763,9 +786,10 @@ wrote.
 
 A tab that closes or goes to sleep finishes its recording like a stop, and
 the first `browser::recording::stop` after that still returns it. A
-recording cut by a crash of the worker is finished at the next start from what
-was on disk (all but the last seconds), or removed when there is nothing to
-play; it is not listed before that.
+recording cut by a crash of the worker, or not finished within the few seconds
+a stop leaves it, is finished at the next start from what was on disk (all but
+the last seconds), or removed when there is nothing to play; it is not listed
+before that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.
@@ -1273,8 +1297,8 @@ browser:
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
   data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, recordings/, tabs.json; startup setting
   headless: true            # false shows a real window locally
-  max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
-  max_browsers: 3           # profiles in use at once, a Chromium each; the one used longest ago sleeps past it
+  max_sessions: 4           # live tab target across profiles, plus up to four if all are busy
+  max_browsers: 3           # profiles in use at once, a Chromium each; busy profiles stay open
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
   viewport_width: 1280

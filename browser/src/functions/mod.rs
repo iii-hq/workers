@@ -65,7 +65,7 @@ use tokio::time::timeout;
 use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, HandoffRequestedEvent, HandoffResolvedEvent, SessionStartedEvent};
 use crate::person::Asking;
-use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
+use crate::session::{ActiveSession, OpenRequest, Session, Sessions, Tab, now_ms};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
@@ -620,9 +620,9 @@ async fn guard_closed(sessions: &Sessions, by: &Asking, id: &str) -> Result<(), 
 }
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
-async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<ActiveSession, Error> {
     guard_closed(sessions, &Asking::now(), id).await?;
-    sessions.activate(id).await.map_err(handler_err)
+    sessions.begin_call(id).await.map_err(handler_err)
 }
 
 /// The tab record, live or asleep.
@@ -2546,12 +2546,10 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
 
                 let active_sessions = sx.live_count() as u64;
-                if active_sessions >= cfg.max_sessions {
+                let limit = crate::session::hard_limit(cfg.max_sessions);
+                if active_sessions >= limit {
                     issues.push(doctor::DoctorIssue {
-                        what: format!(
-                            "session capacity reached ({active_sessions}/{})",
-                            cfg.max_sessions
-                        ),
+                        what: format!("session capacity reached ({active_sessions}/{limit})"),
                         enable_how: "stop a session with browser::sessions::stop, or raise \
                                      `max_sessions` in the worker config"
                             .to_string(),
@@ -2564,7 +2562,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     issues.push(doctor::DoctorIssue {
                         what: format!(
                             "other users of this machine can get at '{}', where the browser keeps \
-                             logins, downloads or open tabs",
+                             logins, downloads, recordings or open tabs",
                             path.display()
                         ),
                         enable_how: "the worker takes that access away when it starts and could \
@@ -2579,9 +2577,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 issues.extend(recording_issue);
 
                 Ok::<_, Error>(doctor::DoctorOutput {
-                    ok: chromium_path.is_some()
-                        && !chromium_silent
-                        && active_sessions < cfg.max_sessions,
+                    ok: chromium_path.is_some() && !chromium_silent && active_sessions < limit,
                     engine: cfg.engine.as_str().to_string(),
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
@@ -3399,6 +3395,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             .build()
                         && session.page.execute(params).await.is_ok()
                     {
+                        sx.clear_sleeping_storage(&session.tab, &url).await;
                         cleared.push("storage".to_string());
                     }
                 }
