@@ -119,6 +119,7 @@ const READ: &[&str] = &[
     "engine::queue::dlq_topics",
     "storage::listBuckets",
     "storage::listObjects",
+    "storage::latestObjects",
     "storage::headObject",
     "database::listDatabases",
     "database::listTables",
