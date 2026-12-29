@@ -8,7 +8,8 @@ use super::create::{CreateRequest, create};
 use super::remove::{RemoveRequest, Removed, remove};
 use crate::config::ShellConfig;
 
-pub fn sh(cwd: &Path, args: &[&str]) -> String {
+/// Git in `cwd`, as nobody in particular.
+pub fn git_in(cwd: &Path) -> std::process::Command {
     let mut git = std::process::Command::new("git");
     // A hook that starts these tests has some, and they name its repository.
     for (name, _) in std::env::vars_os() {
@@ -16,15 +17,16 @@ pub fn sh(cwd: &Path, args: &[&str]) -> String {
             git.env_remove(name);
         }
     }
-    let out = git
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+    git.args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         // Git tidies up in the background after a commit, and that would be a
         // process at work in the folder.
         .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .unwrap();
+        .current_dir(cwd);
+    git
+}
+
+pub fn sh(cwd: &Path, args: &[&str]) -> String {
+    let out = git_in(cwd).args(args).output().unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {}",

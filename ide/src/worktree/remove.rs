@@ -236,12 +236,17 @@ async fn delete_unless(
     order: &Order<'_>,
     aside: &Aside,
 ) -> Result<Vec<String>, FsError> {
+    let folder = real(&wt.path);
     // Programs first: nobody new finds the folder, but one that is in it could
     // write something after the files were looked at, and end.
-    let running = running(&real(&wt.path), &aside.place, order).await;
-    let mut lost: Vec<String> = running.into_iter().collect();
+    let runs = || running(&folder, &aside.place, order);
+    let mut lost: Vec<String> = runs().await.into_iter().collect();
     let remotes = Known::new(order.remotes, &marked.mark.remotes);
     lost.extend(last_look(repo, wt, &marked.admin, &aside.place, &remotes).await?);
+    if lost.is_empty() {
+        // And once more: a filter git ran for the look can have left one.
+        lost.extend(runs().await);
+    }
     if lost.is_empty() {
         aside.delete().await?;
     }

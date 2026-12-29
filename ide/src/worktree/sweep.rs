@@ -8,11 +8,11 @@ use std::time::{Duration, SystemTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::aside::{UNDER_WAY, is_under_way};
+use super::aside::{UNDER_WAY, all_back, is_under_way};
 use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
-use super::list::{Repository, listed, real, refuse};
+use super::list::{Listed, Repository, listed, real, refuse};
 use super::mark::{self, Marks};
 use super::named::named;
 use super::remove::{Fate, Order, Removed, set_right, take_away};
@@ -92,11 +92,19 @@ async fn sweep_at(
         dry_run: req.dry_run,
     };
     let found = named(&req.path, &cfg).await?;
-    let Repository { main, common, all } = Repository::of(found, &cfg).await?;
+    let Repository {
+        main,
+        common,
+        mut all,
+    } = Repository::of(found, &cfg).await?;
     let repo = At {
         dir: &main,
         cfg: &cfg,
     };
+    // All of them first: a folder in use can be a link in one of the others.
+    if !req.dry_run && all_back(repo, &all).await? {
+        all = listed(repo).await?;
+    }
     let marks = Marks::read(&common);
 
     let mut answer = SweepResponse::default();
@@ -147,6 +155,21 @@ async fn look_at(
     let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
     if rule.in_use.iter().any(is_here) {
         return Ok(Some(Fate::Stays("it is in use".into())));
+    }
+    // One that leads nowhere can be such a link, while another worktree is
+    // aside: then nobody can tell where it led.
+    let lost = |used: &PathBuf| used.metadata().is_err();
+    let aside = |other: &&Listed| {
+        let marked = mark::of(common, &real(&other.path));
+        marked.is_some_and(|marked| is_under_way(&marked.admin))
+    };
+    if rule.in_use.iter().any(lost)
+        && let Some(other) = all.iter().filter(|o| o.path != wt.path).find(aside)
+    {
+        return Ok(Some(Fate::Stays(format!(
+            "a folder in use could lead here through {}, which is being removed",
+            other.path.display()
+        ))));
     }
     let unused = Duration::from_secs(u64::from(rule.unused_days) * 86_400);
     // A time still to come is a clock that was set back: nothing to go by.
