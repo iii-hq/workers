@@ -233,9 +233,10 @@ impl Summarizer for RouterSummarizer {
         // both since the router's framing is provider-defined.
         let text_frames: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = text_frames.clone();
+        let binary: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let binary_sink = binary.clone();
         let read_task = tokio::spawn(async move {
             use futures_util::StreamExt;
-            let mut binary = Vec::new();
             let mut frames = input.frames();
             while let Some(frame) = frames.next().await {
                 match frame? {
@@ -243,10 +244,13 @@ impl Summarizer for RouterSummarizer {
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .push(text),
-                    ChannelItem::Binary(bytes) => binary.extend_from_slice(&bytes),
+                    ChannelItem::Binary(bytes) => binary_sink
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .extend_from_slice(&bytes),
                 }
             }
-            Ok::<Vec<u8>, Error>(binary)
+            Ok::<(), Error>(())
         });
         let _reader_guard = AbortReaderOnDrop(read_task.abort_handle());
 
@@ -269,12 +273,13 @@ impl Summarizer for RouterSummarizer {
         // The terminal event precedes the call response; give the
         // socket a short drain window, then stop reading either way.
         let abort = read_task.abort_handle();
-        let binary =
+        let read =
             match tokio::time::timeout(Duration::from_millis(READER_DRAIN_MS), read_task).await {
-                Ok(Ok(Ok(bytes))) => bytes,
-                _ => {
+                Ok(Ok(Ok(()))) => Read::Whole,
+                Ok(_) => Read::Failed,
+                Err(_) => {
                     abort.abort();
-                    Vec::new()
+                    Read::Cut
                 }
             };
 
@@ -282,9 +287,16 @@ impl Summarizer for RouterSummarizer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
-
-        let taken = was_taken(&frames);
+        let came_as_text = frames.len();
+        {
+            let binary = binary.lock().unwrap_or_else(|poison| poison.into_inner());
+            frames.extend(String::from_utf8_lossy(&binary).lines().map(str::to_string));
+        }
+        let taken = was_taken(&frames, read);
+        if read != Read::Whole {
+            // Half a binary stream is no summary.
+            frames.truncate(came_as_text);
+        }
         match &call_result {
             Ok(response) => req.log.ended(call, calls_of(&req, response, taken)),
             Err(error) if is_unroutable(error) => req.log.ended(call, Vec::new()),
@@ -384,17 +396,39 @@ fn is_refusal(code: &str) -> bool {
         || code.starts_with("router/") && !MAY_HAVE_SPENT.contains(&code)
 }
 
+/// How reading a call's stream ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Whole,
+    /// Not closed within [`READER_DRAIN_MS`] of the answer.
+    Cut,
+    Failed,
+}
+
 /// Something came before the end of the stream: output, or a ping, which the
 /// router sends before it tries again too. The harness's budget reads it the
-/// same way.
-fn was_taken(frames: &[String]) -> bool {
-    frames
+/// same way. A stream that broke, or began and was not read up to its last
+/// frame, may have held more, so it counts as taken; one on which nothing came
+/// was never begun.
+fn was_taken(frames: &[String], read: Read) -> bool {
+    let kinds: Vec<Option<String>> = frames
         .iter()
-        .filter_map(|frame| serde_json::from_str::<Value>(frame).ok())
-        .any(|event| {
-            let kind = event["type"].as_str();
-            kind.is_some_and(|kind| !matches!(kind, "stop" | "done" | "error"))
+        .map(|frame| {
+            let event = serde_json::from_str::<Value>(frame).ok()?;
+            Some(event["type"].as_str()?.to_string())
         })
+        .collect();
+    let is = |kind: &Option<String>, any: &[&str]| {
+        kind.as_deref().is_some_and(|kind| any.contains(&kind))
+    };
+    let ended = kinds.iter().any(|kind| is(kind, &["done", "error"]));
+    let before = |kind: &Option<String>| kind.is_some() && !is(kind, &["stop", "done", "error"]);
+    kinds.iter().any(before)
+        || match read {
+            Read::Whole => false,
+            Read::Cut => !ended && !frames.is_empty(),
+            Read::Failed => !ended,
+        }
 }
 
 /// A failed `router::chat` call (the bus refused or timed out) as a
@@ -715,15 +749,22 @@ mod tests {
             let after = calls_of(&summarize_request(None), &refused, true);
             assert_eq!(after, one("claude-code", None), "{code}");
         }
-        let taken = |frames: &[&str]| {
+        let taken = |frames: &[&str], read| {
             let frames: Vec<String> = frames
                 .iter()
                 .map(|kind| json!({ "type": kind }).to_string())
                 .collect();
-            was_taken(&frames)
+            was_taken(&frames, read)
         };
-        assert!(!taken(&["stop", "error"]));
-        assert!(taken(&["ping", "error"]));
+        assert!(!taken(&["stop", "error"], Read::Whole));
+        assert!(taken(&["ping", "error"], Read::Whole));
+        // Not read to its end: more may have come.
+        assert!(taken(&["stop"], Read::Cut));
+        assert!(taken(&[], Read::Failed));
+        // The router's last frame is the end too, and a stream it never began
+        // stays open.
+        assert!(!taken(&["error"], Read::Cut));
+        assert!(!taken(&[], Read::Cut));
     }
 
     #[test]
