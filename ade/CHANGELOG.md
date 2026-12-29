@@ -111,9 +111,9 @@
   first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
   `session::settle`; with an older one nothing changes.
 - **A chat that will settle by itself says when.** After "settle this once the pull requests are merged"
-  a line above the message says so, with "7 of 10" while it waits for several things, and "Don’t" takes
-  it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
-  need one whose `harness::observers::list` has `rule` and `progress`.
+  a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
+  and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
+  need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
 - **A Working section, if you want one.** "Working section" in the list's view options moves the chats
   at work into a folded section below the others, the one you wrote to last on top. A chat comes back
   two seconds after its turn, so the list stays still between two turns, and at once when it needs you

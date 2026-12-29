@@ -116,9 +116,11 @@ it('says what settles the chat and how far it is, and takes it off', async () =>
     'Settles by itself: “Settle this once all ten are merged”',
   )
   expect(line()?.textContent).toContain('7 of 10')
-  rows = [rule({ progress: { have: 8, of: 10 } })]
+  // An older harness doesn't say who set it up, and nobody guesses.
+  expect(line()?.textContent).not.toContain('set by')
+  rows = [rule({ progress: { have: 8, of: 10 }, madeBy: 'agent' })]
   await act(async () => changed())
-  expect(line()?.textContent).toContain('8 of 10')
+  expect(line()?.textContent).toContain('· set by the agent· 8 of 10')
   // It asks first, with all of the words.
   await press('Don’t')
   expect(disposeObserver).not.toHaveBeenCalled()

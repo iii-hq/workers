@@ -37,6 +37,9 @@ export interface SessionObserverInfo {
   /** How far it is while it waits for several things: 7 of 10 arrived. Absent
    *  before the first, and on a harness that doesn't say. */
   progress?: { have: number; of: number }
+  /** Who set it up: iii's agent in a turn, or anything else (an app, a script,
+   *  another agent). Absent on a harness that doesn't say. */
+  madeBy?: 'agent' | 'client'
   /** It set itself off again and again, and the harness stopped it. */
   stopped?: boolean
   once?: boolean
@@ -73,6 +76,7 @@ interface ObserverRow {
   action?: string
   rule?: unknown
   progress?: unknown
+  made_by?: unknown
   stopped?: unknown
   once: boolean
   max_fires?: number
@@ -137,6 +141,9 @@ export async function listSessionObservers(
       action: row.action ?? undefined,
       ...(typeof rule === 'string' ? { rule } : {}),
       ...(progress ? { progress } : {}),
+      ...(row.made_by === 'agent' || row.made_by === 'client'
+        ? { madeBy: row.made_by }
+        : {}),
       ...(row.stopped ? { stopped: true } : {}),
       once: row.once,
       fires: row.fires,
