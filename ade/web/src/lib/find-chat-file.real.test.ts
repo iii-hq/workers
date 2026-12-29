@@ -152,6 +152,16 @@ describe.runIf(III_BIN && III_IDE_BIN)('with the real IDE worker', () => {
     )
   })
 
+  it('looks in the rest of the chat’s own checkout when its folder has none', async () => {
+    expect(await find('both.ts', [], 'repo/web')).toBe(at('repo/src/both.ts'))
+    expect(await find('gate.ts', ['repo'], 'repo/web')).toBe(
+      at('repo/web/gate.ts'),
+    )
+    await expect(find('both.ts', ['other/deep'], 'repo/web')).rejects.toThrow(
+      'Several files fit',
+    )
+  })
+
   it('passes over a folder that is gone, and is careful with a closed one', async () => {
     expect(await find('src/press.ts', ['gone', 'other'])).toBe(
       at('other/src/press.ts'),
