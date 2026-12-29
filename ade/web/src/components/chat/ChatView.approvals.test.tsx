@@ -221,28 +221,31 @@ const asks = () => button('approve') !== undefined
 it.each([
   ['between turns', tell],
   ['in a turn', tellTurn],
-] as const)('keeps asking when the end of an earlier hold of the call is heard late, %s', async (when, say) => {
-  if (when === 'in a turn')
-    await act(async () => {
-      void seen.submit?.({ text: 'Go on', attachments: [] })
-      await new Promise((done) => setTimeout(done, 0))
-    })
-  await say(held(1_700))
-  expect(asks()).toBe(true)
-  // Answered, and held again for something else before its end was heard.
-  await say(held(1_800))
-  await say(ended({ pending_at: 1_700, resolved_at: 1_790 }))
-  expect(asks()).toBe(true)
-  // An older gate gives the time of the end alone.
-  await say(ended({ resolved_at: 1_790 }))
-  expect(asks()).toBe(true)
-  // Both before the screen is drawn again.
-  await say(held(1_900), ended({ pending_at: 1_800, resolved_at: 1_890 }))
-  expect(asks()).toBe(true)
+] as const)(
+  'keeps asking when the end of an earlier hold of the call is heard late, %s',
+  async (when, say) => {
+    if (when === 'in a turn')
+      await act(async () => {
+        void seen.submit?.({ text: 'Go on', attachments: [] })
+        await new Promise((done) => setTimeout(done, 0))
+      })
+    await say(held(1_700))
+    expect(asks()).toBe(true)
+    // Answered, and held again for something else before its end was heard.
+    await say(held(1_800))
+    await say(ended({ pending_at: 1_700, resolved_at: 1_790 }))
+    expect(asks()).toBe(true)
+    // An older gate gives the time of the end alone.
+    await say(ended({ resolved_at: 1_790 }))
+    expect(asks()).toBe(true)
+    // Both before the screen is drawn again.
+    await say(held(1_900), ended({ pending_at: 1_800, resolved_at: 1_890 }))
+    expect(asks()).toBe(true)
 
-  await say(ended({ pending_at: 1_900, resolved_at: 1_950 }))
-  expect(asks()).toBe(false)
-})
+    await say(ended({ pending_at: 1_900, resolved_at: 1_950 }))
+    expect(asks()).toBe(false)
+  },
+)
 
 it('stops asking at the end an older gate tells', async () => {
   await tell(held(1_700))
@@ -263,19 +266,22 @@ it.each([
       },
     },
   ],
-] as const)('takes an answer again when the call is held right after its "%s"', async (label, more) => {
-  await tell(held(1_700, more as Partial<PendingApprovalRecord>))
-  await press(label)
-  await tell(
-    held(1_800, more as Partial<PendingApprovalRecord>),
-    ended({ pending_at: 1_700, resolved_at: 1_790 }),
-  )
-  await press(label)
-  // Each answer is for the hold that was on the card.
-  expect(resolve.mock.calls.map(([, , , opts]) => opts?.pendingAt)).toEqual([
-    1_700, 1_800,
-  ])
-})
+] as const)(
+  'takes an answer again when the call is held right after its "%s"',
+  async (label, more) => {
+    await tell(held(1_700, more as Partial<PendingApprovalRecord>))
+    await press(label)
+    await tell(
+      held(1_800, more as Partial<PendingApprovalRecord>),
+      ended({ pending_at: 1_700, resolved_at: 1_790 }),
+    )
+    await press(label)
+    // Each answer is for the hold that was on the card.
+    expect(resolve.mock.calls.map(([, , , opts]) => opts?.pendingAt)).toEqual([
+      1_700, 1_800,
+    ])
+  },
+)
 
 it('says that an answer decided nothing after the card moved to the next hold', async () => {
   const folder = (requested_root: string) =>
