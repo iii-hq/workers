@@ -3132,7 +3132,9 @@ again, then read it once more. With `answer: true` the status also says
 whether a reply is the whole answer: `answer { asked, text }` is there only when
 the session's last turn, in any harness, took in one message, ended by itself and
 said one thing. A message or notification that joined the turn, a reply cut at
-the output limit or a spent `max_turns` leaves it out; a description or a
+the output limit or by a content filter, or a spent `max_turns` leaves it out. So
+does a provider's `native_stop_reason` that isn't known as an ending of the
+model's own (`stop`, `end_turn`, `stop_sequence`, `completed`). A description or a
 `harness::todo` list that iii's own agent writes beside its reply does not. When
 a read right after observing is final, that observer stays active with nothing to wait for (it counts toward the 64 and
 sends an expiry notice later): remove it with

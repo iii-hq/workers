@@ -68,11 +68,22 @@ fn is_work(block: &Value) -> bool {
     block["type"] == "function_call" && !is_bookkeeping(called.unwrap_or(id))
 }
 
+/// What providers call an ending of the model's own.
+const OWN_ENDINGS: [&str; 4] = ["stop", "end_turn", "stop_sequence", "completed"];
+
+/// Whether the reply came to its own end. Most providers' `end` also covers
+/// what they have no other word for, such as a reply cut by a content filter.
+fn is_whole(message: &Value) -> bool {
+    message["native_stop_reason"]
+        .as_str()
+        .is_none_or(|native| OWN_ENDINGS.contains(&native))
+}
+
 /// Whether the agent ended its turn with this entry: not cut off, and nothing
 /// called but what it notes beside its last words.
 fn ends_the_turn(entry: &Value) -> bool {
     match entry["message"]["stop_reason"].as_str() {
-        Some("end") => true,
+        Some("end") => is_whole(&entry["message"]),
         Some("function_call") => blocks(entry).any(|block| block["type"] == "function_call"),
         _ => false,
     }
@@ -324,9 +335,24 @@ mod tests {
         ] {
             assert_eq!(in_entries(&[told("Look"), last], TURN, true), None);
         }
-        assert_eq!(
-            in_entries(&[told("Look"), agent(TURN, "end", words())], TURN, true),
-            answer("Look", "All green.")
-        );
+        for (native, answers) in [
+            (None, true),
+            (Some("stop"), true),
+            (Some("end_turn"), true),
+            (Some("completed"), true),
+            // These come as `end` too.
+            (Some("content_filter"), false),
+            (Some("refusal"), false),
+            (Some("model_context_window_exceeded"), false),
+        ] {
+            let mut last = agent(TURN, "end", words());
+            last["message"]["native_stop_reason"] = json!(native);
+            let want = answer("Look", "All green.").filter(|_| answers);
+            assert_eq!(
+                in_entries(&[told("Look"), last], TURN, true),
+                want,
+                "{native:?}"
+            );
+        }
     }
 }
