@@ -8,14 +8,16 @@ use std::time::{Duration, SystemTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::aside::{UNDER_WAY, is_under_way};
+use super::create::allowed;
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
 use super::list::{Repository, listed, real, refuse};
 use super::mark::{self, Marks};
+use super::named::named;
 use super::remove::{Fate, Order, Removed, set_right, take_away};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const SWEEP_FN_ID: &str = "shell::worktree::sweep";
@@ -82,22 +84,19 @@ async fn sweep_at(
         )));
     }
     let rule = Rule {
-        in_use: req
-            .in_use
-            .iter()
-            .map(|f| comparable(Path::new(f)))
-            .collect(),
+        in_use: req.in_use.iter().map(PathBuf::from).collect(),
         unused_days: req.unused_days.get(),
         now,
         remotes: Remotes::default(),
         terminals,
         dry_run: req.dry_run,
     };
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = PathBuf::from(handle_validate(request, cfg.clone()).await?.path);
-    let at = |dir| At { dir, cfg: &cfg };
-    let Repository { main, common, all } = Repository::of(at(&from)).await?;
-    let repo = at(&main);
+    let found = named(&req.path, &cfg).await?;
+    let Repository { main, common, all } = Repository::of(found, &cfg).await?;
+    let repo = At {
+        dir: &main,
+        cfg: &cfg,
+    };
     let marks = Marks::read(&common);
 
     let mut answer = SweepResponse::default();
@@ -135,11 +134,18 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
-    set_right(folder, &marked)?;
+    allowed(folder, repo.cfg)?;
+    if !rule.dry_run {
+        set_right(folder, &marked)?;
+    } else if is_under_way(&marked.admin) {
+        return Ok(Some(Fate::Stays(UNDER_WAY.into())));
+    }
     let here = comparable(folder);
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.
-    if rule.in_use.iter().any(|used| used.starts_with(&here)) {
+    // Looked up only now: a link into this one leads nowhere while it is aside.
+    let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
+    if rule.in_use.iter().any(is_here) {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
     let unused = Duration::from_secs(u64::from(rule.unused_days) * 86_400);
@@ -156,7 +162,7 @@ async fn look_at(
     let order = Order {
         remotes: &rule.remotes,
         terminals: rule.terminals.as_ref(),
-        asked: false,
+        nobody_there: false,
         dry_run: rule.dry_run,
     };
     let fate = take_away(repo, &all, wt, &marked, &order).await?;
@@ -196,6 +202,7 @@ fn traces(folder: &Path, admin: &Path) -> Vec<PathBuf> {
     traces
 }
 
-#[cfg(test)]
+// Elsewhere it keeps them all.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "sweep_tests.rs"]
 mod tests;

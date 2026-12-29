@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::Metadata;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,12 +10,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::create::allowed;
-use super::git::At;
 use super::list::{Repository, real};
+use super::named::named;
 use super::remove::marked_at;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 
 pub const USAGE_FN_ID: &str = "shell::worktree::usage";
 
@@ -45,13 +44,7 @@ pub struct UsageResponse {
 /// Looks at every file of the worktree.
 pub async fn usage(req: UsageRequest, cfg: Arc<ShellConfig>) -> Result<UsageResponse, FsError> {
     let folder = real(Path::new(&req.path));
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = PathBuf::from(handle_validate(request, cfg.clone()).await?.path);
-    let repository = Repository::of(At {
-        dir: &from,
-        cfg: &cfg,
-    })
-    .await?;
+    let repository = Repository::of(named(&req.path, &cfg).await?, &cfg).await?;
     marked_at(&repository, &folder)?;
     allowed(&folder, &cfg)?;
     tokio::task::spawn_blocking(move || measure(&folder, LIMIT))

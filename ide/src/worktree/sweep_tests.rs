@@ -258,3 +258,47 @@ async fn a_worktree_of_another_worker_is_left_alone() {
     let answer = sweep_in(31, unused(&r.repo, &[], false)).await;
     assert_eq!(paths(&answer.removed), [folder.as_path()]);
 }
+
+/// A chat can name it through a link, which leads nowhere while a worker that
+/// died has left the folder aside.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_in_use_through_a_link_stays_after_a_removal_that_broke_off() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    fs::create_dir(folder.join("web")).unwrap();
+    write(&folder.join("web/app.txt"), "app");
+    sh(&folder, &["add", "."]);
+    sh(&folder, &["commit", "-q", "-m", "web"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    let link = r.repo.with_file_name("link");
+    std::os::unix::fs::symlink(folder.join("web"), &link).unwrap();
+    drop(super::super::aside::Aside::put(&folder, &admin(&folder)).unwrap());
+    assert!(!folder.exists());
+
+    // Only a look: it says so, and sets nothing right.
+    let answer = sweep_in(31, unused(&r.repo, &[&link], true)).await;
+    assert!(only_kept(&answer).1.contains("that broke off"));
+    assert!(!folder.exists());
+    let answer = sweep_in(31, unused(&r.repo, &[&link], false)).await;
+    assert_eq!(only_kept(&answer), (folder.as_path(), "it is in use"));
+    assert!(folder.join("web/app.txt").exists());
+}
+
+#[tokio::test]
+async fn nothing_outside_the_host_roots_goes() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let before = state(&r);
+    for (from, root) in [(&r.repo, &r.remote), (&folder, &folder)] {
+        let request = unused(from, &[], false);
+        let error = sweep_at(request, inside(&[root]), None, in_days(100)).await;
+        assert_eq!(error.err().unwrap().code, "S215");
+    }
+    // The repository is inside and the worktree is not: it stays, and is named.
+    let request = unused(&r.repo, &[], false);
+    let answer = sweep_at(request, inside(&[&r.repo]), None, in_days(100));
+    let answer = answer.await.unwrap();
+    assert_eq!(only_kept(&answer).0, folder);
+    assert_eq!(state(&r), before);
+}

@@ -1,23 +1,23 @@
 //! `shell::worktree::remove`, and what it shares with the clean-up.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::aside::{Aside, bring_back};
+use super::aside::{Aside, UNDER_WAY, bring_back, is_under_way};
 use super::base::default_branch;
 use super::create::allowed;
-use super::elsewhere::Remotes;
+use super::elsewhere::{Known, Remotes};
 use super::git::{At, QUICK, git, hold};
-use super::list::{Listed, Repository, drop_branch, gone, listed, real, refuse};
+use super::list::{Listed, Repository, drop_branch, gone, real, refuse};
 use super::losses::{last_look, losses};
 use super::mark::{self, Marked};
+use super::named::{Named, named};
 use super::running::running;
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
-use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
 use crate::pty::PtyManager;
 
 pub const REMOVE_FN_ID: &str = "shell::worktree::remove";
@@ -29,6 +29,11 @@ pub struct RemoveRequest {
     /// Only say what would happen.
     #[serde(default)]
     pub dry_run: bool,
+    /// Nobody works in it any more, says who asks. Only counts on a system that
+    /// does not tell what runs in a folder (neither Linux nor macOS): there it
+    /// stays without this.
+    #[serde(default)]
+    pub nobody_there: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -50,8 +55,8 @@ pub(super) enum Fate {
 pub struct Order<'a> {
     pub remotes: &'a Remotes,
     pub terminals: Option<&'a PtyManager>,
-    /// Somebody asked for this very worktree, and no rule.
-    pub asked: bool,
+    /// See [`RemoveRequest::nobody_there`].
+    pub nobody_there: bool,
     pub dry_run: bool,
 }
 
@@ -63,28 +68,33 @@ pub async fn remove(
 ) -> Result<Removed, FsError> {
     let folder = real(Path::new(&req.path));
     let _one_at_a_time = hold(&folder).await;
-    let request = WorkspaceValidateRequest { path: req.path };
-    let from = match handle_validate(request, cfg.clone()).await {
-        Ok(found) => PathBuf::from(found.path),
-        Err(e) => main_beside(&folder, &cfg).await.ok_or(e)?,
+    let found = match named(&req.path, &cfg).await {
+        Ok(found) => found,
+        Err(e) => named_beside(&folder, &cfg).await.ok_or(e)?,
     };
-    let at = |dir| At { dir, cfg: &cfg };
-    let repository = Repository::of(at(&from)).await?;
+    let repository = Repository::of(found, &cfg).await?;
+    allowed(&folder, &cfg)?;
     let (wt, marked) = marked_at(&repository, &folder)?;
-    set_right(&folder, &marked)?;
-    let (repo, all) = (at(&repository.main), &repository.all);
+    let shown = folder.display();
+    if !req.dry_run {
+        set_right(&folder, &marked)?;
+    } else if is_under_way(&marked.admin) {
+        let why = format!("{shown} stays: {UNDER_WAY}");
+        return Err(FsError::new("S224", why));
+    }
+    let repo = At {
+        dir: &repository.main,
+        cfg: &cfg,
+    };
     let order = Order {
         remotes: &Remotes::default(),
         terminals: terminals.as_ref(),
-        asked: true,
+        nobody_there: req.nobody_there,
         dry_run: req.dry_run,
     };
-    match take_away(repo, all, wt, &marked, &order).await? {
+    match take_away(repo, &repository.all, wt, &marked, &order).await? {
         Fate::Goes(removed) => Ok(removed),
-        Fate::Stays(why) => {
-            let shown = folder.display();
-            Err(FsError::new("S224", format!("{shown} stays: {why}")))
-        }
+        Fate::Stays(why) => Err(FsError::new("S224", format!("{shown} stays: {why}"))),
     }
 }
 
@@ -113,7 +123,7 @@ pub(super) fn marked_at<'a>(
 
 /// The repository of a worktree whose folder is gone: `<repo>` or `<repo>.git`
 /// beside `<repo>.<branch>`, when it still lists that folder.
-async fn main_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<PathBuf> {
+async fn named_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<Named> {
     if !folder.is_absolute() || !gone(folder) {
         return None;
     }
@@ -124,13 +134,10 @@ async fn main_beside(folder: &Path, cfg: &Arc<ShellConfig>) -> Option<PathBuf> {
     for dot in dots {
         for end in ["", ".git"] {
             let dir = folder.with_file_name(format!("{}{end}", &name[..dot]));
-            let path = dir.to_string_lossy().into_owned();
-            let request = WorkspaceValidateRequest { path };
-            if handle_validate(request, cfg.clone()).await.is_ok()
-                && let Ok(all) = listed(At { dir: &dir, cfg }).await
-                && all.iter().any(|wt| real(&wt.path) == folder)
+            if let Ok(found) = named(&dir.to_string_lossy(), cfg).await
+                && found.all.iter().any(|wt| real(&wt.path) == folder)
             {
-                return Some(dir);
+                return Some(found);
             }
         }
     }
@@ -159,7 +166,8 @@ pub(super) async fn take_away(
 ) -> Result<Fate, FsError> {
     allowed(&wt.path, repo.cfg)?;
     let folder = real(&wt.path);
-    let mut lost = losses(repo, all, wt, &marked.admin, order.remotes).await?;
+    let remotes = Known::new(order.remotes, &marked.mark.remotes);
+    let mut lost = losses(repo, all, wt, &marked.admin, &remotes).await?;
     lost.extend(running(&folder, &folder, order).await);
     let path = wt.path.to_string_lossy().into_owned();
     let mut branch = own_branch(repo, wt, marked).await?;
@@ -182,7 +190,7 @@ pub(super) async fn take_away(
             let detail = out.stderr.trim();
             return Err(FsError::new(
                 "S216",
-                format!("git worktree remove failed: {detail}"),
+                format!("the folder of {path} is deleted, but git still lists it: {detail}"),
             ));
         }
         let dropped = match (&branch, &wt.head) {
@@ -232,7 +240,8 @@ async fn delete_unless(
     // write something after the files were looked at, and end.
     let running = running(&real(&wt.path), &aside.place, order).await;
     let mut lost: Vec<String> = running.into_iter().collect();
-    lost.extend(last_look(repo, wt, &marked.admin, &aside.place).await?);
+    let remotes = Known::new(order.remotes, &marked.mark.remotes);
+    lost.extend(last_look(repo, wt, &marked.admin, &aside.place, &remotes).await?);
     if lost.is_empty() {
         aside.delete().await?;
     }

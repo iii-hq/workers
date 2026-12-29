@@ -9,7 +9,14 @@ use super::remove::{RemoveRequest, Removed, remove};
 use crate::config::ShellConfig;
 
 pub fn sh(cwd: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let mut git = std::process::Command::new("git");
+    // A hook that starts these tests has some, and they name its repository.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let out = git
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         // Git tidies up in the background after a commit, and that would be a
         // process at work in the folder.
@@ -59,6 +66,23 @@ pub fn cfg() -> Arc<ShellConfig> {
     Arc::new(cfg)
 }
 
+/// Only what is in `roots` is allowed.
+pub fn inside(roots: &[&Path]) -> Arc<ShellConfig> {
+    let mut cfg = ShellConfig::default();
+    cfg.fs.host_roots = roots.iter().map(|root| root.to_path_buf()).collect();
+    Arc::new(cfg)
+}
+
+/// What a call could change without a word: the branches and what else git keeps,
+/// the worktrees, and the folders beside the repository.
+pub fn state(r: &Repos) -> (String, String, Vec<PathBuf>) {
+    let beside = std::fs::read_dir(r.repo.parent().unwrap()).unwrap();
+    let mut beside: Vec<PathBuf> = beside.map(|entry| entry.unwrap().path()).collect();
+    beside.sort();
+    let refs = sh(&r.repo, &["for-each-ref"]);
+    (refs, sh(&r.repo, &["worktree", "list"]), beside)
+}
+
 pub fn ask(path: &Path, branch: Option<&str>) -> CreateRequest {
     CreateRequest {
         path: path.to_string_lossy().into_owned(),
@@ -87,6 +111,7 @@ pub fn take(folder: &Path, dry_run: bool) -> RemoveRequest {
     RemoveRequest {
         path: folder.to_string_lossy().into_owned(),
         dry_run,
+        nobody_there: true,
     }
 }
 

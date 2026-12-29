@@ -351,7 +351,7 @@ async fn a_slow_second_call_gets_the_clone_that_took_its_folder() {
     assert_eq!((clone.clone.id, clone.created), (id, false));
     second.key = Some("another".into());
     let checked = w.clones.checked(&second, &address, &target, &cfg()).await;
-    assert_eq!(checked.unwrap_err().code, "S226");
+    assert_eq!(checked.unwrap_err().code, "S228");
 }
 
 /// Escapes for a terminal, line breaks, and a turn of direction.

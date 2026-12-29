@@ -93,13 +93,13 @@ pub async fn check(address: &Address, target: &Path, cfg: &ShellConfig) -> Resul
     if !is_free(target) {
         if is_clone_of(address, target, cfg).await {
             let message = format!("{shown} is this repository already");
-            return Err(FsError::new("S226", message));
+            return Err(FsError::new("S228", message));
         }
         let message = format!("{shown} is there already, and not an empty folder");
         return Err(FsError::new("S213", message));
     }
     let parent = target.parent().unwrap_or(target);
-    room(parent, cfg).map_err(|full| FsError::new("S225", full.message))
+    room(parent, cfg).map_err(|full| FsError::new("S227", full.message))
 }
 
 async fn is_clone_of(address: &Address, folder: &Path, cfg: &ShellConfig) -> bool {

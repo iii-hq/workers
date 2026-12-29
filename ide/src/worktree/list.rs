@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::git::{At, QUICK, git};
 use super::mark::common_dir;
+use super::named::Named;
+use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 
 /// One entry of `git worktree list`; the first is the main checkout.
@@ -79,14 +81,11 @@ pub struct Repository {
 }
 
 impl Repository {
-    /// The one `cwd` is in.
-    pub async fn of(cwd: At<'_>) -> Result<Self, FsError> {
-        let all = listed(cwd).await?;
-        let Some(main) = all.first().map(|wt| wt.path.clone()) else {
-            let dir = cwd.dir.display();
-            return Err(cannot(format!("{dir} is not in a git repository")));
-        };
-        let common = common_dir(At { dir: &main, ..cwd }).await?;
+    /// Only out of [`named`](super::named::named): every call that is given a
+    /// path starts there.
+    pub async fn of(named: Named, cfg: &ShellConfig) -> Result<Self, FsError> {
+        let Named { main, all, .. } = named;
+        let common = common_dir(At { dir: &main, cfg }).await?;
         Ok(Self { main, common, all })
     }
 }

@@ -105,6 +105,8 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             kill_group(pid);
+            // Where there are no groups, at least git itself.
+            let _ = child.start_kill();
             let _ = child.wait().await;
             Ok(Output {
                 whole: false,
@@ -124,6 +126,24 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
             })
         }
     }
+}
+
+/// The setting that makes git take its hooks from `repo`, the main checkout,
+/// also for what it does in a worktree. `core.hooksPath` is often a folder in
+/// the repository itself: git looks a relative one up in the checkout it works
+/// in, so a new worktree's would come from the branch it starts from.
+///
+/// Set to nothing, it turns hooks off: git has no folder to name then, and
+/// that setting is handed on as it is.
+pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
+    let set = git(repo, &["config", "core.hooksPath"], QUICK).await?;
+    if set.ok() && set.stdout.trim_end_matches(['\r', '\n']).is_empty() {
+        return Ok("core.hooksPath=".into());
+    }
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+    let out = git(repo, &args, QUICK).await?;
+    let folder = out.line().ok_or_else(|| out.failure())?;
+    Ok(format!("core.hooksPath={folder}"))
 }
 
 /// What git printed. A hook can leave a process behind that holds the pipe
@@ -155,8 +175,8 @@ impl Pipe {
     }
 
     /// And whether that is all of it.
-    async fn text(self) -> (String, bool) {
-        let ended = tokio::time::timeout(LAST_WORDS, self.task).await;
+    async fn text(mut self) -> (String, bool) {
+        let ended = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let whole = matches!(ended, Ok(Ok(())));
         let bytes = self
             .read
@@ -165,6 +185,13 @@ impl Pipe {
             .take()
             .unwrap_or_default();
         (String::from_utf8_lossy(&bytes).into_owned(), whole)
+    }
+}
+
+/// Nobody reads on: what still comes is dropped, not kept.
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -180,6 +207,8 @@ fn kill_group(pid: Option<u32>) {
 
 type PathLock = Arc<tokio::sync::Mutex<()>>;
 
+static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
+
 /// Lets one caller at a time work on `path`; the others wait.
 pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     lock_of(path).lock_owned().await
@@ -191,9 +220,26 @@ pub fn try_hold(path: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
 }
 
 fn lock_of(path: &Path) -> PathLock {
-    static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     let locks = locks.get_or_insert_with(HashMap::new);
     locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     locks.entry(path.to_path_buf()).or_default().clone()
+}
+
+/// Returns once somebody waits for `path` while another caller holds it.
+#[cfg(test)]
+pub async fn somebody_waits(path: &Path) {
+    // The map has one, the holder one, and each caller that waits one.
+    let has = || {
+        let locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = locks.as_ref().and_then(|locks| locks.get(path));
+        lock.map_or(0, Arc::strong_count)
+    };
+    let waits = async {
+        while has() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(60), waits).await;
+    waited.expect("nobody waits for the folder");
 }
