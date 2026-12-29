@@ -125,7 +125,7 @@ code:
     url: https://github.com/iii-hq/templates.git  # shallow-cloned when dir is unset; III_TEMPLATE_URL overrides
     ref: main                # branch or tag to clone
     cache_dir: data/shell/templates  # clone cache; relative paths resolve against III_COMPOSE_DIR
-    refresh_secs: 600        # fetch the clone again after this long (or on coder::list-templates refresh: true)
+    refresh_secs: 600        # clone again after this long (or on coder::list-templates refresh: true)
 ```
 
 ### Zero-config default
@@ -144,12 +144,31 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
+### Git reads (host target)
+
+A `git --no-optional-locks <subcommand>` sent through `shell::exec` that reads (`status`, `diff`, `log`, `show`, `blame`, `stash list` and the like) runs git by itself: without the file watcher, hooks, filters, merge drivers, diff tools and signature programs set up in the repository, and without fetching anything. The IDE page, the GitHub page and the console's side panel send their reads this way. Any other git runs as given, and so do `archive`, `describe`, `difftool`, `pack-redundant`, `range-diff`, `stash show` and `whatchanged`, and every git sent through `shell::exec_bg`. What to expect from such a read:
+
+- A file that only a filter makes equal to the last commit, as with Git LFS, can show as changed until an ordinary `git status` has run in the folder, also in the question before a worktree is removed. The page sees to that itself after its own checkout, merge, rebase, pull, revert, rollback or stash, in a worktree it makes, and before it merges one without squash.
+- A diff has such a file as it is on disk, not as it would be committed. So the page's Generate gives the model only its name, and Copy as patch and Create patch ask to leave it out.
+- Changes inside a submodule do not mark it as changed; a new commit there does, unless its `ignore` setting is `all`. Such a submodule is left out, staged or not.
+- In a partial clone, what needs an object the clone does not have fails with git's own message.
+- A filter, merge driver or hook whose name has a `=` in it, or is not UTF-8, cannot be switched off, so the read fails and names it.
+- The names of filters, merge drivers and hooks are looked up right before the read, so one that is added in between is not switched off.
+- `reflog -p`, `status -v -v`, and an explicit `--textconv` or `--ext-diff`, still use the diff tools set up.
+
 ### Harness session scope (`fs_scope`)
 
 The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only while approval-gate's access watch is bound):
 
 - `workspace`: `coder::*`, `shell::fs::*` and an exec `cwd` stay inside `root` plus `grants` (`C220`/`S220` for a path in an allowed root but outside the session, `C215`/`S215` otherwise).
 - `configured_roots`: `root` only anchors relative paths and is the default exec `cwd`; `fs.host_roots` is the jail.
+
+**What only a person changes.** An agent's calls that write files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) leave iii's own files in the folder it runs in alone, whatever `root`, `grants` and `boundary` are:
+
+- in `config/`, the permission and Chat settings: the entries `approval-gate`, `harness` and `harness-chat`, by their name alone or after `<namespace>-`. The `id` in a file counts as well as its name, as for the engine;
+- in `data/`: `harness-projects.json`, `harness-folders.json`, `state/`, `session-manager/`, `queue/`, `shell/` and `configuration/`.
+
+A delete, a move or a chmod of a folder that holds one of them is refused too. The answer is `C220`/`S220` without a folder request, so there is no card, and it tells the agent what to ask the person. A recursive `shell::fs::sed` over such a folder needs a narrower `path` or an `include_glob`. The other settings files in `config/`, reads, and what a person does in the IDE page and the console are as before.
 
 What a host `shell::exec`/`exec_bg` process writes is a separate switch: with `fs.exec_confinement: landlock`, a scoped exec may write only under `root`, `grants`, the root's git dir and `fs.exec_writable`, in either mode. Reads stay open, and setuid binaries do not work in a confined exec. Without Landlock the exec fails closed with `S222`. Unscoped execs (the console terminal, other workers) and sandbox targets are never confined.
 
@@ -229,7 +248,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
 | `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (codes `INVALID_COMPOSE_FILE`, `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is; a file that mentions `env_file` gets no notice for a reserved name. |
-| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
+| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` clones it again). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
 Roots come from `fs.host_roots` (with the cwd+`/tmp` fallback noted above);
@@ -247,7 +266,7 @@ out explicitly below:
 | `C215` | Path escapes every allowed root, lexically or through a symlink (jailed mode only). | `S215` |
 | `C216` | Underlying I/O error. | `S216` |
 | `C218` | File exceeds `max_read_bytes`/`max_write_bytes`. | `S218` |
-| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to. | `S220` |
+| `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to, or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). | `S220` |
 | `C221` | Optimistic whole-file save conflict: the file no longer matches `expected_revision`; no bytes were written. | n/a |
 | `C230` | Worker templates unavailable: `code.templates.dir` holds no template manifest, or the templates repo cannot be cloned and no cached copy exists. | n/a |
 | `C231` | `coder::scaffold-worker` named a template that does not exist or has no `worker:` block. | n/a |
@@ -720,7 +739,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S216` | Generic shell-internal failure: host spawn error, channel error, or a bad engine response. |
 | `S217` | Invalid regex passed to `grep`/`sed`. |
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
-| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
+| `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary), or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
