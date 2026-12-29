@@ -84,7 +84,7 @@ import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
 import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { EditorTabs } from './EditorTabs'
 import { type EditorCache, EditorPane, type ReferenceDelivery, RevisionPane } from './EditorPane'
-import { keepUnsavedEdits, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
+import { keepUnsavedEdits, readFacts, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
 import { copyText } from '@iii-dev/console-ui/format'
 import { createEntry, deleteEntry, duplicateFile, duplicateName, renameEntry } from './file-actions'
 import { createObjectUrlRegistry } from './file-bytes'
@@ -1310,7 +1310,7 @@ export function ShellExplorerPage({
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
         const entry = cacheRef.current.get(path)
         if (!entry) return
-        if (!refreshCleanEditorCacheEntry(entry, out.content ?? '', out.revision ?? undefined)) return
+        if (!refreshCleanEditorCacheEntry(entry, out.content ?? '', out.revision ?? undefined, readFacts(out))) return
         setFileBump((n) => n + 1)
       })
       .catch(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EditorCacheEntry } from '../EditorPane'
-import { refreshCleanEditorCacheEntry } from '../editor-cache'
+import { readFacts, refreshCleanEditorCacheEntry } from '../editor-cache'
 
 function cacheEntry(
   savedContent: string,
@@ -42,6 +42,17 @@ describe('refreshCleanEditorCacheEntry', () => {
       draft: 'external write\n',
       revision: 'sha256:external',
     })
+  })
+
+  it('takes over that a file is UTF-8 now, or no longer', () => {
+    const facts = (is_utf8: boolean) => readFacts({ is_utf8, size: 6, mode: 0o600 } as Parameters<typeof readFacts>[0])
+    const entry = { ...cacheEntry('caf\ufffd', 'caf\ufffd', 'r1'), readOnly: 'binary' as const }
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r2', facts(true))).toBe(true)
+    expect(entry).toMatchObject({ draft: 'café', readOnly: null, size: 6, mode: 0o600 })
+    // Also when both read as the same text.
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r3', facts(false))).toBe(true)
+    expect(entry.readOnly).toBe('binary')
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r3', facts(false))).toBe(false)
   })
 })
 

@@ -158,76 +158,78 @@ export function DataGrid({
 
   return (
     <>
-      <div
-        ref={scroller}
-        className="shui-grid"
-        role="grid"
-        aria-label={label}
-        aria-readonly="true"
-        aria-rowcount={rows.length + 1}
-        aria-colcount={columns + 1}
-        aria-activedescendant={drawn ? cellId(selected.row, selected.column) : undefined}
-        tabIndex={0}
-        onScroll={measure}
-        onKeyDown={onKeyDown}
-        onCopy={(event) => {
-          // Selected text copies as usual; without any, the selected cell does.
-          if (value === null || !(event.currentTarget.ownerDocument.getSelection()?.isCollapsed ?? true)) return
-          event.preventDefault()
-          event.clipboardData.setData('text/plain', value)
-        }}
-      >
+      <div className="shui-grid-frame">
         <div
-          className="shui-grid-space"
-          role="presentation"
-          style={{ width: gutter + offsets[columns], height: (rows.length + 1) * ROW_HEIGHT }}
+          ref={scroller}
+          className="shui-grid"
+          role="grid"
+          aria-label={label}
+          aria-readonly="true"
+          aria-rowcount={rows.length + 1}
+          aria-colcount={columns + 1}
+          aria-activedescendant={drawn ? cellId(selected.row, selected.column) : undefined}
+          tabIndex={0}
+          onScroll={measure}
+          onKeyDown={onKeyDown}
+          onCopy={(event) => {
+            // Selected text copies as usual; without any, the selected cell does.
+            if (value === null || !(event.currentTarget.ownerDocument.getSelection()?.isCollapsed ?? true)) return
+            event.preventDefault()
+            event.clipboardData.setData('text/plain', value)
+          }}
         >
-          <div className="shui-grid-head" role="row" aria-rowindex={1} style={{ height: ROW_HEIGHT }}>
-            <span className="shui-grid-gutter" role="columnheader" aria-colindex={1} aria-label="Row" style={{ width: gutter }} />
-            {visibleColumns.map((column) => (
-              <span
-                key={column}
-                className="shui-grid-cell"
-                role="columnheader"
-                aria-colindex={column + 2}
-                data-numeric={numeric[column] || undefined}
-                title={columnName(column)}
-                style={at(column)}
-              >
-                {columnName(column)}
-              </span>
-            ))}
-          </div>
-          {range(shown.firstRow, shown.lastRow).map((row) => (
-            <div
-              key={row}
-              className="shui-grid-row"
-              role="row"
-              aria-rowindex={row + 2}
-              style={{ height: ROW_HEIGHT, transform: `translateY(${(row + 1) * ROW_HEIGHT}px)` }}
-            >
-              <span className="shui-grid-gutter" role="rowheader" aria-colindex={1} style={{ width: gutter }}>
-                {row + 1}
-              </span>
+          <div
+            className="shui-grid-space"
+            role="presentation"
+            style={{ width: gutter + offsets[columns], height: (rows.length + 1) * ROW_HEIGHT }}
+          >
+            <div className="shui-grid-head" role="row" aria-rowindex={1} style={{ height: ROW_HEIGHT }}>
+              <span className="shui-grid-gutter" role="columnheader" aria-colindex={1} aria-label="Row" style={{ width: gutter }} />
               {visibleColumns.map((column) => (
-                // biome-ignore lint/a11y/useKeyWithClickEvents: the grid's arrow keys select cells
-                // biome-ignore lint/a11y/useFocusableInteractive: the grid holds the focus (aria-activedescendant)
                 <span
                   key={column}
-                  id={cellId(row, column)}
                   className="shui-grid-cell"
-                  role="gridcell"
+                  role="columnheader"
                   aria-colindex={column + 2}
-                  aria-selected={selected?.row === row && selected.column === column}
                   data-numeric={numeric[column] || undefined}
+                  title={columnName(column)}
                   style={at(column)}
-                  onClick={() => select({ row, column })}
                 >
-                  {cellText(rows[row][column] ?? '')}
+                  {columnName(column)}
                 </span>
               ))}
             </div>
-          ))}
+            {range(shown.firstRow, shown.lastRow).map((row) => (
+              <div
+                key={row}
+                className="shui-grid-row"
+                role="row"
+                aria-rowindex={row + 2}
+                style={{ height: ROW_HEIGHT, transform: `translateY(${(row + 1) * ROW_HEIGHT}px)` }}
+              >
+                <span className="shui-grid-gutter" role="rowheader" aria-colindex={1} style={{ width: gutter }}>
+                  {row + 1}
+                </span>
+                {visibleColumns.map((column) => (
+                  // biome-ignore lint/a11y/useKeyWithClickEvents: the grid's arrow keys select cells
+                  // biome-ignore lint/a11y/useFocusableInteractive: the grid holds the focus (aria-activedescendant)
+                  <span
+                    key={column}
+                    id={cellId(row, column)}
+                    className="shui-grid-cell"
+                    role="gridcell"
+                    aria-colindex={column + 2}
+                    aria-selected={selected?.row === row && selected.column === column}
+                    data-numeric={numeric[column] || undefined}
+                    style={at(column)}
+                    onClick={() => select({ row, column })}
+                  >
+                    {cellText(rows[row][column] ?? '')}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
       {selected !== null && value !== null ? (

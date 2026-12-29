@@ -119,12 +119,25 @@ function fieldCounts(rows: string[][], trimmed: boolean): number[] {
   return rows.map((row) => (trimmed && row.length > 2 && row[row.length - 1] === '' ? row.length - 1 : row.length))
 }
 
-/** The share of records with the same number of fields, two or more. Not
-    measured by the first record, which may be a title above the table. */
-function evenness(counts: number[]): number {
+interface Split {
+  /** The share of records with the same number of fields, two or more. */
+  even: number
+  fields: number
+}
+
+/** Not measured by the first record, which may be a title above the table. */
+function splitOf(counts: number[]): Split {
   const seen = new Map<number, number>()
   for (const count of counts) if (count > 1) seen.set(count, (seen.get(count) ?? 0) + 1)
-  return Math.max(0, ...seen.values()) / Math.max(1, counts.length)
+  let best: Split = { even: 0, fields: 0 }
+  for (const [fields, records] of seen) best = better({ even: records / counts.length, fields }, best)
+  return best
+}
+
+/** The more even one, then the one with more fields: `Doe, Jane;5;Bern` has a
+    comma in every record too. */
+function better(a: Split, b: Split): Split {
+  return a.even > b.even || (a.even === b.even && a.fields > b.fields) ? a : b
 }
 
 /** The delimiter that splits the first records most evenly; a comma when
@@ -134,16 +147,18 @@ export function detectDelimiter(text: string): Delimiter {
   // `1,5;2,5`: commas that only stand inside numbers are decimal commas.
   const decimals = /\d,\d/.test(sample) && !/(?:^|\D),|,(?:\D|$)/.test(sample)
   let best: Delimiter = ','
-  let bestScore = 0
+  let most: Split = { even: 0, fields: 0 }
   for (const delimiter of DELIMITERS) {
     const { header, rows } = parseDelimited(sample, delimiter, { rows: SAMPLE_RECORDS, columns: TABLE_LIMITS.columns })
     const records = [header, ...rows]
     // The sample may end inside its last record.
     if (sample.length < text.length && records.length > 2) records.pop()
-    const score = Math.max(evenness(fieldCounts(records, false)), evenness(fieldCounts(records, true)))
-    if (score > bestScore || (score === bestScore && score > 0 && best === ',' && decimals)) {
+    const split = better(splitOf(fieldCounts(records, true)), splitOf(fieldCounts(records, false)))
+    // As good as any other, but no better than one.
+    if (delimiter === ',' && decimals) split.fields = 0
+    if (better(split, most) !== most) {
       best = delimiter
-      bestScore = score
+      most = split
     }
   }
   return best

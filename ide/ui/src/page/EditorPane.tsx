@@ -41,7 +41,7 @@ import {
   joinPath,
 } from './coder'
 import { loadRevisionFile } from './diff-load'
-import { rememberedViewState, rememberViewState } from './editor-cache'
+import { readFacts, rememberedViewState, rememberViewState } from './editor-cache'
 import { useEditorPrefs } from './editor-prefs'
 import { readFileBytes } from './file-bytes'
 import { referenceWarning } from './reference-warning'
@@ -307,9 +307,7 @@ function EditorPaneView({
           savedContent: content,
           draft: content,
           revision: out.revision ?? undefined,
-          readOnly: out.is_utf8 === false ? 'binary' : out.more_lines ? 'truncated' : null,
-          mode: out.mode ?? null,
-          size: out.size ?? null,
+          ...readFacts(out),
         })
       })
       .catch(async (err: unknown) => {
@@ -379,9 +377,9 @@ function EditorPaneView({
   useEffect(() => {
     if (!previewRequest || !ready || handledPreviewSeq.current === previewRequest.seq) return
     handledPreviewSeq.current = previewRequest.seq
-    if (previewable && readOnly !== 'binary') setPreviewChoice(true)
+    if (previewable) setPreviewChoice(true)
     onPreviewHandled?.(relPath, previewRequest.seq)
-  }, [previewRequest, ready, previewable, readOnly, setPreviewChoice, onPreviewHandled, relPath])
+  }, [previewRequest, ready, previewable, setPreviewChoice, onPreviewHandled, relPath])
   // A reference to the selected lines, for a chat: put there with Add to
   // Chat, or copied for the person to paste into the chat they choose.
   // What happened is said for a moment over the code.
@@ -520,7 +518,8 @@ function EditorPaneView({
 
   // Counted, not split: a split allocates a string per line on every keystroke.
   const lineCount = useMemo(() => (ready ? countLines(draft) : 0), [ready, draft])
-  // Rendered again only when the body or the file changes.
+  // Rendered again only when the body or the file changes, and never mounted
+  // again for it: the reader keeps the place and the focus.
   const preview = useMemo(() => {
     const cached = cache.get(relPath)
     if (!showPreview || !ready || !cached) return null
@@ -528,8 +527,6 @@ function EditorPaneView({
     const part = cached.window
     return (
       <RichPreview
-        // A file that was written again gets another try.
-        key={cacheEpoch}
         path={relPath}
         contents={draft}
         state={cached.previewState}
