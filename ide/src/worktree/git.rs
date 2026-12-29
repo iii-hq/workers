@@ -99,6 +99,8 @@ pub async fn git_for(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
         .env("LANGUAGE", "C");
@@ -209,7 +211,11 @@ pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
     }
     let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
     let out = git(repo, &args, QUICK).await?;
-    let folder = out.line().ok_or_else(|| out.failure())?;
+    // Only the end of the line goes: a folder's name can end in a space.
+    let folder = out.stdout.trim_end_matches(['\r', '\n']);
+    if !out.ok() || folder.is_empty() {
+        return Err(out.failure());
+    }
     Ok(format!("core.hooksPath={folder}"))
 }
 
