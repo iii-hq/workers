@@ -341,7 +341,7 @@ export async function startColdStartStack(options: {
         engineUrl,
       ])
       await listening('session-manager', 'session-manager ready')
-      for (const title of options.sessions.titles.toReversed()) {
+      for (const title of [...options.sessions.titles].reverse()) {
         const session_id = title.toLowerCase().replaceAll(' ', '-')
         await worker.call({
           function_id: 'session::ensure',
