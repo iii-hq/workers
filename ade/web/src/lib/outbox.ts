@@ -262,9 +262,11 @@ export function takeOverMessages(
   return takeOver(
     (message) =>
       message.editOf === undefined &&
-      (message.newChat === true) === newChat &&
+      // Its own in any case: that its session came may not be written down.
       (message.conversationId === conversationId ||
-        (newChat && !isThere(message.conversationId))),
+        (newChat &&
+          message.newChat === true &&
+          !isThere(message.conversationId))),
   )
 }
 

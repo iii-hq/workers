@@ -568,12 +568,13 @@ interface ComposerProps {
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
    * `delivered`: the chat has the message already, only a change is worth
-   * keeping.
+   * keeping. `changed`: it is one, also when nobody knows the original.
    */
   onAbandonQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] },
     delivered?: boolean,
+    changed?: boolean,
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
@@ -881,7 +882,8 @@ export function Composer({
   // (returning its text for LexicalShell to insert) or return null to let the
   // arrow move the caret.
   const loadHistoryTarget = useCallback(
-    (next: HistoryTarget): string => {
+    // `changed`: `next` is not as the queue has it, but an edit opened again.
+    (next: HistoryTarget, changed = false): string => {
       const target = next.id
       // Only a pristine message navigates (see queue-history: text and
       // chips), so leaving one means it is unchanged: it goes back to the
@@ -929,11 +931,13 @@ export function Composer({
           // It already went to the agent: the copy here would only be sent a
           // second time. What was typed until the answer came is kept.
           const text = textRef.current.trim()
-          if (text !== next.text.trim()) {
-            onAbandonQueuedRef.current?.(target, {
-              text,
-              attachments: attachmentsRef.current,
-            })
+          if (changed || text !== next.text.trim()) {
+            const edit = { text, attachments: attachmentsRef.current }
+            onAbandonQueuedRef.current?.(
+              target,
+              edit,
+              ...(changed ? ([false, true] as const) : []),
+            )
           }
           returnToDraft()
         })
@@ -985,7 +989,7 @@ export function Composer({
       const { edit } = editQueuedRequest
       loadEditorText(
         editor,
-        loadHistoryTarget(edit ? { ...result.target, ...edit } : result.target),
+        loadHistoryTarget({ ...result.target, ...edit }, edit !== undefined),
       )
       // Nor an undo the draft into the queued message.
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)

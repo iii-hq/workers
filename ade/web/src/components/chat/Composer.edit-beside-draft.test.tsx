@@ -22,7 +22,13 @@ let root: Root
 let queue: QueuedForEdit[]
 /** What the chat keeps of the draft. */
 let stored: { text: string; attachments: Attachment[] }
-let editRequest: { id: string; nonce: number } | undefined
+let editRequest:
+  | {
+      id: string
+      nonce: number
+      edit?: { text: string; attachments: Attachment[] }
+    }
+  | undefined
 let cancelRequest: number
 
 const onSubmit = vi.fn()
@@ -250,4 +256,21 @@ it('undo mixes neither into the other', async () => {
   await cancel()
   await undo()
   await expectTheDraft()
+})
+
+it('an edit opened again after a reload shows its words, and is handed over when its message has gone', async () => {
+  const edit = { text: 'first, but later', attachments: [] }
+  editRequest = { id: 'a', nonce: 1, edit }
+  onReserveQueued.mockResolvedValue(false)
+  await render()
+  expect(onAbandonQueued).toHaveBeenCalledExactlyOnceWith(
+    'a',
+    edit,
+    false,
+    true,
+  )
+  onReserveQueued.mockResolvedValue(true)
+  editRequest = { id: 'a', nonce: 2, edit }
+  await render()
+  expect(box().textContent).toBe('first, but later')
 })

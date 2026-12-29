@@ -538,6 +538,7 @@ const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
+const NOTHING_TO_EDIT: readonly { id: string }[] = []
 /** What is typed into a queued message is kept once the keys rest for this long. */
 const KEEP_EDIT_AFTER_MS = 250
 
@@ -1508,15 +1509,32 @@ export function ChatView({
   // How a queued message is changed right now, for a page that comes back after a
   // reload: only the editor has it.
   const reopenedEditsRef = useRef(new Set<string>())
+  /** Whether the draft is saved, files and all. */
+  const saveDraftWhole = useCallback(
+    async (id: string) => (await conversationsCtx?.saveDraftNow(id)) !== false,
+    [conversationsCtx],
+  )
+  // Edits that ended in the draft: kept until that is saved.
+  const draftedEditsRef = useRef(new Set<string>())
   const keepingEditRef = useRef<{ id: string; timer: number } | null>(null)
-  const forgetQueuedEdit = useCallback((id: string) => {
-    if (keepingEditRef.current?.id === id) {
-      window.clearTimeout(keepingEditRef.current.timer)
-      keepingEditRef.current = null
-    }
-    reopenedEditsRef.current.delete(id)
-    forgetEdit(id)
-  }, [])
+  const forgetQueuedEdit = useCallback(
+    (id: string) => {
+      if (keepingEditRef.current?.id === id) {
+        window.clearTimeout(keepingEditRef.current.timer)
+        keepingEditRef.current = null
+      }
+      reopenedEditsRef.current.delete(id)
+      if (!draftedEditsRef.current.delete(id)) {
+        forgetEdit(id)
+        return
+      }
+      const copy = { done: () => forgetEdit(id) }
+      void cameBack(conversation.id, copy, () =>
+        saveDraftWhole(conversation.id),
+      )
+    },
+    [conversation.id, saveDraftWhole],
+  )
   const keepQueuedEdit = useCallback(
     (id: string, edit: QueuedEditPayload) => {
       window.clearTimeout(keepingEditRef.current?.timer)
@@ -1604,7 +1622,19 @@ export function ChatView({
         !(idleRef.current && afterTurnRef.current.has(id)),
       [conversation.id],
     ),
-    keepAsDraft: keepQueuedAsDraft,
+    keepAsDraft: useCallback(
+      (
+        conversationId: string,
+        payload: QueuedEditPayload,
+        reason: KeptReason,
+        id: string,
+      ) => {
+        draftedEditsRef.current.add(id)
+        keepEdit(conversationId, id, payload)
+        keepQueuedAsDraft(conversationId, payload, reason)
+      },
+      [keepQueuedAsDraft],
+    ),
     onSettled: forgetQueuedEdit,
     warn: useCallback(
       (conversationId: string, text: string) =>
@@ -3089,13 +3119,6 @@ export function ChatView({
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
   const isNewChat = conversation.draft === true
-  /** Whether the draft is saved, files and all: those of a new chat wait for its session. */
-  const saveDraftWhole = useCallback(
-    async (id: string) =>
-      !(isNewChat && conversationsCtx?.getDraftAttachments(id)?.length) &&
-      (await conversationsCtx?.saveDraftNow(id)) !== false,
-    [isNewChat, conversationsCtx],
-  )
   const sendKept = useCallback(
     async (
       payload: ComposerSubmitPayload,
@@ -3363,6 +3386,8 @@ export function ChatView({
           await kept.out()
           // A Stop pressed meanwhile did not find it in the queue.
           if (stopped()) {
+            // An older harness's Stop would take it for delivered.
+            backInComposer.add(userMsg.id)
             setQueuedDrafts((drafts) =>
               drafts.filter((d) => d.id !== userMsg.id),
             )
@@ -3966,8 +3991,8 @@ export function ChatView({
               break
             }
             case 'turn-status': {
-              // The harness has the message.
-              kept.done()
+              // The harness has the message. Any turn of the chat can have started.
+              if (event.phase !== 'started') kept.done()
               // `queued` renders in the queued-messages strip, not the waiting indicator.
               setTurnPhase(event.phase === 'queued' ? null : event.phase)
               // The harness resolved a `lowest` request: show what it chose,
@@ -4179,7 +4204,8 @@ export function ChatView({
         : null,
     listQueued: backend.listQueued,
     removeQueued: heldQueue.takeOut,
-    editable: queuedForEdit,
+    // Not into another message that is being changed.
+    editable: browsedQueuedId === null ? queuedForEdit : NOTHING_TO_EDIT,
     saveDraft: saveDraftWhole,
     open: (id, edit) => {
       reopenedEditsRef.current.add(id)

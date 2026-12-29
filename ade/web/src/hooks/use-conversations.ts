@@ -4967,7 +4967,9 @@ export function useConversations(
   const saveDraftNow = useCallback(
     async (id: string, next?: { text: string; attachments: Attachment[] }) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!serverEnabled || !conv || conv.draft) return true
+      if (!serverEnabled || !conv) return true
+      // Its words are in this browser, and its files wait for the session.
+      if (conv.draft) return !getDraftAttachments(id)?.length
       const save = async () => {
         const text = getDraftText(id) ?? ''
         const live = getDraftAttachments(id) ?? []

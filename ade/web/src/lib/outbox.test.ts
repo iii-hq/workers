@@ -81,7 +81,7 @@ it('leaves what this page still sends alone', async () => {
 
 it('finds the first message of a chat that never got its session', async () => {
   rows.set('e_1', left({ conversationId: 'never', newChat: true }))
-  expect(await takeOverMessages('never')).toEqual([])
+  expect(await takeOverMessages('other')).toEqual([])
   const isThere = (id: string) => id === 'never'
   expect(await takeOverMessages('another', true, isThere)).toEqual([])
   const taken = await takeOverMessages('another', true)
@@ -117,4 +117,11 @@ it('keeps the last words of an edit, apart from what was sent', async () => {
   await edit.done()
   await settled()
   expect([...rows.keys()]).toEqual(['elsewhere'])
+})
+
+// Prevents: a first message that no chat takes, because the page went away between the
+// session and the note of it.
+it('a chat takes its own message, also when it still counts as new', async () => {
+  rows.set('e_1', left({ newChat: true }))
+  expect(await takeOverMessages('s-1')).toHaveLength(1)
 })

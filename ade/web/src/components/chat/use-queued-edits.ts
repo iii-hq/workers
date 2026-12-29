@@ -66,6 +66,7 @@ export interface QueuedEditsOptions {
     conversationId: string,
     payload: QueuedEditPayload,
     reason: KeptReason,
+    id: string,
   ) => void
   /** The edit of this message is over: saved, given up, or in the draft. */
   onSettled?: (id: string) => void
@@ -211,7 +212,7 @@ export function useQueuedEdits({
       // its own, so it waits in the composer instead.
       const stoppedSince = stops !== stopsRef.current
       if (!stoppedSince && canSend(id)) send(payload, reason, id)
-      else keepAsDraft(conversationId, payload, reason)
+      else keepAsDraft(conversationId, payload, reason, id)
     },
     [canSend, send, keepAsDraft, conversationId],
   )
@@ -390,7 +391,7 @@ export function useQueuedEdits({
                 'original',
                 claim?.stops ?? stopsRef.current,
               )
-            } else keepAsDraft(conversationId, original, 'original')
+            } else keepAsDraft(conversationId, original, 'original', id)
           }
         }
         unhold(id, claim)
@@ -414,9 +415,9 @@ export function useQueuedEdits({
         void saved
           .then(
             (there) => {
-              if (!there) keepAsDraft(conversationId, payload, 'edit')
+              if (!there) keepAsDraft(conversationId, payload, 'edit', id)
             },
-            () => keepAsDraft(conversationId, payload, 'unsure'),
+            () => keepAsDraft(conversationId, payload, 'unsure', id),
           )
           .then(() => unhold(id, claim))
         return
@@ -439,6 +440,7 @@ export function useQueuedEdits({
               conversationId,
               payload,
               there === false ? 'edit' : 'unsure',
+              id,
             )
           }
           unhold(id, claim)
@@ -461,7 +463,7 @@ export function useQueuedEdits({
         if (outcome === 'unknown') {
           // The original may still be queued: the edit waits for the
           // person rather than risk a second delivery.
-          keepAsDraft(conversationId, payload, 'edit')
+          keepAsDraft(conversationId, payload, 'edit', id)
           return
         }
         // The original reached the agent (or is still queued); sending the
@@ -469,7 +471,7 @@ export function useQueuedEdits({
         // the edit waits in the composer for the person to decide.
         const unchanged =
           original !== undefined && samePayload(original, payload)
-        if (!unchanged) keepAsDraft(conversationId, payload, 'edit')
+        if (!unchanged) keepAsDraft(conversationId, payload, 'edit', id)
       })
     },
     [
@@ -493,7 +495,12 @@ export function useQueuedEdits({
   // back, the original is delivered as queued, and only a changed edit is
   // kept (as a draft, the original is not queued again).
   const abandon = useCallback(
-    (id: string, payload: QueuedEditPayload, delivered = false) => {
+    (
+      id: string,
+      payload: QueuedEditPayload,
+      delivered = false,
+      changed = false,
+    ) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
       void take(id).then(async (reserved) => {
@@ -520,14 +527,13 @@ export function useQueuedEdits({
           // Enter), so the original is what comes back.
           const kept = empty && original ? original : payload
           if (kept.text.trim() || kept.attachments.length > 0) {
-            keepAsDraft(conversationId, kept, empty ? 'original' : 'edit')
+            keepAsDraft(conversationId, kept, empty ? 'original' : 'edit', id)
           }
         } else if (
           !empty &&
-          original !== undefined &&
-          !samePayload(original, payload)
+          (changed || (original && !samePayload(original, payload)))
         ) {
-          keepAsDraft(conversationId, payload, 'edit')
+          keepAsDraft(conversationId, payload, 'edit', id)
         }
         unhold(id, claim)
       })

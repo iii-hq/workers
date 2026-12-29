@@ -59,6 +59,7 @@ function setup(opts: {
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
+  const drafted: string[] = []
   const warn = vi.fn()
   const hook = renderHook(() => {
     const [drafts, setDrafts] = useState<UserMessage[]>([queued])
@@ -74,12 +75,15 @@ function setup(opts: {
       setQueuedDrafts: setDrafts,
       send,
       canSend: () => opts.canSend ?? true,
-      keepAsDraft,
+      keepAsDraft: (chat, payload, reason, id) => {
+        drafted.push(id)
+        keepAsDraft(chat, payload, reason)
+      },
       warn,
     })
     return { drafts, edits }
   })
-  return { hook, send, keepAsDraft, warn }
+  return { hook, send, keepAsDraft, drafted, warn }
 }
 
 const flush = () => act(async () => {})
@@ -751,4 +755,21 @@ describe('with a harness that holds a message while it is edited', () => {
       'edit',
     )
   })
+})
+
+// Prevents: an edit opened again after a reload that is nowhere, because its message had
+// left the queue by then and nobody knew any more how it read.
+it('an edit opened again is kept when its message cannot be held', async () => {
+  const { hook, keepAsDraft, drafted } = setup({
+    removeQueued: async () => false,
+  })
+  const changed = { text: 'And the pears', attachments: [] }
+  await act(async () => void (await hook.result.current.edits.reserve('gone')))
+  await act(async () => hook.result.current.edits.abandon('gone', changed))
+  expect(keepAsDraft).not.toHaveBeenCalled()
+  await act(async () =>
+    hook.result.current.edits.abandon('gone', changed, false, true),
+  )
+  expect(keepAsDraft).toHaveBeenCalledExactlyOnceWith('c1', changed, 'edit')
+  expect(drafted).toEqual(['gone'])
 })
