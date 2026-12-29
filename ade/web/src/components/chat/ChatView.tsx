@@ -175,7 +175,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
-import { type Kept, keepMessage } from '@/lib/outbox'
+import { forgetEdit, type Kept, keepEdit, keepMessage } from '@/lib/outbox'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { holdReload } from '@/lib/reload-hold'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
@@ -355,7 +355,7 @@ import {
 } from './use-awaiting-questions'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useHeldQueue } from './use-held-queue'
-import { useKeptMessages } from './use-kept-messages'
+import { useKeptEdit, useKeptMessages } from './use-kept-messages'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -537,6 +537,8 @@ const STOP_ANSWERS_MS = 30_000
 /** A save that failed is made again after this long, so many times. */
 const SAVE_AGAIN_MS = 500
 const SAVE_TRIES = 30
+/** What is typed into a queued message is kept once the keys rest for this long. */
+const KEEP_EDIT_AFTER_MS = 250
 
 /**
  * The composer clears itself right after it hands a message over. One turned
@@ -1502,6 +1504,34 @@ export function ChatView({
   const idleRef = useRef(true)
   idleRef.current = !isStreaming && !serverWorking
   const holdQueued = chatCaps.holdQueued ? backend.holdQueued : undefined
+  // How a queued message is changed right now, for a page that comes back after a
+  // reload: only the editor has it.
+  const keepingEditRef = useRef<{ id: string; timer: number } | null>(null)
+  const forgetQueuedEdit = useCallback((id: string) => {
+    if (keepingEditRef.current?.id === id) {
+      window.clearTimeout(keepingEditRef.current.timer)
+      keepingEditRef.current = null
+    }
+    forgetEdit(id)
+  }, [])
+  const keepQueuedEdit = useCallback(
+    (id: string, edit: QueuedEditPayload) => {
+      window.clearTimeout(keepingEditRef.current?.timer)
+      const timer = window.setTimeout(() => {
+        const row = queuedDraftsRef.current.find((d) => d.id === id)
+        const original = row
+          ? { text: row.content, files: row.attachments?.length ?? 0 }
+          : { text: storedOriginal(id)?.text, files: 0 }
+        const changed =
+          edit.text.trim() !== original.text?.trim() ||
+          edit.attachments.length !== original.files
+        if (changed) keepEdit(conversation.id, id, edit)
+        else forgetEdit(id)
+      }, KEEP_EDIT_AFTER_MS)
+      keepingEditRef.current = { id, timer }
+    },
+    [conversation.id, storedOriginal],
+  )
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: useCallback(
@@ -1509,7 +1539,10 @@ export function ChatView({
         const row = serverQueuedRef.current.find((r) => r.id === id)
         // Held for an edit, it can't go out in the middle of that: not when the
         // limit is over, and not when the question is answered.
-        if (holdQueued) return heldQueue.isHeld(id) && !row?.forLimit
+        // One held for an edit, which a reload cut off say, goes on after it.
+        if (holdQueued) {
+          return heldQueue.isHeld(id) && !row?.forLimit && !row?.forEdit
+        }
         return (
           heldQueue.isHeld(id) || (idleRef.current && row?.afterTurn === true)
         )
@@ -1566,6 +1599,7 @@ export function ChatView({
       [conversation.id],
     ),
     keepAsDraft: keepQueuedAsDraft,
+    onSettled: forgetQueuedEdit,
     warn: useCallback(
       (conversationId: string, text: string) =>
         onAppendMessage(conversationId, makeSystemNotice(text, 'warn')),
@@ -1926,7 +1960,7 @@ export function ChatView({
   )
   // The strip's Edit asks the composer to load one message (see Composer).
   const [editQueuedRequest, setEditQueuedRequest] = useState<
-    { id: string; nonce: number } | undefined
+    { id: string; nonce: number; edit?: QueuedEditPayload } | undefined
   >(undefined)
   // The strip's Remove: out of the harness's queue, then out of the strip.
   // A message that already reached the agent stays where it is, and says so.
@@ -3289,7 +3323,7 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         const answered = beginSend(conversationId, userMsg.id)
         try {
-          kept.out()
+          await kept.out()
           await send()
           kept.done()
           markQuoteSent()
@@ -3340,7 +3374,7 @@ export function ChatView({
             return
           }
           try {
-            kept.out()
+            await kept.out()
             const { queued } = await sendIt()
             kept.done()
             // The agent works after all: it stands in the queue, not in the chat.
@@ -3658,7 +3692,7 @@ export function ChatView({
       let streamEndedNormally = false
 
       try {
-        kept.out()
+        await kept.out()
         for await (const event of backend.stream(
           payload.text || '(attachments only)',
           model,
@@ -4075,6 +4109,21 @@ export function ChatView({
     },
     [sendKept, conversation.id, isNewChat, conversationsCtx],
   )
+  useKeptEdit({
+    conversationId:
+      backend.id === 'real' && !isNewChat && conversation.hydrated !== false
+        ? conversation.id
+        : null,
+    listQueued: backend.listQueued,
+    editable: queuedForEdit,
+    open: (id, edit) =>
+      setEditQueuedRequest((last) => ({
+        id,
+        nonce: (last?.nonce ?? 0) + 1,
+        edit,
+      })),
+    keepAsDraft: (id, edit) => keepQueuedAsDraft(id, edit, 'edit'),
+  })
   useKeptMessages({
     conversationId:
       backend.id === 'real' &&
@@ -6086,6 +6135,7 @@ export function ChatView({
                 onAbandonQueued={
                   backend.removeQueued ? queuedEdits.abandon : undefined
                 }
+                onQueuedEditChange={keepQueuedEdit}
                 onBrowseChange={setBrowsedQueuedId}
                 editQueuedRequest={editQueuedRequest}
                 cancelEditRequest={cancelEditRequest}

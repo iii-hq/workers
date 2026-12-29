@@ -33,6 +33,10 @@
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **A reload no longer loses what you were sending or changing.** A message whose files still
+  upload comes back into the message box, files and all, when the page goes away before it
+  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
+  so. The unsaved words of an edit in the queue open again at their message.
 - **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
   when the answer is done; what you send after it is read when the conversation is compacted.
   **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.

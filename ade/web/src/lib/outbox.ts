@@ -1,5 +1,6 @@
 /**
- * What the person sent, until the harness has it. The composer is empty by then, and the
+ * What the person sent, until the harness has it, and how they are changing a queued
+ * message, until that is saved. The composer is empty by then, and the
  * files may upload for a long time: a page that goes away meanwhile would take the words
  * and the files with it.
  *
@@ -20,6 +21,8 @@ export interface KeptMessage {
   state: 'preparing' | 'out'
   /** Its chat has no session yet, so nothing else knows of that chat after a reload. */
   newChat?: boolean
+  /** The queued message whose edit this is: it was not sent. */
+  editOf?: string
   tab: string
   at: number
 }
@@ -36,6 +39,7 @@ export interface OutboxStore {
 const DATABASE = 'iii-console-outbox'
 const STORE = 'messages'
 const LOCK = 'iii-console-tab:'
+const WRITTEN_WITHIN_MS = 1000
 /** Nobody opened the chat for so long: it is not brought back out of the blue. */
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -153,8 +157,9 @@ export interface Kept {
   readonly open: boolean
   /** The session of a new chat is there. */
   hasSession(): void
-  /** The harness is asked now. */
-  out(): void
+  /** The harness is asked next. Wait for it: a page that goes away right after the
+   *  call must find that written, or the message would be offered again. */
+  out(): Promise<void>
   /** The harness has it, or the words are safe elsewhere. */
   done(): void
 }
@@ -162,7 +167,7 @@ export interface Kept {
 const nothingKept: Kept = {
   open: false,
   hasSession() {},
-  out() {},
+  out: () => Promise.resolve(),
   done() {},
 }
 
@@ -170,7 +175,7 @@ const nothingKept: Kept = {
 export function keepMessage(
   message: Pick<
     KeptMessage,
-    'id' | 'conversationId' | 'text' | 'attachments' | 'newChat'
+    'id' | 'conversationId' | 'text' | 'attachments' | 'newChat' | 'editOf'
   >,
 ): Kept {
   const at = store()
@@ -194,7 +199,14 @@ export function keepMessage(
       return !over
     },
     hasSession: () => then(() => at.patch(id, { newChat: false })),
-    out: () => then(() => at.patch(id, { state: 'out' })),
+    out: () => {
+      then(() => at.patch(id, { state: 'out' }))
+      // A browser whose storage hangs does not keep the message from going out.
+      const enough = new Promise<void>((resolve) =>
+        setTimeout(resolve, WRITTEN_WITHIN_MS),
+      )
+      return Promise.race([steps.catch(() => {}), enough])
+    },
     done: () => {
       then(() => at.remove(id))
       over = true
@@ -202,21 +214,59 @@ export function keepMessage(
   }
 }
 
+const idOfEdit = (queuedId: string) => `edit of ${queuedId}`
+
+/** Keeps how a queued message is changed right now, in place of what was kept before. */
+export function keepEdit(
+  conversationId: string,
+  queuedId: string,
+  edit: Pick<KeptMessage, 'text' | 'attachments'>,
+): void {
+  const { text, attachments } = edit
+  const id = idOfEdit(queuedId)
+  keepMessage({ id, conversationId, text, attachments, editOf: queuedId })
+}
+
+/** The edit is saved, given up, or back in the composer. */
+export function forgetEdit(queuedId: string): void {
+  store()
+    ?.remove(idOfEdit(queuedId))
+    .catch(() => {})
+}
+
+type Left = KeptMessage & { done: () => Promise<void> }
+
 /**
  * The messages that a page that is gone left behind in this chat, in the order they were
  * sent, or, for a `newChat`, those of chats that never got a session. They are this tab's
  * from now on: call `done` for each once it is settled.
  */
-export async function takeOverMessages(
+export function takeOverMessages(
   conversationId: string,
   newChat = false,
-): Promise<(KeptMessage & { done: () => Promise<void> })[]> {
+): Promise<Left[]> {
+  return takeOver(
+    (message) =>
+      message.editOf === undefined &&
+      (newChat
+        ? message.newChat === true
+        : !message.newChat && message.conversationId === conversationId),
+  )
+}
+
+/** {@link takeOverMessages} for the edits of this chat's queued messages. */
+export function takeOverEdits(conversationId: string): Promise<Left[]> {
+  return takeOver(
+    (message) =>
+      message.editOf !== undefined && message.conversationId === conversationId,
+  )
+}
+
+async function takeOver(
+  mine: (message: KeptMessage) => boolean,
+): Promise<Left[]> {
   const at = store()
   if (!at) return []
-  const mine = (message: KeptMessage) =>
-    newChat
-      ? message.newChat === true
-      : !message.newChat && message.conversationId === conversationId
   const left = (await at.all()).filter((message) => message.tab !== tab)
   const old = left.filter((message) => Date.now() - message.at > MAX_AGE_MS)
   await Promise.all(old.map((message) => at.remove(message.id)))

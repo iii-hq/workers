@@ -610,6 +610,7 @@ async function realListQueued(
     afterTurn: row.after_turn || row.alone?.compact,
     aloud: row.voice ? true : undefined,
     unconfirmed: row.held && row.held_for === 'unconfirmed',
+    forEdit: row.held && row.held_for === 'edit' ? true : undefined,
     forLimit: row.held && row.held_for === 'limit' ? true : undefined,
     plain:
       row.message.content?.length === 1 &&

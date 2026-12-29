@@ -67,6 +67,8 @@ export interface QueuedEditsOptions {
     payload: QueuedEditPayload,
     reason: KeptReason,
   ) => void
+  /** The edit of this message is over: saved, given up, or in the draft. */
+  onSettled?: (id: string) => void
   /** A warning notice in the chat. */
   warn: (conversationId: string, text: string) => void
 }
@@ -134,6 +136,7 @@ export function useQueuedEdits({
   send,
   canSend,
   keepAsDraft,
+  onSettled,
   warn,
 }: QueuedEditsOptions) {
   const [held, setHeld] = useState<ReadonlySet<string>>(() => new Set())
@@ -162,11 +165,14 @@ export function useQueuedEdits({
     })
     return claim
   }, [])
+  const onSettledRef = useRef(onSettled)
+  onSettledRef.current = onSettled
   // Only the hold's owner lets go; a stale attempt is a no-op.
   const unhold = useCallback((id: string, claim: Hold | undefined) => {
     if (!claim || holdsRef.current.get(id) !== claim) return
     holdsRef.current.delete(id)
     originalsRef.current.delete(id)
+    onSettledRef.current?.(id)
     setHeld((current) => {
       if (!current.has(id)) return current
       const next = new Set(current)

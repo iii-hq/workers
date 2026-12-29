@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import {
+  forgetEdit,
   type KeptMessage,
+  keepEdit,
   keepMessage,
   type OutboxStore,
   setOutboxStoreForTests,
+  takeOverEdits,
   takeOverMessages,
 } from './outbox'
 
@@ -49,12 +52,11 @@ it('keeps a message until the harness has it, and says whether it was asked', as
   const kept = keepMessage(plums)
   await settled()
   expect(rows.get('e_1')).toMatchObject({ ...plums, state: 'preparing' })
-  kept.out()
-  await settled()
+  await kept.out()
   expect(rows.get('e_1')?.state).toBe('out')
   kept.done()
   // Late steps bring nothing back.
-  kept.out()
+  void kept.out()
   await settled()
   expect(rows.size).toBe(0)
 })
@@ -86,5 +88,20 @@ it('finds the first message of a chat that never got its session', async () => {
 it('forgets what nobody came back for in a month', async () => {
   rows.set('e_1', left({ at: Date.now() - 31 * 24 * 60 * 60 * 1000 }))
   expect(await takeOverMessages('s-1')).toEqual([])
+  expect(rows.size).toBe(0)
+})
+
+it('keeps the last words of an edit, apart from what was sent', async () => {
+  keepEdit('s-1', 'e_9', { text: 'And the pl', attachments: [] })
+  keepEdit('s-1', 'e_9', { text: 'And the pears', attachments: [] })
+  await settled()
+  expect(rows.size).toBe(1)
+  // The page went away.
+  for (const [id, row] of rows) rows.set(id, { ...row, tab: 'gone' })
+  expect(await takeOverMessages('s-1')).toEqual([])
+  const [edit] = await takeOverEdits('s-1')
+  expect(edit).toMatchObject({ editOf: 'e_9', text: 'And the pears' })
+  forgetEdit('e_9')
+  await settled()
   expect(rows.size).toBe(0)
 })

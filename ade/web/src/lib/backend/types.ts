@@ -323,6 +323,8 @@ export interface QueuedMessagePreview {
   /** Held since the harness started again or a Stop: sent on `resumeQueued`, or with
    *  the person's next message, never by itself. */
   held?: boolean
+  /** Held while somebody edits it: it goes on once that is done. */
+  forEdit?: boolean
   /** Held for a usage limit: it goes on by itself once that is over. */
   forLimit?: boolean
   /** Its client shows held messages, so a Stop can hold it (`stopAndHold`). */

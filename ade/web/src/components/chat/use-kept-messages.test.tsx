@@ -5,13 +5,20 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { KeptMessage } from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
-import { type KeptMessagesOptions, useKeptMessages } from './use-kept-messages'
+import {
+  type KeptEditOptions,
+  type KeptMessagesOptions,
+  useKeptEdit,
+  useKeptMessages,
+} from './use-kept-messages'
 
 const left = vi.hoisted(() => ({
   messages: [] as (KeptMessage & { done: () => Promise<void> })[],
+  edits: [] as (KeptMessage & { done: () => Promise<void> })[],
 }))
 vi.mock('@/lib/outbox', () => ({
   takeOverMessages: async () => left.messages.splice(0),
+  takeOverEdits: async () => left.edits.splice(0),
 }))
 
 const steps: string[] = []
@@ -58,7 +65,8 @@ beforeEach(() => {
 })
 afterEach(() => act(async () => root.render(null)))
 
-it('one whose files still uploaded comes back with them, without asking', async () => {
+it('one whose files still uploaded comes back with them, also when nobody answers', async () => {
+  hasMessage.mockResolvedValue(undefined)
   left.messages = [message('preparing', [plan])]
   await open()
   expect(steps).toEqual([
@@ -67,7 +75,13 @@ it('one whose files still uploaded comes back with them, without asking', async 
     'saved',
     'forgotten',
   ])
-  expect(hasMessage).not.toHaveBeenCalled()
+})
+
+it('one that arrived is not offered again, whatever was noted of it', async () => {
+  hasMessage.mockResolvedValue(true)
+  left.messages = [message('preparing')]
+  await open()
+  expect(steps).toEqual(['saved', 'forgotten'])
 })
 
 it('one that arrived is not offered again, nor left in an old draft', async () => {
@@ -99,4 +113,60 @@ it('words and files that the saved draft still has stand there once', async () =
   draft = { text: 'And the plums', attachments: [{ ...plan, id: 'a-1' }] }
   await open()
   expect(steps).toEqual(['not sent', 'saved', 'forgotten'])
+})
+
+const edit = (row: string, text: string) => ({
+  ...message('preparing'),
+  id: `edit of ${row}`,
+  editOf: row,
+  text,
+})
+function Edits(props: Pick<KeptEditOptions, 'editable' | 'listQueued'>) {
+  useKeptEdit({
+    conversationId: 's-1',
+    open: (id, { text }) => steps.push(`open ${id}: ${text}`),
+    keepAsDraft: (_id, { text }) => steps.push(`draft: ${text}`),
+    ...props,
+  })
+  return null
+}
+const waits = (id: string, plain = true) => ({
+  id,
+  text: 'And the plums',
+  queuedAt: 1,
+  held: true,
+  plain,
+})
+
+it('an unsaved edit opens again once its message is on screen', async () => {
+  left.edits = [edit('e_9', 'And the pears')]
+  const show = (editable: { id: string }[]) =>
+    act(async () =>
+      root.render(
+        <Edits editable={editable} listQueued={async () => [waits('e_9')]} />,
+      ),
+    )
+  await show([])
+  expect(steps).toEqual([])
+  await show([{ id: 'e_9' }])
+  await show([{ id: 'e_9' }])
+  expect(steps).toEqual(['open e_9: And the pears'])
+})
+
+it('an edit whose message has gone, or has files, goes to the draft', async () => {
+  left.edits = [edit('e_8', 'And the pears'), edit('e_9', 'And the figs')]
+  await act(async () =>
+    root.render(
+      <Edits
+        editable={[{ id: 'e_9' }]}
+        listQueued={async () => [waits('e_9', false)]}
+      />,
+    ),
+  )
+  expect(steps).toEqual([
+    'draft: And the figs',
+    'forgotten',
+    'draft: And the pears',
+    'forgotten',
+  ])
 })

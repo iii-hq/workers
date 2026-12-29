@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react'
-import { type KeptMessage, takeOverMessages } from '@/lib/outbox'
+import { useEffect, useRef, useState } from 'react'
+import type { QueuedMessagePreview } from '@/lib/backend/types'
+import { type KeptMessage, takeOverEdits, takeOverMessages } from '@/lib/outbox'
 import type { Attachment } from '@/types/chat'
 import { missingFromComposer, type QueuedRow } from './stop-queued'
+import type { QueuedEditPayload } from './use-queued-edits'
 
 type Copy = QueuedRow & { attachments: Attachment[] }
 
@@ -61,8 +63,9 @@ async function settle(
   conversationId: string,
   { id, state, text, attachments }: KeptMessage,
 ): Promise<void> {
-  const arrived =
-    state === 'preparing' ? false : await hasMessage?.(conversationId, id)
+  // Asked in any case. Nobody can tell, and it never went out: then it did not arrive.
+  const answer = await hasMessage?.(conversationId, id)
+  const arrived = answer ?? (state === 'preparing' ? false : undefined)
   const now = draft(conversationId)
   if (arrived) {
     // The saved draft can lag behind the send.
@@ -76,4 +79,61 @@ async function settle(
     tell(conversationId, copy, arrived === undefined)
   }
   await saveDraft(conversationId)
+}
+
+export interface KeptEditOptions {
+  /** The chat to look in; `null` while it can't open an edit. */
+  conversationId: string | null
+  listQueued?: (conversationId: string) => Promise<QueuedMessagePreview[]>
+  /** The queued messages that can be opened for an edit now. */
+  editable: readonly { id: string }[]
+  open: (id: string, edit: QueuedEditPayload) => void
+  /** Its message has gone, or can't be edited from here. */
+  keepAsDraft: (conversationId: string, edit: QueuedEditPayload) => void
+}
+
+/**
+ * Opens the edit of a queued message again that a page that is gone left unsaved. The
+ * message itself is still held in the queue for it.
+ */
+export function useKeptEdit(options: KeptEditOptions): void {
+  const latest = useRef(options)
+  latest.current = options
+  const { conversationId, editable } = options
+  const [waiting, setWaiting] = useState<{
+    conversationId: string
+    id: string
+    edit: QueuedEditPayload
+  } | null>(null)
+  useEffect(() => {
+    if (conversationId === null) return
+    const look = async () => {
+      const left = await takeOverEdits(conversationId)
+      const { listQueued, keepAsDraft } = latest.current
+      if (left.length === 0 || !listQueued) return
+      const rows = await listQueued(conversationId)
+      // The composer holds one at a time: the last one is what they were at.
+      let last = true
+      for (const { editOf: id, text, attachments, done } of left.reverse()) {
+        const edit = { text, attachments }
+        const row = rows.find((row) => row.id === id)
+        if (id && last && row?.plain && (row.held || row.afterTurn)) {
+          last = false
+          setWaiting({ conversationId, id, edit })
+          continue
+        }
+        keepAsDraft(conversationId, edit)
+        await done()
+      }
+    }
+    look().catch((error) => {
+      if (import.meta.env.DEV) console.warn('[outbox]', error)
+    })
+  }, [conversationId])
+  useEffect(() => {
+    if (!waiting || waiting.conversationId !== conversationId) return
+    if (!editable.some((row) => row.id === waiting.id)) return
+    setWaiting(null)
+    latest.current.open(waiting.id, waiting.edit)
+  }, [waiting, conversationId, editable])
 }

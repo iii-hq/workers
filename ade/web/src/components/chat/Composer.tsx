@@ -577,11 +577,21 @@ interface ComposerProps {
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
+  /** The queued message being edited changed in the editor. */
+  onQueuedEditChange?: (
+    id: string,
+    payload: { text: string; attachments: Attachment[] },
+  ) => void
   /**
    * Load this queued message for editing (the strip's Edit). A new `nonce`
-   * is a new request. A draft is set aside meanwhile.
+   * is a new request. A draft is set aside meanwhile. `edit`: with these words
+   * and files, of an edit that a reload cut off.
    */
-  editQueuedRequest?: { id: string; nonce: number }
+  editQueuedRequest?: {
+    id: string
+    nonce: number
+    edit?: { text: string; attachments: Attachment[] }
+  }
 }
 
 /** `attachment` without a place in words: any it had was another text's. */
@@ -699,6 +709,7 @@ export function Composer({
   onReserveQueued,
   onReleaseQueued,
   onAbandonQueued,
+  onQueuedEditChange,
   onBrowseChange,
   editQueuedRequest,
 }: ComposerProps) {
@@ -788,6 +799,14 @@ export function Composer({
     },
     [onBrowseChange],
   )
+
+  const reportEditRef = useRef(() => {})
+  reportEditRef.current = () => {
+    const id = browseIdRef.current
+    if (id === null) return
+    const attachments = attachmentsRef.current
+    onQueuedEditChange?.(id, { text: textRef.current, attachments })
+  }
 
   // The draft that was in the editor when a queued message was opened. The
   // host keeps it too: nothing is reported while a queued message is here.
@@ -963,7 +982,11 @@ export function Composer({
       attachmentsRef.current,
     )
     if (result.kind === 'load') {
-      loadEditorText(editor, loadHistoryTarget(result.target))
+      const { edit } = editQueuedRequest
+      loadEditorText(
+        editor,
+        loadHistoryTarget(edit ? { ...result.target, ...edit } : result.target),
+      )
       // Nor an undo the draft into the queued message.
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
     }
@@ -990,6 +1013,7 @@ export function Composer({
       setAttachments(next)
       pendingSubmitRef.current = null
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
+      else reportEditRef.current()
     },
     [setAttachments, onAttachmentsChange],
   )
@@ -1612,6 +1636,7 @@ export function Composer({
           textRef.current = text
           setHasText(text.trim().length > 0)
           if (browseIdRef.current === null) onTextChange?.(text)
+          else reportEditRef.current()
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
