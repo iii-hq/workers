@@ -78,10 +78,16 @@ impl Worker {
         if let Some(why) = message_refusal(&message) {
             return refuse(why);
         }
+        if let Some(why) = self.limited_refusal(&id, &payload) {
+            return refuse(&why);
+        }
         // An app that answers by message chose on a held message's card,
         // while Claude goes on: the turn stays Claude's.
         let chosen = self.with(&id, |s| {
             s.turn.as_ref().filter(|t| t.id == turn_id && !t.stopping)?;
+            if crate::cli::limited::by_no_person(&payload, s.limited) {
+                return None;
+            }
             crate::cli::message::answered_by(s, &message)
         });
         if let Some((question, choice)) = chosen.flatten() {
@@ -113,6 +119,7 @@ impl Worker {
             if let Some(why) = refusal(s, &turn_id) {
                 return Err(why);
             }
+            crate::cli::turns::keep_said(s, &payload);
             s.steers.push(Steer {
                 entry_id: entry_id.clone(),
                 turn_id: turn_id.clone(),
@@ -146,7 +153,20 @@ impl Worker {
         message: &Value,
         free: fn(&str) -> bool,
     ) {
-        let text = pane::typed_text(&self.prompt_for(id, message).await);
+        // One with files is not on its way before they are saved: until then
+        // a Stop drops it, as one that waits for a question (`behind.rs`).
+        let files = crate::cli::attachments::attaches(message);
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
+        let given_up = || {
+            let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
+            self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
+        };
+        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let Some(said) = said else {
+            self.drop_stopped(id, entry_id).await;
+            return;
+        };
+        let text = pane::typed_text(&said);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -201,6 +221,21 @@ impl Worker {
         self.notice(id, LOST).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    /// Drops the message `entry_id`, whose files were still coming when its
+    /// turn was stopped, and says so. One given up before is said already.
+    async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
+        let dropped = self.with(id, |s| {
+            let before = s.steers.len();
+            s.steers.retain(|p| p.entry_id != entry_id);
+            s.steers.len() < before
+        });
+        if dropped == Some(true) {
+            tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
+            self.save_state();
+            self.notice(id, crate::cli::behind::STOPPED).await;
         }
     }
 
@@ -1082,11 +1117,15 @@ mod tests {
         // Starting: the turns it left running are not picked up yet.
         assert_eq!(w.on_steer(request.clone()).await["accepted"], false);
         w.mark_resumed();
+        let mut request = request;
+        request["said"] = json!("[Said aloud here.]");
         let answer = w.on_steer(request).await;
 
         assert_eq!(answer["accepted"], false);
         assert_eq!(answer["reason"], "no terminal is attached to Claude Code");
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
+        // The harness keeps it for the turn that the message starts.
+        assert_eq!(w.with("s1", |s| s.said.clone()), Some(None));
     }
 
     // Prevents: a message on its way to a Claude Code that is started again
@@ -1165,9 +1204,12 @@ esac
         let answer = w
             .on_steer(json!({ "session_id": "s1", "turn_id": "t1",
                 "harness": "claude-code", "user_entry_id": "e1",
-                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today" }))
+                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today",
+                "said": "[Said aloud here.]" }))
             .await;
         assert_eq!(answer["accepted"], true);
+        let said = w.take_said("s1", "Call +55 11 5555-0100 today");
+        assert_eq!(said.as_deref(), Some("[Said aloud here.]"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let text = std::fs::read_to_string(&typed).unwrap_or_default();

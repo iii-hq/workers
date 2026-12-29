@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -17,6 +19,8 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - The `/ws` proxy adds the same token to `secrets::once::set`, which saves a value one worker may
   read once.
+- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
+  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

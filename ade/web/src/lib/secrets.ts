@@ -281,17 +281,24 @@ export async function getSecret(
   store: KeyStore = 'vault',
 ): Promise<SecretMeta | null | undefined> {
   if (!(await functionRegistered('secrets::get'))) return undefined
-  const client = await getIiiClient()
   try {
-    return await client.call<SecretMeta | null>(
-      'secrets::get',
-      store === 'env' ? { name, store } : { name },
-      { timeoutMs: 10_000 },
-    )
+    return await readSecret(name, store)
   } catch (error) {
     if (isMissingFunction(error)) return undefined
     throw error
   }
+}
+
+async function readSecret(
+  name: string,
+  store: KeyStore,
+): Promise<SecretMeta | null> {
+  const client = await getIiiClient()
+  return client.call<SecretMeta | null>(
+    'secrets::get',
+    store === 'env' ? { name, store } : { name },
+    { timeoutMs: 10_000 },
+  )
 }
 
 /**
@@ -299,6 +306,11 @@ export async function getSecret(
  * (merged with whoever could already read it, so storing for the router
  * never revokes another worker's access). `stored` only widens access to the
  * vault's key; `env` only shares the variable as it is.
+ *
+ * The write replaces the whole list of consumers, so nothing is written when
+ * the list cannot be read: any error of that read is this call's error. It
+ * asks the worker itself, since the cached catalog can still miss one that
+ * has just started again.
  */
 export async function storeKey(
   name: string,
@@ -308,7 +320,7 @@ export async function storeKey(
 ): Promise<SecretMeta> {
   const client = await getIiiClient()
   const store = keyStore(input)
-  const existing = await getSecret(name, store).catch(() => null)
+  const existing = await readSecret(name, store)
   const merged = mergeConsumers(existing?.consumers, consumers)
   if (input.mode === 'env' || store === 'env') {
     if (input.mode === 'env') {
