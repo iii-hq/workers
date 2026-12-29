@@ -1891,7 +1891,58 @@ async fn open_pages(h: &Harness) -> Vec<Value> {
 fn is_live_host(page: &Value) -> bool {
     page["url"]
         .as_str()
-        .is_some_and(|url| url.ends_with("/host.html"))
+        .is_some_and(|url| url.contains("/host.html"))
+}
+
+/// Runs a script in the live view's host page, over its own debugger.
+async fn in_host(h: &Harness, expression: &str) {
+    let pages = open_pages(h).await;
+    let host = pages.iter().find(|page| is_live_host(page));
+    let url = host.expect("a host")["webSocketDebuggerUrl"].as_str();
+    let (mut debugger, _) = tokio_tungstenite::connect_async(url.expect("a debugger"))
+        .await
+        .expect("a debugger");
+    let call = json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": { "expression": expression, "awaitPromise": true }
+    });
+    futures::SinkExt::send(&mut debugger, call.to_string().into())
+        .await
+        .expect("sent");
+    let answer = futures::StreamExt::next(&mut debugger).await;
+    let answer = answer.expect("an answer").expect("an answer").to_string();
+    assert!(!answer.contains("exceptionDetails"), "{answer}");
+}
+
+/// Chromium captures a tab once at a time and lets go of a capture a moment
+/// after its end: a stream started in that moment waits for it.
+#[tokio::test]
+async fn a_stream_waits_for_the_tabs_last_capture_to_let_go() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let other = open(&client, &serve_html(STATIC_PAGE)).await;
+    // Starts the browser's host page, over another tab.
+    let viewer = json!({ "session_id": other, "viewer_id": "first", "scale": 1 });
+    call(&client, "browser::stream::start", viewer).await;
+    let url = evaluate(&client, &id, "location.href").await;
+    let hold = format!(
+        "(async () => {{
+            const targets = await chrome.debugger.getTargets()
+            const {{ tabId }} = targets.find((target) => target.url === {url})
+            const media = await captureOnce(tabId, {{ width: 400, height: 400 }}, 30)
+            setTimeout(() => media.getTracks().forEach((track) => track.stop()), 700)
+        }})()"
+    );
+    in_host(&h, &hold).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "second", "scale": 1 });
+    let offer = call(&client, "browser::stream::start", viewer).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
+    client.shutdown_async().await;
 }
 
 /// A viewer without H.264 answers with VP8 alone, which has no line of

@@ -98,30 +98,28 @@ function onTab(tabId, job, late) {
 const exactSize = (size) => ({ width: size.width, height: size.height, frameRate: { max: 60 } })
 
 /**
- * A capture of `size` frames that can grow up to `ceiling` (frame px).
- * The ceiling is fixed for the capture's life: growing past it takes a new
- * capture, which freezes the picture for a moment (`regrowCapture`). The
- * stream opens it at the viewer's screen size, which a pane never
- * outgrows. Never larger: Chromium sizes every capture buffer to the
- * ceiling, and copying 8K buffers cost 4x the CPU and a third of the frame
- * rate (measured with a 7680x4320 ceiling).
+ * Chromium captures a tab once at a time, and lets go of a capture a moment
+ * after its end (its track stopped, its host's page gone), longer on a busy
+ * machine: until then it refuses another ("an active stream").
  */
-async function acquireCapture(tabId, size, fps, ceiling = size) {
-  let capture = captures.get(tabId)
-  if (capture && capture.track.readyState === 'live') {
-    capture.refs++
-    return capture
+async function captureTab(tabId, ceiling, fps) {
+  for (const wait of [50, 150, 400, 800]) {
+    try {
+      return await captureOnce(tabId, ceiling, fps)
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, wait))
+    }
   }
-  ceiling = {
-    width: Math.max(size.width, ceiling.width),
-    height: Math.max(size.height, ceiling.height),
-  }
+  return captureOnce(tabId, ceiling, fps)
+}
+
+async function captureOnce(tabId, ceiling, fps) {
   const self = await chrome.tabs.getCurrent()
   const streamId = await chrome.tabCapture.getMediaStreamId({
     targetTabId: tabId,
     consumerTabId: self.id,
   })
-  const media = await navigator.mediaDevices.getUserMedia({
+  return navigator.mediaDevices.getUserMedia({
     audio: false,
     video: {
       mandatory: {
@@ -141,6 +139,28 @@ async function acquireCapture(tabId, size, fps, ceiling = size) {
       },
     },
   })
+}
+
+/**
+ * A capture of `size` frames that can grow up to `ceiling` (frame px).
+ * The ceiling is fixed for the capture's life: growing past it takes a new
+ * capture, which freezes the picture for a moment (`regrowCapture`). The
+ * stream opens it at the viewer's screen size, which a pane never
+ * outgrows. Never larger: Chromium sizes every capture buffer to the
+ * ceiling, and copying 8K buffers cost 4x the CPU and a third of the frame
+ * rate (measured with a 7680x4320 ceiling).
+ */
+async function acquireCapture(tabId, size, fps, ceiling = size) {
+  let capture = captures.get(tabId)
+  if (capture && capture.track.readyState === 'live') {
+    capture.refs++
+    return capture
+  }
+  ceiling = {
+    width: Math.max(size.width, ceiling.width),
+    height: Math.max(size.height, ceiling.height),
+  }
+  const media = await captureTab(tabId, ceiling, fps)
   const track = media.getVideoTracks()[0]
   await track.applyConstraints(exactSize(size)).catch(() => {})
   capture = { tabId, track, refs: 1, size, ceiling, fps }
@@ -179,22 +199,16 @@ async function regrowCapture(tabId, size) {
   captures.delete(tabId)
   for (const stream of mine) stream.track.stop()
   old.track.stop()
-  // Chromium lets go of the old capture a moment after `stop()`.
-  let fresh = null
-  for (const wait of [0, 50, 150, 400]) {
-    if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
-    try {
-      fresh = await acquireCapture(tabId, size, old.fps, old.ceiling)
-      break
-    } catch (error) {
-      if (wait !== 400) continue
-      // No capture came back: end the streams so each viewer reconnects
-      // or falls back to the screencast instead of holding a dead picture.
-      for (const stream of mine) {
-        if (streams.has(stream.id)) closeStream(stream.id, 'capture-lost')
-      }
-      throw error
+  let fresh
+  try {
+    fresh = await acquireCapture(tabId, size, old.fps, old.ceiling)
+  } catch (error) {
+    // No capture came back: end the streams so each viewer reconnects
+    // or falls back to the screencast instead of holding a dead picture.
+    for (const stream of mine) {
+      if (streams.has(stream.id)) closeStream(stream.id, 'capture-lost')
     }
+    throw error
   }
   // A viewer can stop while the new capture is acquired: only the streams
   // still open hold it, and with none left it goes straight away.
