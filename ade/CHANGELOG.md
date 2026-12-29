@@ -6,6 +6,14 @@
 
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
   logo, the headline and the line under it. The project's name opens the project picker, on a phone
   too, and "or start without a project" stands under it. The composer starts a little over the
@@ -36,8 +44,14 @@
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
   "Working" until its next turn.
-- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
-  palette's first result.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
+  started in; one that was started without gets a folder once, in the Context pane. The pane says
+  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -45,17 +59,6 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
-- **Folder and branch leave the composer once a chat has started.** The row above the message box is
-  there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder can't be reached. A chat keeps the folder it was
-  started in; one that was started without gets a folder once, in the Context pane. The pane says
-  which it is, under Project, and has the branch; "Change branch" in the palette leads there.
-- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
-  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
-  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
-  project". A folder that is back is noticed at the next message. A new chat still starts in the
-  default folder when the one it was given is gone, and now says so. Messages that were already
-  queued are the harness's and still run.
 - **The chat list starts with one row:** Search, the view options and New chat. The first chat
   stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
   "Import chats" are the last rows of the view options.
@@ -63,9 +66,6 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
-- **The model's name stays readable in a narrow composer.** In the message box itself the harness
-  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
-  permissions, the agent and the effort fold earlier than before, one after the other.
 - **A new chat has one quiet row under its message box,** on a phone too: the machine when there are
   several, the branch, and the permissions. The row above the box is gone there, since the headline
   names the project, or it is in the row while there is no project yet. With the first message the
@@ -76,33 +76,62 @@
 
 ### Added
 
-- **The folder picker works with the arrow keys.** They walk from the search field through the
-  folders and back, and Enter takes the first match.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
-- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
-  words stay as its title only until then (`title_by: "client"`).
-- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
-  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
-  The X on its row discards it, with five seconds to undo.
-- **A new chat says which pull requests wait for you.** With the `github` worker: one whose checks
-  failed, one with changes asked for, a question to you, a review asked of you. One row for each
-  reason, only of the chosen project and the one it was forked from. It opens the chat it is linked to, else its page.
 - **A new chat suggests how iii can help,** from what you really do: a chat that stopped at a usage
   limit and can go on, or a schedule for what you asked by hand on three different days. One
   suggestion at most, last. The words you repeat are kept in this browser only.
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
+  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
+  "or start without a project" in a new chat shows that key.
+  Both are in the command palette too.
+- **A new chat says which pull requests wait for you.** With the `github` worker: one whose checks
+  failed, one with changes asked for, a question to you, a review asked of you. One row for each
+  reason, only of the chosen project and the one it was forked from. It opens the chat it is linked to, else its page.
+- **A new chat says what waits for you.** Under the message box: chats that need an approval or an
+  answer, runs and chats that failed, and answers not read yet; then where you left off, the
+  project's changed files and chats written but not sent. Four rows at most, each opens with one
+  click and can be put away, on every device. "See what iii can do" stays for somebody new.
+- **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
+  words stay as its title only until then (`title_by: "client"`).
+- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
+  the engine's computer, a Git address, or a repository of yours at a connected service. The
+  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
+  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
+  folders and accounts. While a repository is being cloned, a banner above its chat's composer
+  shows the progress, also after a reload. What you write there stays, and you can send it once the
+  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
+  project" takes the project out of the list. "Local folder" works with every harness that has
+  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
+  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
+  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
+  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
+  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
-- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
-  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
-- **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
-  five seconds to undo.
-- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
-  used last there. The filter "Projects" shows them alone.
+- **The folder picker works with the arrow keys.** They walk from the search field through the
+  folders and back, and Enter takes the first match.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -113,6 +142,9 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A chat with something unsent in its composer says so in the list,** with a pen and a light
+  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
+  five seconds to undo.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -131,40 +163,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
-- **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
-  the engine's computer, a Git address, or a repository of yours at a connected service. The
-  sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
-  all lead there. The form "New project" is gone; "Edit project" still sets the colour, more
-  folders and accounts. While a repository is being cloned, a banner above its chat's composer
-  shows the progress, also after a reload. What you write there stays, and you can send it once the
-  clone is done. "Cancel" stops it; after that, or when it failed, "Retry" clones again and "Remove
-  project" takes the project out of the list. "Local folder" works with every harness that has
-  projects. The other rows need newer workers: a new project `harness::projects::create-new` and
-  the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
-  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
-- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
-  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
-  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project;
-  "or start without a project" in a new chat shows that key.
-  Both are in the command palette too.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **A new chat says what waits for you.** Under the message box: chats that need an approval or an
-  answer, runs and chats that failed, and answers not read yet; then where you left off, the
-  project's changed files and chats written but not sent. Four rows at most, each opens with one
-  click and can be put away, on every device. "See what iii can do" stays for somebody new.
-- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
-  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
-  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
-  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
-  "No project" is always in the list and no longer decides the chats after it. With one project or
-  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
-  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
-  every browser. New chat in the command palette now opens what the New chat button does. The quick
-  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
-  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
-  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
-  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -182,12 +182,6 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
-- **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
-  counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
-  and "Show older chats" does where the list is too short to scroll. A project whose chats are all
-  older says "No recent conversations" until they are read.
-- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
-  pointer it went back to its old place.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -203,26 +197,32 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
+  counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
+  and "Show older chats" does where the list is too short to scroll. A project whose chats are all
+  older says "No recent conversations" until they are read.
+- **The times of a Traces tab no longer show through the tab in front of it.**
+- One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
+  its source until a reload.
+- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
+  pane the group of controls on the left shrank under its own buttons, and the harness picker
+  and the model sat on top of them. That group now keeps the width of its buttons, the harness
+  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
+  gives way.
+- **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
+  that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
+  it was.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
-- One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
-  its source until a reload.
-- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
-  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
-- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
-  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
-  chat picked before is still being read.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
@@ -230,16 +230,17 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
-- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
-  had read, so a pinned chat left it once 200 newer ones were there.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A message you just sent keeps its bubble.** It could lose its background until a reload if its
+  movement was cut off right at the start.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
-- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
-  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
-  opening a chat does.
+- **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
+  it recalled nothing, and the reply got a header line with nothing in it.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
@@ -248,8 +249,15 @@
   its models: <the provider's error>" and to check the machine's connection; when the API answered with
   an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
   again in a moment.
+- **The clean-up of answered side chats no longer lists every chat.** On opening and after each
+  break in the connection it read all sessions, a page at a time, to find the few it looks after.
+  It asks for those alone.
+- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
+  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
+  pointer it went back to its old place.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
@@ -261,6 +269,9 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
+  chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
+  chat picked before is still being read.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
