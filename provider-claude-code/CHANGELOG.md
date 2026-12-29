@@ -37,6 +37,10 @@
 - **A question's option previews reach its card.** What Claude writes as an
   option's `preview` in AskUserQuestion goes on the card as markdown, cut to
   4,000 characters. An older harness opens the card without it.
+- **Claude Code links the chats it names.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click. A conversation that already runs keeps the note it began
+  with.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
