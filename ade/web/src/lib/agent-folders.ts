@@ -123,18 +123,23 @@ class Trail {
   command(argv: string[], at: string | null): string | null {
     // Where it runs; the shell itself stays where it is.
     let from = at
-    const isProgram = (word: string, i: number) =>
-      i >= start && !BEFORE.test(word)
     let start = 0
-    start = argv.findIndex(isProgram)
-    if (RUNS.test(nameOf(argv[start]))) {
-      ;({ from, start } = this.wrapped(argv, start, from))
-      start = argv.findIndex(isProgram)
+    let through = false
+    const next = (fits: (word: string) => boolean) =>
+      argv.findIndex((word, i) => i >= start && fits(word))
+    for (;;) {
+      start = next((word) => !BEFORE.test(word))
+      const name = nameOf(argv[start])
+      if (RUNS.test(name)) {
+        through = true
+        ;({ from, start } = this.wrapped(argv, start, from))
+        continue
+      }
+      if (start < 0 || !through || GOES.test(name) || ELSEWHERE.test(name))
+        break
       // Another program that runs one, like `xargs`, or an option not known here.
-      if (start >= 0 && !ELSEWHERE.test(nameOf(argv[start])))
-        start = argv.findIndex(
-          (word, i) => i >= start && GOES.test(nameOf(word)),
-        )
+      start = next((word) => GOES.test(nameOf(word)) || RUNS.test(nameOf(word)))
+      if (start < 0) break
     }
     const [program, ...words] = start < 0 ? [] : argv.slice(start)
     const name = nameOf(program)
