@@ -199,6 +199,8 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
   const workspace = workspaces?.find((w) => w.name === workspaceName) ??
     (workspacesLive.fresh ? workspaces?.[0] : workspaces?.find((w) => w.name === first)) ?? null
   const ws = workspace?.name
+  // Build events follow the selected workspace.
+  if (building && building.workspace !== ws) setBuilding(null)
   const lineB = mode === 'compare' ? compareB : 'worktree'
   const lineA = mode === 'compare' ? compareA : base
 
