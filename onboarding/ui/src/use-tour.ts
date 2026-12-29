@@ -61,6 +61,7 @@ export type StepState = 'complete' | 'active' | 'pending'
 
 export interface TourController {
   updating: boolean
+  retry: () => void
   tour: Tour | null
   records: StepRecords
   error: string | null
@@ -102,12 +103,18 @@ export function useTour(host: Host): TourController {
   const chatSession = useRef<string | null>(null)
   const loadedTour = useRef<string | null>(null)
   const [reading, setReading] = useState(true)
+  const [attempt, setAttempt] = useState(0)
+  const retry = () => {
+    setReading(true)
+    setAttempt((previous) => previous + 1)
+  }
   useLayoutEffect(() => {
     setReading(true)
     chatSession.current = null
   }, [])
 
   useEffect(() => {
+    if (attempt) setError(null)
     let live = true
     void (async () => {
       try {
@@ -147,7 +154,7 @@ export function useTour(host: Host): TourController {
     return () => {
       live = false
     }
-  }, [host])
+  }, [host, attempt])
 
   /**
    * Take in records that just closed steps, and move the reader on only from
@@ -380,6 +387,7 @@ export function useTour(host: Host): TourController {
 
   return {
     updating: reading || checking,
+    retry,
     tour,
     records,
     error,

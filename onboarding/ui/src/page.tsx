@@ -16,6 +16,21 @@ import { disposeSpotlight, hideSpotlight, showSpotlight } from './spotlight'
 import { StateChip, StepContent } from './step-content'
 import { useTour } from './use-tour'
 
+export function TourError({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <StatusPanel
+      variant="alert"
+      headline={error}
+      role="alert"
+      action={
+        <Button size="sm" variant="ghost" onClick={retry}>
+          Retry
+        </Button>
+      }
+    />
+  )
+}
+
 /**
  * The tour as a page, for a console without the overlay slot: one vertical
  * stepper, one open step.
@@ -48,7 +63,7 @@ export function LearnIiiPage({ host, onRequestClose }: { host: Host } & PageRend
   if (error && !loaded) {
     return (
       <Frame onClose={onRequestClose} footer={removeButton}>
-        <StatusPanel variant="alert" headline={error} role="alert" />
+        <TourError error={error} retry={tour.retry} />
       </Frame>
     )
   }
@@ -78,7 +93,7 @@ export function LearnIiiPage({ host, onRequestClose }: { host: Host } & PageRend
       onClose={onRequestClose}
       footer={atEnd ? removeButton : undefined}
     >
-      {error ? <StatusPanel variant="alert" headline={error} role="alert" /> : null}
+      {error ? <TourError error={error} retry={tour.retry} /> : null}
       <header className="learn-head">
         <p className="learn-head-count" role="status">
           {done === total ? (
