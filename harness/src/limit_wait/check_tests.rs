@@ -198,7 +198,10 @@ fn a_chat_on_another_model_goes_by_that_model() {
         assert_eq!(to(through(harness.clone()), &of_claude), ready, "{harness}");
     }
     let of_iii = [wait(json!({ "session_id": "s2" })), of_claude[0].clone()];
-    assert!(!to(through(json!("iii")), &of_iii), "another chat's limit there");
+    assert!(
+        !to(through(json!("iii")), &of_iii),
+        "another chat's limit there"
+    );
     // A chat that waits is held by its wait first, which says of which model it is.
     let waiting = [wait(json!({ "state": "waiting", "due_at_ms": NOW + 5 }))];
     assert!(!to(json!({}), &waiting));
