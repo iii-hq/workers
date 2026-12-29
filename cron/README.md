@@ -388,6 +388,9 @@ with `session_id`. A permission or a question that nobody answers waits in its
 own run's chat, and the next run may ask again in its own. The chats stay when
 the schedule is deleted.
 
+Such a chat has the schedule's id as `cron_schedule_run` in its metadata. Only the
+chat that all runs share has it as `cron_schedule`.
+
 ### A quiet run
 
 With `target.agent.quiet: true` the agent is told, after the prompt, to answer
