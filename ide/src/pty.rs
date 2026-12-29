@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
+use std::future::{Future, poll_fn, ready};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration as StdDuration;
-#[cfg(unix)]
 use std::time::Instant;
 
 use base64::Engine;
@@ -22,6 +23,7 @@ use crate::code::state::ResolverCell;
 
 mod chat;
 mod output_buffer;
+mod output_flow;
 mod places;
 mod presence;
 mod protocol;
@@ -30,6 +32,7 @@ mod session;
 #[cfg(test)]
 use output_buffer::OutputFrame;
 use output_buffer::{MAX_OUTPUT_BUFFER_BYTES, OutputBuffer};
+use output_flow::{Answer, CONFIRM_TIMEOUT, OutputFlow};
 pub use protocol::{
     AdoptRequest, AttachRequest, AttachResponse, CloseRequest, CloseResponse, DetachRequest,
     DetachResponse, OpenRequest, OpenResponse, ResizeRequest, ResizeResponse, SessionSummary,
@@ -50,6 +53,10 @@ const SIGHUP_TERMINATION_WAIT: StdDuration = StdDuration::from_millis(150);
 const SIGTERM_TERMINATION_WAIT: StdDuration = StdDuration::from_millis(250);
 #[cfg(unix)]
 const SIGKILL_TERMINATION_WAIT: StdDuration = StdDuration::from_secs(2);
+/// Reads that may wait to be sent. Few: what waits here still goes out before
+/// anything typed after it shows.
+const READS_AHEAD: usize = 2;
+const PAGE_LEFT_POLL_INTERVAL: StdDuration = StdDuration::from_millis(50);
 
 #[derive(Clone)]
 pub struct PtyManager {
@@ -623,7 +630,7 @@ impl PtyManager {
         mut reader: Box<dyn Read + Send>,
         mut child: Box<dyn Child + Send + Sync>,
     ) {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(READS_AHEAD);
         tokio::task::spawn_blocking(move || {
             let mut chunk = vec![0_u8; 16 * 1024];
             loop {
@@ -646,6 +653,7 @@ impl PtyManager {
         let sessions = self.sessions.clone();
         tokio::spawn(async move {
             let mut read_error = None;
+            let mut flow = OutputFlow::default();
             while let Some(chunk) = rx.recv().await {
                 match chunk {
                     Ok(data) => {
@@ -667,20 +675,29 @@ impl PtyManager {
                         if let Some((output_function_id, access_key)) =
                             output_target(&session).await
                         {
-                            let delivered = emit_output(
-                                &iii,
-                                &output_function_id,
-                                OutputEvent {
-                                    session_id: session_id.clone(),
-                                    sequence: Some(frame.sequence),
-                                    data: Some(frame.data),
-                                    eof: false,
-                                    exit_code: None,
-                                    signal: None,
-                                    error: None,
-                                },
-                            )
-                            .await;
+                            let asks = flow.asks(&access_key, frame.data.len(), Instant::now());
+                            let event = OutputEvent {
+                                session_id: session_id.clone(),
+                                sequence: Some(frame.sequence),
+                                data: Some(frame.data),
+                                eof: false,
+                                exit_code: None,
+                                signal: None,
+                                error: None,
+                            };
+                            let delivered = if asks {
+                                flow.asked(ask_page(&iii, &output_function_id, event).await);
+                                // Whether the page is still there is not
+                                // decided here: it may only be slow.
+                                true
+                            } else {
+                                send_output(&iii, &output_function_id, event, None).await
+                            };
+                            tokio::select! {
+                                biased;
+                                () = flow.room() => {}
+                                () = page_left(&session, &access_key) => {}
+                            }
                             if !delivered {
                                 detach_failed_output(&session, &output_function_id, &access_key)
                                     .await;
@@ -718,7 +735,7 @@ impl PtyManager {
                 #[cfg(unix)]
                 clear_terminated_process_group(&session);
                 if let Some((output_function_id, access_key)) = output_target(&session).await {
-                    let delivered = emit_output(
+                    let delivered = send_output(
                         &iii,
                         &output_function_id,
                         OutputEvent {
@@ -730,6 +747,7 @@ impl PtyManager {
                             signal,
                             error,
                         },
+                        None,
                     )
                     .await;
                     if !delivered {
@@ -901,6 +919,10 @@ fn spawn_process(
     for (key, value) in env {
         command.env(key, value);
     }
+    let set = |key: &str| command.get_env(key).is_some_and(|value| !value.is_empty());
+    if let Some(locale) = missing_character_locale(set, Path::exists) {
+        command.env("LC_CTYPE", locale);
+    }
 
     let child = pair.slave.spawn_command(command)?;
     let reader = pair.master.try_clone_reader()?;
@@ -913,6 +935,28 @@ fn spawn_process(
         writer,
         child,
     })
+}
+
+/// What `LC_CTYPE` becomes for a program that would start without a language, as
+/// under a service or in a container: in the C locale a shell takes `ü` for two
+/// characters and draws its line wrong. Only how characters are read, not the
+/// language of messages. On Linux only a locale that is installed: `perl` and
+/// `man` warn at each start about one that isn't.
+fn missing_character_locale(
+    is_set: impl Fn(&str) -> bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<&'static str> {
+    if ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(is_set) {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        return Some("en_US.UTF-8");
+    }
+    // Debian up to 11 writes the folder as the locale is called.
+    let installed = ["C.utf8", "C.UTF-8"]
+        .into_iter()
+        .any(|name| exists(&Path::new("/usr/lib/locale").join(name).join("LC_CTYPE")));
+    (cfg!(target_os = "linux") && installed).then_some("C.UTF-8")
 }
 
 fn validate_size(cols: u16, rows: u16) -> Result<(), String> {
@@ -1292,7 +1336,53 @@ fn release_session_permit(session: &PtySession) -> Result<(), String> {
     Ok(())
 }
 
-async fn emit_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> bool {
+/// Sends output and asks for an answer: it comes once the page has the output,
+/// and with it nearly all that went before, or not at all when the page is slow
+/// or gone. The output is in the send queue when this returns, ahead of whatever
+/// is sent next.
+async fn ask_page(iii: &IIIClient, function_id: &str, event: OutputEvent) -> Answer {
+    let iii = iii.clone();
+    let function_id = function_id.to_string();
+    let asked_at = Instant::now();
+    let mut call = Box::pin(async move {
+        send_output(&iii, &function_id, event, Some(CONFIRM_TIMEOUT))
+            .await
+            .then(|| asked_at.elapsed())
+    });
+    // The SDK queues a call when it is first polled; a task of its own may get
+    // to that later than the next output does.
+    match poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await {
+        Poll::Ready(answered) => tokio::spawn(ready(answered)),
+        Poll::Pending => tokio::spawn(call),
+    }
+}
+
+/// Returns once the page that attached with `access_key` no longer shows the
+/// terminal, or the terminal is being closed.
+async fn page_left(session: &PtySession, access_key: &str) {
+    loop {
+        tokio::time::sleep(PAGE_LEFT_POLL_INTERVAL).await;
+        let shown = output_target(session)
+            .await
+            .is_some_and(|(_, current)| current == access_key);
+        if !shown {
+            return;
+        }
+        let lifecycle = session.lifecycle.lock().await;
+        if ensure_session_open(&lifecycle).is_err() {
+            return;
+        }
+    }
+}
+
+/// Without `answer_within` nobody waits for the page: true means only that the
+/// output is on its way.
+async fn send_output(
+    iii: &IIIClient,
+    function_id: &str,
+    event: OutputEvent,
+    answer_within: Option<StdDuration>,
+) -> bool {
     let payload = match serde_json::to_value(event) {
         Ok(payload) => payload,
         Err(error) => {
@@ -1300,21 +1390,18 @@ async fn emit_output(iii: &IIIClient, function_id: &str, event: OutputEvent) -> 
             return false;
         }
     };
-    match iii
+    let sent = iii
         .call(CallRequest {
             function_id: function_id.to_string(),
             payload,
-            action: Some(CallAction::Void),
-            timeout_ms: None,
+            action: answer_within.is_none().then_some(CallAction::Void),
+            timeout_ms: answer_within.map(|wait| wait.as_millis() as u64),
         })
-        .await
-    {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::debug!(error = %error, "terminal output delivery failed");
-            false
-        }
+        .await;
+    if let Err(error) = &sent {
+        tracing::debug!(error = %error, "terminal output delivery failed");
     }
+    sent.is_ok()
 }
 
 #[cfg(test)]
@@ -2171,6 +2258,75 @@ mod tests {
         harness.close_all().await;
     }
 
+    /// Prints more than may be on its way, then leaves a file behind. The page
+    /// never answers in these tests.
+    async fn flood(harness: &PtyTestHarness, opened: &HarnessOpen) -> std::path::PathBuf {
+        harness
+            .write(
+                opened,
+                b"head -c 400000 /dev/zero | tr '\\0' x; : > printed\r",
+            )
+            .await;
+        let printed = Path::new(&harness.cwd).join("printed");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(!printed.exists(), "the program waits for the page");
+        printed
+    }
+
+    #[tokio::test]
+    async fn a_program_waits_for_a_slow_page_and_goes_on_when_the_page_leaves() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        let printed = flood(&harness, &opened).await;
+
+        harness.detach(&opened).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !printed.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the program goes on once the page has left");
+
+        let session = harness.manager.session(&opened.session_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let kept = session.output.lock().unwrap().frames_after(0).frames;
+                let printed: String = kept.iter().map(decode_frame).collect();
+                if printed.matches('x').count() >= 400_000 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nothing of the output is missing");
+        harness.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_terminal_closes_while_its_program_waits_for_the_page() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open().await;
+        flood(&harness, &opened).await;
+        let session = Arc::downgrade(&harness.manager.session(&opened.session_id).await.unwrap());
+
+        let closed = tokio::time::timeout(
+            Duration::from_secs(5),
+            harness.close(&opened.session_id, &opened.access_key),
+        )
+        .await
+        .expect("the close doesn't wait for the page");
+        assert!(closed.closed);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while session.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nothing holds the terminal any more");
+    }
+
     #[tokio::test]
     async fn invalid_access_key_cannot_detach_session() {
         let harness = PtyTestHarness::new("/bin/sh").await;
@@ -2971,6 +3127,62 @@ mod tests {
         harness
             .wait_for_output(&opened.session_id, "iii-env-marker")
             .await;
+        let _ = harness.manager.close_all().await;
+    }
+
+    #[test]
+    fn a_character_locale_is_given_only_where_none_is_set() {
+        let installed = |_: &Path| true;
+        for key in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            assert_eq!(missing_character_locale(|k| k == key, installed), None);
+        }
+        let given = missing_character_locale(|_| false, installed);
+        #[cfg(target_os = "macos")]
+        assert_eq!(given, Some("en_US.UTF-8"));
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(given, Some("C.UTF-8"));
+            assert_eq!(missing_character_locale(|_| false, |_| false), None);
+            let older = |path: &Path| path == Path::new("/usr/lib/locale/C.UTF-8/LC_CTYPE");
+            assert_eq!(missing_character_locale(|_| false, older), Some("C.UTF-8"));
+        }
+    }
+
+    /// An empty value is none, for the C library too.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_program_without_a_language_reads_utf8() {
+        if missing_character_locale(|_| false, Path::exists).is_none() {
+            eprintln!("[skip] no UTF-8 locale is installed here");
+            return;
+        }
+        let harness = PtyTestHarness::unpinned().await;
+        let charmap = |env: &[(&str, &str)]| {
+            let env = [("LC_ALL", ""), ("LC_CTYPE", ""), ("LANG", "")]
+                .iter()
+                .chain(env)
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            harness.open_request(
+                Some("/bin/sh"),
+                Some(vec![
+                    "-c".to_string(),
+                    "echo \"[$(locale charmap)]\"; sleep 30".to_string(),
+                ]),
+                Some(env),
+            )
+        };
+        let opened = charmap(&[]).await.expect("session opens");
+        harness.wait_for_output(&opened.session_id, "[UTF-8]").await;
+        // Whoever asks for the C locale gets it.
+        let opened = charmap(&[("LANG", "C")]).await.expect("session opens");
+        // Linux calls ASCII by the number of its standard.
+        let ascii = if cfg!(target_os = "macos") {
+            "[US-ASCII]"
+        } else {
+            "[ANSI_X3.4-1968]"
+        };
+        harness.wait_for_output(&opened.session_id, ascii).await;
         let _ = harness.manager.close_all().await;
     }
 

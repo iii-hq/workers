@@ -294,7 +294,9 @@ Output goes to a browser-registered console handler and nowhere else:
 segment is not pinned to this worker's own page — a worker that runs its own
 program in a session serves its own console page, and therefore its own
 handler — but the shape is enforced, so a session can never be pointed at an
-arbitrary function on the bus.
+arbitrary function on the bus. Now and then the worker waits for the handler's
+answer, so that a program doesn't run ahead of a slow line: a handler that
+answers late slows its program down.
 
 Each pane carries a font-size stepper (8–40 px, 14 by default; Ctrl or ⌘ +
 scroll does the same). The size is a browser preference rather than a worker

@@ -36,11 +36,14 @@ use super::compose::{ComposeControl, OperationOutcome, wait_operation};
 use super::lock::{KitsLock, LockedFile, LockedKit, local_sha, sha256_hex};
 use super::merge::has_conflict_markers;
 use super::origin::SourceKind;
+use super::paths::InstallTarget;
 use super::plan::{
     Change, Decision, FileKind, FileTarget, Issue, KitsEnv, Plan, PlanFile, PlanKind, WorkerAction,
 };
 use super::registry::KitRegistry;
 use super::store::{self, ApplyProgress, ApplyStep, PlanRecord, StepState};
+use crate::functions::agents::validate_agent_content;
+use crate::functions::update::validate_skill_content;
 
 /// A caller's choice for one file: a bare decision, or a decision with the
 /// content to write (`merged` from the conflict editor).
@@ -354,6 +357,13 @@ fn resolve_decisions(
                     problems.push(format!("{} still has conflict markers", file.path));
                     continue;
                 }
+                if let Err(why) = check_merged(&file.path, &text) {
+                    problems.push(format!(
+                        "{}: the merged text would not load: {why}",
+                        file.path
+                    ));
+                    continue;
+                }
                 FileAction {
                     decision,
                     write: Some(text),
@@ -409,6 +419,20 @@ fn resolve_decisions(
             problems.join("; "),
             plan.plan_id
         ))
+    }
+}
+
+/// The rules `directory::agents::update` and `directory::skills::update`
+/// write by: a merged file they would refuse is one the next scan leaves out,
+/// and the profile or skill would be gone. (A coding agent's copy has rules of
+/// its own, which neither function knows.)
+fn check_merged(path: &str, text: &str) -> Result<(), String> {
+    match super::paths::classify_install_path(path) {
+        Some(InstallTarget::Agent { id }) => {
+            validate_agent_content(&id, text, std::path::Path::new(path)).map(|_| ())
+        }
+        Some(InstallTarget::Skill { .. }) => validate_skill_content(text),
+        Some(InstallTarget::Native { .. }) | None => Ok(()),
     }
 }
 
@@ -481,7 +505,7 @@ fn decision_word(d: Decision) -> &'static str {
     }
 }
 
-fn options_text(file: &PlanFile) -> String {
+pub(super) fn options_text(file: &PlanFile) -> String {
     file.options
         .iter()
         .map(|d| decision_word(*d))
@@ -1163,6 +1187,7 @@ fn write_project_file(
     journaled: Option<&str>,
     text: &str,
 ) -> Result<(), String> {
+    let _writes = crate::sources::lock_agent_writes();
     let now = match std::fs::read(abs) {
         Ok(bytes) => Some(sha256_hex(&bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
