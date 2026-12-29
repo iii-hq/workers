@@ -5,6 +5,24 @@ await buildWorkerUi({
   scope: 'ide',
   // xterm.ts → dist/xterm.js, the module asset (kind `module`) the terminal imports lazily.
   entryPoints: ['page.tsx', 'styles.css', 'xterm.ts'],
+  // Stateless helpers and forms also used by chat and the palette.
+  pageModules: {
+    'page-body.tsx': [
+      'src/page/BranchName.tsx',
+      'src/page/RepoSetup.tsx',
+      'src/page/WorktreeForms.tsx',
+      'src/page/branch-actions.ts',
+      'src/page/coder.ts',
+      'src/page/git-actions.ts',
+      'src/page/load-error.ts',
+      'src/page/new-worker.ts',
+      'src/page/paths.ts',
+      'src/page/repo-setup.ts',
+      'src/page/terminal-output-router.ts',
+      'src/page/worker-result.tsx',
+      'src/page/worktrees.ts',
+    ],
+  },
   keyframePrefixes: ['shui-'],
   // styles.css @imports @xterm/xterm's own sheet, whose `.xterm*` rules are
   // unscoped vendor CSS the terminal needs as-is.

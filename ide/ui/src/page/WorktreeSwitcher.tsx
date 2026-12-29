@@ -59,8 +59,9 @@ import { BranchName } from './BranchName'
 import { BranchPage } from './BranchPage'
 import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
+import { usePageServices } from './page-services'
 import { basename } from './paths'
-import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
+import type { WorktreesPage } from './use-worktree-ops'
 import {
   BranchNameForm,
   CheckoutQuestionDialog,
@@ -73,7 +74,7 @@ import {
   WARNING,
   worktreeMarks,
 } from './WorktreeForms'
-import { type Head, useHead } from './worktree-head'
+import type { Head } from './worktree-head'
 import {
   type Branch,
   branchOf,
@@ -238,6 +239,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
   onShowInGit,
 }: WorktreeMenuProps) {
   const [open, setOpen] = useState(false)
+  const { useHead, useWorktreeOps } = usePageServices()
   const ops = useWorktreeOps(host, dir, page, open, 'menu')
   // Refresh re-reads the chip too, whatever the worker reported.
   const [refreshes, setRefreshes] = useState(0)

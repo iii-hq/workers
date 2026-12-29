@@ -21,16 +21,15 @@ export interface PtyOutputEvent {
 export type OutputListener = (event: PtyOutputEvent) => void
 
 export interface TerminalOutputRouter {
+  readonly host?: Host
   outputFunctionId: string
   subscribe(sessionId: string, listener: OutputListener): () => void
   drain(sessionId: string): PtyOutputEvent[]
   dispose(): void
 }
 
-const routerHosts = new WeakMap<TerminalOutputRouter, Host>()
-
 export function terminalOutputRouterHost(router: TerminalOutputRouter): Host {
-  const host = routerHosts.get(router)
+  const host = router.host
   if (!host) throw new Error('terminal output router is disposed')
   return host
 }
@@ -67,6 +66,9 @@ export function createTerminalOutputRouter(host: Host): TerminalOutputRouter {
     if (queue.events.length > 0) queues.set(event.session_id, queue)
   })
   const router: TerminalOutputRouter = {
+    get host() {
+      return disposed ? undefined : host
+    },
     outputFunctionId: `${OUTPUT_HANDLER}::${host.iii.browserId}`,
     subscribe(sessionId, listener) {
       if (disposed) throw new Error('terminal output router is disposed')
@@ -89,9 +91,7 @@ export function createTerminalOutputRouter(host: Host): TerminalOutputRouter {
       offOutput()
       listeners.clear()
       queues.clear()
-      routerHosts.delete(router)
     },
   }
-  routerHosts.set(router, host)
   return router
 }

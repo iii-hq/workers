@@ -135,6 +135,7 @@ export function BranchChangesView({
           <RefreshCw size={16} aria-hidden />
         </IconButton>
         <span className="shui-bchanges-spacer" />
+        {state.status ? <span className="shui-git-faint">{state.status}</span> : null}
         <IconButton label="Expand all" variant="ghost" disabled={files.length === 0} onClick={() => setAllOpen(true)}>
           <ChevronsUpDown size={16} aria-hidden />
         </IconButton>
@@ -148,9 +149,8 @@ export function BranchChangesView({
         </IconButton>
       </div>
       <div className="shui-bchanges-body">
-        {state.error !== null ? (
-          <p className="shui-side-note">{state.error}</p>
-        ) : state.files === null || where === null ? (
+        {state.error !== null ? <p className="shui-side-note">{state.error}</p> : null}
+        {state.files === null && state.error !== null ? null : state.files === null || where === null ? (
           [0, 1, 2].map((row) => <Skeleton key={row} className="shui-git-skeleton" />)
         ) : files.length === 0 ? (
           <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />

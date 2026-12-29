@@ -262,14 +262,12 @@ export interface EventClient {
   observe(source: ObserveSource, target: string): () => void
 }
 
-let followers = 0
-
 /** `Subscribe` over the console's engine client, one browser function per
     operation (the `iii::` prefix keeps its invocations out of traces). */
 export function composeOperations(iii: EventClient): Subscribe {
   return (operationId, onEvent) => {
-    followers += 1
-    const functionId = `iii::shell-ui::operation-progress::${followers}`
+    // The chat card and dialog run in separate bundles.
+    const functionId = `iii::shell-ui::operation-progress::${crypto.getRandomValues(new Uint32Array(3)).join('-')}`
     const offHandler = iii.on<ProgressEvent>(functionId, (event) => {
       if (event?.operation_id === operationId && typeof event.phase === 'string') onEvent(event)
     })
