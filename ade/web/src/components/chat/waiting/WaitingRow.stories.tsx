@@ -118,6 +118,7 @@ export const WaitingOnYou: Story = {
   name: 'something only the person can do',
   render: () => (
     <AtTheEnd
+      onAnswer={() => {}}
       entries={[
         entry({
           id: 'ny_w_2_s1.waits',

@@ -30,6 +30,8 @@ import {
 import { UserExclamationIcon } from './UserExclamationIcon'
 import type { Waiting } from './use-waiting'
 import {
+  ACTION_REPLY,
+  asksItself,
   besideTurn,
   clockTime,
   counted,
@@ -105,6 +107,45 @@ function TryAgain({ readAgain }: { readAgain: () => Promise<void> }) {
     >
       {trying ? 'Trying…' : 'Try again'}
     </InlineButton>
+  )
+}
+
+/** Nobody presses twice before the line has gone. */
+const ANSWERED_FOR_MS = 5_000
+
+/** "Done" when the chat didn't notice, "That's yours" when it asks for nothing. */
+function AnswerAction({
+  what,
+  onAnswer,
+}: {
+  what: string
+  onAnswer: (text: string) => void
+}) {
+  const [answered, setAnswered] = useState(false)
+  const answer = (text: string) => {
+    setAnswered(true)
+    // Still there after that: it was not sent, or the agent said it again.
+    setTimeout(() => setAnswered(false), ANSWERED_FOR_MS)
+    onAnswer(text)
+  }
+  return (
+    <>
+      <InlineButton
+        aria-label={`Done: ${what}`}
+        disabled={answered}
+        onClick={() => answer(ACTION_REPLY.done)}
+      >
+        Done
+      </InlineButton>
+      <InlineButton
+        aria-label={`That's yours: ${what}`}
+        title="Send it back: the agent does it itself, or says why it can't"
+        disabled={answered}
+        onClick={() => answer(ACTION_REPLY.yours)}
+      >
+        That's yours
+      </InlineButton>
+    </>
   )
 }
 
@@ -208,6 +249,8 @@ export interface WaitingRowProps {
   running: boolean
   readOnly: boolean
   onOpenSession?: (sessionId: string) => void
+  /** Sends the chat a message of the person's. */
+  onAnswer?: (text: string) => void
   /** The sub-agents whose approval stands as a card in this chat already. */
   approvalsHere?: ReadonlySet<string>
   /** Another harness's commands and their output, where its worker keeps it. */
@@ -226,6 +269,7 @@ export function WaitingRow({
   running,
   readOnly,
   onOpenSession,
+  onAnswer,
   approvalsHere,
   background = null,
 }: WaitingRowProps) {
@@ -343,6 +387,11 @@ export function WaitingRow({
   // dev servers and watchers.
   const action = ownAction(entries, conversationId)
   const forPerson = list?.entries.filter((entry) => entry.needsPerson) ?? []
+  const canAnswer =
+    !readOnly &&
+    onAnswer !== undefined &&
+    // An open question would take the message for its answer.
+    !asksItself(entries, conversationId)
   const actionLine: ThreadNowItem | null = action
     ? {
         id: 'user-action',
@@ -357,18 +406,30 @@ export function WaitingRow({
           action.sinceMs !== undefined ? (
             <Elapsed since={action.sinceMs} skewMs={skewMs} />
           ) : undefined,
-        actions:
-          forPerson.length > 0 ? (
-            <>
-              <DetailsTrigger of={action.title} />
-              {stopButton(
-                forPerson.filter(
-                  (entry) =>
-                    entry.canStop && !entry.askFirst && entry.kind !== 'server',
-                ),
-              )}
-            </>
-          ) : undefined,
+        actions: (canAnswer || forPerson.length > 0) && (
+          <>
+            {canAnswer ? (
+              <AnswerAction
+                key={`${action.sinceMs} ${action.title}`}
+                what={nameOf(action)}
+                onAnswer={onAnswer}
+              />
+            ) : null}
+            {forPerson.length > 0 ? (
+              <>
+                <DetailsTrigger of={action.title} />
+                {stopButton(
+                  forPerson.filter(
+                    (entry) =>
+                      entry.canStop &&
+                      !entry.askFirst &&
+                      entry.kind !== 'server',
+                  ),
+                )}
+              </>
+            ) : null}
+          </>
+        ),
         // The turn it woke can still say it again, with nothing here meanwhile.
         details:
           forPerson.length > 0

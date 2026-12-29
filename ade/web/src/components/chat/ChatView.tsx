@@ -3787,6 +3787,16 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
+  // The buttons beside what only the person can do. A side chat's pending quote
+  // stays for what they write themselves.
+  const answerAgent = useCallback(
+    (text: string) => {
+      if (submitBlockedRef.current) askAgent(text, false)
+      else void resendOriginal({ text, attachments: [] })
+    },
+    [askAgent, resendOriginal],
+  )
+
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     stopRequestedRef.current = true
@@ -5121,6 +5131,7 @@ export function ChatView({
                                 onOpenSession={
                                   conversationsCtx?.openConversationInPanel
                                 }
+                                onAnswer={answerAgent}
                                 approvalsHere={approvalsHere}
                                 background={backgroundStore}
                               />

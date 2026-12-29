@@ -303,6 +303,29 @@ export const ownAction = (
     (entry) => entry.kind === 'action' && entry.sessionId === conversationId,
   )
 
+/**
+ * What the chat hears when the person answers its `ownAction` with a button. Never
+ * the agent's own words: it is a message of the person's, and they would become an
+ * order or a permission of theirs.
+ */
+export const ACTION_REPLY = {
+  done: 'I did what you said only I can do. Look again and go on. This allows nothing new.',
+  yours:
+    "That isn't mine to do. If your task needs it and you may already do it, do it yourself, else find another way. This allows nothing new. If only I can do it, tell me why in one sentence before you ask again.",
+} as const
+
+/** Whether a message of the person's would answer something else the chat asks. */
+export const asksItself = (
+  entries: readonly WaitingEntry[],
+  conversationId: string,
+): boolean =>
+  entries.some(
+    ({ kind, sessionId, state }) =>
+      state === 'needs_you' &&
+      kind !== 'action' &&
+      sessionId === conversationId,
+  )
+
 /** The sub-agents that need the person, each once, with what it asked first.
  *  The chat's own cards stand in it. `approvalsHere`: the sub-agents whose
  *  approval does too. */
