@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -114,6 +116,42 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(html).toContain('2 more')
     expect(render()).toContain('aria-label="open Fourth"')
     expect(render()).not.toContain('1 more')
+  })
+
+  it('offers "Show less" only where folding hides something', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const five = [...list, conversation('Fifth', 15, { projectId: 'prj_acme' })]
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const open = (activeId: string) =>
+      act(() =>
+        root.render(
+          <TooltipProvider>
+            <ConversationSidebar
+              conversations={five}
+              activeId={activeId}
+              onSelect={vi.fn()}
+              onRename={vi.fn()}
+              onRemove={vi.fn()}
+              chatProjects={[acme]}
+            />
+          </TooltipProvider>,
+        ),
+      )
+    const line = (text: string) =>
+      [...host.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes(text),
+      )
+    open('Webhook retries')
+    act(() => line('2 more')?.click())
+    expect(host.innerHTML).toContain('aria-label="open Fifth"')
+    expect(line('Show less')).toBeDefined()
+    // The open chat always shows, so only one would be left to hide.
+    open('Fifth')
+    expect(line('Show less')).toBeUndefined()
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
   })
 
   it('keeps an empty project with "No conversations yet"', () => {
