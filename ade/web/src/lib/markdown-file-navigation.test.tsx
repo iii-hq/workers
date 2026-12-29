@@ -955,6 +955,47 @@ describe('chat file navigation', () => {
     expectFile('/repo/packages/api/src/gate.ts', 12, 12)
   })
 
+  it('takes a picked file as that one, not as another of its name', async () => {
+    findChatFile.mockResolvedValue('/repo/packages/api/src/gate.ts')
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'See #file(src/gate.ts)'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    await click()
+    expectFile('/repo/src/gate.ts')
+    expect(findChatFile).not.toHaveBeenCalled()
+  })
+
+  it('asks about a reply from before the chat had a folder', async () => {
+    const messages: Message[] = [
+      {
+        id: 'before',
+        role: 'assistant',
+        content: 'See `a.ts`',
+        root: null,
+        createdAt: 0,
+      },
+    ]
+    await render(
+      <ChatFileNavigation
+        workingDir="/repo"
+        enabled
+        messages={messages}
+        historyComplete
+      >
+        <MessageList messages={messages} />
+      </ChatFileNavigation>,
+    )
+    await click('button[title^="open a.ts"]')
+    expect(opened).not.toHaveBeenCalled()
+    const accept = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Open file',
+    )
+    await act(async () => accept?.click())
+    expectFile('/repo/a.ts')
+  })
+
   it('tells where the agent worked, also from calls the page left out', async () => {
     fetchCallArguments.mockResolvedValue(new Map([['c1', { cwd: '/other' }]]))
     const messages: Message[] = [
@@ -1029,6 +1070,31 @@ describe('chat file navigation', () => {
       expectFile('/repo/api/x.ts', 7, 7)
       expect(opened).toHaveBeenCalledTimes(1)
       expect(container.querySelector('[role="alert"]')).toBeNull()
+    })
+
+    it('stays closed when an earlier click on the same link ends later', async () => {
+      const refuse: ((_: Error) => void)[] = []
+      findChatFile.mockImplementation(
+        () => new Promise((_, reject) => refuse.push(reject)),
+      )
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled>
+          <Markdown>{'See [the x](x.ts)'}</Markdown>
+        </ChatFileNavigation>,
+      )
+      await click()
+      await click()
+      const several = new SeveralFilesError(files, '/repo', false, 'x.ts')
+      await act(async () => refuse[1](several))
+      await vi.waitFor(() => expect(rows()).toHaveLength(2))
+      await act(async () =>
+        rows()[0].dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        ),
+      )
+      await vi.waitFor(() => expect(rows()).toHaveLength(0))
+      await act(async () => refuse[0](several))
+      expect(rows()).toHaveLength(0)
     })
 
     it('leads to the search when there are more', async () => {

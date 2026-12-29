@@ -349,10 +349,13 @@ function FileReferenceButton({
     } finally {
       document.removeEventListener('focusin', onFocus)
     }
-    if (!several.current) return
+    // Taken once: an earlier click that ends later has nothing to show.
+    const cause = several.current
+    several.current = null
+    if (!cause) return
     const now = document.activeElement
     if (!left && (now === focused || !isWriting(now)))
-      setChoice({ of: several.current, open: true })
+      setChoice({ of: cause, open: true })
   }
   return (
     <>

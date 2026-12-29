@@ -8,7 +8,7 @@ import { useIdeSetupNote } from './ide-setup'
  * Open files from one place in a reply, with what to show beside it: what the
  * IDE's setup is doing while the click waits for it, and why it failed.
  * `open` is undefined outside a chat, and never rejects. `onSeveral` hears of
- * several files that fit, instead of an error that names them.
+ * several files that fit, instead of an error that says so.
  */
 export function useFileOpening(
   onSeveral?: (cause: SeveralFilesError) => void,

@@ -1987,8 +1987,10 @@ export function ShellExplorerPage({
       openFolder(context.path)
       return
     }
-    // Whatever else is asked for, a folder asked for earlier no longer is.
+    // Whatever else is asked for, what was asked for earlier no longer is: its
+    // Retry would repeat this one.
     forgetFolder()
+    setHomelessPath(null)
     if (context.type === 'agent-terminal') {
       // The agent's own CLI is the interface; shell just provides the terminal
       // it wants. An existing terminal keeps the directory it was opened in,
@@ -2945,7 +2947,7 @@ export function ShellExplorerPage({
                 <span className="shui-review-notice-copy">
                   <span className="shui-review-notice-title">{homelessPath} could not be opened</span>
                   <span className="shui-review-notice-detail">
-                    The IDE&apos;s worker doesn&apos;t know the home folder. Start it with HOME set.
+                    The IDE&apos;s worker didn&apos;t say where the home folder is. If it stays so, start it with HOME set.
                   </span>
                 </span>
                 <span className="shui-review-notice-actions">

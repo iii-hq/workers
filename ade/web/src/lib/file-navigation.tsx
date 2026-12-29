@@ -27,7 +27,7 @@ export const FileNavigationContext = createContext<
   | ((ref: FileMentionRef, messageId?: string) => void | Promise<void>)
   | undefined
 >(undefined)
-/** Whether this chat opens files at all: a read-only one doesn't. */
+/** Whether files open from here at all: only in a chat of a real engine. */
 export const FilesOpenContext = createContext(false)
 export const FileMessageContext = createContext<string | undefined>(undefined)
 
@@ -314,10 +314,15 @@ export function ChatFileNavigation({
           `The IDE is not available. ${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`,
         )
       }
-      const directory =
+      const written =
         messageId && messages
           ? (directories.get(messageId) ?? { path: null, recorded: true })
           : { path: workingDir, recorded: messages === undefined }
+      // Written before the chat had a folder: the one it has now is a guess.
+      const directory =
+        written.path === null && workingDir !== null
+          ? { path: workingDir, recorded: false }
+          : written
       const { folder, path } = resolveReference(ref, directory.path)
       const alone = standsAlone(folder ? { ...ref, inFolder: true } : ref)
       if (!alone && !directory.recorded) {
@@ -337,7 +342,9 @@ export function ChatFileNavigation({
       const current = () => mounted.current && intent === latestFileIntent
       if (!(await ideReady(confirm, current, superseded))) return
       let found = path
-      if (!folder && !alone && directory.path) {
+      // A picked file, or one a tool call wrote, is that one or none: another of
+      // its name would be the wrong file.
+      if (!folder && !alone && !ref.inFolder && directory.path) {
         const worked = () =>
           agentFolders(messages ?? [], messageId, async (entryIds) =>
             chatId ? fetchCallArguments(chatId, entryIds) : new Map(),
