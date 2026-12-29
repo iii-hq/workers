@@ -9,7 +9,7 @@ const NOW: u64 = 5_000;
 fn job(id: &str, session: &str, state: &str, rev: u64) -> Value {
     json!({ "id": id, "session_id": session, "tool_call_id": format!("call-{id}"),
         "command": "npm run dev", "description": "Dev server", "state": state,
-        "started_at_ms": 1_000, "bytes": 8, "last_line": "two", "rev": rev })
+        "started_at_ms": now_ms() - 4_000, "bytes": 8, "last_line": "two", "rev": rev })
 }
 
 fn parsed(value: Value) -> Job {
@@ -54,7 +54,7 @@ fn states(c: &Conversation) -> Vec<(String, State, u64)> {
 fn jobs_are_numbered_as_they_started_and_listed_oldest_first() {
     let mut c = conversation();
     let mut late = job("late", CHILD, "running", 1);
-    late["started_at_ms"] = json!(2_000);
+    late["started_at_ms"] = json!(now_ms());
     let changes = c.compare(
         &sessions(&[ROOT, CHILD]),
         answer("default", &[late, job("early", ROOT, "exited", 3)]),
@@ -288,22 +288,82 @@ fn a_shell_that_does_not_answer_has_a_moment_to_come_back() {
     // It was only away: the job is back, as another item, once.
     let lost = ("a".into(), State::Lost, 7_000);
     let changes = c.compare(&ids, answer("default", &running), at(80), 8_000);
-    assert_eq!(changes, [("a~2".into(), Change::Added)]);
-    let back = |rev| ("a~2".into(), State::Running, rev);
+    assert_eq!(changes, [("a~8000".into(), Change::Added)]);
+    let back = |rev| ("a~8000".into(), State::Running, rev);
     assert_eq!(states(&c), [lost.clone(), back(8_000)]);
     let changes = c.compare(&ids, answer("default", &running), at(81), 8_000);
     assert!(changes.is_empty());
     let mut hear = |job| c.apply("default", parsed(job), at(82), 8_000);
     assert_eq!(
         hear(job("a", ROOT, "running", 11)),
-        one("a~2", Change::Output)
+        one("a~8000", Change::Output)
     );
     assert_eq!(
         hear(job("a", ROOT, "exited", 12)),
-        one("a~2", Change::State)
+        one("a~8000", Change::State)
     );
-    let over = ("a~2".into(), State::Exited, 8_002);
+    let over = ("a~8000".into(), State::Exited, 8_002);
     assert_eq!(states(&c), [lost, over]);
+}
+
+/// Its shell was away for so long that the lost item is no longer kept, nor the
+/// conversation, which had no other: an app still open shows it lost all the same.
+#[test]
+fn a_job_back_after_its_lost_item_left_is_another_item_too() {
+    let ids = sessions(&[ROOT]);
+    let mut long = job("a", ROOT, "running", 10);
+    long["started_at_ms"] = json!(1_000);
+    let running = [long.clone()];
+    let mut c = conversation();
+    let asked = Instant::now();
+    let at = |secs| asked + Duration::from_secs(secs);
+    c.compare(&ids, answer("default", &running), at(0), NOW);
+    c.compare(&ids, silence("default"), at(1), NOW);
+    c.compare(&ids, silence("default"), at(31), NOW);
+    assert_eq!(states(&c), [("a".into(), State::Lost, NOW + 1)]);
+    let later = NOW + KEPT_MS;
+    c.compare(&ids, silence("default"), at(61), later);
+    assert!(c.jobs.is_empty());
+    let back = format!("a~{later}");
+    for mut c in [c, conversation()] {
+        let changes = c.compare(&ids, answer("default", &running), at(62), later);
+        assert_eq!(changes, [(back.clone(), Change::Added)]);
+        // It is the same one from there on, and one that begins like it is not.
+        long["rev"] = json!(11);
+        let said = c.apply("default", parsed(long.clone()), at(63), later + 5);
+        assert_eq!(said, one(&back, Change::Output));
+        let other = parsed(job("a~", ROOT, "running", 1));
+        let said = c.apply("default", other, at(63), later + 5);
+        assert_eq!(said, one("a~", Change::Added));
+        let said = c.apply("default", parsed(long.clone()), at(64), later + 6);
+        assert_eq!(said, None);
+    }
+    // One that ended has nothing to stop: it reads as it is.
+    let mut c = conversation();
+    long["state"] = json!("exited");
+    let changes = c.compare(&ids, answer("default", &[long]), at(62), later);
+    assert_eq!(changes, [("a".into(), Change::Added)]);
+}
+
+/// The whole world is locked meanwhile. A look at every job for each one listed
+/// takes a debug build over 10 s here; this takes it a tenth of one.
+#[test]
+fn an_answer_of_many_jobs_takes_no_look_at_each_for_each() {
+    let ids = sessions(&[ROOT]);
+    let many: Vec<_> = (0..20_000)
+        .map(|n| job(&format!("job-{n:05}"), ROOT, "exited", 3))
+        .collect();
+    let mut c = conversation();
+    c.compare(&ids, answer("default", &many), Instant::now(), NOW);
+    assert_eq!(c.jobs.len(), many.len());
+    let again = answer("default", &many);
+    let start = Instant::now();
+    assert!(c.compare(&ids, again, start, NOW).is_empty());
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 /// Two questions are out: the later one's answer came first, from a shell that
@@ -762,35 +822,41 @@ async fn a_job_said_to_be_lost_is_found_again_when_its_shell_is_back() {
     let next = restarted(&fake, Some(running.to_vec())).await;
     restore(&next.deps).await.unwrap();
     fake.data.lock().unwrap().shell = Some(running.to_vec());
+    let back = |shown: &BTreeMap<String, String>| {
+        let back = shown.keys().find(|id| id.starts_with("a~"));
+        back.unwrap().clone()
+    };
     for (fake, told) in [(&fake, 3), (&next, 1)] {
         sweep(&fake.deps).await;
         let sent = notices(fake, told).await;
-        assert_eq!(shown(&sent)["a~2"], "running", "{sent:#?}");
+        let shown = shown(&sent);
+        assert_eq!(shown[&back(&shown)], "running", "{sent:#?}");
         sweep(&fake.deps).await;
         assert!(fake.deps.background.world().outbox.is_empty());
     }
     let sent = notices(&fake, 3).await;
-    let expected = [("a", "lost"), ("a~2", "running")];
+    let back = back(&shown(&sent));
+    let expected = [("a", "lost"), (&back, "running")];
     let expected = expected.map(|(id, state)| (id.to_string(), state.to_string()));
     assert_eq!(shown(&sent), expected.into());
     assert_h26("on-changed", &sent[2]);
     // Its shell knows it by its own name.
     let request = ReadRequest {
         session_id: ROOT.into(),
-        id: "a~2".into(),
+        id: back.clone(),
         after: None,
         limit: None,
     };
     let output = wire(read(&fake.deps, request).await.unwrap());
     assert_eq!(
         (&output["id"], &output["text"]),
-        (&json!("a~2"), &json!("one\ntwo\n"))
+        (&json!(back), &json!("one\ntwo\n"))
     );
     let request = StopRequest {
         session_id: ROOT.into(),
-        id: "a~2".into(),
+        id: back.clone(),
     };
-    assert_eq!(stop(&fake.deps, request).await.unwrap().id, "a~2");
+    assert_eq!(stop(&fake.deps, request).await.unwrap().id, back);
     let asked = fake.calls_to(SHELL_STOP);
     assert_eq!(asked, [json!({ "session_ids": [ROOT], "id": "a" })]);
 }
