@@ -499,9 +499,9 @@ export function CollectionBrowser({
   useEffect(() => {
     if (!selected || saving) return
     const before = loadedRef.current
-    if (before && !fresh) return
+    // Activity can replay the effect with the list we already checked.
+    if (before && (!fresh || confirmedRows === rows)) return
     let current = true
-    setConfirmedRows(null)
     setLoadError(null)
     adapter.load(host, selected).then(
       (file) => {
@@ -524,7 +524,7 @@ export function CollectionBrowser({
     return () => {
       current = false
     }
-  }, [adapter, host, selected, fresh, rows, saving])
+  }, [adapter, host, selected, fresh, rows, confirmedRows, saving])
 
   const save = useCallback(() => {
     if (!fileReady || readOnly || !loaded || saving || deleting || draft === loaded.content) return
@@ -573,6 +573,7 @@ export function CollectionBrowser({
       return
     }
     const key = loaded.key
+    setConfirmedRows(null)
     setSaving(true)
     setSaveError(null)
     adapter

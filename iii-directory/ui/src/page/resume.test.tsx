@@ -76,11 +76,16 @@ it('keeps a draft while resuming the three lists and reading changed files', asy
     expect(observers.size).toBe(0)
     listing = new Promise((done) => { resolve = done })
     let reject: (reason: Error) => void = () => {}
-    get.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    const pendingFile = new Promise<never>((_, fail) => {
+      reject = fail
+    })
+    get.mockClear().mockReturnValue(pendingFile)
     await show('visible')
     expect(observers.size).toBe(3)
+    expect(get).not.toHaveBeenCalled()
     expect(button('Save').disabled).toBe(true)
     await act(async () => resolve(agents))
+    expect(get).toHaveBeenCalledTimes(1)
     expect(button('Save').disabled).toBe(true)
     const shortcut = () => {
       button('unsaved').dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
