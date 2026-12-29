@@ -538,8 +538,8 @@ export function ChatAside({
   // Leaving a side chat in which nothing was sent discards it, without
   // asking (§2.3.2): `close` deletes it only when it is empty. One left
   // before its transcript was read goes to `close` too, since the engine
-  // keeps one that was sent in; but not with text typed in it, the draft of
-  // an Enter that waited for that read.
+  // keeps one that was sent in. One with something in its box stays: the
+  // engine doesn't look at the draft.
   const leaveSideChat = () => {
     const target = openChat
     setOpenId(null)
@@ -552,10 +552,14 @@ export function ChatAside({
     ) {
       return
     }
-    const unread = target.hydrated === false
-    if (unread && ctx.getDraftText(target.id)?.trim()) return
-    // A read one is known to be empty: out of the list at once.
-    if (!unread) hideSide(target.id, true)
+    if (
+      ctx.getDraftText(target.id)?.trim() ||
+      ctx.getDraftAttachments(target.id)?.length
+    ) {
+      return
+    }
+    // One that was read is known to be empty: out of the list at once.
+    if (target.hydrated !== false) hideSide(target.id, true)
     void closeSideChat(target.id).then(
       (result) => {
         hideSide(target.id, Boolean(result?.deleted))

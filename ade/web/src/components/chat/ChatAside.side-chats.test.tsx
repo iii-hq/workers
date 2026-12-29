@@ -7,7 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ContextItems } from '@/lib/backend/context-items'
 import type { SideChatRow } from '@/lib/chat-aside'
 import { onComposerInsert, registerComposer } from '@/lib/composer-insert'
-import type { Conversation } from '@/types/chat'
+import type { Attachment, Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
 
 ;(
@@ -160,7 +160,10 @@ function makeCtx(conversations: Conversation[]) {
     connectionState: 'connected',
     watchConversation: vi.fn(() => () => {}),
     setDraftText: vi.fn(),
-    getDraftText: vi.fn(() => 'Also log it.' as string | undefined),
+    getDraftText: vi.fn((id: string): string | undefined =>
+      id === 'main' ? 'Also log it.' : undefined,
+    ),
+    getDraftAttachments: vi.fn((_id: string): Attachment[] | undefined => []),
     setSessionMetadata: vi.fn(),
     remove: vi.fn(() => Promise.resolve()),
     openConversationInPanel: vi.fn(),
@@ -385,20 +388,32 @@ describe('ChatAside with the engine side chats', () => {
     })
   })
 
-  it('keeps one left unread with text typed in it, its draft (P31)', async () => {
+  // Prevents: words or a file in the box of a new side chat, gone with one click on
+  // "Back to context".
+  it.each([
+    ['text, before its transcript was read (P31)', false, 'Why five?', 0],
+    ['text, once it was read', true, 'Why five?', 0],
+    ['a file alone', true, '', 1],
+  ])('keeps one that is left with %s', async (_, hydrated, text, files) => {
     const fresh = chat('fresh', {
       title: 'Side chat',
       createdAt: 60,
       updatedAt: 60,
-      hydrated: false,
+      hydrated,
       sessionMetadata: lockMeta,
     })
     mocks.call.mockImplementation((fn: string) => {
       if (fn === 'harness::side-chat::open') {
-        mocks.ctx = makeCtx([main, why, logs, fresh])
-        mocks.ctx.getDraftText = vi.fn((id: string) =>
-          id === 'fresh' ? 'Why five attempts and not eight?' : 'Also log it.',
-        )
+        const file = { id: 'f', name: 'log.txt' } as Attachment
+        mocks.ctx = {
+          ...makeCtx([main, why, logs, fresh]),
+          getDraftText: vi.fn((id: string) =>
+            id === 'fresh' ? text : undefined,
+          ),
+          getDraftAttachments: vi.fn((id: string) =>
+            id === 'fresh' ? Array<Attachment>(files).fill(file) : undefined,
+          ),
+        }
         return Promise.resolve({ session_id: 'fresh', meta: {} })
       }
       return Promise.reject(new Error(`unexpected ${fn}`))
@@ -409,6 +424,7 @@ describe('ChatAside with the engine side chats', () => {
     render()
     act(() => button('Back to context')?.click())
     await settle()
+    expect(document.querySelector('[data-side-chat="fresh"]')).toBeNull()
     expect(mocks.call).not.toHaveBeenCalledWith('harness::side-chat::close', {
       session_id: 'fresh',
     })
