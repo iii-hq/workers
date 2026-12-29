@@ -44,6 +44,14 @@ describe('composer list indentation', () => {
   )
 
   // regression: #54824 Tab over a multi-line selection must indent every selected item
+  // Prevents: a line of code renumbered as if it were the next item.
+  it('leaves the numbers in an indented code block alone', () => {
+    const value = '1. a\n2. b\n   ```\n3. x\n   ```\n3. c'
+    expect(applyEdit(value, listIndentForTab(value, 5, 5)!)).toBe(
+      '1. a\n   1. b\n   ```\n3. x\n   ```\n3. c',
+    )
+  })
+
   // Prevents: YAML between two items that a Tab over both breaks.
   it.each([
     [
