@@ -2,7 +2,6 @@ import { AppWindow } from '@iii-workers/icons'
 import { useContext } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { ClosedPagesContext } from '@/lib/closed-pages'
-import { requestPaneFocus } from '@/lib/pane-focus'
 import { useExtPages } from '@/lib/ui-slots'
 import { screenLabel } from '@/lib/workspace-tabs'
 import type { Conversation } from '@/types/chat'
@@ -35,11 +34,7 @@ export function SubagentPages({
         return (
           <li key={page} className="flex">
             <Pressable
-              onClick={() => {
-                // This button goes: the page it brings back takes the focus.
-                requestPaneFocus(page)
-                bringBack(chatId, page)
-              }}
+              onClick={() => bringBack(chatId, page)}
               className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground max-sm:min-h-12"
             >
               <AppWindow className="size-4 shrink-0" aria-hidden />
