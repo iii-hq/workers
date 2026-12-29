@@ -84,6 +84,10 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **Small messages no longer wait on their way through the console.** The relay
+  between the page and the engine let the system hold one back until the last
+  was acknowledged, about 40 ms on Linux. On both of its sides they now go at
+  once.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

@@ -219,8 +219,9 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
             return;
         }
     };
+    // `true`: small messages go at once, as on the browser's side (`unheld`).
     let (engine, _resp) =
-        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), false)
+        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), true)
             .await
         {
             Ok(pair) => pair,
