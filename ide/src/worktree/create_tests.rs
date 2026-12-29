@@ -678,12 +678,32 @@ async fn the_remotes_default_branch_counts_before_a_local_main() {
 }
 
 /// Git makes the branch first and finds the folder taken after that.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
+    use std::os::unix::fs::PermissionsExt;
     let r = repos();
     let folder = r.repo.with_file_name("repo.a");
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(folder.join("theirs.txt"), "theirs").unwrap();
+    let seen = r.repo.with_file_name("seen");
+    // Later than any look of this worker: git has made the branch by then.
+    let hook = r.repo.join(".git/hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+[ "$1" = committed ] || exit 0
+while read -r old new ref; do
+  if [ "$ref" = refs/heads/a ] && [ ! -e '{seen}' ]; then
+    git rev-parse refs/heads/a > '{seen}'
+    mkdir '{folder}' && echo theirs > '{folder}/theirs.txt'
+  fi
+done
+exit 0
+"#,
+        seen = seen.display(),
+        folder = folder.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let start = Start {
         rev: "origin/main".into(),
         name: "origin/main".into(),
@@ -697,6 +717,8 @@ async fn a_folder_taken_in_the_last_moment_leaves_no_branch() {
         cfg: &cfg,
     };
     assert!(add(repo, &folder, "a", Some(&start), None).await.is_err());
+    let made = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(made.trim(), start.commit, "the branch was there");
     assert_eq!(sh(&r.repo, &["branch", "--list", "a"]), "");
     let merge = ["config", "--default", "", "branch.a.merge"];
     assert_eq!(sh(&r.repo, &merge), "");

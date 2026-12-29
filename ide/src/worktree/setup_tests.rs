@@ -10,6 +10,12 @@ fn sh(cwd: &Path, args: &[&str]) -> String {
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(cwd)
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(
@@ -539,4 +545,23 @@ async fn a_cancel_kills_a_hook_that_does_not_listen() {
         }
         assert!(!lives, "{pid} goes on");
     }
+}
+
+#[tokio::test]
+async fn a_cancel_has_its_answer_also_when_the_id_was_used_again_at_once() {
+    let all = Setups::new(None);
+    let first = all.begin("chat").unwrap();
+    let cancel = {
+        let all = all.clone();
+        tokio::spawn(async move { all.cancel("chat").await })
+    };
+    first.cancelled().await;
+    // What `end` does, before the first one is dropped.
+    first.change(|snapshot| snapshot.finish(Phase::Cancelled, now_ms()));
+    let _second = all.begin("chat").unwrap();
+    let answer = cancel.await.unwrap();
+    assert!(answer.cancelled, "{answer:?}");
+    assert_eq!(answer.setup.unwrap().phase, Phase::Cancelled);
+    drop(first);
+    assert_eq!(all.get("chat").unwrap().phase, Phase::Running);
 }
