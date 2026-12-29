@@ -11,7 +11,8 @@ use walkdir::WalkDir;
 
 mod copy;
 use copy::{
-    OBJECTS, Source, below, broken_objects, check_links, copy_tree, is_sqlite, repair_objects,
+    OBJECTS, Source, below, broken_objects, check_links, copy_tree, is_sqlite, opaque,
+    repair_objects,
 };
 
 /// The workers whose files only a stop can capture, by their folder in `data`.
@@ -300,16 +301,15 @@ pub fn validate(root: &Path) -> Result<()> {
     let compose = root.join("project/worker-compose.yaml");
     ensure!(compose.is_file(), damaged(&compose));
     check_links(root)?;
-    if let Some(object) = broken_objects(&root.join("project/data").join(OBJECTS))?.first() {
+    let data = root.join("project/data");
+    if let Some(object) = broken_objects(&data.join(OBJECTS))?.first() {
         return Err(damaged(object));
     }
     for entry in WalkDir::new(root) {
         ensure_running()?;
         let entry = entry?;
         let p = entry.path();
-        if entry.file_type().is_file()
-            && !p.starts_with(root.join("project/data/storage"))
-            && is_sqlite(p)?
+        if entry.file_type().is_file() && !p.strip_prefix(&data).is_ok_and(opaque) && is_sqlite(p)?
         {
             let check = || -> Result<String> {
                 let conn = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)?;

@@ -65,6 +65,29 @@ pub(super) const OBJECTS: &str = "storage/buckets";
 /// buckets elsewhere.
 const THUMBNAILS: &str = "storage/thumbnails";
 
+/// Where workers keep files that people gave them, below `data`; `*` is any
+/// name. Such a file is copied byte for byte, whatever it holds: a piece of an
+/// SQLite database is none, and a copy made by SQLite has other bytes.
+const FILES: [&str; 7] = [
+    "storage",
+    "session-manager/attachments",
+    "chat-server/files",
+    "chat-client/*/files",
+    "stories/*/files",
+    "tailscale/files",
+    "browser/downloads",
+];
+
+/// Whether `relative`, a path below `data`, is in one of [`FILES`].
+pub(super) fn opaque(relative: &Path) -> bool {
+    FILES.iter().any(|folder| {
+        let mut path = relative.iter();
+        folder
+            .split('/')
+            .all(|name| path.next().is_some_and(|part| name == "*" || part == name))
+    })
+}
+
 pub(super) fn is_sqlite(path: &Path) -> Result<bool> {
     let mut header = [0; 16];
     let n = fs::File::open(path)?.read(&mut header)?;
@@ -287,8 +310,7 @@ pub(super) fn copy_tree(from: &Path, to: &Path, source: Source) -> Result<Vec<St
                 )
             )
         );
-        // Stored objects are user data, whatever they are called or hold.
-        let opaque = source.live.is_some() && relative.starts_with("storage");
+        let opaque = source.live.is_some() && opaque(relative);
         if !opaque && kind.is_file() {
             // The copy of a database already holds what these files add to it.
             let name = entry.file_name().to_string_lossy();

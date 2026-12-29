@@ -82,7 +82,7 @@ The worker stages `worker-compose.yaml`, the optional lockfile, `config`, `skill
 
 The profile of a running browser, such as `data/browser/profile` of the `browser` worker, is left out too, because Chromium locks its databases. `left_out` in the status lists such profiles. To back up its logins, close the browser first. One that crashed leaves its lock behind, so start it and close it again.
 
-Each SQLite database is copied as it is at one moment, except one that is itself a stored object, which is copied like any other object. One that is not in WAL mode accepts no writes until its copy is done. Allow disk space for both staging and an isolated restore.
+Each SQLite database is copied as it is at one moment. One that is not in WAL mode accepts no writes until its copy is done. Files that people gave to a worker are copied byte for byte and never opened as a database. These are everything in `data/storage`, the attachments of `session-manager`, the files of `chat-server`, `chat-client` and `stories`, `data/tailscale/files` and the downloads of `browser`. This goes by the default folder of each worker: a damaged database that somebody shares fails the run if the worker keeps its files elsewhere in `data`. The recordings of `browser` are backed up too, and can add gigabytes. Allow disk space for both staging and an isolated restore.
 
 Use `BACKUP_PREPARE` with `BACKUP_EXTRA` for a database server: the executable writes a complete, immutable export, such as a PostgreSQL base backup with its archived WAL, and the export is backed up. Never point `BACKUP_EXTRA` at live PostgreSQL data. The worker checks restored files and SQLite databases. Replaying WAL remains a separate restore drill.
 

@@ -712,6 +712,59 @@ fn keys_and_tokens_are_skipped_and_a_false_database_fails_the_run() {
     }
 }
 
+#[test]
+fn files_that_people_gave_to_a_worker_are_copied_byte_for_byte() {
+    let (dir, host) = fixture();
+    let shared = dir.path().join("shared.db");
+    Connection::open(&shared)
+        .unwrap()
+        .execute_batch("CREATE TABLE t(n); INSERT INTO t VALUES (7)")
+        .unwrap();
+    let whole = fs::read(&shared).unwrap();
+    // As a long file ends up in pieces: the header speaks of more pages.
+    let piece = &whole[..whole.len() / 2];
+    let data = host.project.join("data");
+    let folders = [
+        "storage/buckets/files",
+        "session-manager/attachments/s_1",
+        "chat-server/files/one",
+        "chat-client/team/files",
+        "stories/shop/files",
+        "tailscale/files",
+        "browser/downloads",
+    ];
+    for folder in folders {
+        fs::create_dir_all(data.join(folder)).unwrap();
+        fs::write(data.join(folder).join("whole"), &whole).unwrap();
+        fs::write(data.join(folder).join("0"), piece).unwrap();
+        fs::write(data.join(folder).join("notes.db"), "no database").unwrap();
+    }
+    // The worker's own database beside them is still one.
+    let own = Connection::open(data.join("chat-client/team/chat.db")).unwrap();
+    own.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (7)")
+        .unwrap();
+
+    snapshot::stage(&host).unwrap();
+    let root = host.home.join("staged");
+    snapshot::validate(&root).unwrap();
+    let copy = root.join("project/data");
+    for folder in folders {
+        let read = |name| fs::read(copy.join(folder).join(name)).unwrap();
+        assert!(read("whole") == whole, "{folder}");
+        assert!(read("0") == piece, "{folder}");
+        assert_eq!(read("notes.db"), b"no database", "{folder}");
+    }
+    assert!(!copy.join("chat-client/team/chat.db-wal").exists());
+    let rows = Connection::open(copy.join("chat-client/team/chat.db"))
+        .unwrap()
+        .query_row("SELECT n FROM t", [], |r| r.get::<_, i64>(0));
+    assert_eq!(rows.unwrap(), 7);
+
+    // Anywhere else such a piece is a damaged database.
+    fs::write(data.join("chat-server/0"), piece).unwrap();
+    assert!(snapshot::stage(&host).is_err());
+}
+
 /// Write version `n` of an object as the storage worker does.
 fn put(dir: &std::path::Path, key: usize, n: usize) {
     let data = format!("{key}-{n}.data");
