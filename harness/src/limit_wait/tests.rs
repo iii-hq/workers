@@ -202,6 +202,23 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
 }
 
+// Prevents: a chat in another harness that a list calls failed, and that rings, for the
+// moment until the harness has noted that it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_waits_is_known_to_before_its_status_says_error() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let calls = stack.data.lock().unwrap().calls.clone();
+    let noted = calls.iter().position(|(function, payload)| {
+        function == "harness::state::compare-and-set" && payload["scope"] == SCOPE
+    });
+    let failed = calls.iter().position(|(function, payload)| {
+        function == "session::set-status" && payload["status"] == "error"
+    });
+    let (noted, failed) = (noted.expect("noted"), failed.expect("its status"));
+    assert!(noted < failed, "noted at {noted}, failed at {failed}");
+}
+
 // Prevents: a run closed as failed by whoever goes by its events, while the chat
 // carries on, and one that nobody closes when it does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

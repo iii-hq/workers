@@ -2012,12 +2012,6 @@ async fn settle(
         .stop_timers
         .cancel(&stop_timer_id(session_id));
     let session = deps.session().await;
-    if let Some((status, reason)) =
-        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
-        && let Err(error) = session.set_status(session_id, status, reason).await
-    {
-        tracing::warn!(session_id, %error, "could not write the foreign session's status");
-    }
     let origin = json!({ "turn_id": turn_id });
     if end.status == TurnStatus::Cancelled {
         // The shape iii's stop notice has; the ADE dedupes on its id.
@@ -2076,6 +2070,14 @@ async fn settle(
     // does about it. A queued message that starts now decides at its own end.
     if queued.is_empty() || done.status != TurnStatus::Failed {
         Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done)).await;
+    }
+    // After it, as in iii's own loop: a list of chats would call one that waits
+    // failed until the wait is known.
+    if let Some((status, reason)) =
+        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
+        && let Err(error) = session.set_status(session_id, status, reason).await
+    {
+        tracing::warn!(session_id, %error, "could not write the foreign session's status");
     }
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
