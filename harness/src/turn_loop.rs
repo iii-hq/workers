@@ -3677,6 +3677,11 @@ async fn drain_rows(
         else {
             continue;
         };
+        // Stored before the row goes: after a restart nothing else says it.
+        if let Some(at_most) = row.at_most {
+            let timeout_ms = cfg.session_timeout_ms;
+            crate::state::limit_turn(&deps.iii, session_id, at_most, timeout_ms).await?;
+        }
         session
             .append(
                 session_id,
@@ -4183,7 +4188,12 @@ async fn finalize_completed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
+    let last_from = record.last_from.clone();
     let late = drain_queued_best_effort(deps, session, record, None).await;
+    if drained_message && last_from.is_none() {
+        // The turn that goes on is not one observer's: a person wrote before.
+        record.last_from = None;
+    }
     if late && !drained_message {
         record.continues = true;
         // Best effort: failing the step here would skip the reseed below.
@@ -4537,7 +4547,12 @@ async fn finalize_failed(
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
+    let last_from = record.last_from.clone();
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    if drained_message && last_from.is_none() {
+        // The turn that goes on is not one observer's: a person wrote before.
+        record.last_from = None;
+    }
     if late && !drained_message {
         terminal = false;
         record.exchange_finished = false;

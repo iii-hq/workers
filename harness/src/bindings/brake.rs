@@ -151,8 +151,9 @@ pub struct Brake {
     pub echo_of: Option<String>,
     /// It was watched once and nothing else came: what it had collected went
     /// out all the same. If that brings the next echo, it is a circle.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub probed: bool,
+    /// The value is [`Self::echoes`] at that time: only a later one counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed: Option<u32>,
     /// The deliveries of the last day, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<i64>,
@@ -202,18 +203,20 @@ impl Brake {
             Cause::OwnTurn(LastTurn::Ended { at }) => now - at < ECHO_MS,
             _ => false,
         };
-        let watched = self.echoes >= MAX_ECHOES;
+        let (before, watched) = (self.echoes, self.echoes >= MAX_ECHOES);
         if !echo {
             // Something else sets it off too: it is no circle.
             self.echoes = 0;
             self.echo_of = None;
-            self.probed = false;
+            self.probed = None;
         } else if self.echo_of.as_deref() != turn_id {
             self.echoes += 1;
             self.echo_of = turn_id.map(str::to_string);
         }
         let watch = self.echoes >= MAX_ECHOES;
         let next = self.next_delivery(now, limits).max(now);
+        // It was the echo of what was sent to find out: quiet once more.
+        let answered = echo && self.probed.is_some_and(|at| self.echoes == at + 1);
         let running = cause == Cause::OwnTurn(LastTurn::Running);
         let free = self.held.is_none() && self.sending.is_none();
         if free && next == now && !running && !watch {
@@ -221,7 +224,7 @@ impl Brake {
             return Verdict::Deliver;
         }
         let release_at = if watch { now + SLOW_PACE_MS } else { next };
-        let moved = self.held.is_none() || watch != watched;
+        let moved = self.held.is_none() || watch != watched || (answered && self.echoes != before);
         let held = self.held.get_or_insert_with(|| Held {
             events: Vec::new(),
             count: 0,
@@ -271,7 +274,7 @@ impl Brake {
             };
         }
         if self.echoes >= MAX_ECHOES && !ending {
-            if self.probed {
+            if self.probed.is_some_and(|at| self.echoes > at) {
                 self.stopped = Some(Stopped {
                     at: now,
                     missed: held.count,
@@ -279,7 +282,8 @@ impl Brake {
                 self.held = None;
                 return Verdict::Stop;
             }
-            self.probed = true;
+            // What did not fit goes next, and is no echo.
+            self.probed.get_or_insert(self.echoes);
         }
         // As many whole events as a notification shows; the others go next.
         let mut length = 0;
@@ -326,7 +330,9 @@ impl Brake {
         self.delivered(now);
         let next = self.next_delivery(now, limits);
         let watch = self.echoes >= MAX_ECHOES;
-        if let Some(held) = self.held.as_mut().filter(|_| !watch) {
+        if let Some(held) = self.held.as_mut()
+            && (!watch || held.release_at <= now)
+        {
             held.release_at = held.release_at.max(next);
         }
     }
@@ -602,11 +608,46 @@ mod tests {
         assert_eq!(batch(brake.on_release(now + PACE_MS, false)).count, 1);
     }
 
+    /// Prevents: what did not fit into the first batch after the quiet time
+    /// being dropped, as if it had come back.
+    #[test]
+    fn only_a_new_echo_stops_a_rule_that_was_watched() {
+        let large = json!("x".repeat(4_000));
+        let echo = |brake: &mut Brake, now: i64, turn: &str| {
+            let own = Cause::OwnTurn(LastTurn::Ended { at: now });
+            brake.on_event(now, own, Some(turn), LIMITS, &large)
+        };
+        let watched = || {
+            let mut brake = Brake {
+                echoes: MAX_ECHOES - 1,
+                ..Brake::default()
+            };
+            echo(&mut brake, 0, "t5");
+            echo(&mut brake, 1, "t5");
+            let first = batch(brake.on_release(SLOW_PACE_MS, false));
+            assert_eq!(first.count, 1);
+            brake.sent(first.number, Some(SLOW_PACE_MS), LIMITS);
+            brake
+        };
+        let mut brake = watched();
+        let now = SLOW_PACE_MS + PACE_MS;
+        assert_eq!(batch(brake.on_release(now, false)).count, 1);
+        brake.sent(2, Some(now), LIMITS);
+        assert_eq!(brake.on_release(DAY_MS, false), Verdict::Nothing);
+        // What was sent caused the next event: quiet again, then it stops.
+        let mut brake = watched();
+        let Verdict::Collect { release_at, moved } = echo(&mut brake, now, "t6") else {
+            panic!("collected");
+        };
+        assert_eq!((release_at, moved), (now + SLOW_PACE_MS, true));
+        assert_eq!(brake.on_release(release_at, false), Verdict::Stop);
+    }
+
     #[test]
     fn a_rule_that_ends_sends_what_it_has() {
         let mut brake = Brake {
             echoes: MAX_ECHOES,
-            probed: true,
+            probed: Some(MAX_ECHOES),
             held: Some(Held {
                 events: vec!["1".into()],
                 count: 1,
@@ -621,7 +662,7 @@ mod tests {
     fn a_stopped_rule_counts_what_it_misses() {
         let mut brake = Brake {
             echoes: MAX_ECHOES,
-            probed: true,
+            probed: Some(MAX_ECHOES),
             held: Some(Held {
                 events: vec!["1".into()],
                 count: 3,

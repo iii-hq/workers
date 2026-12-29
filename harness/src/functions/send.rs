@@ -382,18 +382,19 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
+    let caller = iii_sdk::current_invocation();
+    let person = is_person(caller.as_ref(), &req);
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
     let held = match (&req.session_id, &answer) {
         (Some(session_id), Some(_)) => {
-            Held::To(crate::ask_store::mark_of_open(deps, session_id).await?)
+            Held::To(crate::ask_store::mark_of_open(deps, session_id, sent_at).await?)
         }
         // A message that answers no card.
         _ if person => Held::To(None),
-        _ => Held::AsTheTurnBefore,
+        _ => held_by_sender(deps, caller.as_ref()).await?,
     };
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
@@ -457,6 +458,20 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
     // Workflow nodes and their corrections.
     "workflow",
 ];
+
+/// What a send that is no person's hands on: that of the turn it is made in.
+/// When that turn cannot be read, nothing is sent.
+async fn held_by_sender(
+    deps: &Deps,
+    ctx: Option<&iii_sdk::InvocationCtx>,
+) -> Result<Held, HarnessError> {
+    let Some(sender) = ctx.and_then(session_it_is_for) else {
+        return Ok(Held::AsTheTurnBefore);
+    };
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, sender, timeout_ms).await?;
+    Ok(Held::by(turn.as_ref()))
+}
 
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
@@ -653,12 +668,17 @@ fn made_by_an_agent(channel: DeliveryChannel) -> bool {
 /// The call was made for a session: an observer's activation, or stamped by
 /// the harness that made it for an agent.
 fn for_a_session(ctx: &iii_sdk::InvocationCtx) -> bool {
-    ctx.activation.is_some()
-        || ctx
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-            .is_some()
+    ctx.activation.is_some() || stamp(ctx).is_some()
+}
+
+fn stamp(ctx: &iii_sdk::InvocationCtx) -> Option<&Value> {
+    ctx.metadata
+        .as_ref()?
+        .get(crate::clients::engine::SESSION_STAMP)
+}
+
+fn session_it_is_for(ctx: &iii_sdk::InvocationCtx) -> Option<&str> {
+    stamp(ctx)?.as_str()
 }
 
 fn is_ask_idempotency_key(key: &str) -> bool {
