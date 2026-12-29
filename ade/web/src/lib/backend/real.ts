@@ -1091,6 +1091,8 @@ async function realPreviewModelSwitch(
   })
   if (
     preview.model_resolved === 'fallback' ||
+    // The router has no such model now: it may be gone from the catalog.
+    preview.model_resolved === 'remembered' ||
     !Number.isFinite(preview.token_count) ||
     !Number.isFinite(preview.usable)
   ) {
