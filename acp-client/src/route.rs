@@ -30,6 +30,11 @@ impl Direct {
         }
     }
 
+    /// Whether this bridge needs a steer function even on a v1 entry.
+    pub(crate) fn steers(self) -> bool {
+        !matches!(self, Self::Codex(_))
+    }
+
     pub(crate) fn command_line(self) -> String {
         match self {
             Self::Codex(program) => format!("{program} app-server"),
