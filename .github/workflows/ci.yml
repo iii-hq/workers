@@ -595,6 +595,7 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
           sudo chmod 1777 /mnt/btrfs
           TMPDIR=/mnt/btrfs cargo test --locked --all-features --test worktree_fast_checkout
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --lib -- worktree::
 
       # Boots the worker against a live engine as the registry publish does.
       # Voice boots its release archive instead (interface-smoke below).
