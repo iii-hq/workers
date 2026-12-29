@@ -1,6 +1,6 @@
 /**
  * The page's one terminal: a real tmux client (`tmux attach`) the worker
- * runs in a PTY, painted by xterm here.
+ * runs in a PTY, painted here by the console's shared terminal (`screen.ts`).
  *
  * - The client is disposable. Durable state lives in tmux, so a remount,
  *   a reload or a transport that comes back simply opens a new client and
@@ -20,14 +20,13 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { readFontSize, stepFontSize, useTerminalFontSize, writeFontSize } from '@iii-workers/terminal-font'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TerminalCredentials, TmuxApi } from '../lib/api'
-import { binaryStringToBytes, createInputWriter, decodeBase64, encodeBase64 } from '../lib/input-writer'
+import { createInputWriter, decodeBase64, encodeBase64 } from '../lib/input-writer'
 import { terminalGone } from '../lib/model'
 import type { OutputRouter } from '../lib/output-router'
 import { createOrderedWriter, type OrderedWriter } from '../lib/terminal-stream'
 import type { TerminalOutputEvent } from '../lib/types'
-
-type XtermModule = typeof import('../../xterm')
-type Terminal = InstanceType<XtermModule['Terminal']>
+import { measurable, sharedScreen, sharedTerminal, type TmuxScreen } from './screen'
+import { loadXterm, xtermScreen } from './xterm-screen'
 
 export type TerminalStatus = 'loading' | 'idle' | 'connecting' | 'ready' | 'ended' | 'error'
 
@@ -58,59 +57,6 @@ export interface TmuxTerminal {
 const RESIZE_DEBOUNCE_MS = 60
 const HEARTBEAT_MS = 10_000
 
-/**
- * One palette, dark, whatever the console theme is: tmux and the agent
- * CLIs inside it paint with ANSI colors chosen for a dark terminal, and a
- * terminal emulator is allowed to be dark inside a light application.
- */
-const TERMINAL_THEME = {
-  background: '#141414',
-  foreground: '#e6e6e6',
-  cursor: '#e6e6e6',
-  cursorAccent: '#141414',
-  selectionBackground: '#3a3d41',
-  black: '#484f58',
-  red: '#ff7b72',
-  green: '#3fb950',
-  yellow: '#d29922',
-  blue: '#58a6ff',
-  magenta: '#bc8cff',
-  cyan: '#39c5cf',
-  white: '#b1bac4',
-  brightBlack: '#6e7681',
-  brightRed: '#ffa198',
-  brightGreen: '#56d364',
-  brightYellow: '#e3b341',
-  brightBlue: '#79c0ff',
-  brightMagenta: '#d2a8ff',
-  brightCyan: '#56d4dd',
-  brightWhite: '#f0f6fc',
-}
-
-let xtermLoad: Promise<XtermModule> | null = null
-
-/**
- * The emulator ships as its own `module` asset (ui/xterm.ts) so a tab that
- * never opens this page never downloads it. A failed import clears the memo
- * so the next attempt imports again.
- */
-function loadXterm(host: Host): Promise<XtermModule> {
-  if (!host.importModule) {
-    return Promise.reject(new Error('this console predates lazy modules; update the ade worker'))
-  }
-  xtermLoad ??= host.importModule<XtermModule>('tmux/xterm.js').catch((error: unknown) => {
-    xtermLoad = null
-    throw error
-  })
-  return xtermLoad
-}
-
-/** A pane mid-layout or inside a hidden tab measures as a sliver or nothing. */
-function measurable(container: Element): boolean {
-  const rect = container.getBoundingClientRect()
-  return rect.width >= 40 && rect.height >= 24
-}
-
 export function useTmuxTerminal({
   host,
   api,
@@ -128,12 +74,14 @@ export function useTmuxTerminal({
   const [detail, setDetail] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [size, setSize] = useState({ cols: 0, rows: 0 })
-  const [termReady, setTermReady] = useState(false)
+  const [screen, setScreen] = useState<TmuxScreen | null>(null)
+  // The shared terminal could not be drawn: this page goes on with tmux's own.
+  const [ownXterm, setOwnXterm] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [fontSize] = useTerminalFontSize()
 
-  const termRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<(() => void) | null>(null)
+  const screenRef = useRef<TmuxScreen | null>(null)
+  screenRef.current = screen
   const connRef = useRef<TerminalCredentials | null>(null)
   const writerRef = useRef<OrderedWriter | null>(null)
   const inputRef = useRef<((data: Uint8Array) => void) | null>(null)
@@ -150,200 +98,89 @@ export function useTmuxTerminal({
     setDetail(message)
   }, [])
 
-  // ── the emulator ────────────────────────────────────────────────────
+  // ── the screen ──────────────────────────────────────────────────────
   useEffect(() => {
     if (!container) return
     let cancelled = false
     let retryTimer = 0
-    let cleanup: (() => void) | null = null
+    let resizeTimer = 0
+    let drawn: TmuxScreen | null = null
     setStatus('loading')
-    const load = (attempt: number): Promise<XtermModule> =>
-      loadXterm(host).catch((error: unknown) => {
-        if (cancelled || !host.importModule) throw error
-        // A module still registering 404s at first: retry, backing off.
-        setDetail(`Terminal failed to load: ${errorMessage(error)}`)
-        return new Promise<XtermModule>((resolve) => {
-          retryTimer = window.setTimeout(() => resolve(load(attempt + 1)), Math.min(30_000, 1_000 * 2 ** attempt))
-        })
-      })
-    void load(0).then(
-      ({ Terminal, FitAddon, WebglAddon }) => {
-        if (cancelled) return
-        setDetail(null)
-        const styles = window.getComputedStyle(container)
-        // Geist Mono lacks powerline/box/Nerd Font glyphs (tofu); add symbol-capable fallbacks.
-        const base = styles.getPropertyValue('--font-code').trim() || 'ui-monospace'
-        const fontFamily = `${base}, "JetBrainsMono Nerd Font Mono", "MesloLGS NF", "Symbols Nerd Font Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace`
-        const terminal = new Terminal({
-          cursorBlink: true,
-          fontFamily,
-          fontSize: fontSizeRef.current,
-          lineHeight: 1.15,
-          scrollback: 2_000,
-          theme: TERMINAL_THEME,
-          allowProposedApi: false,
-        })
-        const fit = new FitAddon()
-        terminal.loadAddon(fit)
-        const hostNode = document.createElement('div')
-        hostNode.className = 'tmux-xterm-host'
-        container.appendChild(hostNode)
-        terminal.open(hostNode)
-        termRef.current = terminal
 
-        // The DOM renderer draws no custom glyphs: powerline / box / block
-        // characters fall back to the font and show as tofu. WebGL draws them
-        // itself; if it is unavailable or loses its context, DOM remains.
-        try {
-          const webgl = new WebglAddon()
-          webgl.onContextLoss(() => webgl.dispose())
-          terminal.loadAddon(webgl)
-        } catch {
-          // No WebGL2 here; the DOM renderer keeps working.
-        }
-
-        const send = (bytes: Uint8Array) => inputRef.current?.(bytes)
-        const onData = terminal.onData((data) => send(new TextEncoder().encode(data)))
-        const onBinary = terminal.onBinary((data) => send(binaryStringToBytes(data)))
-
-        let resizeTimer = 0
-        const onResize = terminal.onResize(({ cols, rows }) => {
-          setSize({ cols, rows })
-          window.clearTimeout(resizeTimer)
-          resizeTimer = window.setTimeout(() => {
-            const conn = connRef.current
-            if (!conn) return
-            api.resizeTerminal(conn, cols, rows).catch((error: unknown) => {
-              if (terminalGone(error) && connRef.current === conn) markEnded('The tmux client is gone.')
-            })
-          }, RESIZE_DEBOUNCE_MS)
-        })
-
-        let fitFrame = 0
-        const fitNow = () => {
-          if (!measurable(container)) return
-          try {
-            fit.fit()
-          } catch {
-            // Mid-teardown; the next observation fits again.
-          }
-        }
-        const scheduleFit = () => {
-          if (fitFrame) window.cancelAnimationFrame(fitFrame)
-          fitFrame = window.requestAnimationFrame(() => {
-            fitFrame = 0
-            fitNow()
+    const show = (next: TmuxScreen) => {
+      drawn = next
+      setDetail(null)
+      setScreen(next)
+    }
+    const options = {
+      container,
+      fontSize: fontSizeRef.current,
+      onInput: (bytes: Uint8Array) => inputRef.current?.(bytes),
+      onResize: (cols: number, rows: number) => {
+        setSize({ cols, rows })
+        window.clearTimeout(resizeTimer)
+        resizeTimer = window.setTimeout(() => {
+          const conn = connRef.current
+          if (!conn) return
+          api.resizeTerminal(conn, cols, rows).catch((error: unknown) => {
+            if (terminalGone(error) && connRef.current === conn) markEnded('The tmux client is gone.')
           })
-        }
-        fitRef.current = fitNow
-        const observer = new ResizeObserver(scheduleFit)
-        observer.observe(container)
-
-        // Ctrl/⌘ + scroll is the gesture every terminal emulator answers to;
-        // a native non-passive listener, since React's wheel handlers are
-        // passive and the page would zoom underneath.
-        const zoom = (event: WheelEvent) => {
-          if (!event.ctrlKey && !event.metaKey) return
-          event.preventDefault()
-          writeFontSize(stepFontSize(readFontSize(), event.deltaY < 0 ? 1 : -1))
-        }
-        container.addEventListener('wheel', zoom, { passive: false })
-
-        // xterm scrolls on wheel only; map a vertical swipe to scrollback lines, or to
-        // SGR wheel reports when tmux has mouse tracking on.
-        let touchY: number | null = null
-        let touchRem = 0
-        const touchStart = (event: TouchEvent) => {
-          touchY = event.touches.length === 1 ? (event.touches[0]?.clientY ?? null) : null
-          touchRem = 0
-        }
-        const touchMove = (event: TouchEvent) => {
-          if (touchY === null || event.touches.length !== 1) return
-          const y = event.touches[0]?.clientY ?? touchY
-          const cell = Math.max(8, container.getBoundingClientRect().height / Math.max(1, terminal.rows))
-          touchRem += (touchY - y) / cell
-          touchY = y
-          const lines = Math.trunc(touchRem)
-          if (lines === 0) return
-          touchRem -= lines
-          event.preventDefault()
-          event.stopPropagation()
-          if (terminal.modes.mouseTrackingMode !== 'none') {
-            const code = lines < 0 ? 64 : 65
-            const box = (container.querySelector('.xterm-screen') ?? container).getBoundingClientRect()
-            const col = Math.min(terminal.cols, Math.max(1, Math.ceil(((event.touches[0]?.clientX ?? box.x) - box.x) / (box.width / terminal.cols))))
-            const row = Math.min(terminal.rows, Math.max(1, Math.ceil((y - box.y) / (box.height / terminal.rows))))
-            for (let i = 0; i < Math.abs(lines); i++) send(new TextEncoder().encode(`\x1b[<${code};${col};${row}M`))
-          } else if (terminal.buffer.active.type === 'alternate') {
-            // A full-screen app without mouse tracking has no scrollback to move;
-            // like xterm's own wheel path, answer with cursor keys instead.
-            const arrow = terminal.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b['
-            const key = `${arrow}${lines < 0 ? 'A' : 'B'}`
-            for (let i = 0; i < Math.abs(lines); i++) send(new TextEncoder().encode(key))
-          } else {
-            terminal.scrollLines(lines)
-          }
-        }
-        const touchEnd = () => {
-          touchY = null
-        }
-        // Capture phase: xterm's inner elements get the touch after us, so
-        // nothing they do (stopPropagation, their own gesture handling) can
-        // starve this handler.
-        container.addEventListener('touchstart', touchStart, { passive: true, capture: true })
-        container.addEventListener('touchmove', touchMove, { passive: false, capture: true })
-        container.addEventListener('touchend', touchEnd, { passive: true, capture: true })
-        container.addEventListener('touchcancel', touchEnd, { passive: true, capture: true })
-
-        fitNow()
-        setSize({ cols: terminal.cols, rows: terminal.rows })
-        setTermReady(true)
-
-        cleanup = () => {
-          window.clearTimeout(resizeTimer)
-          if (fitFrame) window.cancelAnimationFrame(fitFrame)
-          container.removeEventListener('wheel', zoom)
-          container.removeEventListener('touchstart', touchStart, { capture: true })
-          container.removeEventListener('touchmove', touchMove, { capture: true })
-          container.removeEventListener('touchend', touchEnd, { capture: true })
-          container.removeEventListener('touchcancel', touchEnd, { capture: true })
-          observer.disconnect()
-          onResize.dispose()
-          onBinary.dispose()
-          onData.dispose()
-          terminal.dispose()
-          hostNode.remove()
-          if (termRef.current === terminal) termRef.current = null
-          if (fitRef.current === fitNow) fitRef.current = null
-        }
+        }, RESIZE_DEBOUNCE_MS)
       },
-      () => undefined,
-    )
+    }
+
+    const Shared = ownXterm ? null : sharedTerminal()
+    if (Shared) show(sharedScreen(Shared, options, () => setOwnXterm(true)))
+    else {
+      const load = (attempt: number): ReturnType<typeof loadXterm> =>
+        loadXterm(host).catch((error: unknown) => {
+          if (cancelled || !host.importModule) throw error
+          // A module still registering 404s at first: retry, backing off.
+          setDetail(`Terminal failed to load: ${errorMessage(error)}`)
+          return new Promise((resolve) => {
+            retryTimer = window.setTimeout(() => resolve(load(attempt + 1)), Math.min(30_000, 1_000 * 2 ** attempt))
+          })
+        })
+      void load(0).then(
+        (xterm) => {
+          if (!cancelled) show(xtermScreen(xterm, { ...options, fontSize: fontSizeRef.current }))
+        },
+        () => undefined,
+      )
+    }
+
+    // Ctrl/⌘ + scroll is the gesture every terminal emulator answers to; a
+    // native non-passive listener, since React's wheel handlers are passive and
+    // the page would zoom underneath. Before the terminal, which would scroll.
+    const zoom = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      writeFontSize(stepFontSize(readFontSize(), event.deltaY < 0 ? 1 : -1))
+    }
+    container.addEventListener('wheel', zoom, { passive: false, capture: true })
+
     return () => {
       cancelled = true
       window.clearTimeout(retryTimer)
-      setTermReady(false)
-      cleanup?.()
+      window.clearTimeout(resizeTimer)
+      container.removeEventListener('wheel', zoom, { capture: true })
+      setScreen(null)
+      drawn?.dispose()
     }
-  }, [api, container, host, markEnded])
+  }, [api, container, host, markEnded, ownXterm])
 
-  // A new size goes to the emulator; fitting changes cols/rows, which the
-  // resize handler forwards to the tmux client.
-  useEffect(() => {
-    const terminal = termRef.current
-    if (!terminal) return
-    terminal.options.fontSize = fontSize
-    fitRef.current?.()
-  }, [fontSize])
+  // A new size goes to the screen; a grid that changes with it goes on to the
+  // tmux client (`onResize`).
+  useEffect(() => screen?.setFontSize(fontSize), [fontSize, screen])
 
   // ── the tmux client ─────────────────────────────────────────────────
   // `generation` is the reconnect signal: bumping it closes this client and
   // opens a fresh one where `targetRef` points.
   // biome-ignore lint/correctness/useExhaustiveDependencies: generation is the reconnect signal
   useEffect(() => {
-    const terminal = termRef.current
-    if (!termReady || !terminal || !hasTarget) {
-      if (termReady && !hasTarget) {
+    if (!screen || !hasTarget) {
+      if (screen && !hasTarget) {
         // Nothing to attach to (no sessions); the next target starts afresh.
         targetRef.current = null
         setStatus('idle')
@@ -356,7 +193,7 @@ export function useTmuxTerminal({
     let opened: TerminalCredentials | null = null
 
     const writer = createOrderedWriter({
-      write: (data) => terminal.write(decodeBase64(data)),
+      write: (data) => screen.write(decodeBase64(data)),
       onEof: (event: TerminalOutputEvent) => {
         if (disposed) return
         const reason = event.error
@@ -417,18 +254,19 @@ export function useTmuxTerminal({
       if (!where || !container) return
       setStatus('connecting')
       setDetail(null)
-      terminal.reset()
+      screen.reset()
       await new Promise((resolve) => window.requestAnimationFrame(resolve))
       if (disposed) return
       await whenMeasurable(container)
       if (disposed) return
-      fitRef.current?.()
+      await screen.measured()
+      if (disposed) return
       try {
         const response = await api.openTerminal({
           session: where.session,
           ...(where.window !== undefined ? { window: where.window } : {}),
-          cols: Math.max(2, terminal.cols),
-          rows: Math.max(2, terminal.rows),
+          cols: Math.max(2, screen.cols),
+          rows: Math.max(2, screen.rows),
           output_function_id: router.outputFunctionId,
         })
         const conn = { terminalId: response.terminal_id, accessKey: response.access_key }
@@ -457,7 +295,7 @@ export function useTmuxTerminal({
         if (connRef.current !== conn) return
         setStatus('ready')
         // The pane may have settled to another size while `open` was in flight.
-        void api.resizeTerminal(conn, terminal.cols, terminal.rows).catch(() => undefined)
+        void api.resizeTerminal(conn, screen.cols, screen.rows).catch(() => undefined)
       } catch (error) {
         if (disposed) return
         setStatus('error')
@@ -469,7 +307,7 @@ export function useTmuxTerminal({
     const heartbeat = window.setInterval(() => {
       const conn = connRef.current
       if (!conn || disposed) return
-      api.resizeTerminal(conn, terminal.cols, terminal.rows).catch((error: unknown) => {
+      api.resizeTerminal(conn, screen.cols, screen.rows).catch((error: unknown) => {
         if (terminalGone(error) && connRef.current === conn) markEnded('The tmux client is gone.')
       })
     }, HEARTBEAT_MS)
@@ -500,7 +338,7 @@ export function useTmuxTerminal({
         }
       }
     }
-  }, [api, container, generation, hasTarget, markEnded, router, termReady])
+  }, [api, container, generation, hasTarget, markEnded, router, screen])
 
   // A transport that drops loses deliveries, and the worker closes a client
   // it cannot deliver to: once it is back, open a fresh one in its place.
@@ -552,7 +390,7 @@ export function useTmuxTerminal({
     setGeneration((value) => value + 1)
   }, [])
 
-  const focus = useCallback(() => termRef.current?.focus(), [])
+  const focus = useCallback(() => screenRef.current?.focus(), [])
 
   return {
     status,

@@ -235,9 +235,22 @@
     padding: 6px 8px;
     background: var(--tmux-term-bg);
     /* Pinch-zoom stays with the browser; single-finger panning is ours
-       (touchmove handler in use-terminal.ts), so it must not be native. */
+       (touchmove handler in xterm-screen.ts), so it must not be native. */
     touch-action: pinch-zoom;
+    /* The console's shared terminal paints with its tokens. In here they are
+       dark in a light console too: what runs in tmux chose its colours for a
+       dark terminal. */
+    color-scheme: dark;
+    --color-bg: var(--tmux-term-bg);
+    --color-ink: #e6e6e6;
+    --color-ink-faint: #9a9ca3;
+    --color-edge: #33353b;
+    --color-surface-hover: #2a2c31;
+    --color-surface-active: #3a3d41;
   }
+  /* The shared terminal has an inset of its own. */
+  .tmux-xterm:has(> .tmux-shared-screen) { padding: 0; }
+  .tmux-shared-screen { width: 100%; height: 100%; outline: none; }
   .tmux-xterm-host,
   .tmux-xterm .xterm {
     width: 100%;

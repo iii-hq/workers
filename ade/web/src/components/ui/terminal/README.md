@@ -1,7 +1,7 @@
 # Shared terminal
 
 One terminal for the places iii shows one, on the Ghostty VT engine
-(libghostty). The IDE uses it; tmux, the agent terminals and the sign-in window
+(libghostty). The IDE and tmux use it; the agent terminals and the sign-in window
 follow, one at a time.
 
 - `SharedTerminal.tsx` is the component: it starts the engine, keeps output that

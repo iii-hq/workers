@@ -22,6 +22,11 @@
   path. An owner that doesn't answer `describe` either opens nothing
   (`retry: true`). Without `codex` installed the create says so.
 
+- **The page draws on the console's shared terminal** (libghostty), as the IDE does, on a console
+  that has it. The colours stay dark in a light console, and swiping, Ctrl/⌘ + scroll for the type
+  size and links work as before. New on a phone: a row with Esc, Ctrl, Tab and the arrows. Where the
+  shared terminal is missing or can't be drawn, tmux's own xterm takes over; it is loaded only then.
+
 - **A window opens on its project's account.** `tmux::windows::create` and
   `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
   ask the harness (`harness::accounts::resolve`) which account the project of the window's
