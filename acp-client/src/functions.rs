@@ -241,7 +241,11 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
     ]);
     functions.extend(options_functions(manager, entry));
     // A direct bridge speaks v2 even when its fallback is a v1 adapter.
-    if entry.protocol == 2 || manager.app_server_of(entry).is_some() {
+    if entry.protocol == 2
+        || manager
+            .app_server_of(entry)
+            .is_some_and(crate::route::Direct::steers)
+    {
         functions.extend([wanted(
             entry,
             "steer",

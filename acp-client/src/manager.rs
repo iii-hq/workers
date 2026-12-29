@@ -740,8 +740,11 @@ impl Manager {
         if matches!(
             self.app_server_of(&entry),
             Some(crate::route::Direct::OpenCode(_))
-        ) && cache.as_ref().is_some_and(|c| c.direct)
-        {
+        ) && crate::opencode::second(
+            cache
+                .as_ref()
+                .and_then(|c| c.agent_info.as_ref()?.version.as_deref()),
+        ) {
             said["capabilities"]["steer"] = json!(true);
         }
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));

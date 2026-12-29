@@ -135,8 +135,8 @@ enum Failure {
     Other(String),
     /// The agent has no such method: text a person reads.
     NoMethod(String),
-    /// Another client has the agent session open: text a person reads.
-    InUse(String),
+    /// The session may still be there. A later turn can try to reopen it.
+    KeepSession(String),
     /// The agent exited or stalled: the reply ends with `message`, the
     /// report carries the shorter `reason`.
     Agent {
@@ -182,7 +182,7 @@ impl From<RpcError> for Failure {
     fn from(error: RpcError) -> Self {
         // The reason decides before the code: an agent may reuse the sign-in code.
         if let Some(sentence) = error.in_use() {
-            Failure::InUse(sentence)
+            Failure::KeepSession(sentence)
         } else if error.is_auth_required() {
             Failure::SignIn
         } else if error.is_unknown_method() {
@@ -1116,7 +1116,9 @@ impl Turn {
                 }
                 // The agent exited: the session it may still remember is kept.
                 Err(failure) if process.rpc.is_closed() => return Err(failure),
-                Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
+                Err(
+                    failure @ (Failure::SignIn | Failure::KeepSession(_) | Failure::Agent { .. }),
+                ) => {
                     return Err(failure);
                 }
                 Err(Failure::Other(error) | Failure::NoMethod(error)) => {
@@ -1171,6 +1173,19 @@ impl Turn {
                             self.write_replayed(&n).await;
                         }
                     }
+                }
+            }
+        }
+        if let Some(missing) = process.missing_session {
+            match &answer {
+                Ok(Ok(_)) => {}
+                Ok(Err(RpcError::Remote { code, .. })) if *code == missing => {}
+                Ok(Err(e)) if e.is_auth_required() => return Err(Failure::SignIn),
+                Ok(Err(e)) => return Err(Failure::KeepSession(e.to_string())),
+                Err(_) => {
+                    return Err(Failure::KeepSession(
+                        "The agent took too long to reopen this session. Try again.".into(),
+                    ));
                 }
             }
         }
@@ -3076,7 +3091,7 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::Other(text) | Failure::NoMethod(text) | Failure::InUse(text)) => {
+            Err(Failure::Other(text) | Failure::NoMethod(text) | Failure::KeepSession(text)) => {
                 (End::Error(text.clone()), Failed, Some(text), None)
             }
             Err(Failure::Agent {

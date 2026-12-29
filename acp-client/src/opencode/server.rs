@@ -18,6 +18,7 @@ use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES};
 
 const WAIT: Duration = Duration::from_secs(20);
+const MISSING_SESSION: i64 = -32002;
 const LOST: &str = "The connection to OpenCode was lost. Send another message to resume.";
 
 // The reader belongs to the same process group. Even a hard worker exit
@@ -73,7 +74,7 @@ pub(crate) fn spawn(
         env: &env,
         ..*spec
     };
-    process::start(&launch, true, move |stdout, stdin, stderr| {
+    let (mut process, inbound) = process::start(&launch, true, move |stdout, stdin, stderr| {
         let (tx, rx) = mpsc::channel(1);
         let (stderr, pid) = stderr.expect("both pipes");
         tokio::spawn(drain(stdout, port, tx.clone()));
@@ -82,7 +83,9 @@ pub(crate) fn spawn(
             super::bridge::run(pipe, rx, pid, password, asks, Value::Object(variables)).await;
             drop(stdin);
         })
-    })
+    })?;
+    process.missing_session = Some(MISSING_SESSION);
+    Ok((process, inbound))
 }
 
 /// Startup lines and subsequent diagnostics are private to the process.
@@ -214,6 +217,7 @@ impl Server {
         path: &str,
         body: Option<Value>,
     ) -> Result<Response, Refusal> {
+        let lookup = method == Method::GET && path.starts_with("session/");
         let request = self
             .client
             .request(method, format!("{}/api/{path}", self.address))
@@ -228,6 +232,18 @@ impl Server {
             None => request,
         };
         let response = request.send().await.map_err(|_| lost())?;
+        if lookup && response.status() == 404 {
+            let body = self.read(response).await?;
+            if body["_tag"] == "SessionNotFoundError"
+                && body["sessionID"].as_str() == path.strip_prefix("session/")
+            {
+                return Err(refusal(
+                    MISSING_SESSION,
+                    "OpenCode no longer has this session.",
+                ));
+            }
+            return Err(lost());
+        }
         if !response.status().is_success() {
             return Err(error(Some(response.status().as_u16().into())));
         }
@@ -264,21 +280,25 @@ impl Server {
         body: Option<Value>,
     ) -> Result<Value, Refusal> {
         timeout(WAIT, async {
-            let mut response = self.send(method, path, body).await?;
-            if response.status() == 204 {
-                return Ok(Value::Null);
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| lost())? {
-                if bytes.len() + chunk.len() > MAX_FRAME_BYTES {
-                    return Err(refusal(INTERNAL, "OpenCode's answer was too large."));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            self.decode(&bytes)
+            let response = self.send(method, path, body).await?;
+            self.read(response).await
         })
         .await
         .map_err(|_| lost())?
+    }
+
+    async fn read(&self, mut response: Response) -> Result<Value, Refusal> {
+        if response.status() == 204 {
+            return Ok(Value::Null);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| lost())? {
+            if bytes.len() + chunk.len() > MAX_FRAME_BYTES {
+                return Err(refusal(INTERNAL, "OpenCode's answer was too large."));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        self.decode(&bytes)
     }
 }
 

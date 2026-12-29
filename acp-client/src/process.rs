@@ -313,6 +313,8 @@ pub struct ExitInfo {
 
 pub struct AgentProcess {
     pub rpc: RpcClient,
+    /// When set, only this resume error means the session is gone.
+    pub(crate) missing_session: Option<i64>,
     child: ChildGuard,
     stderr: Arc<Mutex<StderrRing>>,
     /// `None` once `wait` has drained it.
@@ -434,6 +436,7 @@ pub(crate) fn start(
     let (rpc, inbound) = connect(stdout, stdin, extra);
     let process = AgentProcess {
         rpc,
+        missing_session: None,
         child: ChildGuard {
             child,
             exited: false,

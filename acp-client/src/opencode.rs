@@ -13,6 +13,7 @@ use crate::process::{self, SpawnSpec};
 mod acp;
 mod bridge;
 mod cards;
+mod children;
 mod events;
 mod followups;
 mod models;

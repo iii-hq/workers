@@ -471,9 +471,9 @@ Version 2 was run live with adapter 2.13.0 as an own entry of a test build, on L
 
 ## OpenCode 2 through its server
 
-Set `"opencode_server": true` in the acp-client configuration to send another message while OpenCode 2 works. It reads that message before its next model call. A running command can finish first. Stop interrupts the session and its active children. If OpenCode has not confirmed reading a follow-up, the chat says which one.
+Set `"opencode_server": true` in the acp-client configuration to send another message while OpenCode 2 works. The message goes into the session’s inbox for the next model call. A running command can finish first. The chat says which follow-ups OpenCode has not confirmed reading when the turn ends. Stop asks the session and its running children to interrupt. If the server cannot confirm the stop, the worker ends that process.
 
-The switch applies at the next turn to the built-in OpenCode and entries that run `opencode acp` with no other arguments. OpenCode 1 and an unrecognized version still use ACP. The probe, sign-in, session list and history still use ACP in both versions. Turn the switch off to go back.
+The switch applies at the next turn to the built-in OpenCode and entries that run `opencode acp` with no other arguments. OpenCode 1 and installations the worker cannot identify as OpenCode 2 still use ACP. The probe, sign-in, session list and history still use ACP in both versions. Turn the switch off to go back.
 
 - The worker starts one `opencode serve` for the chat, on a free port on `127.0.0.1`, with a fresh password. It never attaches to an existing server. The process ends with the chat process. After an idle stop or worker restart, the next message reopens the OpenCode session by id.
 - Pick a model and one of its variants, or Default for the model's own choice. Send text and pictures as usual. The chat shows thinking, tool output, changes and the work of sub-agents OpenCode reports.
@@ -481,7 +481,7 @@ The switch applies at the next turn to the built-in OpenCode and entries that ru
 - If the event stream breaks or goes silent for 45 seconds, the turn fails. The worker never resends a prompt on its own. Check what finished before asking it to continue.
 - OpenCode's step counts and cost travel in ACP usage updates. The chat's progress report shows the context count and size only.
 
-OpenCode can answer again when a background command finishes. Its reply goes into the chat. A request for permission between turns is declined. Stop applies to a running chat turn. A new message can join the work in the same session.
+OpenCode can answer again when a background command finishes. Its reply goes into the chat. The worker declines permission requests from the main session between turns. Stop applies to a running chat turn. A new message can join the work in the same session.
 
 The switch does not add rewind, fork, controls for background commands or a way to give OpenCode the app's MCP servers.
 

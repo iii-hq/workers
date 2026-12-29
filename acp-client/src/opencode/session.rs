@@ -29,6 +29,7 @@ impl Session {
         server: &Server,
         method: &str,
         params: &Value,
+        active: bool,
     ) -> Result<Value, Refusal> {
         match method {
             "session/new" | "session/resume" => {
@@ -57,6 +58,7 @@ impl Session {
                             "This OpenCode session has its own permissions. Open a new session to use the chat's rules.",
                         ));
                     }
+                    super::followups::clear_stranded(server, key).await?;
                     cards::clear_leftovers(server, key).await?;
                 }
                 // Give local tools the ordinary agent environment.
@@ -87,7 +89,10 @@ impl Session {
                 Ok(json!({"configOptions":self.picks.options()}))
             }
             "session/prompt" => {
-                let body = prompt(&params["prompt"])?;
+                let mut body = prompt(&params["prompt"])?;
+                if active {
+                    body["metadata"] = json!({"iiiFollowup":true});
+                }
                 let words = body["text"].as_str().unwrap_or_default();
                 let slash = words
                     .strip_prefix('/')

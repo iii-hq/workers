@@ -46,9 +46,9 @@ fn request(stream: &TcpStream, auth: &str) -> (String, Value) {
     (path, data)
 }
 
-fn answer(mut stream: TcpStream, body: Value) {
+fn answer(mut stream: TcpStream, status: &str, body: Value) {
     let text = body.to_string();
-    write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",text.len()).unwrap();
+    write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",text.len()).unwrap();
 }
 
 fn send(stream: &mut TcpStream, name: &str, mut data: Value) {
@@ -78,6 +78,7 @@ pub(super) fn serve() {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
         let (path, body) = request(&stream, &auth);
+        let exists = |file: &str| std::path::Path::new(file).exists();
         let result = match path.as_str() {
             "/api/info" if std::env::var_os("FAKE_OLD_SERVER").is_some() => {
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html></html>").unwrap();
@@ -96,6 +97,23 @@ pub(super) fn serve() {
             "/api/command" => json!({"data":[{"name":"local","description":"A local action"}]}),
             "/api/session/ses_chat/command" => Value::Null,
             "/api/session/active" => json!({"data":{}}),
+            "/api/session/ses_chat" if exists("busy") => {
+                answer(stream, "503 Unavailable", json!({}));
+                continue;
+            }
+            "/api/session/ses_chat" if exists("gone") => {
+                answer(
+                    stream,
+                    "404 Not Found",
+                    json!({"_tag":"SessionNotFoundError","sessionID":"ses_chat"}),
+                );
+                continue;
+            }
+            "/api/session/ses_chat/inbox" => json!({"data":[
+                {"id":"mine","sessionID":"ses_chat","type":"user","delivery":"steer","payload":{"metadata":{"iiiFollowup":true}}},
+                {"id":"theirs","sessionID":"ses_chat","type":"user","delivery":"steer","payload":{"text":"someone else"}}
+            ]}),
+            "/api/session/ses_chat/inbox/mine" => json!({}),
             "/api/session/ses_chat/permission" | "/api/session/ses_chat/form" => {
                 json!({"data":[]})
             }
@@ -109,13 +127,41 @@ pub(super) fn serve() {
                 let s = events.as_mut().unwrap();
                 send(s, "session.execution.succeeded", json!({}));
                 send(s, "session.inbox.enqueued", json!({"inboxID":key}));
-                if body["text"] == "join" {
+                if body["text"] == "join" || body["text"] == "continue" {
                     send(s, "session.execution.succeeded", json!({}));
+                    send(s, "session.execution.started", json!({}));
                 }
-                if body["text"] != "queued" {
+                if body["text"] != "queued" && body["text"] != "withdraw" {
                     send(s, "session.inbox.delivered", json!({"inboxID":key}));
                 }
                 match body["text"].as_str().unwrap() {
+                    "withdraw" => {
+                        send(s, "session.execution.succeeded", json!({}));
+                        send(s, "session.inbox.cancelled", json!({"inboxID":key}));
+                    }
+                    "again" | "stop-both" => {
+                        let child = json!({"sessionID":"ses_child"});
+                        send(
+                            s,
+                            "session.created",
+                            json!({"sessionID":"ses_child","parentID":"ses_chat","title":"Inspect"}),
+                        );
+                        send(s, "session.execution.succeeded", child.clone());
+                        send(s, "session.execution.started", child);
+                        if body["text"] == "again" {
+                            send(
+                                s,
+                                "permission.asked",
+                                json!({"id":"per_again","sessionID":"ses_child","action":"shell","resources":["echo again"]}),
+                            );
+                        } else {
+                            send(
+                                s,
+                                "session.text.ended",
+                                json!({"assistantMessageID":"m","ordinal":0,"text":"Both working"}),
+                            );
+                        }
+                    }
                     "background" => {
                         send(s, "session.execution.succeeded", json!({}));
                         send(s, "session.execution.started", json!({}));
@@ -251,6 +297,22 @@ pub(super) fn serve() {
                 json!({"data":{"id":key,"sessionID":"ses_chat"}})
             }
             "/api/session/ses_chat/interrupt" => json!({"interrupted":true}),
+            "/api/session/ses_child/interrupt" => json!({"interrupted":false}),
+            "/api/session/ses_child/permission/per_again/reply" => {
+                let s = events.as_mut().unwrap();
+                send(
+                    s,
+                    "session.text.ended",
+                    json!({"sessionID":"ses_child","assistantMessageID":"new","ordinal":0,"text":"Second reply"}),
+                );
+                send(
+                    s,
+                    "session.execution.succeeded",
+                    json!({"sessionID":"ses_child"}),
+                );
+                send(s, "session.execution.succeeded", json!({}));
+                json!({})
+            }
             "/api/session/ses_chat/inbox/msg_2" => json!({}),
             "/api/session/ses_chat/permission/per_bg/reply" => json!({}),
             "/api/session/ses_chat/form/frm_1/reply"
@@ -264,6 +326,6 @@ pub(super) fn serve() {
             }
             _ => panic!("unexpected request"),
         };
-        answer(stream, result);
+        answer(stream, "200 OK", result);
     }
 }
