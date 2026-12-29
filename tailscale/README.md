@@ -1,6 +1,6 @@
 # tailscale
 
-Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices, auth keys and OAuth clients. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
+Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices, auth keys and OAuth clients, DNS, users and settings. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
 
 ## Install
 
@@ -75,11 +75,44 @@ console_url: ""                      # loopback Console root that tailscale::sha
 default_https_port: 443              # port used when a publish request omits one
 allow_funnel: false                  # operator lock for public Funnel routes
 command_timeout_ms: 20000            # per CLI invocation
+node_guard: null                     # what the worker may change on this node; null guards nothing
 ```
+
+### Guard the node the worker runs on
+
+The worker drives the node of the machine it runs on. If other services depend on that node, such as routes you published with `tailscale serve` or a server you reach over its tailnet, set `node_guard`. It lists what the worker may change on that node, and every other change to it is refused:
+
+```yaml
+node_guard:
+  ports: [8443]                      # serve ports it may publish on, change or remove
+  allow: [reset]                     # node-wide changes it may make
+```
+
+| `allow` entry | What it permits |
+| --- | --- |
+| `reset` | `serve::reset`, which then removes only the routes on the named `ports`, and fails if this node still serves on one of them (Tailscale Services, which have their own address, are not counted) |
+| `funnel` | publishing with `mode=funnel`; `allow_funnel` and `confirm_public` still apply |
+| `exit-node` | setting the exit node in use, or offering this node as one |
+| `prefs` | any change through `prefs::set`; exit-node and shields-up changes, and turning on automatic updates, need their own entry too |
+| `shields` | turning shields-up on or off |
+| `login`, `logout`, `down`, `account-switch` | `login` and `connect`; `logout`; `disconnect`; `accounts::switch` |
+| `update` | updating the client, or turning on automatic updates |
+| `this-device` | `devices::*` changes to this node's own device |
+| `cert` | fetching a certificate and its key, written to `data/tailscale/certs` under the project folder only |
+| `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
+| `bugreport` | sending diagnostics to Tailscale |
+
+The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read, such as one with an unknown action, a port in quotes or a list instead of the map, allows nothing: it is stored, and the worker refuses every change to this node until it is corrected. With a guard set, `serve::add` publishes a directory only from `data/tailscale/files`. Certificates and keys go to a folder of their own beside it, so the worker cannot publish, send or share a key it wrote there. Keep links that lead elsewhere out of `data/tailscale/files`: the guard checks the path it is given, not every link beneath it, and Tailscale (1.100, for one) follows links in a folder it publishes or shares.
+
+A caller that may change the worker's settings can also change the guard. Set `III_TAILSCALE_NODE_GUARD=required` in the worker's environment to hold such a change back until a restart. A missing guard then allows nothing, and `node_guard`, `tailscale_binary`, `allow_funnel` and `default_https_port` stay as they were at start until the worker restarts. The next start uses whatever is stored by then, so a caller that may change the settings must not also be able to restart the worker. `tailscale::configuration` reports the guard in force and whether it is required.
+
+Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
+
+The guard covers what this worker does to its own node. Changes to the tailnet as a whole are outside it, also where they reach this node: `users::*`, `dns::config::set`, `tailnet::settings::set` and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
 ## Tailnet admin API
 
-The `devices::*` and `keys::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
+The `devices::*`, `keys::*`, `dns::config::*`, `users::*` and `tailnet::settings::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
 
 1. `auth::get_token` with `{ "provider": "tailscale" }` (`api.auth_provider`), when a worker serves it (the worker checks `engine::functions::list` first, so an engine without one logs nothing). It answers `{ "access_token": "...", "expires_at": <unix seconds> }`, or `{ "api_key": "..." }`. This keeps the OAuth client in the vault and gives the worker only short-lived tokens.
 2. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients): `api.oauth_client_id` with `api.oauth_client_secret: secret://NAME` (or `env://NAME`), resolved through the [`secrets`](../secrets) worker, which must list `tailscale` among the secret's consumers. The worker exchanges it for an access token at `/api/v2/oauth/token`.
@@ -99,9 +132,11 @@ api:
 
 The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
 
-Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes` for devices, `auth_keys` for auth keys, `oauth_keys` for OAuth clients, or their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
+Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes` for devices, `auth_keys` for auth keys, `oauth_keys` for OAuth clients, `dns`, `users`, and `feature_settings` for the tailnet settings, or their `:read` forms. Three groups of settings have [scopes of their own](https://tailscale.com/docs/reference/trust-credentials#scopes): `networking_settings` for `https_enabled`, `logs:network` for `network_flow_logging_on` and `policy_file` for `acls_externally_managed_on` and `acls_external_link`. To set tags, the client must own them in the policy's `tagOwners`.
 
-`authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change.
+`authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change. `dns::config::set`, `users::approve`, `suspend`, `restore`, `role::set` and `tailnet::settings::set` do the same with `{ applied, refreshed, refresh_error }`; their reads are `dns::config::get`, `users::get` and `tailnet::settings::get`.
+
+`dns::config::set` replaces the whole DNS configuration, so it takes every field: read it with `dns::config::get`, change what you mean to change, and send it back. The two use an endpoint Tailscale's own client marks as alpha. An answer with a field this worker does not know is an error, since sending it back would erase that field. `tailnet::settings::set` changes only the settings given.
 
 **Whoever may call `keys::create` also chooses who may read the new value.** This worker adds the manager token for the workers in `consumers`, so `secrets` accepts them. Look at `consumers` before you approve a call, and mind that "approve always" and full mode let later calls name any reader. Leave it out to keep the value to this worker; readers cannot be added later, since `secrets` does not share a secret that a worker created for itself. A worker that calls `keys::create` directly does not go through the agents' approval.
 
@@ -135,4 +170,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - A `whois` that names a `capability` needs approval for agents, since it reads what the tailnet policy grants a machine. A worker that calls it directly does not go through these rules.
 - Responses never include node keys, private keys, or login secrets, nor capability maps beyond the grants of the one capability `whois` is asked for; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
 - Nobody can observe the `keys::*` functions, and a value they reject as invalid is not repeated in the error, since it may be a key pasted by mistake. For the same reason the worker turns off the payloads the SDK records with every call, for all its functions and whatever `III_DISABLE_TRACE_PAYLOADS` says, and keeps whole messages out of its own log, even with `RUST_LOG=trace`. A span keeps the function's name, how long it took and an error's message. Who calls them may still record what it sent in a trace of its own.
-- No admin API function is allowed for agents by default, reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`) included. An agent's call waits for approval, unless its session runs in full mode or somebody already allowed it. To hold these calls in full mode too, list them under `always_ask` in the `approval-gate` configuration. While that list has an entry, agents cannot write configuration either, and a person's "approve always" for a function still lets its calls through in that session. With an admin credential, the reads see owner logins, hostnames, subnet routes, and what each auth key and OAuth client may do across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those five in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- No admin API function is allowed for agents by default, reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`, `dns::config::get`, `users::list`, `get`, `tailnet::settings::get`) included. An agent's call waits for approval, unless its session runs in full mode or somebody already allowed it. To hold these calls in full mode too, list them under `always_ask` in the `approval-gate` configuration. While that list has an entry, agents cannot write configuration either, and a person's "approve always" for a function still lets its calls through in that session. With an admin credential, the reads see every user's login, hostnames, subnet routes, what each auth key and OAuth client may do, internal domains and security settings across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those reads in `iii-permissions.yaml` explicitly. Changing a device's tags or routes, the DNS, a user or a tailnet setting can cut devices off, including the one you are on. The admin console is reachable over the internet to undo most of it, by an admin who is not suspended and from a device whose DNS still works; deleting a user cannot be undone.
