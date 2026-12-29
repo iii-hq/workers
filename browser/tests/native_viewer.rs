@@ -199,8 +199,6 @@ fn serve_html(html: &'static str) -> String {
     std::thread::spawn(move || {
         use std::io::{Read, Write};
         for mut stream in listener.incoming().flatten() {
-            // Each on its own: Chromium opens connections ahead of need, and
-            // one that never asks must not hold those that do.
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
