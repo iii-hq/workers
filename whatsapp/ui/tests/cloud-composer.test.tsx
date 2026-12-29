@@ -586,6 +586,28 @@ describe('Cloud message composition', () => {
     }
   })
 
+  it('shows remembered templates without sending and keeps edits through the fresh answer', async () => {
+    const view = await render({ initialMode: 'template' })
+    await view.fill('Cloud message template', 'approved')
+    await view.hide()
+    const answer = deferred<TemplatePage>()
+    view.templateResults.push(answer.promise)
+    await view.restore()
+    expect(view.container.textContent).toContain('Updating…')
+    expect(view.field('Cloud message template').value).toBe('approved')
+    await view.fill('Body parameter customer — {{customer}}', 'Ada')
+    expect(view.button('Send template')?.disabled).toBe(true)
+    await act(async () => answer.resolve({ templates: [approved], next_cursor: null }))
+    expect(view.field('Body parameter customer — {{customer}}').value).toBe('Ada')
+    expect(view.button('Send template')?.disabled).toBe(false)
+    const other = deferred<TemplatePage>()
+    view.templateResults.push(other.promise)
+    await view.account('cloud:other-account:other-phone')
+    expect(view.field('Cloud message template').textContent).not.toContain('request_update')
+    await act(async () => other.resolve({ templates: [], next_cursor: null }))
+    expect(view.sends()).toHaveLength(0)
+  })
+
   it('requires an explicit retry after a template load fails', async () => {
     const view = await render()
     const response = deferred<TemplatePage>()

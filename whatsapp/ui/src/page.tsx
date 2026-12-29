@@ -1,8 +1,8 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Input, PageHeader, PageShell, Select, SettingsField, SettingsList, Skeleton, StatusBar, StatusPanel, Tabs, TabsContent, TabsList, TabsTrigger, useConfirm, type Host, type PageRenderProps } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cable, Cloud, Ellipsis, MessageCircle, Plus, RefreshCw, Trash2, Users } from '@iii-workers/icons'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { RuntimeStatus } from './configuration'
 import { CloudPanel } from './cloud'
 import { GroupBrowser } from './groups'
@@ -11,13 +11,10 @@ import type { ChatTarget } from './inbox-model'
 import { MessageBrowser } from './messages'
 import { requestScope, STATUS_LABEL, type Session } from './model'
 import { SessionBadge, SessionDetail } from './session'
-import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
+import { useSessionList } from './use-session-list'
 
 type Transport = 'native' | 'cloud'
 type View = 'messages' | 'groups' | 'connection'
-
-// The native event kinds the worker emits when a listed session changes status or links an account.
-const SESSION_LIST_KINDS = ['session.connected', 'session.disconnected', 'session.paired', 'session.failed', 'session.logged_out', 'pairing.qr']
 
 type WhatsAppPageProps = PageRenderProps & { host: Host; configurationId: string }
 
@@ -57,19 +54,19 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const sessionSelectRef = useRef<HTMLDivElement>(null)
   const focusAfterRemoval = useRef(false)
   const instance = useId()
-  const list = useWorkerLive<Session[]>({
-    iii: host.iii,
-    sources: [{ function_id: 'whatsapp::on-events', filters: { 'input.kind': { $in: SESSION_LIST_KINDS } } }],
-    handlerId: `iii::whatsapp-ui::sessions::${instance}`,
-    fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list', undefined, STATUS_READ),
-  })
+  const list = useSessionList(host, configurationId)
   // A list request started before deletion may still return the old incarnation.
-  const sessions = (list.data ?? []).filter((item) => !removedSessions.has(`${item.session_id}:${item.created_at_ms}`))
+  const sessions = useMemo(() =>
+    (list.data ?? []).filter((item) => !removedSessions.has(`${item.session_id}:${item.created_at_ms}`)),
+    [list.data, removedSessions],
+  )
   const session = sessions.find((item) => item.session_id === selected)
-  const connected = session?.status === 'connected' && !list.error
+  const actionable = list.fresh && !list.error
+  const connected = actionable && session?.status === 'connected'
+  const removable = useRef<Session | undefined>(undefined)
+  removable.current = actionable ? session : undefined
   const accountIdentity = `${selected}:${session?.created_at_ms ?? ''}:${session?.status === 'logged_out' ? 'logged-out' : 'active'}`
 
-  useTimedRefresh(list, list.live ? 10000 : 5000)
   useEffect(() => () => scope.current.invalidate(), [])
   useEffect(() => {
     const strip = shell.current?.querySelector<HTMLElement>('.wa-ui-tab-list')
@@ -87,13 +84,20 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     return () => observer.disconnect()
   }, [view, transport])
   useEffect(() => {
-    if (!list.data || list.error || list.loading || sessions.some((item) => item.session_id === selected)) return
+    if (!actionable || list.loading || sessions.some((item) => item.session_id === selected)) return
     const next = (sessions.find((item) => item.status === 'connected') ?? sessions[0])?.session_id ?? null
-    if (next !== selected) { setSelected(next); setChat(null) }
-  }, [list.data, list.error, list.loading, removedSessions, selected, setSelected])
+    if (next !== selected) {
+      if (!selected && newId) setShowCreate(true)
+      setSelected(next); setChat(null)
+    }
+  }, [actionable, list.loading, sessions, selected, newId, setSelected])
   const onDirty = useCallback((next: boolean) => setDetailDirty(next), [])
   useEffect(() => { setDirty?.(dirty || drafts?.values.size ? 'WhatsApp message' : false); return () => setDirty?.(false) }, [setDirty, dirty, drafts?.values.size])
-  useEffect(() => { if (showCreate) newIdRef.current?.focus() }, [showCreate])
+  const wasCreating = useRef(false)
+  useEffect(() => {
+    if (showCreate && !wasCreating.current) newIdRef.current?.focus()
+    wasCreating.current = showCreate
+  }, [showCreate])
   useEffect(() => {
     if (sessionMenuOpen || !queuedSessionAction.current) return
     const action = queuedSessionAction.current
@@ -133,8 +137,8 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     return () => window.clearTimeout(timer)
   }, [destinationFocus])
   useEffect(() => {
-    if (session?.status === 'logged_out') { drafts?.clearPrefix(`native:${configurationId}:${selected}:${session.created_at_ms}:`); setChat(null); if (transport === 'native') setDetailDirty(false) }
-  }, [session?.status, transport])
+    if (list.fresh && session?.status === 'logged_out') { drafts?.clearPrefix(`native:${configurationId}:${selected}:${session.created_at_ms}:`); setChat(null); if (transport === 'native') setDetailDirty(false) }
+  }, [list.fresh, session?.status, session?.created_at_ms, selected, transport, drafts, configurationId])
 
   const navigate = async (action: () => void): Promise<boolean> => {
     if (busy.current) return false
@@ -177,7 +181,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const runSessionMenuAction = (action: () => void) => { queuedSessionAction.current = action; setSessionMenuOpen(false) }
   const openGroup = (target: ChatTarget) => { void navigate(() => { setChat(target); setView('messages') }) }
   const create = async () => {
-    if (busy.current) return
+    if (busy.current || !actionable) return
     const id = newId.trim()
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) { setCreateError('Use 1-64 letters, numbers, hyphens or underscores.'); newIdRef.current?.focus(); return }
     if (!await navigate(() => setChat(null))) return
@@ -199,7 +203,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     finally { if (current()) { busy.current = false; setCreating(false) } }
   }
   const removeSession = async () => {
-    if (busy.current || !session || list.error) return
+    if (busy.current || !session || !actionable) return
     if (drafts?.active?.busy) { setNavigationError('Wait for the current request to finish before removing this session. It will not be retried automatically.'); return }
     const target = session
     busy.current = true
@@ -210,7 +214,8 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
         description: `This stops the session and permanently deletes its saved credentials and local message archive. You will need to link your phone again. It does not unlink the device on your phone.${dirty ? ' Your unsent draft will be discarded. A send already requested may still complete.' : ''}`,
         confirmLabel: 'Remove session', cancelLabel: 'Keep session', tone: 'danger',
       })
-      if (!accepted || !current()) {
+      const latest = removable.current
+      if (!accepted || !current() || latest?.session_id !== target.session_id || latest.created_at_ms !== target.created_at_ms) {
         if (current()) (narrow ? newSessionRef : removeSessionRef).current?.focus()
         return
       }
@@ -246,10 +251,14 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
 
   const createForm = <form className="wa-ui-new-session" onSubmit={(event) => { event.preventDefault(); void create() }}>
     <SettingsList><SettingsField field="session_id" label="Session name" error={createError ?? undefined} description="Use 1–64 letters, numbers, hyphens or underscores to identify this phone connection." controlSize="full" layout="stacked" renderControl={(control) => <Input {...control} ref={newIdRef} value={newId} onChange={(next) => { setNewId(next); setCreateError(null) }} placeholder="e.g. support" maxLength={64} disabled={creating} autoComplete="off" spellCheck={false} />} /></SettingsList>
-    <div className="wa-ui-create-actions"><Button type="submit" disabled={creating || !!removing || !newId.trim()}>{creating ? 'Creating…' : 'Create session'}</Button>{sessions.length > 0 && <Button variant="ghost" type="button" onClick={cancelCreate} disabled={creating}>Cancel</Button>}</div>
+    <div className="wa-ui-create-actions"><Button type="submit" disabled={!actionable || creating || !!removing || !newId.trim()}>{creating ? 'Creating…' : 'Create session'}</Button>{sessions.length > 0 && <Button variant="ghost" type="button" onClick={cancelCreate} disabled={creating}>Cancel</Button>}</div>
   </form>
 
-  return <PageShell ref={shellRef} className="wa-ui-shell">
+  // Archives, drafts and test receipts belong to the open page only.
+  const leave = creating || removing || sessionMenuOpen || transport === 'cloud' || view === 'messages' ||
+    chat || dirty || drafts?.values.size || drafts?.records.size ||
+    sessions.some(({ status }) => status === 'starting' || status === 'pairing')
+  return <PageShell ref={shellRef} className="wa-ui-shell" data-unmount-when-left={leave ? '' : undefined}>
     <PageHeader className="wa-ui-navigation" icon={<MessageCircle size={16} />} title="WhatsApp" onClose={onRequestClose} />
     <div className="wa-ui-runtime"><RuntimeStatus host={host} quietWhenApplied /></div>
 {navigationError && <div className="wa-ui-reader-notice"><StatusPanel role="alert" variant="alert" headline="Switching is temporarily unavailable" detail={navigationError} action={<Button variant="ghost" onClick={() => setNavigationError(null)}>Dismiss</Button>} /></div>}
@@ -263,9 +272,9 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
             {sessionMenuOpen && <DropdownMenuContent align="end" className="wa-ui-session-menu">
               <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(openCreate)} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</DropdownMenuItem>
               <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(list.refresh)} disabled={list.loading}><RefreshCw size={16} aria-hidden="true" />Refresh sessions</DropdownMenuItem>
-              <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(() => void removeSession())} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} aria-hidden="true" />Remove session</DropdownMenuItem>
+              <DropdownMenuItem className="wa-ui-session-menu-item" onSelect={() => runSessionMenuAction(() => void removeSession())} disabled={!session || !actionable || creating || !!removing}><Trash2 size={16} aria-hidden="true" />Remove session</DropdownMenuItem>
             </DropdownMenuContent>}
-          </DropdownMenu> : <><Button ref={newSessionRef} variant="ghost" onClick={openCreate} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</Button><IconButton label="Refresh sessions" onClick={list.refresh} disabled={list.loading}><RefreshCw size={16} /></IconButton><IconButton ref={removeSessionRef} label="Remove session" onClick={() => void removeSession()} disabled={!session || !!list.error || creating || !!removing}><Trash2 size={16} /></IconButton></>}</div>
+          </DropdownMenu> : <><Button ref={newSessionRef} variant="ghost" onClick={openCreate} disabled={creating || !!removing}><Plus size={16} aria-hidden="true" />New session</Button><IconButton label="Refresh sessions" onClick={list.refresh} disabled={list.loading}><RefreshCw size={16} /></IconButton><IconButton ref={removeSessionRef} label="Remove session" onClick={() => void removeSession()} disabled={!session || !actionable || creating || !!removing}><Trash2 size={16} /></IconButton></>}</div>
         </div>}
         {list.error && <div className="wa-ui-reader-notice"><StatusPanel role="alert" variant="alert" headline="Could not refresh sessions" detail={list.error} action={<Button variant="ghost" onClick={list.refresh}>Try again</Button>} /></div>}
         {removeFeedback && <div className="wa-ui-reader-notice"><StatusPanel role={removeFeedback.variant === 'alert' ? 'alert' : 'status'} {...removeFeedback} action={<Button variant="ghost" onClick={() => setRemoveFeedback(null)}>Dismiss</Button>} /></div>}
@@ -273,11 +282,11 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
           {showCreate && <section className="wa-ui-inline-create" aria-label="Create a linked phone session"><h2 className="wa-ui-title">New session</h2>{createForm}</section>}
           <DraftScope id={`native:${configurationId}:${accountIdentity}`}><Tabs value={view} onValueChange={(value) => selectView(value as View)} className="wa-ui-tabs">
             <TabsList className="wa-ui-tab-list wa-ui-native-tab-list" aria-label="Linked phone tools"><TabsTrigger value="connection" icon={<Cable size={16} />}>Connection</TabsTrigger><TabsTrigger value="messages" icon={<MessageCircle size={16} />}>Messages</TabsTrigger><TabsTrigger value="groups" icon={<Users size={16} />}>Groups</TabsTrigger></TabsList>
-            <TabsContent value="connection" className="wa-ui-tab-content wa-ui-connection-scroll"><SessionDetail key={accountIdentity} host={host} sessionId={selected} refreshList={list.refresh} commands={commands} onDirty={onDirty} onOpenConversation={openGroup} /></TabsContent>
+            <TabsContent value="connection" className="wa-ui-tab-content wa-ui-connection-scroll"><SessionDetail key={accountIdentity} fresh={list.fresh && !!session} host={host} sessionId={selected} refreshList={list.refresh} commands={commands} onDirty={onDirty} onOpenConversation={openGroup} /></TabsContent>
             <TabsContent value="messages" className="wa-ui-tab-content"><MessageBrowser key={accountIdentity} host={host} sessionId={selected} connected={connected} narrow={narrow} panelSide={panelSide} selected={chat} onSelect={selectChat} onDirty={onDirty} onGoConnection={() => selectView('connection')} /></TabsContent>
             <TabsContent value="groups" className="wa-ui-tab-content"><GroupBrowser key={accountIdentity} host={host} sessionId={selected} connected={connected} narrow={narrow} panelSide={panelSide} onOpenMessages={openGroup} /></TabsContent>
           </Tabs></DraftScope>
-        </> : list.loading && !list.data ? <Skeleton className="wa-ui-loading" /> : !list.error && <div className="wa-ui-onboarding-layout"><section className="wa-ui-onboarding" aria-labelledby={`${instance}-phone-setup`}>
+        </> : !list.fresh && !list.error ? <Skeleton className="wa-ui-loading" /> : !list.error && <div className="wa-ui-onboarding-layout"><section className="wa-ui-onboarding" aria-labelledby={`${instance}-phone-setup`}>
           <h2 id={`${instance}-phone-setup`} className="wa-ui-onboarding-title">Link a WhatsApp phone</h2>
           <p className="wa-ui-onboarding-copy">Connect WhatsApp on your phone to test messages and explore your groups.</p>
           <ol className="wa-ui-setup-steps"><li>Create a session for your phone.</li><li>Start it in Connection and scan the QR code in WhatsApp.</li><li>Send a test message, then browse Messages or Groups.</li></ol>
@@ -286,7 +295,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
       </TabsContent>
       <TabsContent value="cloud" className="wa-ui-tab-content"><CloudPanel host={host} configurationId={configurationId} narrow={narrow} panelSide={panelSide} onDirty={onDirty} navigate={navigate} /></TabsContent>
     </Tabs>
-    <StatusBar className="wa-ui-status-bar" aria-label="WhatsApp status"><span className="wa-ui-status-identity" title={session?.session_id}>{transport === 'cloud' ? 'Meta Cloud API' : session ? narrow ? session.session_id : `Linked phone · ${session.session_id}${view !== 'connection' ? ` · ${STATUS_LABEL[session.status]}` : ''}` : 'Linked phone · No session'}</span><span>{transport === 'cloud' ? 'WhatsApp Business Platform' : view === 'messages' ? 'Session archive' : view === 'groups' ? 'Joined groups' : 'Phone connection'}</span></StatusBar>
+    <StatusBar className="wa-ui-status-bar" aria-label="WhatsApp status"><span className="wa-ui-status-identity" title={session?.session_id}>{transport === 'cloud' ? 'Meta Cloud API' : session ? narrow ? session.session_id : `Linked phone · ${session.session_id}${view !== 'connection' ? ` · ${STATUS_LABEL[session.status]}` : ''}` : 'Linked phone · No session'}</span><span>{transport === 'cloud' ? 'WhatsApp Business Platform' : !list.fresh ? list.error ? 'Sessions unavailable' : 'Updating…' : view === 'messages' ? 'Session archive' : view === 'groups' ? 'Joined groups' : 'Phone connection'}</span></StatusBar>
     {dialog}
     {draftNavigation.dialog}
   </PageShell>

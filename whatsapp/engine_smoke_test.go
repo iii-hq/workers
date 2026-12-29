@@ -178,7 +178,7 @@ func TestEngineSmoke(t *testing.T) {
 	if metadata["ui_form"] != "whatsapp" {
 		t.Fatalf("missing ADE form metadata: %v", metadata)
 	}
-	for _, path := range []string{"whatsapp/page.js", "whatsapp/styles.css"} {
+	for _, path := range []string{"whatsapp/page.js", "whatsapp/page-body.js", "whatsapp/styles.css"} {
 		asset, err := smokeCall(engine, engineURL, smokeNamespace, "whatsapp::ui-content", map[string]any{"path": path})
 		if err != nil {
 			t.Fatal(err)

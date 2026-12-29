@@ -152,7 +152,7 @@ export function GroupBrowser({ host, sessionId, connected, narrow, panelSide, on
   const participantCount = group?.participant_count ?? detail?.participants.length
   const disconnected = <div className="wa-ui-inline-status" data-tone="warn" role="status"><WifiOff size={16} aria-hidden="true" /><span>{groups ? 'Offline · showing saved group details' : 'Connect this account in Connection to browse groups.'}</span></div>
 
-  return <PageBody side={panelSide} className="wa-ui-browser">
+  return <PageBody side={panelSide} className="wa-ui-browser" data-unmount-when-left={selected || Object.keys(details).length ? '' : undefined}>
     {(!narrow || !selected) && <PageSidebar label="WhatsApp groups" header={<div className="wa-ui-sidebar-heading"><span>Groups</span><IconButton label={listLoading ? 'Refreshing groups' : 'Refresh groups'} onClick={() => void refreshGroups()} disabled={!connected || listLoading}><RefreshCw size={16} /></IconButton></div>} side={panelSide} narrow={narrow} defaultWidth={320} minWidth={240} maxWidth={400}>
       <div className="wa-ui-list-tools">
         <SearchField aria-label="Search groups by name or identifier" value={search} onChange={setSearch} placeholder="Search groups" />
