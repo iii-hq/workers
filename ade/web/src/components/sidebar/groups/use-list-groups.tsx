@@ -105,10 +105,11 @@ export function useListGroups({
   }: ConversationGroup & { chatGroup: ChatGroup }): GroupHeaderActions => {
     const chats = roots.map((node) => node.conversation)
     const pins = chats.filter((c) => pinned.has(c.id))
-    // Undo must leave previously settled chats alone.
+    // A heading under Settled acts only on the chats there. In the main
+    // list a partial group needs both actions, each with its own Undo.
     const all = members.get(chatGroup.id) ?? NO_CHATS
-    const open = all.filter((c) => !c.settled)
-    const reopen = open.length === 0
+    const open = shelf ? [] : all.filter((c) => !c.settled)
+    const settled = shelf ? chats : all.filter((c) => c.settled)
     return {
       onNewChat:
         onNewChat && ((folder?: string) => onNewChat(chatGroup, folder)),
@@ -117,17 +118,21 @@ export function useListGroups({
         : () => {
             for (const chat of pins.length > 0 ? pins : chats) onPin(chat.id)
           },
-      settle:
-        settle?.available && all.length > 0
-          ? {
-              reopen,
-              toggle: (keyboard) => {
-                const ids = (reopen ? all : open).map((c) => c.id)
-                const from = { keyboard, group: true }
-                if (reopen) settle.reopen(ids, from)
-                else settle.settle(ids, { ...from, order: awakeOrder() })
-              },
-            }
+      onSettle:
+        settle?.available && open.length > 0
+          ? (keyboard) =>
+              settle.settle(
+                open.map((c) => c.id),
+                { keyboard, group: true, order: awakeOrder() },
+              )
+          : undefined,
+      onReopen:
+        settle?.available && settled.length > 0
+          ? (keyboard) =>
+              settle.reopen(
+                settled.map((c) => c.id),
+                { keyboard, group: true },
+              )
           : undefined,
       onSnooze:
         !shelf && snooze?.available

@@ -53,7 +53,8 @@ export interface GroupHeaderActions {
   /** Absent when no new chat can be started from here. */
   onNewChat?: (folder?: string) => void
   onTogglePin?: () => void
-  settle?: { reopen: boolean; toggle: (keyboard: boolean) => void }
+  onSettle?: (keyboard: boolean) => void
+  onReopen?: (keyboard: boolean) => void
   onSnooze?: (to: { until?: number }, keyboard: boolean) => void
   onArchive: () => void
   onEdit: () => void
@@ -71,6 +72,7 @@ export function GroupHeader({
   narrow = false,
   status,
   pinned,
+  settled,
   folders,
   reorder,
   touch = false,
@@ -86,6 +88,8 @@ export function GroupHeader({
   status?: ReactNode
   /** One of its chats is pinned, so it stands under Pinned. */
   pinned: boolean
+  /** This heading is under Settled. */
+  settled: boolean
   /** The folders its chats run in, for a new one. */
   folders: readonly string[]
   reorder?: ReorderHandlers
@@ -122,6 +126,7 @@ export function GroupHeader({
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
       <Pressable
         aria-expanded={!collapsed}
+        aria-label={settled ? `${name}, settled, ${count}` : undefined}
         title={name}
         onClick={onToggle}
         className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
@@ -225,16 +230,20 @@ export function GroupHeader({
               {pinned ? 'Unpin group' : 'Pin group'}
             </ChatMenuItem>
           ) : null}
-          {actions.settle ? (
+          {actions.onSettle ? (
             <ChatMenuItem
-              onClick={(event) => actions.settle?.toggle(event.detail === 0)}
+              onClick={(event) => actions.onSettle?.(event.detail === 0)}
             >
-              {actions.settle.reopen ? (
-                <RotateCcw aria-hidden />
-              ) : (
-                <Check aria-hidden />
-              )}
-              {actions.settle.reopen ? 'Reopen group' : 'Settle group'}
+              <Check aria-hidden />
+              Settle group
+            </ChatMenuItem>
+          ) : null}
+          {actions.onReopen ? (
+            <ChatMenuItem
+              onClick={(event) => actions.onReopen?.(event.detail === 0)}
+            >
+              <RotateCcw aria-hidden />
+              Reopen group
             </ChatMenuItem>
           ) : null}
           <SnoozeMenuEntry onSnooze={actions.onSnooze} noun="group" />

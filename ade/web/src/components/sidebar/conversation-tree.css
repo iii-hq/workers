@@ -368,12 +368,34 @@
    clear and put the wash behind the row's hover and selection surfaces. */
 .conversation-tree > [data-group-color] {
   --group-wash: color-mix(in srgb, var(--group-tint) 8%, var(--sidebar));
+  /* Keep the sidebar's steps between hover, selection and pressed. A neutral
+     hover by itself would be almost the same shade as the group. */
+  --group-hover-ink: 2.5%;
+  --color-surface-hover: color-mix(
+    in oklab,
+    var(--group-wash),
+    var(--foreground) var(--group-hover-ink)
+  );
+  --color-surface-selected: color-mix(
+    in oklab,
+    var(--color-surface-hover),
+    var(--foreground) var(--state-step-1)
+  );
+  --color-surface-active: color-mix(
+    in oklab,
+    var(--color-surface-hover),
+    var(--foreground) var(--state-step-2)
+  );
   --color-ink-faint: color-mix(
     in oklab,
     var(--muted-foreground) 75%,
     var(--foreground)
   );
   --color-ink-ghost: var(--color-ink-faint);
+}
+
+:is(.dark, [data-theme="dark"]) .conversation-tree > [data-group-color] {
+  --group-hover-ink: 8%;
 }
 
 :where([data-group-color]) > [data-chat-group-header] {
@@ -388,6 +410,40 @@
 .conversation-group-rows[data-group-color] {
   background: var(--group-wash);
   box-shadow: 0 -1px var(--group-wash);
+  /* Small text needs more ink on the open row. Purple needs it on a
+     hovered draft too, where the yellow and the group colour meet. */
+  --group-merged: color-mix(
+    in oklab,
+    var(--color-merged) 75%,
+    var(--color-ink)
+  );
+  --group-work: color-mix(
+    in oklab,
+    var(--color-accent-ink) 75%,
+    var(--color-ink)
+  );
+  --group-warn: color-mix(
+    in oklab,
+    var(--color-warn-strong) 75%,
+    var(--color-ink)
+  );
+  --group-ok: color-mix(in oklab, var(--color-ok-strong) 75%, var(--color-ink));
+  --group-alert: color-mix(
+    in oklab,
+    var(--color-alert-strong) 75%,
+    var(--color-ink)
+  );
+}
+
+.conversation-group-rows[data-group-color] [data-row-variant] {
+  --color-merged: var(--group-merged);
+}
+
+.conversation-group-rows[data-group-color] [aria-current="page"] {
+  --color-accent-ink: var(--group-work);
+  --color-warn-strong: var(--group-warn);
+  --color-ok-strong: var(--group-ok);
+  --color-alert-strong: var(--group-alert);
 }
 
 .conversation-group-rows[data-group-end] {

@@ -1536,6 +1536,7 @@ export function ConversationSidebar({
               : undefined
           }
           pinned={lifted === true}
+          settled={group.shelf === 'settled'}
           folders={groupFolders(group)}
           reorder={
             !group.shelf && order.length > 1
