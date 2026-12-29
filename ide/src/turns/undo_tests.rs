@@ -804,18 +804,41 @@ fn only_a_file_that_is_known_to_be_new_is_removed() {
 }
 
 // Prevents: a file that somebody saved shortly before the turn removed as the turn's,
-// because a command moved it to where a tool had made one.
+// because a command moved it to where a tool had made one: from outside, from an ignored
+// place, or as a copy that kept the time, of which the original is gone.
 #[tokio::test]
 async fn a_file_from_shortly_before_the_turn_that_was_moved_here_stays() {
-    for ms in SAVED {
-        let turn = beside(ms).await;
+    for (ms, from, copied) in SAVED.into_iter().flat_map(|ms| {
+        [
+            (ms, "../precious.txt", false),
+            (ms, "ignored/precious.txt", false),
+            (ms, "../precious.txt", true),
+        ]
+    }) {
+        let turn = Turn::starts(0, |root| {
+            repository(root);
+            std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+            std::fs::create_dir(root.join("ignored")).unwrap();
+            std::fs::write(root.join(from), "precious\n").unwrap();
+            is_old(&root.join(from), ms);
+        })
+        .await;
         turn.tool("made.txt", "made\n").await;
-        let precious = turn.root.join("../precious.txt");
-        std::fs::rename(precious, turn.root.join("made.txt")).unwrap();
+        let (from, to) = (turn.root.join(from), turn.root.join("made.txt"));
+        if copied {
+            let written = std::fs::metadata(&from).unwrap().modified().unwrap();
+            std::fs::copy(&from, &to).unwrap();
+            let copy = std::fs::File::options().write(true).open(&to).unwrap();
+            copy.set_modified(written).unwrap();
+            std::fs::remove_file(&from).unwrap();
+        } else {
+            std::fs::rename(&from, &to).unwrap();
+        }
         turn.seen("made.txt", "modified").await;
-        assert_eq!(turn.undo("made.txt").await, "unavailable", "{ms} ms");
+        let case = format!("{ms} ms, {}, {copied}", from.display());
+        assert_eq!(turn.undo("made.txt").await, "unavailable", "{case}");
         let text = turn.read("made.txt");
-        assert_eq!(text.as_deref(), Some("precious\n"), "{ms} ms");
+        assert_eq!(text.as_deref(), Some("precious\n"), "{case}");
     }
 }
 
