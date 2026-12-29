@@ -198,7 +198,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
   const rows = useMemo(() => {
     if (!workers) return null
     const known = new Set(workers.map((worker) => worker.worker))
-    const unavailable = disabled
+    const unavailable: WorkerRow[] = disabled
       .filter((worker) => !known.has(worker) && worker !== 'console')
       .map((worker) => ({
         worker,
