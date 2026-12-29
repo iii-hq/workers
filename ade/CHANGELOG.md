@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -70,11 +72,9 @@
 
 ### Fixed
 
-- **No permission mode shows before it is known.** While the first read ran, and after it failed, the
-  composer showed "Manual", whatever the chat's mode was. It now says "Loading" and asks again until
-  `approval-gate` answers. A change that was refused, or that got no answer and doesn't hold, says so
-  in a line above the composer beside the mode that does. The default mode in Settings says "Loading"
-  too.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -109,6 +109,11 @@
   opened. A row whose arguments are not fetched either still shows the function id.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
+- **No permission mode shows before it is known.** While the first read ran, and after it failed, the
+  composer showed "Manual", whatever the chat's mode was. It now says "Loading" and asks again until
+  `approval-gate` answers. A change that was refused, or that got no answer and doesn't hold, says so
+  in a line above the composer beside the mode that does. The default mode in Settings says "Loading"
+  too.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
