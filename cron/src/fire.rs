@@ -125,6 +125,7 @@ pub enum Outcome {
     Quiet,
     /// The check found nothing to do. No prompt went to a chat.
     NothingToDo,
+    CheckFailed(String),
     Failed(String),
     /// The harness refused to make the call.
     Blocked(String),
@@ -295,9 +296,7 @@ fn at_its_time(agent: &AgentWork, definition: &Definition, scheduled_at: i64, no
 }
 
 impl Firing<'_> {
-    /// How the run went, and why its check failed, if it did.
-    pub async fn run(&self, bus: &dyn Bus) -> (Outcome, Option<String>) {
-        let mut check = None;
+    pub async fn run(&self, bus: &dyn Bus) -> Outcome {
         let work = async {
             match (&self.definition.target, self.authority) {
                 (Work::Function(target), None) => self.call(bus, target).await,
@@ -306,7 +305,7 @@ impl Firing<'_> {
                         .await
                 }
                 (Work::Agent { agent }, None) => {
-                    self.wake(bus, agent, &mut check, || Utc::now().timestamp_millis())
+                    self.wake(bus, agent, || Utc::now().timestamp_millis())
                         .await
                 }
                 (Work::Agent { .. }, Some(_)) => {
@@ -317,13 +316,12 @@ impl Firing<'_> {
         // The engine answers the connection that asked. When that one is
         // gone the answer is too, and the SDK would wait for it until the
         // run's timeout.
-        let outcome = tokio::select! {
+        tokio::select! {
             outcome = work => outcome,
             () = disconnected(bus) => Outcome::Interrupted(
                 "the connection to the engine was lost before the answer".to_string(),
             ),
-        };
-        (outcome, check)
+        }
     }
 
     fn timeout(&self) -> Duration {
@@ -387,13 +385,7 @@ impl Firing<'_> {
     /// waits for its turn when the run fails, under an id the harness answered,
     /// is then taken back, so that it does not run after all, together with
     /// those of later runs.
-    async fn wake(
-        &self,
-        bus: &dyn Bus,
-        agent: &AgentWork,
-        check: &mut Option<String>,
-        now: impl Fn() -> i64,
-    ) -> Outcome {
+    async fn wake(&self, bus: &dyn Bus, agent: &AgentWork, now: impl Fn() -> i64) -> Outcome {
         let mut time = Time {
             up: Instant::now() + self.timeout(),
             waited: false,
@@ -401,8 +393,14 @@ impl Firing<'_> {
         let mut context = None;
         let check_target = agent.check_function().filter(|_| !self.by_hand);
         if let Some(target) = check_target {
-            // Leave the agent at least half the run even if the check never answers.
+            // Reserve at least half the run for the agent.
             let patience = (self.timeout() / 2).min(Duration::from_secs(60));
+            let failed = |reason: &str| {
+                Outcome::CheckFailed(format!(
+                    "The check {} {reason}, so the agent was not started. Run now skips the check.",
+                    target.function_id
+                ))
+            };
             let call = bus.call(self.request(target, patience));
             match tokio::time::timeout(patience, call).await {
                 Ok(Ok(answer)) => {
@@ -418,13 +416,18 @@ impl Firing<'_> {
                         ));
                     }
                 }
-                Err(_) | Ok(Err(Error::Timeout)) => *check = Some("Timed out".into()),
+                Err(_) | Ok(Err(Error::Timeout)) => {
+                    return failed(&format!(
+                        "did not answer within {} s",
+                        patience.as_secs_f64()
+                    ));
+                }
                 Ok(Err(Error::Remote { code, .. }))
                     if code == "function_not_found" || code == "NOT_FOUND" =>
                 {
-                    *check = Some("Function not found".into());
+                    return failed("was not found");
                 }
-                Ok(Err(_)) => *check = Some("Function call failed".into()),
+                Ok(Err(_)) => return failed("failed"),
             }
         }
         let left = || time.up.duration_since(Instant::now());
@@ -1467,7 +1470,6 @@ mod tests {
         }
         .run(harness)
         .await
-        .0
     }
 
     fn checked() -> Definition {
@@ -1505,8 +1507,6 @@ mod tests {
             Ok(json!(0)),
             Ok(json!([false])),
             Ok(json!({ "run": "false", "context": 7 })),
-            Err("function_not_found"),
-            Err("invalid_request"),
         ] {
             let harness = Harness {
                 check,
@@ -1576,7 +1576,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_if_times_out_inside_the_run_and_leaves_time_to_send() {
+    async fn only_if_fails_before_sending_when_the_check_cannot_answer() {
+        for (code, reason) in [
+            ("function_not_found", "was not found"),
+            ("NOT_FOUND", "was not found"),
+            ("invalid_request", "failed"),
+        ] {
+            let harness = Harness {
+                check: Err(code),
+                ..Harness::with(&[])
+            };
+            assert_eq!(
+                run(&harness, &checked()).await,
+                Outcome::CheckFailed(format!(
+                    "The check acme::pending {reason}, so the agent was not started. Run now skips the check."
+                ))
+            );
+            assert_eq!(harness.calls.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_if_times_out_without_sending() {
         for (seconds, patience) in [(180, 60), (20, 10), (8, 4)] {
             let harness = Harness {
                 check_delay: Duration::from_secs(300),
@@ -1585,31 +1606,16 @@ mod tests {
             let mut saved = checked();
             saved.timeout_ms = seconds * 1000;
             let started = Instant::now();
-            let chat = chat_of(&saved, &Log::default(), Some("r1"));
-            let result = Firing {
-                definition: &saved,
-                chat: chat.as_deref(),
-                authority: None,
-                run_id: "r1",
-                scheduled_at: Utc::now().timestamp_millis(),
-                waited: false,
-                by_hand: false,
-                newer: &|_| None,
-                on_carried: &|_| (),
-            }
-            .run(&harness)
-            .await;
-            assert_eq!(result, (Outcome::Ok, Some("Timed out".into())));
-            harness.sent();
+            let result = run(&harness, &saved).await;
+            assert_eq!(
+                result,
+                Outcome::CheckFailed(format!(
+                    "The check acme::pending did not answer within {patience} s, so the agent was not started. Run now skips the check."
+                ))
+            );
             let calls = harness.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
             assert_eq!(calls[0].timeout, Duration::from_secs(patience));
-            assert_eq!(calls[1].function_id, HARNESS_STATUS_FN);
-            assert!(calls[1].timeout <= Duration::from_secs(seconds - patience) / 2);
-            let send = calls
-                .iter()
-                .find(|call| call.function_id == HARNESS_SEND_FN)
-                .unwrap();
-            assert!(send.timeout <= Duration::from_secs(seconds - patience));
             assert!(started.elapsed() <= Duration::from_secs(seconds));
         }
     }
@@ -2225,7 +2231,7 @@ mod tests {
             newer: &|_| None,
             on_carried: &|_| (),
         };
-        assert_eq!(waited.run(&harness).await.0, Outcome::Ok);
+        assert_eq!(waited.run(&harness).await, Outcome::Ok);
         let sent = harness.sent_but_for_the_time();
         assert_eq!(sent["message"], "Look at the failed runs");
         let told = harness.sent()["message"].to_string();
@@ -2305,7 +2311,7 @@ mod tests {
             newer: &|_| None,
             on_carried: &|carried| told.lock().unwrap().push(carried),
         };
-        assert_eq!(firing.run(&harness).await.0, Outcome::Ok);
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
         harness.sent();
         let told = told.into_inner().unwrap();
         let first = told[0].as_ref().unwrap();
@@ -2367,7 +2373,7 @@ mod tests {
             newer: &|_| None,
             on_carried: &|carried| told.lock().unwrap().push(carried),
         };
-        assert_eq!(firing.run(&harness).await.0, Outcome::Ok);
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
         let told = told.into_inner().unwrap();
         let waits: Vec<_> = told.iter().flatten().map(|it| it.tries).collect();
         assert_eq!(waits, [Some(2)]);
@@ -2482,7 +2488,7 @@ mod tests {
             on_carried: &|now| told.lock().unwrap().push(now.map(|it| it.reason)),
         };
         let began = Instant::now();
-        assert_eq!(firing.run(&harness).await.0, Outcome::Ok);
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
         assert!(began.elapsed() >= 5 * FOLLOW_EVERY);
         assert!(harness.taken_back().is_empty());
         let told = told.into_inner().unwrap();
@@ -2531,10 +2537,7 @@ mod tests {
                 planned + 40 * 60_000
             }
         };
-        assert_eq!(
-            firing.wake(&harness, agent, &mut None, now).await,
-            Outcome::Quiet
-        );
+        assert_eq!(firing.wake(&harness, agent, now).await, Outcome::Quiet);
         let calls = harness.calls.lock().unwrap();
         let first = calls[0].payload["message"].as_str().unwrap();
         let accepted = calls[1].payload["message"].as_str().unwrap();
@@ -2565,7 +2568,7 @@ mod tests {
                 newer: &|_| (began.elapsed() >= stop_after).then_some(why),
                 on_carried: &|_| (),
             };
-            assert_eq!(firing.run(&harness).await.0, Outcome::Failed(why.into()));
+            assert_eq!(firing.run(&harness).await, Outcome::Failed(why.into()));
             assert_eq!(
                 harness.calls.lock().unwrap().len(),
                 usize::from(!stop_after.is_zero())

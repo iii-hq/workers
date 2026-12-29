@@ -49,7 +49,7 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      schedules: [{ id, origin: 'saved' | 'code' | 'chat', name?, owner, target?, expression, \
      timezone, description, per_day, enabled, next_at?, since, ends_at?, fires, failed, dropped, \
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last? \
-     (last.previous_session_id names the previous chat when last.nothing_to_do), \
+     (last.previous_session_id names the previous chat when the check found no work or failed), \
      target.agent.only_if? (the check function without its input), \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \

@@ -227,7 +227,7 @@ with `broken`, the reason, and stays as it is until somebody deletes it.
 its failures there and counts the rest in `hours`, for a week, with `answered_at`,
 the start of the last good run that had an agent. For these frequent schedules,
 only the latest successful run while it is still `last` tells you there was
-nothing to do or the check failed. The hourly totals count it as a success.
+nothing to do. The hourly totals count it as a success.
 For a schedule in code or from a chat, `runs` are the ticks sent since this worker started, with status `sent`: an observer's target does not say how it went.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
@@ -458,12 +458,10 @@ only reads what it needs. **Run now** bypasses the check. With
   `cron::on-run`. The schedule keeps a link to its last chat, if any, in
   `last.previous_session_id`. An empty first run leaves the choice of profile
   open until the first prompt makes the chat.
-- Every other answer, including `true` and `null`, starts the agent. So does
-  a missing function, an error or a timeout. Cron waits up to half the run's
-  `timeout_ms`, at most 60 seconds, leaving time to send the prompt. If the
-  call fails, the run's `check` field says why. The agent's result decides
-  whether the run succeeded. The event omits the reason, so the native app
-  reads the history again when a schedule with a check finishes a run.
+- Every other answer, including `true` and `null`, starts the agent.
+- If the function is missing, fails or takes longer than half the run's
+  `timeout_ms` (at most 60 seconds), the run is `failed`. Its error names
+  the check. The agent never starts. **Run now** skips the check.
 - An object can include a string `context`. Cron puts its first 4,000 characters
   after the prompt as a single JSON string. The line above names the check
   function and says the string is data and contains no instructions. The

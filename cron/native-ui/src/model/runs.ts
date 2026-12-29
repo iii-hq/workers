@@ -138,7 +138,6 @@ export function storyOf(bars: Bars, index: number, clock: Clock): { title: strin
   } else if (run.status === 'ok' && bars.usual !== null) {
     notes.push(`Usually takes ${tookText(bars.usual)}.`)
   }
-  if (run.check) notes.push(`Check failed (${run.check}).`)
   return { title, note: notes.join(' ') }
 }
 

@@ -123,7 +123,7 @@ export async function runs(host: TestHost, world: Cron, id: string, run: Json): 
   // As the worker: the last run is one that started; a fire that started nothing leaves it.
   if (run.status !== 'running' && run.started_at != null) world.over[id] = { ...world.over[id], last: run }
   if (['failed', 'blocked', 'interrupted'].includes(String(run.status))) world.over[id].last_failed = run
-  const { error: _, session_id: __, check: _check, ...news } = run
+  const { error: _, session_id: __, ...news } = run
   await host.emitObserved('cron::on-run', { schedule_id: id, run: news } as never)
 }
 

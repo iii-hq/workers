@@ -219,18 +219,17 @@ describe('the list of saved schedules', () => {
     expect(openConversation).toHaveBeenCalledWith('cron-a')
   })
 
-  it('distinguishes an empty run from a check that failed and still started the agent', async () => {
+  it('distinguishes an empty run from a failed check', async () => {
     schedules = [
       row('a', { fires: 1, last: { status: 'ok', nothing_to_do: true } }),
-      row('b', { fires: 1, last: { status: 'ok', check: 'Timed out' } }),
+      row('b', { fires: 1, last: { status: 'failed', error: 'The check timed out. Run now skips the check.' } }),
     ]
     await render()
     const [a, b] = [...view.querySelectorAll('li')].map((li) => li.textContent ?? '')
     expect(a).toContain('Nothing to do')
     expect(a).not.toContain('Open its chat')
-    expect(b).toContain('Succeeded')
-    expect(b).toContain('Check failed (Timed out)')
-    expect(b).toContain('Open its chat')
+    expect(b).toContain('Failed')
+    expect(b).toContain('The check timed out. Run now skips the check.')
   })
 
   it('shows a fresh session even before a schedule is enabled', async () => {

@@ -433,10 +433,9 @@ export function useRuns(
     const current = untrack(runs)
     if (current) setRuns(withRunIn(current, event.run))
     if (event.run.status === 'running') return
-    // An event leaves out hourly counts and the reason a check failed.
+    // An event leaves out hourly counts and failure details.
     const saved = untrack(() => schedule(of))
-    const checked = saved?.target?.kind === 'agent' && saved.target.hasCheck
-    if ((saved && isDense(saved)) || checked || isUntold(event.run)) askAgain()
+    if ((saved && isDense(saved)) || isUntold(event.run)) askAgain()
   }
   runHandlers.add(add)
   onCleanup(() => {

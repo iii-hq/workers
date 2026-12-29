@@ -371,7 +371,7 @@ async fn a_busy_send_repeats_neither_the_check_nor_the_reset() {
             newer: &|_| None,
             on_carried: &|_| (),
         };
-        assert_eq!(firing.run(&harness).await, (Outcome::Quiet, None));
+        assert_eq!(firing.run(&harness).await, Outcome::Quiet);
         let calls = harness.calls.lock().unwrap();
         let steps: Vec<_> = calls
             .iter()

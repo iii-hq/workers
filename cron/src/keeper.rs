@@ -1662,8 +1662,8 @@ impl Keeper {
         entry.no_further.store(false, Ordering::SeqCst);
         let started = tokio::time::Instant::now();
         // Also of one that was saved before the limit, or by another worker.
-        let (outcome, check) = if let Err(refusal) = self.targets.check(&definition.target) {
-            (Outcome::Blocked(refusal.message), None)
+        let outcome = if let Err(refusal) = self.targets.check(&definition.target) {
+            Outcome::Blocked(refusal.message)
         } else {
             let authority = match &cause {
                 Cause::ByHand(Some(own)) => Some(own),
@@ -1688,7 +1688,6 @@ impl Keeper {
         };
         self.note_carried(entry, None);
         run.took_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-        run.check = check;
         run.quiet = outcome == Outcome::Quiet;
         if outcome == Outcome::NothingToDo {
             run.nothing_to_do = true;
@@ -1696,6 +1695,10 @@ impl Keeper {
         }
         (run.status, run.error) = match outcome {
             Outcome::Ok | Outcome::Quiet | Outcome::NothingToDo => (RunStatus::Ok, None),
+            Outcome::CheckFailed(why) => {
+                run.session_id = None;
+                (RunStatus::Failed, Some(why))
+            }
             Outcome::Failed(why) => (RunStatus::Failed, Some(why)),
             Outcome::Blocked(why) => (RunStatus::Blocked, Some(why)),
             Outcome::Interrupted(why) => (RunStatus::Interrupted, Some(why)),

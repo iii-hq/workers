@@ -1141,9 +1141,7 @@ async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() 
     let missing = checked("acme::missing");
     let keeper = start(&world).await;
     until("both ended", || {
-        [&id, &missing]
-            .iter()
-            .all(|id| log(&keeper, id).totals.ok == 1)
+        log(&keeper, &id).totals.ok == 1 && log(&keeper, &missing).totals.failed == 1
     })
     .await;
     let history = log(&keeper, &id);
@@ -1170,13 +1168,20 @@ async fn only_if_counts_as_a_good_fire_without_a_chat_and_run_now_bypasses_it() 
     })
     .await;
     let other = log(&keeper, &missing);
-    assert_eq!(other.runs[0].check.as_deref(), Some("Function not found"));
-    assert!(other.runs[0].error.is_none());
-    assert_eq!(world.calls_of("harness::send").len(), 1);
+    assert_eq!(other.runs[0].status, RunStatus::Failed);
+    assert!(other.runs[0].session_id.is_none());
+    assert!(
+        other.runs[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("acme::missing was not found")
+    );
+    assert!(world.calls_of("harness::send").is_empty());
     keeper.run_now(&id, None).await.unwrap();
     until("it ran by hand", || log(&keeper, &id).totals.ok == 2).await;
     assert_eq!(world.calls_of(SYNC).len(), 1);
-    assert_eq!(world.calls_of("harness::send").len(), 2);
+    assert_eq!(world.calls_of("harness::send").len(), 1);
     assert_eq!(log(&keeper, &id).fired, 1);
     keeper.shutdown();
 }

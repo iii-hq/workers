@@ -46,8 +46,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so and keeps its place, read mark and earlier question in the chat list. \
      Only a person can schedule an agent. Before each scheduled prompt, only_if calls a function \
-     allowed as a target. Only false or { run: false } ends the run without a chat (ok, counts \
-     toward max_fires). Errors and timeouts (half the run, at most 60 s) let the agent start. \
+     allowed as a target. Only false or { run: false } means nothing to do (ok, counts \
+     toward max_fires). Errors and timeouts (half the run, at most 60 s) fail the run before the agent starts. \
      The first 4000 characters of string context follow the prompt as one JSON string of data, \
      labelled with the check function, before any quiet request. Slash commands stay unchanged. \
      A scheduled message waits until its chat is free, including while a question or approval is open. This counts toward timeout_ms. \
@@ -98,19 +98,19 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
      when its agent found nothing to report, nothing_to_do: true when only_if ended an ok run \
-     before the agent started, check with the reason if only_if failed and the run went ahead, \
+     before the agent started, \
      skipped_by when somebody asked to skip it, and \
      waited_for when its model could not work (count fires, until the last one): 'limit' at its \
      usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \
      signed in there, 'unknown' for what only a newer worker knows; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. \
-     For those good runs only last on the schedule shows nothing_to_do or check. For \
+     For those good runs only last on the schedule shows nothing_to_do. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
      status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, \
      waited_for? } }. nothing_to_do means the check found no work and no agent started. Read \
-     cron::runs::list after the run for any check failure, even on success. One without \
+     cron::runs::list for the reason a run failed. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";

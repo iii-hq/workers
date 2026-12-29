@@ -28,8 +28,6 @@ describe('a run that found nothing', () => {
   it('says so, and one that found something does not', () => {
     const note = (more: object) => noteOf(answer([{ ...raw[0], ...more }]).runs[0], clock)
     expect(note({ nothing_to_do: true })).toBe('Nothing to do.')
-    const checked = barsOf(answer([{ ...raw[0], check: 'Timed out' }]), 1, clock, NOW)
-    expect(storyOf(checked, 0, clock).note).toContain('Check failed (Timed out)')
     expect(note({ quiet: true })).toBe('It found nothing to report.')
     expect(note({})).not.toMatch(/nothing/)
   })

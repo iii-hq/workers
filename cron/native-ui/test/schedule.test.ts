@@ -94,7 +94,7 @@ describe('a saved schedule', () => {
     expect(read(host, 'run-card').slice(0, 3)).toEqual(['Passed', '0.9 s', 'Asked for by hand. Usually takes 1.2 s.'])
   })
 
-  it('reads a failed check after a successful run event without reloading the page', async () => {
+  it('does not reread history after a successful run with a check', async () => {
     const target = { agent: { model: 'm', only_if: { function_id: 'acme::pending' } } }
     const world = cron({ over: { digest: { target } } })
     await schedule({ id: 'digest' }, world)
@@ -102,11 +102,9 @@ describe('a saved schedule', () => {
     await runs(host, world, 'digest', { ...run, status: 'running' })
     await host.tick(SECOND)
     expect(called(host, 'cron::runs::list')).toHaveLength(1)
-    await runs(host, world, 'digest', { ...run, status: 'ok', took_ms: 900, check: 'Timed out' })
-    expect(read(host, 'run-note').join('')).not.toContain('Check failed')
+    await runs(host, world, 'digest', { ...run, status: 'ok', took_ms: 900 })
     await host.tick(SECOND)
-    expect(called(host, 'cron::runs::list')).toHaveLength(2)
-    expect(read(host, 'run-note').join('')).toContain('Check failed (Timed out)')
+    expect(called(host, 'cron::runs::list')).toHaveLength(1)
     expect(called(host, 'cron::schedules::list')).toHaveLength(1)
   })
 

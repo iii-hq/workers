@@ -68,7 +68,7 @@ export function OnlyIf({
           <Field
             label="Check function"
             htmlFor={`${id}-function`}
-            hint={error ?? 'Only false or {"run": false} leaves the chat alone. If the check fails, the agent runs.'}
+            hint={error ?? 'False or {"run": false} means no work. A failed check stops the run. Run now skips it.'}
           >
             <Selector
               id={`${id}-function`}

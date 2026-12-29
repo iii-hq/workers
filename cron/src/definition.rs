@@ -162,7 +162,7 @@ pub struct AgentWork {
     #[schemars(with = "bool")]
     pub quiet: Option<bool>,
     /// Before a scheduled run, ask this function whether to start the agent.
-    /// Only false or { "run": false } leaves the chat alone.
+    /// Only false or { "run": false } means nothing to do. A failed check stops the run.
     /// An update that omits this keeps the existing check. Null removes it.
     #[serde(
         default,

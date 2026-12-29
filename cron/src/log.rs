@@ -176,7 +176,7 @@ pub struct Run {
     /// The chat it went to, for a schedule that starts an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// On an empty `last`, the most recent chat used before it.
+    /// On a `last` without a prompt, the most recent chat used before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_session_id: Option<String>,
     /// Its agent found nothing to report, and the schedule asked it to say so.
@@ -186,9 +186,6 @@ pub struct Run {
     /// The check said there was nothing to do. No agent was started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_do: bool,
-    /// Why the check failed. The agent was asked to run anyway.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub check: Option<String>,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
@@ -280,7 +277,6 @@ impl Run {
             previous_session_id: None,
             quiet: false,
             nothing_to_do: false,
-            check: None,
             late: false,
             count: None,
             until: None,
@@ -655,7 +651,9 @@ impl Log {
         // An empty run has no chat. Keep the link on the schedule even when
         // the run that used it has fallen out of history or was counted by hour.
         let mut latest = run.clone();
-        if latest.nothing_to_do {
+        if latest.nothing_to_do
+            || (latest.status == RunStatus::Failed && latest.session_id.is_none())
+        {
             latest.previous_session_id = self.latest.as_ref().and_then(|last| {
                 last.session_id
                     .as_ref()
@@ -828,18 +826,13 @@ mod tests {
             let worked = Run {
                 started_at: Some(2000),
                 session_id: Some("cron-s1".into()),
-                check: Some("Timed out".into()),
                 ..ended("worked", 2000, RunStatus::Ok)
             };
             log.end(worked, one_by_one);
-            assert_eq!(
-                log.latest.as_ref().unwrap().check.as_deref(),
-                Some("Timed out")
-            );
             log.end(empty(3000), one_by_one);
             log.end(empty(4000), one_by_one);
             let last = log.latest.as_ref().unwrap();
-            assert!(last.nothing_to_do && last.session_id.is_none() && last.check.is_none());
+            assert!(last.nothing_to_do && last.session_id.is_none());
             assert_eq!(last.previous_session_id.as_deref(), Some("cron-s1"));
             assert_eq!(log.newest_chat(|_| true), Some("cron-s1"));
             if one_by_one {
@@ -848,6 +841,15 @@ mod tests {
                 assert!(log.runs.is_empty());
                 assert_eq!((log.hours[0].ok, log.hours[0].answered_at), (4, Some(2000)));
             }
+            log.end(
+                ended("no check answer", 5000, RunStatus::Failed),
+                one_by_one,
+            );
+            assert_eq!(
+                log.latest.as_ref().unwrap().previous_session_id.as_deref(),
+                Some("cron-s1")
+            );
+            assert!(log.runs[0].session_id.is_none());
         }
     }
 

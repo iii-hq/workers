@@ -67,7 +67,6 @@ export interface Schedule extends Timing {
     error?: string
     quiet?: boolean
     nothingToDo?: boolean
-    check?: string
     chat?: string
     previousChat?: string
   }
@@ -119,7 +118,6 @@ function readLast(value: unknown): Schedule['last'] {
     error: asText(raw?.error),
     quiet: raw?.quiet === true,
     nothingToDo: raw?.nothing_to_do === true,
-    check: asText(raw?.check),
     chat: asText(raw?.session_id),
     previousChat: asText(raw?.previous_session_id),
   }
@@ -376,9 +374,8 @@ export function runWords(schedule: Schedule): string {
     return `${passed === 1 ? 'One time has' : `${passed} times have`} passed; it runs once when its model can work again`
   }
   if (!schedule.last) return 'Has not run yet'
-  const { status, error, quiet, nothingToDo, check } = schedule.last
+  const { status, error, quiet, nothingToDo } = schedule.last
   if (nothingToDo) return 'Nothing to do'
   const words = quiet ? 'Last run had nothing to report' : (RUN_WORDS[status] ?? `Last run: ${status}`)
-  const result = error ? `${words}: ${error}` : words
-  return check ? `${result} · Check failed (${check})` : result
+  return error ? `${words}: ${error}` : words
 }

@@ -248,9 +248,6 @@ function SavedRow({
                 {status === 'ok' && result ? result : (RUN_LABELS[status] ?? status)}
               </Badge>
             ) : null}
-            {status && status !== 'running' && last?.check ? (
-              <Badge variant="warn">Check failed ({last.check})</Badge>
-            ) : null}
             {chat && open ? (
               <button type="button" className="cron-saved-link" onClick={() => open(chat)}>
                 {schedule.chat ? 'Open its chat' : 'Open its latest chat'}
