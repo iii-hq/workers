@@ -32,7 +32,8 @@ let seen: RunningVersions
 
 function Probe({ enabled }: { enabled: boolean }) {
   seen = useRunningVersions(enabled)
-  useStageIcon(seen)
+  // A test page always counts as a development page.
+  useStageIcon({ ...seen, devPage: false })
   return null
 }
 const mount = (enabled: boolean) =>

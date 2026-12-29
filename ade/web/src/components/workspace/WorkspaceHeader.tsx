@@ -187,7 +187,7 @@ export function WorkspaceHeader({
  hairline along its foot separates it from the page — an inset
  shadow, so the active tab paints over it and opens into the page.
  Dark: the bar is a step lighter than the canvas; no line. */}
-      <header className="learn-iii-menu-bar relative isolate hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
+      <header className="learn-iii-menu-bar @container relative isolate hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-sidebar px-3 font-inter text-foreground [--chrome-edge:var(--border)] dark:[--chrome-edge:color-mix(in_oklab,var(--foreground)_10%,var(--sidebar))] shadow-[inset_0_-1px_0_var(--chrome-edge)] sm:grid">
         <div className="flex h-full min-w-0 items-end gap-1">
           <BrandMark versions={versions} className="self-center" spread />
           <TabStrip

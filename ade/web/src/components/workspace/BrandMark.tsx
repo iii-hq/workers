@@ -23,7 +23,10 @@ export function BrandMark({
 }: {
   versions: RunningVersions
   className?: string
-  /** Colour the whole corner of the bar around the mark, not only the mark. */
+  /**
+   * Colour the whole corner around the mark, not only the mark. For a bar 48px
+   * high that is an `@container`.
+   */
   spread?: boolean
 }) {
   const stage = releaseStage(versions)
@@ -48,16 +51,17 @@ export function BrandMark({
       className={cn(
         'flex h-8 shrink-0 items-center gap-2 text-(--stage-ink)',
         spread
-          ? 'me-1.5 ps-1.5 lg:me-6'
+          ? 'me-1.5 ps-1.5 @5xl:me-6'
           : 'relative overflow-hidden rounded-md px-2',
         className,
       )}
     >
+      {/* 48px high on a phone too: smaller, its bright part is behind the word. */}
       <span
         aria-hidden
         className={cn(
-          'pointer-events-none absolute inset-y-0 start-0',
-          spread ? 'stage-spread -z-1 w-36 lg:w-56' : 'end-0',
+          'pointer-events-none absolute start-0 top-0 h-12',
+          spread ? 'stage-spread -z-1 w-20 @5xl:w-56' : 'end-0',
         )}
       >
         <StageArt art={stageArt(stage)} />
@@ -65,11 +69,11 @@ export function BrandMark({
       <span className="relative flex">
         <Wordmark appearance="live" tone="inverse" className={MARK} />
       </span>
-      {/* In a narrow window the tabs need the room: the colours stay. */}
+      {/* In a narrow bar the tabs need the room: the colours stay. */}
       <span
         className={cn(
           'relative text-xs font-medium',
-          spread && 'max-lg:sr-only',
+          spread && '@max-5xl:sr-only',
         )}
       >
         {stageLabel(stage)}
