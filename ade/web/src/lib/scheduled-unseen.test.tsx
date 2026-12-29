@@ -73,6 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const root of roots) act(() => root.unmount())
   roots.length = 0
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -167,5 +168,19 @@ it('keeps other chats unread when the scheduled list is full', () => {
   expect(stored()).toBe(JSON.stringify(full))
   expect(reader.state()).toBe('unread')
   reader.show(chat('done', 30), true)
+  expect(reader.state()).toBe('read')
+})
+
+it('keeps a finding in this tab when storage fills up', () => {
+  const reader = tab()
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+  reader.show(chat('working', 20))
+  reader.show(chat('done', 30))
+  reader.show(chat('working', 40))
+  reader.show(chat('done', 50, { previous: 30, through: 50 }))
+  expect(reader.state()).toBe('unread')
+  reader.show(chat('done', 50), true)
   expect(reader.state()).toBe('read')
 })

@@ -38,20 +38,27 @@ function finishes(raw: string | null): Finishes {
   return map
 }
 
-function read(key: string, fallback: string | null): string | null {
+// A full store can still be read. Keep a failed write in this tab until
+// the stored value actually changes.
+type Snapshot = { stored: string | null; value: string | null }
+
+function read(key: string, prior?: Snapshot): Snapshot {
   try {
-    return window.localStorage.getItem(key)
+    const stored = window.localStorage.getItem(key)
+    return prior && prior.stored === stored ? prior : { stored, value: stored }
   } catch {
-    return fallback
+    return prior ?? { stored: null, value: null }
   }
 }
 
-function write(key: string, value: string | null) {
+function write(key: string, prior: Snapshot, value: string | null): Snapshot {
+  if (value === prior.value) return prior
   try {
     if (value === null) window.localStorage.removeItem(key)
     else window.localStorage.setItem(key, value)
+    return { stored: value, value }
   } catch {
-    // With storage disabled or full, keep the marks in this tab.
+    return { stored: prior.stored, value }
   }
 }
 
@@ -170,13 +177,16 @@ function updateFinishes(
 
 function load() {
   return {
-    plain: read(FINISHED_UNSEEN_KEY, null),
-    scheduled: read(SCHEDULED_UNSEEN_KEY, null),
+    plain: read(FINISHED_UNSEEN_KEY),
+    scheduled: read(SCHEDULED_UNSEEN_KEY),
   }
 }
 
 function unread(marks: ReturnType<typeof load>) {
-  return new Set([...ids(marks.plain), ...finishes(marks.scheduled).keys()])
+  return new Set([
+    ...ids(marks.plain.value),
+    ...finishes(marks.scheduled.value).keys(),
+  ])
 }
 
 /** The list's green check is per browser and shared across its tabs. */
@@ -195,28 +205,30 @@ export function useFinishedUnseen(
       // stored even though this tab has yet to receive the storage event.
       const plain = read(FINISHED_UNSEEN_KEY, marks.current.plain)
       const dated = read(SCHEDULED_UNSEEN_KEY, marks.current.scheduled)
-      const times = finishes(dated)
+      const times = finishes(dated.value)
       if (event?.key === SCHEDULED_UNSEEN_KEY) {
-        mergeFinishes(times, finishes(marks.current.scheduled), event)
+        mergeFinishes(times, finishes(marks.current.scheduled.value), event)
       }
       const next = new Set(
-        nextFinishedUnseen(ids(plain), before, conversations, visible),
+        nextFinishedUnseen(ids(plain.value), before, conversations, visible),
       )
       updateFinishes(times, next, before, conversations, visible)
       const entries = [...times].map(([id, dates]) => [
         id,
         [...dates].sort((a, b) => a - b),
       ])
-      const saved = {
-        plain: next.size ? JSON.stringify([...next]) : null,
-        scheduled: times.size
-          ? JSON.stringify(Object.fromEntries(entries))
-          : null,
+      marks.current = {
+        plain: write(
+          FINISHED_UNSEEN_KEY,
+          plain,
+          next.size ? JSON.stringify([...next]) : null,
+        ),
+        scheduled: write(
+          SCHEDULED_UNSEEN_KEY,
+          dated,
+          times.size ? JSON.stringify(Object.fromEntries(entries)) : null,
+        ),
       }
-      if (saved.plain !== plain) write(FINISHED_UNSEEN_KEY, saved.plain)
-      if (saved.scheduled !== dated)
-        write(SCHEDULED_UNSEEN_KEY, saved.scheduled)
-      marks.current = saved
       const all = new Set([...next, ...times.keys()])
       setUnseen((current) => (sameIds(current, all) ? current : all))
     }
