@@ -3,7 +3,8 @@
  * or anything a worker names. The links are in the session's metadata
  * (`linked_items`), so a chat's row and its panel read them from the
  * conversation they already have; writing goes through the harness, which
- * keeps two writers from losing each other's link.
+ * keeps two writers from losing each other's link. How the items stand is the
+ * harness's to say (`harness::links`).
  */
 import {
   type PullRequestRef,
@@ -18,6 +19,9 @@ import type { Conversation } from '@/types/chat'
 export const LINKED_ITEMS_KEY = 'linked_items'
 export const LINK_FUNCTION_ID = 'harness::link'
 export const UNLINK_FUNCTION_ID = 'harness::unlink'
+export const LINKS_FUNCTION_ID = 'harness::links'
+/** Says which items of a chat to read again, never how they stand. */
+export const LINKS_CHANGED_FUNCTION_ID = 'harness::links::on-changed'
 
 const STATES = ['open', 'draft', 'merged', 'closed'] as const
 export type LinkedItemCategory = (typeof STATES)[number]
@@ -122,17 +126,53 @@ function parseItem(raw: unknown): LinkedItem | null {
   }
 }
 
-/** The chat's linked items, each once, in the order they were linked. */
-export function linkedItems(
-  conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
-): LinkedItem[] {
-  const list = conversation?.sessionMetadata?.[LINKED_ITEMS_KEY]
+function parseItems(list: unknown): LinkedItem[] {
   const items = new Map<string, LinkedItem>()
   for (const entry of Array.isArray(list) ? list : []) {
     const item = parseItem(entry)
     if (item && !items.has(item.id)) items.set(item.id, item)
   }
   return [...items.values()]
+}
+
+/**
+ * The chat's linked items, each once, in the order they were linked: what the
+ * metadata says of them.
+ */
+export function linkedItems(
+  conversation: Pick<Conversation, 'sessionMetadata'> | null | undefined,
+): LinkedItem[] {
+  return parseItems(conversation?.sessionMetadata?.[LINKED_ITEMS_KEY])
+}
+
+/** The chat's linked items with how they stand, as the harness read them. */
+export async function readLinkedItems(
+  sessionId: string,
+): Promise<LinkedItem[]> {
+  const client = await getIiiClient()
+  const answer = await client.call<{ items?: unknown } | null>(
+    LINKS_FUNCTION_ID,
+    { session_id: sessionId },
+  )
+  return parseItems(answer?.items)
+}
+
+/**
+ * `items` of the metadata with what was `read` of them. The metadata says what
+ * is linked: one that was only read is not, and one nobody read stays as it is.
+ */
+export function withReadings(
+  items: LinkedItem[],
+  read: readonly LinkedItem[],
+): LinkedItem[] {
+  if (read.length === 0) return items
+  const readings = new Map(read.map((item) => [item.id, item]))
+  return items.map((item) => {
+    const reading = readings.get(item.id)
+    if (!reading) return item
+    const { title = item.title, state = item.state, stack } = reading
+    return { ...item, title, state, stack }
+  })
 }
 
 export const isPullRequest = (item: LinkedItem) => item.kind === 'pull_request'

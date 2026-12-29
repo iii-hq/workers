@@ -9,6 +9,7 @@ import {
   linkedItems,
   linkHolder,
   readLinkInput,
+  withReadings,
 } from './linked-items'
 
 const pr = {
@@ -40,6 +41,28 @@ describe('linkedItems', () => {
     expect(items[1].state).toEqual({ category: 'open', name: 'In review' })
     expect(linkedItems({ sessionMetadata: { linked_items: 'x' } })).toEqual([])
     expect(linkedItems(null)).toEqual([])
+  })
+
+  it('puts what was read over the items, and links nothing by it', () => {
+    const state = { category: 'open', name: 'In review' }
+    const stack = { id: 'acme/shop:till', size: 3, position: 2 }
+    const old = { ...pr, id: 'old', title: 'Old', state, stack }
+    const named = read(pr, { ...pr, id: 'mine', title: 'Mine' }, old)
+    expect(withReadings(named, [])).toBe(named)
+    const [first, mine, last, ...more] = withReadings(
+      named,
+      read(
+        { ...pr, title: 'Fix the till', state, stack },
+        { ...pr, id: 'mine', state },
+        { ...pr, id: 'unlinked', state },
+      ),
+    )
+    expect(first).toEqual({ ...named[0], title: 'Fix the till', state, stack })
+    // Nobody read a title there: the one given by hand stays.
+    expect(mine).toEqual({ ...named[1], state })
+    // Nothing was read of it: it stays as it is.
+    expect(last).toEqual(named[2])
+    expect(more).toEqual([])
   })
 
   it('gives an item once, however often the metadata has it', () => {

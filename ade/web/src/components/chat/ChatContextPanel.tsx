@@ -84,6 +84,7 @@ import { useChecksOfEach } from '@/hooks/use-checks'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useGhRunner } from '@/hooks/use-gh-runner'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
 import {
@@ -149,7 +150,6 @@ import {
   isPageOf,
   LINKED_PR_LIMIT,
   linkErrorText,
-  linkedItems,
   linkedPullRequests,
   linkHolder,
   newestOpenFirst,
@@ -542,13 +542,11 @@ export function ChatContextPanel({
           },
     [fromEngine, conversation.messages],
   )
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversations,
-  )
-  const linked = useMemo(
-    () => linkedItems({ sessionMetadata: linkMetadata }),
-    [linkMetadata],
+  // Read again when a turn ends, which the status tells.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversations),
+    active,
+    conversation.status,
   )
   const namedLinks = useMemo<LinkRow[]>(
     () =>
