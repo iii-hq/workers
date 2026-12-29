@@ -100,6 +100,8 @@ export interface ExecRecords {
   clear(): void
 }
 
+type Edit = (rows: ExecRecord[]) => ExecRecord[]
+
 export function useExecRecords(
   host: Host,
   sandboxId: string | null,
@@ -118,15 +120,17 @@ export function useExecRecords(
   useEffect(() => {
     recordsRef.current = records
   }, [records])
+  const pending = useRef<{ key: string; edits: Edit[] } | null>(null)
+  const active = useRef<string | null>(null)
   const saveTimer = useRef<number | null>(null)
 
   const flush = useCallback(
-    (key: string) => {
+    (key: string, rows = recordsRef.current) => {
       host.iii
         .call('state::set', {
           scope: RECORDS_SCOPE,
           key,
-          value: recordsRef.current.slice(-MAX_RECORDS),
+          value: rows.slice(-MAX_RECORDS),
         })
         .catch(() => {
           /* persistence is best-effort; the in-memory timeline stands */
@@ -135,34 +139,31 @@ export function useExecRecords(
     [host],
   )
 
-  // Load on select; the cleanup flushes a pending debounce for the sandbox
-  // being left. On return, merge into the timeline still on screen.
+  // The returned history wins, with just the edits made while reading it.
   useEffect(() => {
     if (!sandboxId) return
-    let cancelled = false
+    active.current = sandboxId
+    const edits = pending.current?.key === sandboxId ? pending.current.edits : []
+    const read = { key: sandboxId, edits }
+    pending.current = read
+    setLoaded(false)
     host.iii
       .call('state::get', { scope: RECORDS_SCOPE, key: sandboxId })
       .then((value) => {
-        // value IS the stored array (no { value } wrapper) — see header.
-        if (!cancelled) {
-          // Merge, never replace: records appended while this load was
-          // pending are the newest and win on id collision.
-          setRecords((pending) => {
-            const stored = parseRecords(value)
-            const pendingIds = new Set(pending.map((r) => r.id))
-            return [
-              ...stored.filter((r) => !pendingIds.has(r.id)),
-              ...pending,
-            ].slice(-MAX_RECORDS)
-          })
-          setLoaded(true)
-        }
+        if (active.current !== sandboxId || pending.current !== read) return
+        const merged = edits.reduce((rows, apply) => apply(rows), parseRecords(value))
+        if (edits.length) flush(sandboxId, merged)
+        pending.current = null
+        setRecords(merged)
+        setLoaded(true)
       })
       .catch(() => {
-        if (!cancelled) setLoaded(true)
+        if (active.current !== sandboxId || pending.current !== read) return
+        pending.current = null
+        setLoaded(true)
       })
     return () => {
-      cancelled = true
+      active.current = null
       if (saveTimer.current !== null) {
         window.clearTimeout(saveTimer.current)
         saveTimer.current = null
@@ -180,28 +181,31 @@ export function useExecRecords(
     }, SAVE_DEBOUNCE_MS)
   }, [flush, sandboxId])
 
+  const edit = useCallback(
+    (apply: Edit) => {
+      if (!sandboxId || active.current !== sandboxId) return
+      setRecords(apply)
+      if (pending.current) pending.current.edits.push(apply)
+      else scheduleSave()
+    },
+    [sandboxId, scheduleSave],
+  )
+
   const append = useCallback(
     (record: ExecRecord) => {
-      setRecords((prev) => [...prev, record].slice(-MAX_RECORDS))
-      scheduleSave()
+      edit((rows) => [...rows.filter((row) => row.id !== record.id), record].slice(-MAX_RECORDS))
     },
-    [scheduleSave],
+    [edit],
   )
 
   const update = useCallback(
     (id: string, patch: Partial<ExecRecord>) => {
-      setRecords((prev) =>
-        prev.map((r) => (r.id === id ? { ...r, ...patch, id: r.id } : r)),
-      )
-      scheduleSave()
+      edit((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch, id } : row)))
     },
-    [scheduleSave],
+    [edit],
   )
 
-  const clear = useCallback(() => {
-    setRecords([])
-    scheduleSave()
-  }, [scheduleSave])
+  const clear = useCallback(() => edit(() => []), [edit])
 
   return { records, loaded, append, update, clear }
 }

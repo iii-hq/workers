@@ -350,6 +350,34 @@ describe('createFleetStore', () => {
     expect(h.pending()).toHaveLength(0)
   })
 
+  it('confirms a fleet change during the return read before unlocking actions', async () => {
+    const h = makeHarness()
+    h.responses.set(LIST_FN, () => ({ sandboxes: [{ sandbox_id: 'a' }] }))
+    h.store.start()
+    await h.flush()
+    h.store.stop()
+    let finishCatalog!: () => void
+    const catalog = new Promise<void>((resolve) => { finishCatalog = resolve })
+    h.responses.set(CATALOG_FN, () => catalog)
+    h.store.start()
+    await h.flush()
+    let finishList!: () => void
+    const list = new Promise<void>((resolve) => { finishList = resolve })
+    h.responses.set(LIST_FN, async () => {
+      await list
+      return { sandboxes: [] }
+    })
+    h.store.applyFleetEvent({ kind: 'fleet', daemon_absent: false, sandboxes: [] })
+    finishCatalog()
+    await h.flush()
+    expect(h.store.getState()).toMatchObject({ fresh: false, sandboxes: [] })
+    expect(h.calls.filter((fn) => fn === LIST_FN)).toHaveLength(3)
+    finishList()
+    await h.flush()
+    expect(h.store.getState()).toMatchObject({ fresh: true, sandboxes: [] })
+    h.store.stop()
+  })
+
   it('applies pushed fleet events without a read-back and re-reads runtimes debounced', async () => {
     const h = makeHarness()
     h.store.start()

@@ -127,8 +127,9 @@ export function FilesTab({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['/']))
   const [treeError, setTreeError] = useState<string | null>(null)
   const [file, setFile] = useState<FileView | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState<{ path: string; text: string } | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const fileRequest = useRef(0)
   const [saving, setSaving] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [pattern, setPattern] = useState('')
@@ -159,10 +160,18 @@ export function FilesTab({
     [host, sandboxId],
   )
 
+  const openDirs = useRef(expanded)
   useEffect(() => {
-    if (!sandbox.stopped) loadDir('/')
+    openDirs.current = expanded
+  }, [expanded])
+  useEffect(() => {
+    setSaving(false)
+    if (!sandbox.stopped) {
+      for (const path of openDirs.current) loadDir(path)
+    }
     return () => {
       generation.current += 1
+      fileRequest.current += 1
     }
   }, [loadDir, sandbox.stopped])
 
@@ -181,11 +190,15 @@ export function FilesTab({
 
   const openFile = useCallback(
     (path: string) => {
-      setEditing(false)
+      const request = ++fileRequest.current
+      setDraft(null)
+      setSaving(false)
+      setSaveError(null)
       setFile(null)
       host.iii
         .call('sandbox::fs::read', { sandbox_id: sandboxId, path })
         .then((value) => {
+          if (request !== fileRequest.current) return
           const rec = asRecord(value)
           const size = typeof rec?.size === 'number' ? rec.size : 0
           // Inline UTF-8 body, or a StreamChannelRef object / nothing —
@@ -196,13 +209,9 @@ export function FilesTab({
             setFile({ kind: 'binary', path, size })
           }
         })
-        .catch((err: unknown) =>
-          setFile({
-            kind: 'error',
-            path,
-            message: errorMessage(err),
-          }),
-        )
+        .catch((err: unknown) => {
+          if (request === fileRequest.current) setFile({ kind: 'error', path, message: errorMessage(err) })
+        })
     },
     [host, sandboxId],
   )
@@ -268,30 +277,30 @@ export function FilesTab({
       .finally(() => setSearching(false))
   }
 
-  const save = () => {
-    if (!fresh || !file || file.kind !== 'text') return
+  const save = async () => {
+    if (!fresh || saving || file?.kind !== 'text' || !draft || draft.path !== file.path) return
+    const request = fileRequest.current
+    const target = { sandbox_id: sandboxId, path: draft.path }
     setSaving(true)
-    host.iii
-      .call('sandbox::fs::write', {
-        sandbox_id: sandboxId,
-        path: file.path,
-        content: draft,
-      })
-      .then(() => {
-        setEditing(false)
-        openFile(file.path)
-      })
-      .catch((err: unknown) =>
-        setFile({
-          kind: 'error',
-          path: file.path,
-          message: errorMessage(err),
-        }),
-      )
-      .finally(() => setSaving(false))
+    setSaveError(null)
+    try {
+      const latest = asRecord(await host.iii.call('sandbox::fs::read', target))
+      if (request !== fileRequest.current) return
+      if (latest?.content !== file.content) {
+        setSaveError('The file changed. Copy your draft and reopen the file before saving.')
+        return
+      }
+      await host.iii.call('sandbox::fs::write', { ...target, content: draft.text })
+      if (request === fileRequest.current) openFile(target.path)
+    } catch (error) {
+      if (request === fileRequest.current) setSaveError(errorMessage(error))
+    } finally {
+      if (request === fileRequest.current) setSaving(false)
+    }
   }
 
   const download = (path: string) => {
+    const request = fileRequest.current
     setDownloading(true)
     host.iii
       .call(
@@ -304,6 +313,7 @@ export function FilesTab({
         { timeoutMs: 60_000 },
       )
       .then((value) => {
+        if (request !== fileRequest.current) return
         const result = parseExecResult(value)
         if (result.exit_code !== 0) {
           throw new Error(result.stderr || `base64 exited ${result.exit_code}`)
@@ -318,13 +328,9 @@ export function FilesTab({
         // Deferred: a synchronous revoke can abort the download mid-flight.
         window.setTimeout(() => URL.revokeObjectURL(url), 0)
       })
-      .catch((err: unknown) =>
-        setFile({
-          kind: 'error',
-          path,
-          message: errorMessage(err),
-        }),
-      )
+      .catch((err: unknown) => {
+        if (request === fileRequest.current) setFile({ kind: 'error', path, message: errorMessage(err) })
+      })
       .finally(() => setDownloading(false))
   }
 
@@ -447,9 +453,9 @@ export function FilesTab({
           </code>
           <span className="cr-page-faint">{formatBytes(file.size)}</span>
           <span className="cr-page-actions-gap" />
-          {editing ? (
+          {draft?.path === file.path ? (
             <>
-              <Button variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
+              <Button variant="ghost" size="sm" onClick={() => setDraft(null)} disabled={saving}>
                 cancel
               </Button>
               <Button variant="primary" size="sm" onClick={save} disabled={!fresh || saving}>
@@ -462,8 +468,8 @@ export function FilesTab({
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  setDraft(file.content)
-                  setEditing(true)
+                  setSaveError(null)
+                  setDraft({ path: file.path, text: file.content })
                 }}
               >
                 edit
@@ -480,10 +486,12 @@ export function FilesTab({
             </>
           )}
         </div>
-        {editing ? (
+        {draft && saveError ? <StatusPanel variant="alert" role="alert" headline={saveError} /> : null}
+        {draft?.path === file.path ? (
           <CodeEditor
-            value={draft}
-            onChange={setDraft}
+            readOnly={saving}
+            value={draft.text}
+            onChange={(text) => setDraft((current) => current?.path === file.path ? { ...current, text } : current)}
             language="plaintext"
             className="cr-page-file-editor"
             aria-label={`edit ${file.path}`}
