@@ -28,15 +28,19 @@ fn apply_deferred_contract_updates_after_append(
 }
 
 /// The `post_call_refused` hook for a held call: `result` is its holder's
-/// refusal, or that of a hook asked once the holder released it.
-fn tell_refused(
+/// refusal, or that of a hook asked once the holder released it. One that ran
+/// was not refused.
+async fn ask_refused(
     deps: &Deps,
     record: &crate::types::turn::TurnRecord,
     call_id: &str,
     checkpoint: &crate::types::turn::CallCheckpoint,
     by: crate::hooks::RefusedBy,
-    result: &crate::call::ResultData,
+    result: &mut crate::call::ResultData,
 ) {
+    if checkpoint.ran {
+        return;
+    }
     let function_id = checkpoint.function_id.as_deref().unwrap_or_default();
     let namespace =
         crate::clients::engine::resolve_namespace(function_id, checkpoint.namespace.as_deref());
@@ -45,7 +49,8 @@ fn tell_refused(
     let held_by = held_by.filter(|_| by == crate::hooks::RefusedBy::Holder);
     let call = (call_id, function_id, namespace.as_str(), arguments);
     deps.hooks
-        .tell_post_call_refused(record, call, (by, held_by), result);
+        .run_post_call_refused(deps, record, call, (by, held_by), result)
+        .await;
 }
 
 /// Settle a pending call and resume the parked turn.
@@ -104,8 +109,11 @@ pub async fn resolve(
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
-            let refusal = (delivered.is_error && checkpoint.held_by.is_some() && !checkpoint.ran)
-                .then(|| delivered.clone());
+            if delivered.is_error && checkpoint.held_by.is_some() {
+                let holder = crate::hooks::RefusedBy::Holder;
+                let id = &req.function_call_id;
+                ask_refused(deps, &record, id, &checkpoint, holder, &mut delivered).await;
+            }
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -125,11 +133,6 @@ pub async fn resolve(
                     Some(&Value::Object(origin)),
                 )
                 .await?;
-            if let Some(refusal) = refusal {
-                let holder = crate::hooks::RefusedBy::Holder;
-                let id = &req.function_call_id;
-                tell_refused(deps, &record, id, &checkpoint, holder, &refusal);
-            }
             apply_deferred_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &req.function_call_id,
@@ -172,10 +175,12 @@ pub async fn resolve(
             } else {
                 None
             };
-            if let Some(data) =
+            if let Some(mut data) =
                 crate::call::old_gate_refusal(&function_id, &namespace, &implicit, gate)
             {
-                let refusal = (!checkpoint.ran).then(|| data.clone());
+                let rule = crate::hooks::RefusedBy::Rule;
+                let id = &req.function_call_id;
+                ask_refused(deps, &record, id, &checkpoint, rule, &mut data).await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
@@ -197,11 +202,6 @@ pub async fn resolve(
                         Some(&origin),
                     )
                     .await?;
-                if let Some(refusal) = refusal {
-                    let rule = crate::hooks::RefusedBy::Rule;
-                    let id = &req.function_call_id;
-                    tell_refused(deps, &record, id, &checkpoint, rule, &refusal);
-                }
                 apply_deferred_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &req.function_call_id,
@@ -264,7 +264,9 @@ pub async fn resolve(
                             &function_id,
                         );
                     }
-                    let refusal = (!checkpoint.ran).then(|| data.clone());
+                    let hook = crate::hooks::RefusedBy::Hook;
+                    let id = &req.function_call_id;
+                    ask_refused(deps, &record, id, &checkpoint, hook, &mut data).await;
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
                     let message = AgentMessage::FunctionResult(FunctionResultMessage {
@@ -285,11 +287,6 @@ pub async fn resolve(
                             Some(&Value::Object(origin)),
                         )
                         .await?;
-                    if let Some(refusal) = refusal {
-                        let hook = crate::hooks::RefusedBy::Hook;
-                        let id = &req.function_call_id;
-                        tell_refused(deps, &record, id, &checkpoint, hook, &refusal);
-                    }
                     apply_deferred_contract_updates_after_append(
                         &mut record.function_contract_ledger,
                         &req.function_call_id,

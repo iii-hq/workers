@@ -89,19 +89,22 @@ pub async fn handle(
         let held = record
             .as_ref()
             .is_some_and(|rec| rec.options.keeps_to_folder());
-        let data = call::denied_result_with_hint(&req.call.function_id, held, None, &[]);
+        let mut data = call::denied_result_with_hint(&req.call.function_id, held, None, &[]);
         if let Some(rec) = &record {
-            deps.hooks.tell_post_call_refused(
-                rec,
-                (
-                    &req.call.id,
-                    &req.call.function_id,
-                    &namespace,
-                    &req.call.arguments,
-                ),
-                (crate::hooks::RefusedBy::Rule, None),
-                &data,
-            );
+            deps.hooks
+                .run_post_call_refused(
+                    deps,
+                    rec,
+                    (
+                        &req.call.id,
+                        &req.call.function_id,
+                        &namespace,
+                        &req.call.arguments,
+                    ),
+                    (crate::hooks::RefusedBy::Rule, None),
+                    &mut data,
+                )
+                .await;
         }
         return Ok(result_response(
             &req.call.id,
@@ -161,22 +164,25 @@ pub async fn handle(
                 );
             }
             PreCallOutcome::Deny(reason) => {
-                let data = call::ResultData {
+                let mut data = call::ResultData {
                     content: vec![ContentBlock::text(reason.clone())],
                     is_error: true,
                     details: serde_json::json!({ "error": "hook_denied", "message": reason }),
                 };
-                deps.hooks.tell_post_call_refused(
-                    rec,
-                    (
-                        &req.call.id,
-                        &req.call.function_id,
-                        &namespace,
-                        &req.call.arguments,
-                    ),
-                    (crate::hooks::RefusedBy::Hook, None),
-                    &data,
-                );
+                deps.hooks
+                    .run_post_call_refused(
+                        deps,
+                        rec,
+                        (
+                            &req.call.id,
+                            &req.call.function_id,
+                            &namespace,
+                            &req.call.arguments,
+                        ),
+                        (crate::hooks::RefusedBy::Hook, None),
+                        &mut data,
+                    )
+                    .await;
                 return Ok(result_response(
                     &req.call.id,
                     &req.call.function_id,

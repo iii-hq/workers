@@ -4982,6 +4982,65 @@ async fn a_refused_call_is_told_with_who_refused_it() {
     assert_eq!(by_holder[0]["turn_id"], "t1");
 }
 
+/// Prevents: a hook's note that never reaches the model, or that turns the
+/// refusal into something else, and one that answers a person's no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_may_say_something_about_a_refused_call() {
+    let note = "Note from the hook `test::hook`: Ask for a draft first.";
+    let says = json!({ "decision": "continue", "target": "test::hook",
+        "mutations": { "note": "Ask for a draft first." } });
+    let mut hooks = json!({ "turn_functions": { "allow": ["*"], "deny": ["test::hold"] } });
+    hooks[REFUSED] = says.clone();
+    let request = serde_json::from_value(json!({ "session_id": "s", "call": {
+        "id": "c_1", "function_id": "test::hold", "arguments": {} } }))
+    .unwrap();
+    let (answer, ..) = Box::pin(run_on_fake_engine(
+        json!({}),
+        json!([]),
+        None,
+        hooks,
+        |deps| async move {
+            json!(
+                crate::functions::function_call::handle(&deps, request)
+                    .await
+                    .unwrap()
+            )
+        },
+    ))
+    .await;
+    assert_eq!(answer["is_error"], true);
+    let read = answer["content"].to_string();
+    assert!(read.contains(note), "{answer}");
+
+    let (_, calls, _) = Box::pin(run_on_fake_engine(
+        json!({ "call_hold": held_call() }),
+        json!([]),
+        None,
+        json!({ REFUSED: says }),
+        |deps| async move {
+            let request = crate::functions::function_resolve::FunctionResolveRequest {
+                content: Some(vec![ContentBlock::text("The person said no.")]),
+                is_error: Some(true),
+                ..resolve_request("call_hold", "deliver")
+            };
+            crate::deferred::resolve(&deps, request).await.unwrap();
+        },
+    ))
+    .await;
+    let appended = calls
+        .iter()
+        .find(|(function, _)| function == "session::append");
+    let message = &appended.expect("the refusal is stored").1["message"];
+    assert_eq!(message["is_error"], true);
+    let content = message["content"].as_array().unwrap();
+    assert_eq!(content[0]["text"], "The person said no.");
+    assert_eq!(
+        content.len(),
+        1,
+        "a person's no is the last word: {content:?}"
+    );
+}
+
 /// Prevents: a worktree the agent made that nobody hears of, during a step or
 /// after an approval.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

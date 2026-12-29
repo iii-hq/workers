@@ -176,9 +176,9 @@ hook_points! {
     PostCallRefused => HookSpec {
         function_id: ON_POST_CALL_REFUSED_FN,
         name: "post_call_refused",
-        answers: &[],
+        answers: &[HookAnswer::Mutate],
         fail_closed: false,
-        description: "Hook: after a function call of an iii conversation was refused: by the turn's own rules, by a pre-call hook, or by whoever held it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments } and `refusal` { by: rule | hook | holder, held_by?, reason }.",
+        description: "Synchronous hook: after a function call of an iii conversation was refused: by the turn's own rules, by a pre-call hook, or by whoever held it. May tell the model something about it with mutations.note, such as what to try instead or that it may ask again: the note stands below the refusal, under the hook's name. The call stays refused, and another one is judged like any call. No note is added when whoever held the call refused it, such as a person who said no: the turn does not wait then. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments } and `refusal` { by: rule | hook | holder, held_by?, reason }; the harness gets back the merged outcome { decision, note? }.",
         input_format: schema_value::<CallRefusedInput>,
     },
     PostCallBatch => HookSpec {

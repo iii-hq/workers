@@ -15,7 +15,12 @@
   `harness::hook::on-post-turn-failed` hears of a turn that failed or was
   stopped, with the reason and the failure's code, and
   `harness::hook::on-post-call-refused` of a call that did not run, with who
-  refused it. Both only watch.
+  refused it. The first only watches.
+- **A hook may say something about a refused call.** An observer of
+  `harness::hook::on-post-call-refused` may answer `mutations.note`: what to do
+  instead, or that the agent may ask again. The model reads it below the
+  refusal, under the hook's name. The call stays refused, and a person's no
+  gets no note.
 - **`harness::hooks::list` names the other events too.** Settings, skills,
   projects, a file or a worktree that changed, a question for the person and
   more, with the function to observe and whether a worker here announces it.

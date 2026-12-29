@@ -2725,12 +2725,21 @@ async fn finish_step(
                 let functions = deps.functions().await;
                 let did_you_mean =
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
-                let data = call::denied_result_with_hint(
+                let mut data = call::denied_result_with_hint(
                     &call.function_id,
                     record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
                     &call::permitted_namespaces(&call.function_id, &policy, &functions),
                 );
+                deps.hooks
+                    .run_post_call_refused(
+                        deps,
+                        &record,
+                        (&call.id, &call.function_id, &namespace, &call.arguments),
+                        (crate::hooks::RefusedBy::Rule, None),
+                        &mut data,
+                    )
+                    .await;
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -2745,12 +2754,6 @@ async fn finish_step(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
-                );
-                deps.hooks.tell_post_call_refused(
-                    &record,
-                    (&call.id, &call.function_id, &namespace, &call.arguments),
-                    (crate::hooks::RefusedBy::Rule, None),
-                    &data,
                 );
                 mark_done(&mut record, &call.id, &entry_id);
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3079,13 +3082,16 @@ async fn finish_step(
             };
             let refusal =
                 match call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate) {
-                    Some(data) => {
-                        deps.hooks.tell_post_call_refused(
-                            &record,
-                            (&call.id, &call.function_id, &namespace, call_args),
-                            (crate::hooks::RefusedBy::Rule, None),
-                            &data,
-                        );
+                    Some(mut data) => {
+                        deps.hooks
+                            .run_post_call_refused(
+                                deps,
+                                &record,
+                                (&call.id, &call.function_id, &namespace, call_args),
+                                (crate::hooks::RefusedBy::Rule, None),
+                                &mut data,
+                            )
+                            .await;
                         Some(data)
                     }
                     None => {
@@ -3186,6 +3192,15 @@ async fn finish_step(
                             &call.function_id,
                         );
                     }
+                    deps.hooks
+                        .run_post_call_refused(
+                            deps,
+                            &record,
+                            (&call.id, &call.function_id, &namespace, &trusted_call_args),
+                            (crate::hooks::RefusedBy::Hook, None),
+                            &mut data,
+                        )
+                        .await;
                     let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                     append_function_result(
                         &session,
@@ -3200,12 +3215,6 @@ async fn finish_step(
                         &mut record.function_contract_ledger,
                         &call.id,
                         Vec::new(),
-                    );
-                    deps.hooks.tell_post_call_refused(
-                        &record,
-                        (&call.id, &call.function_id, &namespace, &trusted_call_args),
-                        (crate::hooks::RefusedBy::Hook, None),
-                        &data,
                     );
                     mark_done(&mut record, &call.id, &entry_id);
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;

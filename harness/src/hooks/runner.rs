@@ -49,6 +49,8 @@ pub(super) struct HookMutations {
     text: Option<String>,
     /// pre_subagent: text added to the task.
     append_task: Option<String>,
+    /// post_call_refused: what the model reads below the refusal.
+    note: Option<String>,
     /// post_call: `fs_scope.root`, the session's new working directory.
     fs_scope_root: Option<String>,
     annotations: Map<String, Value>,
@@ -116,6 +118,9 @@ pub struct HookChainOutcome {
     /// on-pre-subagent: what the chain added to the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_task: Option<String>,
+    /// on-post-call-refused: what the model reads below the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,36 +436,51 @@ impl HookRegistry {
     }
 
     /// `post_call_refused`. `call`: its id, function, namespace and arguments;
-    /// `result` is what the model reads in place of one.
-    pub(crate) fn tell_post_call_refused(
+    /// `result` is what the model reads in place of one, and gets what the
+    /// observers have to say about it. It stays a refusal. Whoever held the call
+    /// has the last word, a person most of all: the observers only hear of that.
+    pub(crate) async fn run_post_call_refused(
         &self,
+        deps: &crate::deps::Deps,
         record: &TurnRecord,
         (call_id, function_id, namespace, arguments): (&str, &str, &str, &Value),
         (by, held_by): (super::RefusedBy, Option<&str>),
-        result: &crate::call::ResultData,
+        result: &mut crate::call::ResultData,
     ) {
         let point = HookPoint::PostCallRefused;
-        self.tell(point, &record.session_id, || {
-            let mut input = self.call_hook_input(
-                point,
+        if !self.judges(point, &record.session_id) {
+            return;
+        }
+        let last_word = by == super::RefusedBy::Holder;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        input["refusal"] = json!(super::CallRefusal {
+            by,
+            held_by: held_by.map(str::to_string),
+            // What the model reads: a side chat's values are masked there.
+            reason: ContentBlock::join_text(&crate::side_chat::consult::mask::result(
                 record,
-                record.step,
-                call_id,
-                function_id,
-                namespace,
-                arguments,
-            );
-            input["refusal"] = json!(super::CallRefusal {
-                by,
-                held_by: held_by.map(str::to_string),
-                // What the model reads: a side chat's values are masked there.
-                reason: ContentBlock::join_text(&crate::side_chat::consult::mask::result(
-                    record,
-                    &result.content,
-                )),
-            });
-            input
+                &result.content,
+            )),
         });
+        if last_word {
+            self.tell(point, &record.session_id, || input);
+            return;
+        }
+        let asked = self.call_point(point, input);
+        let told = crate::turn_loop::unless_stopped(deps, &record.turn_id, asked).await;
+        if let Some(note) = told.flatten().and_then(|outcome| outcome.note) {
+            result
+                .content
+                .push(ContentBlock::text(format!("\n\n{note}")));
+        }
     }
 
     /// `post_model_switch`, watched only: nothing waits for its observers.
@@ -1266,14 +1286,8 @@ pub(crate) async fn run_chain(
         HookPoint::PostModelSwitch
         | HookPoint::PostFolderChange
         | HookPoint::PostGenerate
-        | HookPoint::PostCallRefused
         | HookPoint::PostTurnFailed => {
-            let of_call = |key: &str| input["call"][key].as_str().unwrap_or_default();
-            let call = (of_call("namespace"), of_call("function_id"));
             for binding in &bindings {
-                if point == HookPoint::PostCallRefused && !concerns(binding, &[call]) {
-                    continue;
-                }
                 let _ = invoke(invoker, binding, input.clone()).await;
             }
             HookChainOutcome::default()
@@ -1282,6 +1296,7 @@ pub(crate) async fn run_chain(
             chain_pre_call(invoker, bindings, input, resume_after.as_deref()).await
         }
         HookPoint::PostCall => chain_post_call(invoker, &bindings, input).await,
+        HookPoint::PostCallRefused => chain_post_call_refused(invoker, &bindings, input).await,
         HookPoint::PostCallBatch => chain_post_call_batch(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
         HookPoint::PreMessageShown => chain_pre_message_shown(invoker, &bindings, input).await,
@@ -1325,6 +1340,41 @@ async fn chain_post_session_start(
         }
     }
     outcome
+}
+
+/// The most a hook's note on a refused call adds to what the model reads.
+const NOTE_CHARS: usize = 2_000;
+
+/// Each note under the name of its hook, so the model does not take it for the
+/// refusal's own words. The call is refused already: nothing else counts.
+async fn chain_post_call_refused(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let of_call = |key: &str| input["call"][key].as_str().unwrap_or_default();
+    let call = (of_call("namespace"), of_call("function_id"));
+    let mut notes: Vec<String> = Vec::new();
+    for binding in bindings {
+        if !concerns(binding, &[call]) {
+            continue;
+        }
+        let answer = invoke(invoker, binding, input.clone()).await;
+        let HookOutcome::Continue(HookMutations {
+            note: Some(note), ..
+        }) = answer
+        else {
+            continue;
+        };
+        if !note.trim().is_empty() {
+            let note: String = note.trim().chars().take(NOTE_CHARS).collect();
+            notes.push(format!("Note from the hook `{}`: {note}", binding.target));
+        }
+    }
+    HookChainOutcome {
+        note: (!notes.is_empty()).then(|| notes.join("\n\n")),
+        ..HookChainOutcome::default()
+    }
 }
 
 async fn chain_post_call_batch(
@@ -1726,6 +1776,8 @@ fn settle(point: &str, binding: &HookBinding, result: Result<Value, String>) -> 
         Some("append_task")
     } else if point == HookPoint::PreMessageShown.input_name() {
         Some("text")
+    } else if point == HookPoint::PostCallRefused.input_name() {
+        Some("note")
     } else {
         None
     };
@@ -1858,6 +1910,7 @@ fn parse_mutations(value: &Value) -> HookMutations {
             .get("append_task")
             .and_then(Value::as_str)
             .map(str::to_string);
+        muts.note = m.get("note").and_then(Value::as_str).map(str::to_string);
         muts.arguments = m.get("arguments").cloned();
         if let Some(c) = m.get("content") {
             muts.content = serde_json::from_value(c.clone()).ok();
@@ -2615,6 +2668,47 @@ mod tests {
         let ran = [("default", "shell::exec"), ("default", "coder::write")];
         assert!(concerns(&on("lint", Some("coder::*")), &ran));
         assert!(!concerns(&on("mail", Some("email::*")), &ran));
+    }
+
+    /// Prevents: a hook's words read as the refusal's own, a hook that is not
+    /// asked about this function heard, and one that fails taken for a note.
+    #[tokio::test]
+    async fn a_note_on_a_refused_call_stands_under_its_hooks_name() {
+        let says = |note: Value| Ok(json!({ "mutations": { "note": note } }));
+        let long = "x".repeat(NOTE_CHARS + 1);
+        let invoker = Scripted::new(&[
+            ("tips", says(json!(" Ask for a draft first. "))),
+            ("empty", says(json!("  "))),
+            ("odd", says(json!(7))),
+            ("deny", Ok(json!({ "decision": "deny", "reason": "No." }))),
+            ("broken", Err("down".into())),
+            ("mail", says(json!("Not about this call."))),
+            ("long", says(json!(long))),
+        ]);
+        let on = |target: &str, functions: Option<&str>| HookBinding {
+            functions: functions.map(|glob| vec![glob.to_string()]),
+            ..binding(target, 0)
+        };
+        let ask = |observers: Vec<HookBinding>| {
+            let mut input = call_input("shell::exec", json!({}));
+            input["point"] = json!("post_call_refused");
+            run_chain(HookPoint::PostCallRefused, &invoker, observers, input)
+        };
+        let quiet = ["empty", "odd", "deny", "broken"].map(|target| on(target, None));
+        assert_eq!(ask(quiet.to_vec()).await, HookChainOutcome::default());
+
+        let mut observers = vec![on("tips", None), on("mail", Some("email::*"))];
+        observers.extend(quiet);
+        observers.push(on("long", Some("shell::*")));
+        let outcome = ask(observers).await;
+        assert_eq!(outcome.decision, ChainDecision::Continue);
+        let short = "x".repeat(NOTE_CHARS);
+        assert_eq!(
+            outcome.note,
+            Some(format!(
+                "Note from the hook `tips`: Ask for a draft first.\n\nNote from the hook `long`: {short}"
+            ))
+        );
     }
 
     #[tokio::test]
