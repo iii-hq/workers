@@ -116,7 +116,13 @@ def test_the_shared_case_tables_run_memory_consolidate(
     assert "memory-consolidate" not in payload["source_changed"]
 
 
-@pytest.mark.parametrize("path", ["browser/tests/golden/schemas/browser.render-html.json"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "browser/tests/golden/schemas/browser.render-html.json",
+        "mcp-client/tests/fixtures/server_with_an_app.json",
+    ],
+)
 def test_what_the_app_picture_test_reads_of_others_runs_harness(
     path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
