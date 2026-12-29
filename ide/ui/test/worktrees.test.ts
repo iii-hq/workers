@@ -3,7 +3,19 @@
    page's tsconfig (DOM only) type-checks `src`. */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Host } from '@iii-dev/console-ui'
@@ -29,6 +41,21 @@ let repo: string
 async function withBranch(branch: string): Promise<{ list: WorktreeList; path: string }> {
   const wt = await createWorktree(host, await listWorktrees(host, repo), branch)
   return { list: await listWorktrees(host, wt.path), path: wt.path }
+}
+
+/** The worker cuts long output off: here lists of files, after three names. */
+function cutAfterThree(): [Host, () => number, () => number] {
+  let calls = 0
+  let longest = 0
+  const call = async (fn: string, payload: { args?: string[] }) => {
+    const out = await host.iii.call<{ stdout: string }>(fn, payload)
+    if (!payload.args?.includes('-v')) return out
+    calls++
+    longest = Math.max(longest, payload.args.join(' ').length)
+    const kept = `${out.stdout.split('\0').slice(0, 3).join('\0')}\0`
+    return kept.length >= out.stdout.length ? out : { ...out, stdout: `${kept}H ä`, stdout_truncated: true }
+  }
+  return [{ iii: { call } } as unknown as Host, () => calls, () => longest]
 }
 
 beforeEach(() => {
@@ -291,6 +318,171 @@ describe('worktrees', () => {
     sh(embedded, 'commit', '-q', '-m', 'add tool')
     const embeddedWt = embeddedList.worktrees.find((entry) => entry.path === embedded)!
     await expect(checkRemovable(host, embeddedList, embeddedWt, false)).rejects.toThrow(/has submodule repositories$/)
+  })
+
+  describe.each(['--skip-worktree', '--assume-unchanged'])('a file git was told to overlook with %s', (flag) => {
+    const made = async () => {
+      const { list, path } = await withBranch('feat/quiet')
+      const wt = list.worktrees.find((entry) => entry.path === path)!
+      return {
+        path,
+        check: () => checkRemovable(host, list, wt, false),
+        remove: (f = false) => removeWorktree(host, list, wt, f),
+      }
+    }
+
+    it('is named before it goes, once it is changed', async () => {
+      const { path, check, remove } = await made()
+      sh(path, 'update-index', flag, 'base.txt', 'sub/keep')
+      // Nothing is lost with a file that is as it was committed, or not there.
+      rmSync(join(path, 'sub', 'keep'))
+      await expect(check()).resolves.toBeUndefined()
+
+      appendFileSync(join(path, 'base.txt'), 'my own setting\n')
+      expect(sh(path, 'status', '--porcelain')).toBe('')
+      const index = readFileSync(sh(path, 'rev-parse', '--git-path', 'index'))
+      await expect(remove()).rejects.toMatchObject({
+        dirty: true,
+        message: 'repo.feat-quiet has changed files git was told to overlook (base.txt)',
+      })
+      expect(readFileSync(join(path, 'base.txt'), 'utf8')).toBe('base\nmy own setting\n')
+      expect(readFileSync(sh(path, 'rev-parse', '--git-path', 'index')).equals(index)).toBe(true)
+
+      writeFileSync(join(path, 'wip.txt'), 'wip\n')
+      await expect(check()).rejects.toThrow(
+        'repo.feat-quiet has uncommitted changes and changed files git was told to overlook (base.txt)',
+      )
+      await remove(true)
+      expect(existsSync(path)).toBe(false)
+    })
+
+    it('is named when a folder is in its place, or it was never committed', async () => {
+      const { path, check } = await made()
+      sh(path, 'update-index', flag, 'base.txt')
+      rmSync(join(path, 'base.txt'))
+      mkdirSync(join(path, 'base.txt'))
+      writeFileSync(join(path, 'base.txt', 'mine'), 'mine\n')
+      expect(sh(path, 'status', '--porcelain')).toBe('')
+      await expect(check()).rejects.toThrow(/has changed files git was told to overlook \(base\.txt\)$/)
+      rmSync(join(path, 'base.txt'), { recursive: true })
+      await expect(check()).resolves.toBeUndefined()
+
+      writeFileSync(join(path, '1:new *.txt'), 'mine\n')
+      sh(path, 'add', '-N', '1:new *.txt')
+      sh(path, 'update-index', flag, '1:new *.txt')
+      expect(sh(path, 'status', '--porcelain')).toBe('')
+      await expect(check()).rejects.toThrow(/has changed files git was told to overlook \(1:new \*\.txt\)$/)
+    })
+
+    it('is asked about on a branch without a commit too', async () => {
+      const { path, check } = await made()
+      sh(path, 'update-index', flag, 'base.txt')
+      sh(path, 'checkout', '-q', '--orphan', 'fresh')
+      appendFileSync(join(path, 'base.txt'), 'my own setting\n')
+      await expect(check()).rejects.toMatchObject({
+        dirty: true,
+        message: expect.stringMatching(/uncommitted changes and changed files git was told to overlook \(base\.txt\)$/),
+      })
+    })
+
+    it('is compared without writing the index', async () => {
+      const { path, check } = await made()
+      sh(path, 'config', 'diff.autoRefreshIndex', 'false')
+      sh(path, 'update-index', flag, 'base.txt')
+      const index = sh(path, 'rev-parse', '--git-path', 'index')
+      // Its time is another than the index has, which git would put right.
+      utimesSync(join(path, 'sub', 'keep'), 1, 1)
+      const before = readFileSync(index)
+      await expect(check()).resolves.toBeUndefined()
+      expect(readFileSync(index).equals(before)).toBe(true)
+    })
+
+    it.each(['LITERAL', 'NOGLOB', 'ICASE', 'GLOB'])(
+      'is found with GIT_%s_PATHSPECS around the worker',
+      async (kind) => {
+        for (const name of ['A', 'b', 'c', 'd/e']) {
+          mkdirSync(join(repo, name, '..'), { recursive: true })
+          writeFileSync(join(repo, name), 'as committed\n')
+        }
+        sh(repo, 'add', '-A')
+        sh(repo, 'commit', '-q', '-m', 'names')
+        const { list, path } = await withBranch('feat/env')
+        const wt = list.worktrees.find((entry) => entry.path === path)!
+        sh(path, 'update-index', flag, 'sub/keep')
+        writeFileSync(join(path, 'sub', 'keep'), 'my own\n')
+        env[`GIT_${kind}_PATHSPECS`] = '1'
+        try {
+          const [cut] = cutAfterThree()
+          for (const by of [host, cut]) {
+            await expect(checkRemovable(by, list, wt, false)).rejects.toThrow(/told to overlook \(sub\/keep\)$/)
+          }
+        } finally {
+          delete env[`GIT_${kind}_PATHSPECS`]
+        }
+      },
+    )
+
+    it('is found in a repository whose list of files is too long for one call', async () => {
+      const long = `long/${'folder/'.repeat(40)}file`
+      const names = [long, 'a[1]/deep/x*', ':odd/in/f', 'back\\slash', 'c d', 'ä/x', 'ä/y', 'z']
+      for (const name of names) {
+        mkdirSync(join(repo, name, '..'), { recursive: true })
+        writeFileSync(join(repo, name), 'as committed\n')
+      }
+      sh(repo, 'add', '-A')
+      sh(repo, 'commit', '-q', '-m', 'names')
+      const { list, path } = await withBranch('feat/big')
+      const wt = list.worktrees.find((entry) => entry.path === path)!
+      const [cut, calls, longest] = cutAfterThree()
+      await expect(checkRemovable(cut, list, wt, false)).resolves.toBeUndefined()
+      expect(calls()).toBeLessThan(6)
+      expect(longest()).toBeLessThan(32_767)
+      for (const name of names) {
+        sh(path, '--literal-pathspecs', 'update-index', flag, name)
+        writeFileSync(join(path, name), 'my own\n')
+        await expect(checkRemovable(cut, list, wt, false)).rejects.toThrow(
+          `repo.feat-big has changed files git was told to overlook (${name})`,
+        )
+        writeFileSync(join(path, name), 'as committed\n')
+        sh(path, '--literal-pathspecs', 'update-index', flag.replace('--', '--no-'), name)
+      }
+      // In a folder that no commit has.
+      mkdirSync(join(path, 'mine'))
+      writeFileSync(join(path, 'mine', 'key'), 'mine\n')
+      sh(path, 'add', '-N', 'mine/key')
+      sh(path, 'update-index', flag, 'mine/key')
+      await expect(checkRemovable(cut, list, wt, false)).rejects.toThrow(/told to overlook \(mine\/key\)$/)
+    })
+  })
+
+  it('asks when the list of files cannot be read to its end', async () => {
+    for (const name of ['ä1', 'ä2', 'ä3', 'ä4', 'ä5']) writeFileSync(join(repo, name), 'x\n')
+    sh(repo, 'add', '-A')
+    sh(repo, 'commit', '-q', '-m', 'names')
+    const { list, path } = await withBranch('feat/far')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    await expect(checkRemovable(cutAfterThree()[0], list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-far has more files than can be checked for changes git was told to overlook',
+    })
+  })
+
+  it('removes a sparse checkout without asking about the files it leaves out', async () => {
+    commit(repo, 'a.txt', 'a\n', 'a')
+    const { list, path } = await withBranch('feat/sparse')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    sh(path, 'sparse-checkout', 'set', '--no-cone', '/*', '!/a.txt')
+    expect(existsSync(join(path, 'a.txt'))).toBe(false)
+    expect(sh(path, 'ls-files', '-v')).toContain('S a.txt')
+    await expect(checkRemovable(host, list, wt, false)).resolves.toBeUndefined()
+    // One it does have is still asked about.
+    sh(path, 'update-index', '--assume-unchanged', 'base.txt')
+    appendFileSync(join(path, 'base.txt'), 'my own setting\n')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toThrow(/told to overlook \(base\.txt\)$/)
+    sh(path, 'update-index', '--no-assume-unchanged', 'base.txt')
+    sh(path, 'checkout', '-q', 'base.txt')
+    await removeWorktree(host, list, wt)
+    expect(existsSync(path)).toBe(false)
   })
 
   it('puts the branch back when a hook rejects the squash commit', async () => {

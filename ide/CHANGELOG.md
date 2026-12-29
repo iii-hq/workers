@@ -284,6 +284,13 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **Removing a worktree names the changed files git was told to overlook.** A
+  tracked file marked with `git update-index --skip-worktree` or
+  `--assume-unchanged`, a common way to keep a setting of one's own out of
+  every commit, is missing from `git status`. So the page removed a worktree
+  with such a change in it without a question, and the change was gone. It now
+  stands in the question with everything else that would be lost. A marked
+  file that is unchanged, or that a sparse checkout leaves out, raises none.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
