@@ -63,8 +63,7 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
     live.write("http.yaml", "host: 127.0.0.1\nport: 0\n");
     live.worker("secrets", &[]);
     live.worker("http", &["--config", "http.yaml"]);
-    let own_log = live.project().join("oauth.log");
-    live.run_with(env!("CARGO_BIN_EXE_oauth").as_ref(), &[], &own_log);
+    live.run(env!("CARGO_BIN_EXE_oauth").as_ref(), &[]);
     let person = live.client("iii-cli:call");
     let email = live.client("email");
     live.until(&person, "secrets::list", |_| true).await;
@@ -182,36 +181,31 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
     assert_eq!(provider.revoked().len(), 1);
     let gone = call(&email, ids::GET_TOKEN, mail).await;
     assert_eq!(refused(gone), codes::NEEDS_SIGN_IN);
+}
 
-    // Somebody edits the settings by hand and types a key into the wrong line. `oauth` keeps the old ones, and doesn't
-    // repeat it.
-    let file = settings_file(&live.project());
-    let text = std::fs::read_to_string(&file).unwrap();
-    let line = text.lines().find(|line| line.contains("client_id: app"));
-    let line = line.expect("a provider's client_id");
-    let indent = &line[..line.len() - line.trim_start().len()];
-    let typed = format!("{indent}grant: {TYPED}\n{line}");
-    std::fs::write(&file, text.replacen(line, &typed, 1)).unwrap();
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_typed_into_the_wrong_line_of_the_settings_stays_out_of_the_log() {
+    const TYPED: &str = "typed-into-the-wrong-line";
+    let provider = json!({ "issuer": "https://login.example", "client_id": "app", "grant": TYPED });
+    let settings = json!({
+        "id": "oauth", "name": "OAuth", "description": "",
+        "value": { "providers": { "google": provider }, "tokens": {} },
+    });
+    // JSON is YAML too.
+    let text = settings.to_string();
+    let Some(mut live) = Live::start_with(&[("config/oauth.yaml", &text)]).await else {
+        return;
+    };
+    let own_log = live.project().join("oauth.log");
+    live.run_with(env!("CARGO_BIN_EXE_oauth").as_ref(), &[], &own_log);
     let since = Instant::now();
     let said = loop {
         let said = std::fs::read_to_string(&own_log).unwrap();
-        if said.contains("keeping the settings in use") {
+        if said.contains("the oauth settings could not be read") {
             break said;
         }
-        live.wait_on(since, "oauth refuses the edited settings")
+        live.wait_on(since, "oauth says that it can't read its settings")
             .await;
     };
     assert!(!said.contains(TYPED), "{said}");
-}
-
-const TYPED: &str = "typed-into-the-wrong-line";
-
-/// Where the engine keeps the settings of `oauth`.
-fn settings_file(directory: &Path) -> std::path::PathBuf {
-    let config = directory.join("config");
-    let mut files = std::fs::read_dir(&config)
-        .unwrap()
-        .map(|file| file.unwrap().path());
-    let own = files.find(|path| path.file_stem().is_some_and(|name| name == "oauth"));
-    own.expect("the engine keeps the settings in a file")
 }

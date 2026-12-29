@@ -23,6 +23,11 @@ pub struct Live {
 
 impl Live {
     pub async fn start() -> Option<Self> {
+        Self::start_with(&[]).await
+    }
+
+    /// With these files in the project before the engine starts.
+    pub async fn start_with(files: &[(&str, &str)]) -> Option<Self> {
         let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
         let (Some(engine), Some(workers)) = (path("III_ENGINE_BIN"), path("III_WORKERS_BIN"))
         else {
@@ -42,7 +47,10 @@ impl Live {
             root: tempfile::tempdir().unwrap(),
         };
         std::fs::create_dir(live.home()).unwrap();
-        std::fs::create_dir(live.project()).unwrap();
+        std::fs::create_dir_all(live.project().join("config")).unwrap();
+        for (name, text) in files {
+            live.write(name, text);
+        }
         let config = format!(
             "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
         );
