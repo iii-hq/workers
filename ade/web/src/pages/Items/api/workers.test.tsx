@@ -11,14 +11,22 @@ const mocks = vi.hoisted(() => ({
   there: [] as string[],
   changed: () => {},
   find: undefined as undefined | (() => Promise<string[]>),
+  asked: [] as unknown[],
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
-    call: async () => ({
-      functions: mocks.there.map((worker) => ({
-        function_id: `${worker}::items::list`,
-      })),
-    }),
+    call: async (...asked: unknown[]) => {
+      mocks.asked.push(asked)
+      return {
+        functions: [
+          ...mocks.there.map((worker) => ({
+            function_id: `${worker}::items::list`,
+          })),
+          // The engine finds the words anywhere in a name.
+          { function_id: 'other::items::list-old' },
+        ],
+      }
+    },
   }),
 }))
 vi.mock('./calls', async (original) => ({
@@ -33,6 +41,7 @@ vi.mock('@/hooks/use-workers-changed', () => ({
 
 afterEach(() => {
   mocks.find = undefined
+  mocks.asked = []
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -113,6 +122,11 @@ it('looks for one that is away by itself, past what is kept', async () => {
   )
   await after(5)
   expect(workers).toEqual(['made-up'])
+  // Never all functions of the engine.
+  expect(mocks.asked[0]).toEqual([
+    'engine::functions::list',
+    { search: '::items::list' },
+  ])
   const list = ['items', 'list', 'all']
   queries.setQueryData(list, 'rows')
   // Gone within the ten seconds the list of functions is kept.

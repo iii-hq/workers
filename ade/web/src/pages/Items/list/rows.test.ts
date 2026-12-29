@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { WorkerSource } from '../api/queries'
 import type { ItemRow } from '../types'
 import { rowStatus } from './row-status'
-import { findRow, groupRows, narrowRows, sortRows } from './rows'
+import {
+  FOUND_ELSEWHERE,
+  findRow,
+  groupRows,
+  matchScore,
+  narrowRows,
+  sortRows,
+} from './rows'
 
 const row = (key: string, more: Partial<ItemRow> = {}): ItemRow => ({
   worker: 'harbor',
@@ -169,6 +176,44 @@ describe('order', () => {
       '3',
       '2',
       '1',
+    ])
+  })
+
+  it('counts words that stand in the title, the branch and the author', () => {
+    const rows = [
+      row('1', { title: 'Unrelated', author: null }),
+      row('2', { title: 'Notes on the layout' }),
+      row('3', { title: 'Fix the layout', author: person('julius') }),
+      row('4', {
+        title: 'Unrelated',
+        branch: { head: 'fix/layout', base: 'main', head_sha: 'a' },
+        author: person('julius'),
+      }),
+    ]
+    const found = (text: string) => keys(sortRows(rows, 'updated', false, text))
+    expect(found('layout julius')).toEqual(['4', '3', '2', '1'])
+    // Shown in the row, so it isn't marked as found in the text.
+    expect(matchScore(rows[3], 'layout julius')).toBeGreaterThan(
+      FOUND_ELSEWHERE,
+    )
+    expect(matchScore(rows[0], 'undefined')).toBe(FOUND_ELSEWHERE)
+  })
+
+  it('puts the one that is named before those that mention its number', () => {
+    const rows = [
+      row('15', { title: 'Fix #14 columns', author: person('julius') }),
+      row('14', { title: 'Update docs', author: person('julius') }),
+    ]
+    for (const text of ['#14', '#14 julius', 'julius 14'])
+      expect(keys(sortRows(rows, 'updated', false, text))).toEqual(['14', '15'])
+    expect(matchScore(rows[1], '#14 hidden')).toBe(FOUND_ELSEWHERE)
+    const phases = [
+      row('2', { title: 'Phase 1' }),
+      row('1', { title: 'Phase 2: API' }),
+    ]
+    expect(keys(sortRows(phases, 'updated', false, 'phase 2'))).toEqual([
+      '1',
+      '2',
     ])
   })
 })

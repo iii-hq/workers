@@ -34,6 +34,11 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -48,6 +53,8 @@
   the keyboard; they wait until you send them. After a push they stay, say that they were written on
   an earlier commit, and go to the same lines again while those say the same. Answer and resolve
   conversations where they stand, and tick files as viewed, on the service as well.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **Two pages: Pull requests and Issues.** What you wrote, what waits for your review and what is
   assigned to you, on every connected service, in one list: grouped, searchable, in the order you
   choose, with one word for what holds a pull request up. A service that can't be read says why above
@@ -96,6 +103,9 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **A pull request's row shows its branch**, and its repository unless only one is chosen. In a
+  search, one with a word in the title and another in its branch or author comes before what was only
+  found in the text.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

@@ -115,6 +115,8 @@ export interface ItemListRowProps {
   selected: boolean
   /** Only when the list has several services or hosts. */
   service?: string
+  /** The list can have more than one repository or project. */
+  showScope: boolean
   foundElsewhere: boolean
   onSelect: (row: ItemRow) => void
 }
@@ -125,6 +127,7 @@ export const ItemListRow = memo(function ItemListRow({
   age,
   selected,
   service,
+  showScope,
   foundElsewhere,
   onSelect,
 }: ItemListRowProps) {
@@ -207,7 +210,22 @@ export const ItemListRow = memo(function ItemListRow({
               nameClassName="sr-only @xs/item-meta:not-sr-only @xs/item-meta:truncate"
             />
           ) : null}
-          <span className="truncate">{row.scope}</span>
+          {showScope ? (
+            <span
+              dir="ltr"
+              className="min-w-0 max-w-max grow basis-12 truncate"
+            >
+              {row.scope}
+            </span>
+          ) : null}
+          {row.branch?.head ? (
+            <Hint
+              label={<bdi dir="ltr">{row.branch.head}</bdi>}
+              className="block min-w-0 max-w-max grow basis-12 truncate font-mono"
+            >
+              <bdi dir="ltr">{row.branch.head}</bdi>
+            </Hint>
+          ) : null}
           {row.labels?.length ? <RowLabels labels={row.labels} /> : null}
           <span
             className={cn(
