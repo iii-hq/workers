@@ -4,7 +4,8 @@
  * What the page receives from the engine is counted, with a real engine, the
  * real `ade` and session-manager and a browser, while a person opens a
  * long chat, scrolls back once, looks into another one and returns, loses the
- * connection, and while an answer arrives in a chat that is not open.
+ * connection, while an answer arrives in a chat that is not open, and while an
+ * agent works in the open one.
  *
  * Bytes and calls, not time: the machine hardly moves them.
  * `STRESS_BASELINE=1` prints them without failing.
@@ -27,7 +28,10 @@ const QUIET_MS = 1_500
 /** A step that is not over by then hangs. */
 const STEP_MS = 30_000
 const EXCHANGES = 150
-/** How many files the agent reads in the open chat, 20 kB each. */
+/**
+ * How many files the agent reads in the open chat. Each is about 20 kB, and
+ * its result carries it twice: for the model and for the row.
+ */
 const FILES = 20
 /** How often the answer in the other chat grows. */
 const STREAMED = 40
@@ -360,10 +364,15 @@ test('a chat sends no more than it has to', async ({ browser }) => {
       await shown(page, LAST)
     })
     costs.working = await line.cost('working', async () => {
-      await worker.call({
-        function_id: 'session::append-many',
-        payload: { session_id: 'cellar', messages: filesRead() },
-      })
+      // One call or result at a time: what a page does for each would be done
+      // once for all of them in a burst.
+      for (const message of filesRead()) {
+        await worker.call({
+          function_id: 'session::append-many',
+          payload: { session_id: 'cellar', messages: [message] },
+        })
+        await sleep(50)
+      }
       await shown(page, 'All of them are read.')
     })
   } finally {
