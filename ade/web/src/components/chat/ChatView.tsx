@@ -1626,7 +1626,8 @@ export function ChatView({
         id: string,
       ) => {
         keepQueuedAsDraft(conversationId, payload, reason)
-        editWentToDraft(conversationId, id, payload, () =>
+        const why = reason === 'unsure' ? 'unsure' : 'edit'
+        editWentToDraft(conversationId, id, payload, why, () =>
           saveDraftWhole(conversationId),
         )
       },

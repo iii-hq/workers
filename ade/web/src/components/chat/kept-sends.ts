@@ -53,9 +53,10 @@ export function editWentToDraft(
   conversationId: string,
   queuedId: string,
   edit: QueuedEditPayload,
+  why: 'edit' | 'unsure',
   save: () => Promise<boolean>,
 ): void {
-  const done = keepDraftedEdit(conversationId, queuedId, edit)
+  const done = keepDraftedEdit(conversationId, queuedId, edit, why)
   void cameBack(conversationId, { done }, save)
 }
 

@@ -66,7 +66,7 @@ it('an edit in the composer is kept until that is saved, apart from the next one
   // Its end is told before or after it went to the draft.
   forgetEdit('e_9')
   const pears = { text: 'And the pears', attachments: [] }
-  editWentToDraft('s-1', 'e_9', pears, async () => saves)
+  editWentToDraft('s-1', 'e_9', pears, 'edit', async () => saves)
   forgetEdit('e_9')
   await vi.advanceTimersByTimeAsync(400)
   expect(words()).toEqual(['And the pears'])

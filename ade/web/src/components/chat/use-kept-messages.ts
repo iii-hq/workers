@@ -192,6 +192,15 @@ export function useKeptEdit(options: KeptEditOptions): void {
       for (const left of (await takeOverEdits(conversationId)).reverse()) {
         const { editOf: id = '', text, attachments, done } = left
         const edit = { text, attachments }
+        if (left.drafted) {
+          // It was there before, and what became of its message is settled.
+          const { keepAsDraft, saveDraft } = latest.current
+          keepAsDraft(conversationId, edit, left.drafted === 'unsure')
+          void cameBack(conversationId, { done }, () =>
+            saveDraft(conversationId),
+          )
+          continue
+        }
         const row = rows.find((row) => row.id === id)
         const opens =
           row?.plain &&

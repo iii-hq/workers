@@ -23,6 +23,8 @@ export interface KeptMessage {
   newChat?: boolean
   /** The queued message whose edit this is: it was not sent. */
   editOf?: string
+  /** That edit was in the composer already, and why: its message stays as it is. */
+  drafted?: 'edit' | 'unsure'
   tab: string
   at: number
 }
@@ -245,6 +247,7 @@ function putEdit(
   conversationId: string,
   editOf: string,
   { text, attachments }: Edit,
+  drafted?: KeptMessage['drafted'],
 ): void {
   const at = store()
   if (!at) return
@@ -256,6 +259,7 @@ function putEdit(
       text,
       attachments,
       editOf,
+      ...(drafted ? { drafted } : {}),
       state: 'preparing',
       tab,
       at: Date.now(),
@@ -279,10 +283,11 @@ export function keepDraftedEdit(
   conversationId: string,
   queuedId: string,
   edit: Edit,
+  why: 'edit' | 'unsure',
 ): () => void {
   draftedEdits += 1
   const id = `${idOfEdit(queuedId)}, draft ${draftedEdits}`
-  putEdit(id, conversationId, queuedId, edit)
+  putEdit(id, conversationId, queuedId, edit, why)
   return () => dropEdit(id)
 }
 

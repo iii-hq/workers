@@ -246,3 +246,21 @@ it('nothing is taken over while the queue cannot be read', async () => {
   expect(steps).toEqual([])
   expect(left.edits).toHaveLength(1)
 })
+
+// Prevents: an edit that is in the composer already opened at its message as well, or that
+// message taken out of the queue under another edit.
+it('one that was in the composer before goes there alone', async () => {
+  left.edits = [
+    { ...edit('e_9', 'And the pears'), drafted: 'unsure' as const },
+    edit('e_9', 'And the figs'),
+  ]
+  const listQueued = async () => [waits('e_9')]
+  await show({ editable: [], listQueued })
+  await show({ editable: [{ id: 'e_9' }], listQueued })
+  expect(steps).toEqual([
+    'draft: And the pears (unsure)',
+    'forgotten',
+    'open e_9: And the figs',
+    'forgotten',
+  ])
+})
