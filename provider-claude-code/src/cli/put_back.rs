@@ -36,7 +36,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::chat::user_text;
-use crate::cli::pane::{Pane, draws};
+use crate::cli::pane::{Pane, arguments_at, draws};
 use crate::cli::sess::Sess;
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
@@ -213,6 +213,12 @@ fn before_paste<'a>(shown: &'a str, text: &str) -> Option<(&'a str, u32)> {
     Some((before, paste[1].parse().ok()?))
 }
 
+/// What of `text` was typed in a paste of its own before the last one: a
+/// command's `/name ` ([`Pane::paste_command_and_enter`]).
+fn name_before(text: &str) -> &str {
+    &text[..arguments_at(text).unwrap_or(0)]
+}
+
 /// Whether Claude Code draws `text`, one paste, as `[Pasted text …]`.
 pub(crate) fn long(text: &str) -> bool {
     text.matches('\n').count() >= 3 || text.encode_utf16().count() >= 800
@@ -284,8 +290,15 @@ impl Draft {
                 }
                 sure &= pasted.is_some();
                 pastes -= 1;
-                left = before;
                 keys += 2;
+                let name = name_before(text);
+                left = match before.strip_suffix(drawn(name).as_str()) {
+                    Some(before) => {
+                        keys += backspaces(name);
+                        before
+                    }
+                    None => before,
+                };
                 continue;
             }
             let typed = drawn(text);
@@ -300,9 +313,12 @@ impl Draft {
         left.is_empty().then_some(Found { keys, sure })
     }
 
-    /// The Backspaces that erase `text`, just pasted at its end.
+    /// The Backspaces that erase `text`, just pasted at its end: one for a
+    /// paste drawn as one, and those for the command's name before it.
     pub(crate) fn keys_behind(&self, text: &str) -> usize {
+        let name = name_before(text);
         match before_paste(&self.text, text) {
+            Some((before, _)) if before.ends_with(drawn(name).as_str()) => 1 + backspaces(name),
             Some(_) => 1,
             None => backspaces(text),
         }
