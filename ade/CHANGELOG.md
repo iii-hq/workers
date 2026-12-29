@@ -38,6 +38,10 @@
 
 - **Share a reply from the phone.** "Share…" in a reply's menu hands its text to the system's share
   sheet, so it goes to any app without copying. It shows where the browser has one, which needs https.
+- **Share into iii from an Android phone.** The installed console is in the system's share sheet: a
+  picture, a link, text or files wait above the message box, where you add them to a message or
+  discard them. Nothing is sent by itself. A share is kept for a day after you added it, in case the
+  message is lost. It needs https; iPhones offer this to native apps only.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

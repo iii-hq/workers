@@ -92,6 +92,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { loadSharedIn, sharedInArrived } from '@/lib/shared-in'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -590,6 +591,19 @@ export function App({
       stepPaneFocus,
     ],
   )
+
+  // What another app shared waits above the message box (`SharedInStrip`).
+  // The service worker loads the page anew for a share, so one look is enough.
+  // The chat opens for it once the layout is there, and only on arrival.
+  useEffect(() => {
+    loadSharedIn().catch((error: unknown) => {
+      console.error('[iii-pwa] could not read what was shared', error)
+    })
+  }, [])
+  useEffect(() => {
+    if (layoutSource === 'pending') return
+    if (sharedInArrived()) openWorkspaceScreen(CHAT_SCREEN)
+  }, [layoutSource, openWorkspaceScreen])
 
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
