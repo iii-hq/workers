@@ -60,7 +60,8 @@ import { common, hueColor, Icon, InWidgetContext, ItemContext, subscribed, useFi
 import { Failure, type Size, useBox, useFile } from './files'
 import { Children, type NodeComponent, type NodeProps } from './node'
 import { LabelOnly, SealedPage } from './page'
-import { Hatch, PinDisc, type PinMark } from './pieces'
+import { Hatch } from './parts'
+import { PinDisc, type PinMark } from './pieces'
 
 interface Board extends Rect {
   id: string

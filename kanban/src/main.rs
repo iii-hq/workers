@@ -88,15 +88,17 @@ async fn main() -> Result<()> {
         store: BoardStore::new(config.clone()),
         config: config.clone(),
         dispatch: Default::default(),
+        working: Default::default(),
     });
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);
+    iii_kanban::working::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
-    let reload = configuration::observe_reload(&iii, config.clone());
+    let reload = configuration::observe_reload(&ctx);
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
@@ -105,6 +107,8 @@ async fn main() -> Result<()> {
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.
     iii_kanban::dispatch::spawn_sweep(ctx.clone());
+    // Who works on what: read now, then followed.
+    iii_kanban::working::spawn_reads(ctx.clone());
 
     ui::register(&iii);
     // Native app for the iii app (kanban::native-ui); the handle lives as long as the worker.
