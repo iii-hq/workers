@@ -81,6 +81,7 @@ const FORBIDDEN: &[&str] = &[
     "email::state::get",
     "email::state::list",
     "email::state::compare-and-set",
+    "palette::picked",
     "home::import",
     "home::here",
     "home::on-engine-change",
