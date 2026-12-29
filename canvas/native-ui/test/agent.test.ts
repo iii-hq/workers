@@ -260,6 +260,8 @@ describe('the browser that makes the pictures', () => {
   it('is brought at a press, says how far it is, and the pictures come', async () => {
     const w = await canvas(missing)
     expect(notice('headline')).toBe('The screens have no pictures yet')
+    expect(notice('detail')).toBe('The engine needs a browser to draw them with, about 200 MB.')
+    expect(text('install')).toBe('Install it')
     expect(called(host, 'canvas::pictures')).toEqual([{}])
     await host.press('install')
     await host.settle()
