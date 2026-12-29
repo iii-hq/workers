@@ -11,6 +11,7 @@
 use iii_sdk::errors::Error;
 
 use super::*;
+use crate::log::Reason;
 
 const RETRY_FN: &str = "harness::retry";
 const DONT_WAIT_FN: &str = "harness::usage-limits::dont-wait";
@@ -50,6 +51,12 @@ impl Keeper {
     /// wants goes on.
     fn end_the_wait(&self, entry: &Arc<Entry>) {
         let known = lock(&entry.carried).clone();
+        if known
+            .as_ref()
+            .is_some_and(|run| run.1.reason == Reason::Answer)
+        {
+            return;
+        }
         let session_id = known.map(|run| run.1.session_id.clone()).or_else(|| {
             // This worker started anew while the run waited.
             let log = entry.log();
@@ -88,7 +95,9 @@ impl Keeper {
         let name = &definition.name;
         let running = || format!("'{name}' is already running");
         let by_a_person = matches!(cause, Cause::ByHand(None));
-        let waits = lock(&entry.carried).clone().filter(|_| by_a_person);
+        let waits = lock(&entry.carried)
+            .clone()
+            .filter(|run| by_a_person && run.1.reason != Reason::Answer);
         let run = waits.as_deref().and_then(|(id, _)| {
             let log = entry.log();
             log.active.iter().find(|run| run.id == *id).cloned()

@@ -50,7 +50,8 @@ use crate::error::HarnessError;
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
-     fast (or merges into a running turn).";
+     fast (or merges into a running turn). With options.when_free, a busy chat answers \
+     { session_id, accepted: false, busy: true, open_asks } and the sender can try again.";
 
 pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \

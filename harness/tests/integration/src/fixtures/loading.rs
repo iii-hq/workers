@@ -140,8 +140,14 @@ pub enum OtherHarnessStep {
     },
     /// The latest turn of `harness` asks the person `question`, and goes on.
     TurnAsks { harness: String, question: String },
-    /// Wait until the schedule's latest run is over and keep it as `label`.
-    RunEnds { label: String, schedule_id: String },
+    /// Wait for the run to report an open question and keep its wait as `label`.
+    RunWaitsForAnswer { label: String, schedule_id: String },
+    /// Keep the finished run as `label`. Optionally check a chat's queue at every poll.
+    RunEnds {
+        label: String,
+        schedule_id: String,
+        empty_queue_in: Option<String>,
+    },
 }
 
 /// The probe action that observes rather than calls: its payload is
@@ -344,6 +350,7 @@ impl ScenarioFixture {
                     for step in steps {
                         match step {
                             OtherHarnessStep::Call { label, .. }
+                            | OtherHarnessStep::RunWaitsForAnswer { label, .. }
                             | OtherHarnessStep::RunEnds { label, .. } => anyhow::ensure!(
                                 labels.insert(label),
                                 "other-harness label {label:?} is used twice"

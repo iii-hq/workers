@@ -652,10 +652,26 @@ impl OtherHarnessStep {
         }
     }
 
+    pub(super) fn run_waits_for_answer(label: &str, schedule_id: &str) -> Self {
+        Self::RunWaitsForAnswer {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
+        }
+    }
+
     pub(super) fn run_ends(label: &str, schedule_id: &str) -> Self {
         Self::RunEnds {
             label: label.to_string(),
             schedule_id: schedule_id.to_string(),
+            empty_queue_in: None,
+        }
+    }
+
+    pub(super) fn run_ends_with_empty_queue(label: &str, schedule_id: &str, chat: &str) -> Self {
+        Self::RunEnds {
+            label: label.to_string(),
+            schedule_id: schedule_id.to_string(),
+            empty_queue_in: Some(chat.to_string()),
         }
     }
 }

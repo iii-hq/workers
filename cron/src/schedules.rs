@@ -53,10 +53,10 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      target.agent.only_if? (the check function without its input), \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
-     waiting? ({ reason: 'limit' | 'provider_away' | 'signed_out' | 'unknown', since, until?, \
-     provider_named, passed?, run_id?, tries? }: its model is at its usage limit, its provider does not answer, or \
-     nobody is signed in there ('unknown': something only a newer worker knows); one run is made at until for the fires that passed, or the run in \
-     progress, run_id, is tried again then (tries: how often in vain), \
+     waiting? ({ reason: 'limit' | 'provider_away' | 'signed_out' | 'answer' | 'unknown', since, until?, \
+     provider_named, passed?, run_id?, tries? }: 'answer' waits for an open question or approval in its chat. \
+     For a usage limit, a provider that does not answer or a missing sign-in, one run is made at until for the fires that passed, \
+     or the run in progress, run_id, is tried again then (tries: how often in vain). 'unknown' is a reason a newer worker knows), \
      last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \

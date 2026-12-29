@@ -6,8 +6,8 @@
 //! `stand-in-review` (`harness::switch`), and the runs go on there although
 //! the schedule still names the first: the harness refuses that send with
 //! `harness_mismatch`, which cron reads. A turn that fails there fails its
-//! run. The last run's prompt waits behind a held turn until the run's time
-//! is up, is taken back, and never starts.
+//! run. While a person's turn is held, the last run sends nothing and
+//! the queue stays empty.
 
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         ID,
         "schedule-in-other-harness",
         "A saved schedule runs an agent of another harness, goes on where its chat was moved, \
-         fails with its agent's turn, and takes back a prompt that never started.",
+         fails with its agent's turn, and leaves a busy chat alone.",
         ScenarioDriver::Direct,
         Model::scripted("fixture-model"),
     )
@@ -97,6 +97,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             "harness::send",
             json!({ "session_id": CHAT, "message": PERSON }),
         ),
+        // The first send can ask a busy chat even with less than 15 seconds
+        // left. The run has no time for a second try.
         Step::call(
             "shortened",
             "cron::schedules::update",
@@ -107,7 +109,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             }),
         ),
         Step::call("started", "cron::schedules::run", json!({ "id": SCHEDULE })),
-        Step::run_ends("late_run", SCHEDULE),
+        Step::run_ends_with_empty_queue("late_run", SCHEDULE, CHAT),
         Step::call(
             "while_held",
             "harness::status",
@@ -196,13 +198,15 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
     expect("failed run", &failed["status"], json!("failed"))?;
     expect("failed run's error", &failed["error"], json!(FAILURE))?;
 
-    // The late prompt: taken back while the held turn went on, and gone.
+    // The held turn never gets the late prompt, even after it finishes.
     let late = &control["late_run"];
     expect("late run", &late["status"], json!("failed"))?;
     expect(
         "late run's error",
         &late["error"],
-        json!("the prompt was not started: its chat was still busy after 4 s"),
+        json!(
+            "the prompt was not sent: its chat wasn't free (something ran or a message waited there) after 4 s"
+        ),
     )?;
     for (label, status) in [("while_held", "running"), ("after_held", "completed")] {
         let chat = &control[label];

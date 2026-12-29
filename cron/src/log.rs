@@ -94,6 +94,8 @@ pub enum Reason {
     ProviderAway,
     /// Nobody is signed in there any more: a person has to.
     SignedOut,
+    /// The chat has an open question or approval.
+    Answer,
     /// Something a newer harness or cron worker names and this one doesn't know.
     #[serde(other)]
     Unknown,

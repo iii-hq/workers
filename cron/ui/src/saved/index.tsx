@@ -27,6 +27,7 @@ import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
 import {
+  canRun,
   chatToOpen,
   readSaved,
   runLabel,
@@ -283,7 +284,7 @@ function SavedRow({
                 <Pencil aria-hidden />
                 Edit
               </ShadcnDropdownMenuItem>
-              <ShadcnDropdownMenuItem disabled={working} onClick={() => void ask('cron::schedules::run')}>
+              <ShadcnDropdownMenuItem disabled={!canRun(schedule)} onClick={() => void ask('cron::schedules::run')}>
                 <Play aria-hidden />
                 {runLabel(schedule)}
               </ShadcnDropdownMenuItem>

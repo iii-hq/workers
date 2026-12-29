@@ -5,7 +5,8 @@
 //! `harness::set-description` is quiet, because that call ends the turn like
 //! the sentence alone. A finding is not. A run that asks the person
 //! (`harness::ask`) goes on until its time is up, and then says that this is
-//! what it waited for. The question it left open holds up no later run.
+//! what it waited for. The next run waits for the answer before sending
+//! its own prompt, then finishes quietly in the same chat.
 
 use serde_json::{Value, json};
 
@@ -25,6 +26,8 @@ const CHAT: &str = "cron-00000000000000000000000000000088";
 const PROMPT: &str = "Look at the failed builds.";
 const NOTHING: &str = "Nothing to report.";
 const FOUND: &str = "Two builds are red.";
+const QUESTION: &str = "call-ask";
+const ACK: &str = "I will watch the release build.";
 
 pub(super) fn scenario() -> ScenarioFixture {
     let run = |label: &str| {
@@ -54,13 +57,45 @@ pub(super) fn scenario() -> ScenarioFixture {
         "cron::schedules::update",
         json!({ "id": SCHEDULE, "timeout_ms": 12_000 }),
     ));
-    let chat_is = |label: &str| Step::call(label, "harness::status", json!({ "session_id": CHAT }));
+    let chat_is = |label: &str| {
+        Step::call(
+            label,
+            "harness::status",
+            json!({ "session_id": CHAT, "verbose": true }),
+        )
+    };
+    let messages =
+        |label: &str| Step::call(label, "session::messages", json!({ "session_id": CHAT }));
     steps.extend(run("asking"));
-    steps.push(chat_is("chat_that_asked"));
-    steps.extend(run("nothing_after_the_question"));
-    steps.push(chat_is("chat_at_the_end"));
+    let [start, end] = run("nothing_after_the_question");
+    steps.extend([
+        chat_is("chat_that_asked"),
+        messages("before_wait"),
+        // Leave the fourth run time to retry after the answer's own turn.
+        Step::call(
+            "extended",
+            "cron::schedules::update",
+            json!({ "id": SCHEDULE, "timeout_ms": 45_000 }),
+        ),
+        start,
+        Step::run_waits_for_answer("waiting", SCHEDULE),
+        chat_is("while_waiting"),
+        messages("during_wait"),
+        Step::call(
+            "answered",
+            "harness::ask::answer",
+            json!({
+                "session_id": CHAT,
+                "question_id": QUESTION,
+                "answers": [{ "header": "Builds", "choice": "The release" }],
+                "by": { "channel": "control-plane", "user": "integration" }
+            }),
+        ),
+        end,
+        chat_is("chat_at_the_end"),
+    ]);
 
-    // One model call a run: each opens its own turn in the schedule's chat.
+    // Each run opens its own turn. The answer to the question opens one too.
     let answers = |ordinal: u64, response: Response| {
         Generation::new(ordinal)
             .expect(
@@ -123,9 +158,10 @@ pub(super) fn scenario() -> ScenarioFixture {
     .generation(answers(3, Response::text(FOUND, 8, 4)))
     .generation(answers(
         4,
-        Response::function_call_raw("call-ask", "agent_call", question, 8, 4),
+        Response::function_call_raw(QUESTION, "agent_call", question, 8, 4),
     ))
-    .generation(answers(5, Response::text(NOTHING, 8, 4)))
+    .generation(answers(5, Response::text(ACK, 8, 4)))
+    .generation(answers(6, Response::text(NOTHING, 8, 4)))
     .other_harness_steps(steps)
     // Cron first looks at a turn after five seconds, so each run takes as long.
     .scenario_timeout_ms(100_000)
@@ -158,13 +194,39 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         "the run that asked: {asking}"
     );
 
-    // A run's prompt is no answer: the question is still the person's.
-    for label in ["chat_that_asked", "chat_at_the_end"] {
+    let waiting = &control["waiting"];
+    let id = &control["nothing_after_the_question_started"]["run"]["id"];
+    anyhow::ensure!(
+        id.is_string()
+            && waiting["reason"] == "answer"
+            && waiting["run_id"] == *id
+            && control["nothing_after_the_question"]["id"] == *id,
+        "the same run must wait and finish: {id}, {waiting}"
+    );
+    for label in ["chat_that_asked", "while_waiting"] {
         let chat = &control[label];
-        anyhow::ensure!(chat["open_asks"] == 1, "{label}: {chat}");
+        anyhow::ensure!(
+            chat["open_asks"] == 1 && chat["queued"].as_array().is_none_or(Vec::is_empty),
+            "{label}: {chat}"
+        );
     }
+    let before = &control["before_wait"]["messages"];
+    anyhow::ensure!(
+        before.is_array() && control["during_wait"]["messages"] == *before,
+        "the waiting run wrote into the chat"
+    );
+    let answered = &control["answered"];
+    anyhow::ensure!(
+        answered["question_id"] == QUESTION
+            && answered["state"] == "answered"
+            && answered["answer_text"] == "Builds: The release"
+            && control["chat_at_the_end"]["open_asks"] == 0,
+        "the original question was not answered: {answered}"
+    );
 
-    // Each run's request ends with one prompt more than the one before.
+    // The answer gets a non-quiet reply with only three schedule prompts in
+    // the chat. Only the fourth prompt gets the quiet reply. This still tests
+    // that an older question in the transcript cannot decide the run's result.
     let told: Vec<usize> = run.router_evidence["calls"]
         .as_array()
         .into_iter()
@@ -174,7 +236,7 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         .map(prompts)
         .collect();
     anyhow::ensure!(
-        told == [1, 2, 3, 4],
+        told == [1, 2, 3, 3, 4],
         "prompts in the requests of iii's agent: {told:?}"
     );
     Ok(())

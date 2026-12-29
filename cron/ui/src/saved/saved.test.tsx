@@ -20,11 +20,14 @@ vi.mock('@iii-dev/console-ui', async () => {
     uiClasses: (await import('@iii-dev/console-ui/ui-classes')).default,
     Badge: ({ children }: Props) => <span>{children}</span>,
     Button: ({ variant: _variant, size: _size, ...props }: Props) => <button {...props} />,
-    ConfirmDialog: ({ open, title, onConfirm }: Props) =>
+    ConfirmDialog: ({ open, title, description, onConfirm }: Props) =>
       open ? (
-        <button type="button" onClick={onConfirm as () => void}>
-          {`Yes: ${title}`}
-        </button>
+        <>
+          <p>{description as string}</p>
+          <button type="button" onClick={onConfirm as () => void}>
+            {`Yes: ${title}`}
+          </button>
+        </>
       ) : null,
     Input: ({ onChange, ...props }: Props) => (
       <input {...props} onChange={(event) => (onChange as (text: string) => void)(event.target.value)} />
@@ -272,6 +275,14 @@ describe('the list of saved schedules', () => {
     expect(sent('cron::schedules::run')).toEqual([{ id: 'a' }])
   })
 
+  it('shows a scheduled message waiting for an answer', async () => {
+    schedules = [row('a', { running: 1, waiting: { reason: 'answer', run_id: 'r1' } })]
+    await render()
+    expect(view.textContent).toContain('Waits until the question in its chat is answered · ')
+    expect(view.textContent).toContain('Waiting')
+    expect(view.textContent).not.toContain('Try again now')
+  })
+
   it('has one whose run waits on its way tried again', async () => {
     const waiting = { reason: 'signed_out', until: Date.now() + 3_600_000, provider_named: false, run_id: 'r1' }
     schedules = [row('a', { running: 1, waiting })]
@@ -297,6 +308,7 @@ describe('the list of saved schedules', () => {
     await render()
     await press('Delete')
     expect(sent('cron::schedules::delete')).toEqual([])
+    expect(view.textContent).toContain('A run at work goes on, one that waits ends')
     await press('Yes: Delete Schedule a?')
     expect(sent('cron::schedules::delete')).toEqual([{ id: 'a' }])
   })

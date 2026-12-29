@@ -359,6 +359,10 @@
               }
             ],
             "description": "The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap."
+          },
+          "when_free": {
+            "description": "Send only when the chat is free. Otherwise returns accepted: false, busy: true and open_asks.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -588,6 +592,9 @@
       "accepted": {
         "type": "boolean"
       },
+      "busy": {
+        "type": "boolean"
+      },
       "compaction": {
         "anyOf": [
           {
@@ -620,6 +627,14 @@
           "null"
         ]
       },
+      "open_asks": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "queued": {
         "description": "True when the message was queued while a step was streaming; it lands in the transcript when the stream ends.",
         "type": [
@@ -647,8 +662,7 @@
     },
     "required": [
       "accepted",
-      "session_id",
-      "turn_id"
+      "session_id"
     ],
     "title": "SendResponse",
     "type": "object"

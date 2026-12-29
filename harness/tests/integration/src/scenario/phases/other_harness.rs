@@ -85,7 +85,7 @@ async fn take_step<'a>(
             .await?;
             tokio::select! {
                 turn = stand_in.wait_for_turns(given + 1, deadline) => turn.map(|()| None),
-                run = run_end(services, schedule_id, deadline) => {
+                run = run_end(services, schedule_id, None, deadline) => {
                     anyhow::bail!("the run ended before {harness} was given a turn: {}", run?)
                 }
             }
@@ -104,8 +104,33 @@ async fn take_step<'a>(
             stand_in(services, harness)?.ask(question, deadline).await?;
             Ok(None)
         }
-        OtherHarnessStep::RunEnds { label, schedule_id } => {
-            let run = run_end(services, schedule_id, deadline).await?;
+        OtherHarnessStep::RunWaitsForAnswer { label, schedule_id } => {
+            let wait = deadline
+                .poll_until("the run waiting for an answer", POLL_INTERVAL, || async {
+                    let reply = call(
+                        services,
+                        "cron::schedules::get",
+                        json!({ "id": schedule_id }),
+                        deadline,
+                    )
+                    .await?;
+                    let schedule = &reply["schedule"];
+                    anyhow::ensure!(
+                        schedule["running"] == 1,
+                        "expected one run in progress: {schedule}"
+                    );
+                    let waiting = &schedule["waiting"];
+                    Ok((waiting["reason"] == "answer").then(|| waiting.clone()))
+                })
+                .await?;
+            Ok(Some((label, wait)))
+        }
+        OtherHarnessStep::RunEnds {
+            label,
+            schedule_id,
+            empty_queue_in,
+        } => {
+            let run = run_end(services, schedule_id, empty_queue_in.as_deref(), deadline).await?;
             Ok(Some((label, run)))
         }
     }
@@ -136,10 +161,25 @@ async fn schedules_can_be_saved(services: &RunServices, deadline: Deadline) -> a
 async fn run_end(
     services: &RunServices,
     schedule_id: &str,
+    empty_queue_in: Option<&str>,
     deadline: Deadline,
 ) -> anyhow::Result<Value> {
     deadline
         .poll_until("the end of a schedule's run", POLL_INTERVAL, || async {
+            if let Some(chat) = empty_queue_in {
+                let status = call(
+                    services,
+                    "harness::status",
+                    json!({ "session_id": chat, "verbose": true }),
+                    deadline,
+                )
+                .await?;
+                anyhow::ensure!(
+                    status["status"] == "running"
+                        && status["queued"].as_array().is_none_or(Vec::is_empty),
+                    "expected a running turn with an empty queue: {status}"
+                );
+            }
             let listed = call(
                 services,
                 "cron::runs::list",
