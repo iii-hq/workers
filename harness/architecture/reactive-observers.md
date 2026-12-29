@@ -66,7 +66,7 @@ iii: explicit operators on the call's fields (`input.<field>`, `output.<field>`,
 | `state::on-changed` | none | `input.scope`, `input.key` — omit the key filter and every key in the scope reaches it |
 | `cron::on-tick` | `{ expression }` (6-field: sec min hour day month weekday) | — |
 | `harness::on-timer` | `{ in_ms }` or `{ at }` (epoch ms) | — |
-| `harness::on-session-finished` | `{ session_id }` | — |
+| `harness::on-session-finished` | `{ session_id }` | `input.outcome`, `input.already`, `input.finished_at`, `input.session_id` |
 | `database::on-row-changed` | `{ db, table?, ops? }` | `input.*` row fields |
 | `queue::on-message` | `{ topic, max_retries?, backoff_ms?, queue_config?, group? }` | `input.*` |
 | `publish` | none | `input.topic` |

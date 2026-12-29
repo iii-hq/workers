@@ -1189,6 +1189,8 @@ async fn handle(
     reject_own_end(&req, session_id)?;
     reject_filters_on_words(&req)?;
     if let Some(other) = finished_session(&req) {
+        reject_end_elsewhere(explicit_namespace(&req))?;
+        reject_in_a_turn_that_asks(deps, session_id).await?;
         // Before the look whether it exists: that is for those who may read it.
         may_read(deps, session_id, policy, other)
             .await
@@ -1261,6 +1263,9 @@ async fn handle(
     let target = resolve_target(deps, &req, session_id, policy).await?;
     authorize_conditions(deps, &req.conditions, session_id, policy).await?;
     let host = resolve_source_namespace(deps, &req).await;
+    if finished_session(&req).is_some() {
+        reject_end_elsewhere(host.namespace.as_deref())?;
+    }
     let at_most = mark_of(deps, session_id, turn.as_ref()).await?;
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
@@ -1539,6 +1544,34 @@ fn finished_session(req: &ObserveRequest) -> Option<&str> {
         return None;
     }
     req.args.get("session_id").and_then(Value::as_str)
+}
+
+/// A session is named by its id here: another harness's event tells of its own.
+fn reject_end_elsewhere(namespace: Option<&str>) -> Result<(), HarnessError> {
+    let event = crate::finished::ON_SESSION_FINISHED_FN;
+    let here = crate::clients::engine::resolve_namespace(event, None);
+    match namespace {
+        Some(namespace) if namespace != here => Err(HarnessError::InvalidRequest(format!(
+            "`{event}` is observed in this harness's namespace (`{here}`) only, not in \
+             `{namespace}`"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reading another session asks the person there, and an observer asks nobody.
+async fn reject_in_a_turn_that_asks(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
+    if mark_of(deps, session_id, turn.as_ref()).await?.is_none() {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(
+        "a turn that asks before each call cannot wait for another session's end. Have the user \
+         ask for it in a message of their own, or let the other session send this one a message \
+         with `harness::send` when it is done."
+            .into(),
+    ))
 }
 
 /// A mistyped id would look like a session somebody deleted.

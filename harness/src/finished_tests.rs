@@ -276,3 +276,86 @@ async fn two_standing_observers_cannot_wake_each_other() {
     assert!(refused.contains("without end"), "{refused}");
     observe_end(&stack, "me", "s_third", false).await.unwrap();
 }
+
+/// Prevents: "it is done" in the moment in which a turn that ends has taken the
+/// last message out of the queue and its answer has not begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_end_is_told_while_a_turn_is_ending() {
+    let (stack, turn) = ended().await;
+    stack.deps.finished.add("s1", "watcher");
+    let ending = stack.deps.locks.guard("s1").await;
+    look(&stack.deps, "s1");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(stack.calls(ON_SESSION_FINISHED_FN), Vec::<Value>::new());
+    // The turn that answers the message begins.
+    let last = stack.record("s1").await;
+    let next = ExtTurnRecord {
+        turn_id: "t_next".into(),
+        status: TurnStatus::Running,
+        ..last.clone()
+    };
+    let swapped = swap_record(&stack.deps, Some(&last), Some(&next)).await;
+    assert!(swapped.unwrap());
+    drop(ending);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(stack.calls(ON_SESSION_FINISHED_FN), Vec::<Value>::new());
+    assert_ne!(next.turn_id, turn);
+}
+
+/// Prevents: an end from before the observer coming a second time as news.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_end_stays_old_when_it_is_told_again() {
+    let (stack, _) = ended().await;
+    // An agent's one-time observer that does not take it.
+    store(&stack, &tests::binding(true, 0)).await;
+    let end = SessionFinishedEvent {
+        session_id: "s1".into(),
+        turn_id: Some("t".into()),
+        title: None,
+        outcome: Outcome::Finished,
+        reason: None,
+        result: None,
+        cut: false,
+        finished_at: 1,
+        already: false,
+    };
+    assert!(!told(&stack.deps, "sub_1", &end, true).await);
+    assert!(!told(&stack.deps, "sub_1", &end, false).await);
+    let calls = stack.calls(ON_SESSION_FINISHED_FN);
+    let already: Vec<_> = calls.iter().map(|call| &call["already"]).collect();
+    assert_eq!(already, [true, true]);
+}
+
+/// Prevents: the words of a session from a turn that would have to ask before
+/// it reads one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_asks_first_waits_for_no_other_session() {
+    let stack = Stack::new().await;
+    may_call(&stack, &["*"]).await;
+    let turn = crate::state::get_turn(&stack.deps.iii, "me", 1000).await;
+    let mut turn = turn.unwrap().unwrap();
+    turn.at_most = Some(crate::types::turn::AtMost::Ask);
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    let refused = observe_end(&stack, "me", OTHER, true).await.unwrap_err();
+    assert!(refused.contains("a message of their own"), "{refused}");
+    may_call(&stack, &["*"]).await;
+    observe_end(&stack, "me", OTHER, true).await.unwrap();
+}
+
+/// Prevents: the right to read a session here opening one of the same id in
+/// another harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_in_another_namespace_is_refused() {
+    let stack = Stack::new().await;
+    may_call(&stack, &["*"]).await;
+    let request = json!({ "session_id": "me", "function_id": ON_SESSION_FINISHED_FN,
+        "namespace": "laptop", "args": { "session_id": OTHER },
+        "target": { "function_id": "notes::add" } });
+    let request = serde_json::from_value(request).unwrap();
+    let refused = crate::functions::observe::direct_observe(&stack.deps, request).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("`laptop`"), "{refused}");
+    assert_eq!(stack.calls("approval::evaluate"), Vec::<Value>::new());
+}

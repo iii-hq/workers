@@ -242,7 +242,7 @@ async fn tell(deps: &Deps, session_id: &str, added: Option<&str>) {
     if observers.is_empty() {
         return;
     }
-    let event = match state(deps, session_id).await {
+    let event = match settled_state(deps, session_id).await {
         Ok(State::Finished(event)) => *event,
         Ok(State::Waits(_)) => return look_later(deps, session_id, LOOK_AGAIN_MS),
         Err(error) => {
@@ -255,8 +255,23 @@ async fn tell(deps: &Deps, session_id: &str, added: Option<&str>) {
         let already = added == Some(observer.as_str());
         missed |= !told(deps, &observer, &event, already).await;
     }
-    if missed {
-        look_later(deps, session_id, TRY_AGAIN_MS);
+    // One that stands is told the next end too.
+    if !deps.finished.of(session_id).is_empty() {
+        let in_ms = if missed { TRY_AGAIN_MS } else { LOOK_AGAIN_MS };
+        look_later(deps, session_id, in_ms);
+    }
+}
+
+/// [`state`], and an end only while no turn of the session is ending or
+/// starting: a turn that ends takes the last message out of the queue before
+/// the turn that answers it is there.
+async fn settled_state(deps: &Deps, session_id: &str) -> Result<State, HarnessError> {
+    match state(deps, session_id).await? {
+        State::Finished(_) => {
+            let _between_turns = deps.locks.guard(session_id).await;
+            state(deps, session_id).await
+        }
+        waits => Ok(waits),
     }
 }
 
@@ -296,12 +311,16 @@ async fn told(deps: &Deps, observer: &str, event: &SessionFinishedEvent, already
             }
         }
     }
-    let event = SessionFinishedEvent {
+    let already = match times {
         // One it was not told while the harness was away is news, not history.
-        already: already && before.is_null(),
+        0 => already && before.is_null(),
+        _ => before["already"] == true,
+    };
+    let event = SessionFinishedEvent {
+        already,
         ..event.clone()
     };
-    let end = json!({ "end": event.end(), "times": times + 1 });
+    let end = json!({ "end": event.end(), "times": times + 1, "already": already });
     let request = CallRequest::new(ON_SESSION_FINISHED_FN, json!(event))
         .metadata(json!({ "for_observer": observer }))
         .action(CallAction::Void);
