@@ -507,7 +507,7 @@ async fn access_for_a_whole_turn_is_not_offered() {
             assert_eq!(lab.got(1).await, outcome, "{limited}");
             assert_eq!(lab.ends("t1").await, "completed");
             assert!(lab.calls("harness::ask::open").is_empty());
-            let told = "Held may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+            let told = "Held may not have “Additional sandbox permissions (folder: /work)” here. In this conversation a yes holds for one command.";
             assert_eq!(lab.transcript().contains(told), limited);
         }
     }
