@@ -21,7 +21,7 @@ pub struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-    /// Stopped, git left the folder it was to make: see [`git_for`].
+    /// Without a `code`: git left the folder it was to make, see [`git_for`].
     pub left: bool,
 }
 
@@ -103,12 +103,6 @@ pub async fn git_for(
     let pid = child.id();
     let stdout = Pipe::read(child.stdout.take());
     let stderr = Pipe::read(child.stderr.take());
-    let stopped = |why: String, left: bool| Output {
-        code: None,
-        stdout: String::new(),
-        stderr: why,
-        left,
-    };
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
         tokio::pin!(ended);
@@ -126,24 +120,31 @@ pub async fn git_for(
             }
         }
     };
-    let Some(ended) = ended else {
-        let left = end(&mut child, pid, limit, makes).await;
-        return Ok(stopped("it was cancelled".into(), left));
+    let (code, why) = match ended {
+        Some(Ok(Ok(status))) => (status.code(), "git was killed".to_string()),
+        Some(Ok(Err(e))) => return Err(FsError::new("S216", format!("git failed: {e}"))),
+        Some(Err(_)) => (None, format!("git took longer than {}s", limit.as_secs())),
+        None => (None, "it was cancelled".to_string()),
     };
-    match ended {
-        Err(_) => {
-            let left = end(&mut child, pid, limit, makes).await;
-            let why = format!("git took longer than {}s", limit.as_secs());
-            Ok(stopped(why, left))
-        }
-        Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
-        Ok(Ok(status)) => Ok(Output {
-            code: status.code(),
-            stdout: stdout.text().await,
-            stderr: without_progress(&stderr.text().await),
-            left: false,
-        }),
+    // Killed by somebody else, or for want of memory, git took nothing back either.
+    let (code, left) = match code {
+        Some(_) => (code, false),
+        None => end(&mut child, pid, limit, makes).await,
+    };
+    if code.is_none() {
+        return Ok(Output {
+            code,
+            stdout: String::new(),
+            stderr: why,
+            left,
+        });
     }
+    Ok(Output {
+        code,
+        stdout: stdout.text().await,
+        stderr: without_progress(&stderr.text().await),
+        left,
+    })
 }
 
 /// Between two looks at how far git is.
@@ -295,18 +296,21 @@ const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// Ends git and all that it started: asked first, and killed if that is not enough.
 /// Asked, git takes its lock files back, and a worktree it is still filling, which
 /// lasts as long as deleting the files does: it gets `limit` for that, as for the
-/// command. Killed in the middle, it leaves a folder it no longer knows. Answers
-/// whether `makes` was still there when git itself had ended.
+/// command. Killed in the middle, it leaves a folder it no longer knows.
+///
+/// Answers with git's exit code when it had just ended by itself, which has the last
+/// word: a folder it found taken is somebody else's. And whether `makes` was still
+/// there when git itself had ended.
 async fn end(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
     limit: Duration,
     makes: Option<&Path>,
-) -> bool {
+) -> (Option<i32>, bool) {
     let there = || makes.is_some_and(|folder| folder.symlink_metadata().is_ok());
     let mut group = Group(pid);
     if signal_group(pid, ASK) {
-        let ended = tokio::time::timeout(limit, child.wait()).await.is_ok();
+        let ended = tokio::time::timeout(limit, child.wait()).await;
         // Before the wait for the others: the path is free for anybody now.
         let left = there();
         let others = async {
@@ -316,17 +320,16 @@ async fn end(
         };
         if tokio::time::timeout(LAST_CHANCE, others).await.is_ok() {
             group.0 = None;
-            return left;
         }
-        if ended {
-            return left;
+        if let Ok(ended) = ended {
+            return (ended.ok().and_then(|status| status.code()), left);
         }
     }
     drop(group);
     // Where there are no groups, at least git itself.
     let _ = child.start_kill();
     let _ = child.wait().await;
-    there()
+    (None, there())
 }
 
 /// Killed when it goes, also when the worker does while it waits in `end`.
