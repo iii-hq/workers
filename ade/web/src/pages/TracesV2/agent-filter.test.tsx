@@ -41,7 +41,7 @@ vi.mock('@/lib/conversations-context', () => ({
 const errors: TracesAsk = { id: '1', filter: { status: 'error' } }
 const slow: TracesAsk = {
   id: '2',
-  filter: { worker: 'shop', last_minutes: 60 },
+  filter: { operation: 'shop', last_minutes: 60 },
 }
 const state = (filters: TracesViewState['list']['filters'], search = '') => ({
   list: {
@@ -145,22 +145,22 @@ it('goes back to Traces as it opens by itself when nothing was chosen', async ()
 
 it('keeps saying it while any of it is on, over a reload and in a new window', async () => {
   await render('a', { a: slow })
-  expect(text()).toContain('worker “shop”')
+  expect(text()).toContain('operation “shop”')
   await change(state({ status: 'ok', timeRangeMs: 3_600_000 }))
   expect(text()).toContain('Filtered by the agent: last hour')
   expect(text()).not.toContain('shop')
   // A field set back by hand is the person's.
-  await change(state({ workerName: 'shop', timeRangeMs: 3_600_000 }))
+  await change(state({ operationName: 'shop', timeRangeMs: 3_600_000 }))
   expect(text()).not.toContain('shop')
 
   await open('a', { a: slow })
-  expect(now()).toMatchObject({ workerName: 'shop', timeRangeMs: 3_600_000 })
+  expect(now()).toMatchObject({ operationName: 'shop', timeRangeMs: 3_600_000 })
   expect(text()).toContain('Filtered by the agent: last hour')
   window.sessionStorage.clear()
   await open('a')
   expect(text()).toContain('Filtered by the agent: last hour')
 
-  await change(state({ workerName: 'shop' }))
+  await change(state({ operationName: 'shop' }))
   expect(text()).not.toContain('Filtered by')
   expect(props().canSaveViews).toBe(true)
   // It was on once, and is not put on again.
@@ -189,7 +189,7 @@ it('only offers it in a panel somebody is using', async () => {
   await render('a', { a: slow })
   expect(home.querySelectorAll('[role="status"]')).toHaveLength(1)
   await press('Show')
-  expect(text()).toContain('Filtered by the agent: last hour, worker “shop”')
+  expect(text()).toContain('Filtered by the agent: last hour, operation “shop”')
   await press('Back to yours')
   expect(props().initialState).toEqual(mine)
 })

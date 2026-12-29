@@ -25,16 +25,14 @@ pub enum TraceStatus {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TracesFilter {
-    /// The page's search field. Not together with `operation`.
+    /// The page's search field: text in the name of any operation in a trace,
+    /// not in what was passed to it. Not together with `operation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
-    /// `error`: traces in which anything failed, also when the rest went well.
+    /// `error`: traces in which anything failed, also when the rest went well;
+    /// `ok`: only those in which nothing did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<TraceStatus>,
-    /// The worker a trace starts at, not one called on the way: for that, use
-    /// `operation`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<String>,
     /// An operation anywhere in a trace, usually a function id; `database::`
     /// finds every trace that calls one of that worker's functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,7 +51,6 @@ impl TracesFilter {
     pub fn checked(self) -> Result<Self, String> {
         let filter = Self {
             search: text("search", self.search)?,
-            worker: text("worker", self.worker)?,
             operation: text("operation", self.operation)?,
             status: self.status,
             last_minutes: self.last_minutes,
@@ -75,13 +72,16 @@ impl TracesFilter {
         if filter.search.is_some() && filter.operation.is_some() {
             return Err("`traces` takes `search` or `operation`, not both".to_string());
         }
-        // In these two the page reads a `*` as "anything".
-        for (name, value) in [("worker", &filter.worker), ("operation", &filter.operation)] {
-            if value.as_deref().is_some_and(|value| value.contains('*')) {
-                return Err(format!(
-                    "`traces.{name}` is matched as text anywhere in the name; leave out the `*`"
-                ));
-            }
+        // The page reads a `*` in it as "anything".
+        if filter
+            .operation
+            .as_deref()
+            .is_some_and(|name| name.contains('*'))
+        {
+            return Err(
+                "`traces.operation` is matched as text anywhere in the name; leave out the `*`"
+                    .to_string(),
+            );
         }
         if filter == Self::default() {
             return Err("`traces` names no filter; leave it out to open Traces as it is".into());
@@ -154,7 +154,7 @@ mod tests {
         let id = "0123456789ABCDEF0123456789abcdef";
         assert_eq!(
             checked(
-                json!({ "search": " login ", "status": "error", "worker": "",
+                json!({ "search": " login ", "status": "error", "operation": "",
                 "last_minutes": 60, "trace_id": id })
             ),
             Ok(
@@ -174,16 +174,19 @@ mod tests {
             json!({ "search": "  " }),
             json!({ "search": "a".repeat(201) }),
             json!({ "search": "a\nb" }),
-            json!({ "worker": "pay\u{200b}ments" }),
+            json!({ "operation": "pay\u{200b}ments" }),
             json!({ "operation": "\u{202e}ko" }),
             json!({ "search": "x\u{e0041}" }),
-            json!({ "worker": "shop\u{2800}" }),
+            json!({ "operation": "shop\u{2800}" }),
             json!({ "search": "a\u{a0}b" }),
             json!({ "search": format!("a{}", "\u{0336}".repeat(4)) }),
             json!({ "status": "fine" }),
             json!({ "search": "login", "operation": "shop::checkout" }),
             json!({ "operation": "shop::*" }),
-            json!({ "worker": "*" }),
+            json!({ "operation": "*" }),
+            // The engine compares it with the first worker of a trace only: in a
+            // chat that is always the harness.
+            json!({ "worker": "shop" }),
             json!({ "last_minutes": 0 }),
             json!({ "last_minutes": 10081 }),
             json!({ "trace_id": "0123" }),

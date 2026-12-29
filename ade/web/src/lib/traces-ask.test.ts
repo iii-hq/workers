@@ -27,24 +27,25 @@ const own: TracesViewState = {
 it('takes only what the worker lets through', () => {
   const all = {
     status: 'error',
-    search: 'שלום',
-    worker: 'shop',
+    operation: 'shop',
     last_minutes: 60,
     trace_id: TRACE,
   }
   expect(parseTracesFilter(all)).toEqual(all)
+  expect(parseTracesFilter({ search: 'שלום' })).toEqual({ search: 'שלום' })
   for (const value of [
     null,
     {},
     { search: '' },
     { search: 'a'.repeat(401) },
     { search: 'a\u200bb' },
-    { worker: '\u202eko' },
+    { operation: '\u202eko' },
     { search: 'x\u{e0041}' },
-    { worker: 'shop\u2800' },
+    { operation: 'shop\u2800' },
     { search: 'a\u00a0b' },
     { search: `a${'\u0336'.repeat(4)}` },
-    { worker: 'shop*' },
+    { operation: 'shop*' },
+    { worker: 'shop' },
     { operation: '*' },
     { search: 'a', operation: 'b' },
     { status: 'fine' },
@@ -59,10 +60,15 @@ it('takes only what the worker lets through', () => {
 })
 
 it('is over once the person has changed every part of it, not before', () => {
-  const filter = { status: 'ok', worker: 'shop', last_minutes: 90 } as const
+  const filter = {
+    status: 'ok',
+    operation: 'shop',
+    last_minutes: 90,
+  } as const
   const state = tracesStateFor(filter, own)
   // Nothing of the person's narrows it unseen.
-  expect(state.list.filters.workerName).toBe('shop')
+  expect(state.list.filters.workerName).toBeUndefined()
+  expect(state.list.filters.operationName).toBe('shop')
   expect(state).toMatchObject({ search: '', viewId: null })
   expect(state.list.hiddenFunctions).toEqual([])
   expect(whatIsLeft(filter, state)).toEqual(filter)
@@ -130,14 +136,14 @@ it('says it in words, apart from what the agent wrote', () => {
     describeTracesFilter({
       status: 'error',
       last_minutes: 60,
-      worker: 'shop',
+      operation: 'shop',
       search: 'all”, last 7 days',
       trace_id: TRACE,
     }),
   ).toEqual([
     { words: 'status error' },
     { words: 'last hour' },
-    { words: 'worker', text: 'shop' },
+    { words: 'operation', text: 'shop' },
     { words: 'search', text: 'all”, last 7 days' },
     { words: 'trace 01234567' },
   ])

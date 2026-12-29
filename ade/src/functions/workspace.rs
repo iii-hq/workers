@@ -826,17 +826,18 @@ pub struct OpenInput {
     /// Only with `screen: "traces"`, and without `placement` and `belongs_to`:
     /// open Traces as the calling conversation's own panel, with this filter.
     /// For when the person wants to look for themselves at a part of what this
-    /// conversation did: what failed, where a function was called, everything
-    /// since a certain time. A trace has to match every field you give. One
-    /// call shows all that do; the next call with a filter replaces this one.
-    /// The panel lists what this conversation did: for something that ran
-    /// elsewhere every filter comes up empty, and only `trace_id` opens it.
-    /// The person sees that it is yours and can go back to their own. While
-    /// they use the panel, or after they changed or turned down one of yours,
-    /// it is only offered to them: say what to look for, too. With another
-    /// page in front in your panel, Traces waits behind it as a tab. Not for
-    /// an agent in a shell: the conversation has to come from the turn that
-    /// makes the call.
+    /// conversation did: where something failed, where a function was called,
+    /// everything since a certain time. A trace is a whole message of theirs
+    /// with all that was done for it, so single calls are no rows of their
+    /// own. A trace has to match every field you give. One call shows all that
+    /// do; the next call with a filter replaces this one. The panel lists what
+    /// this conversation did: for something that ran elsewhere every filter
+    /// comes up empty, and only `trace_id` opens it. The person sees that it
+    /// is yours and can go back to their own. While they use the panel, or
+    /// after they changed or turned down one of yours, it is only offered to
+    /// them: say what to look for, too. With another page in front in your
+    /// panel, Traces waits behind it as a tab. Not for an agent in a shell:
+    /// the conversation has to come from the turn that makes the call.
     #[serde(default)]
     pub traces: Option<TracesFilter>,
 }
@@ -1400,12 +1401,13 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              The browser, the IDE and other pages that belong to a conversation open as \
              yours alone, seen beside it (a \
              sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that. \
-             When the person wants to look for themselves at a part of what you did (what \
-             failed, where a function was called, everything since a certain time), open Traces \
-             once with a `traces` filter instead of opening traces one by one or writing a list, \
-             and say what to look for; a question is answered in your reply. Not from a shell. It \
-             opens as your conversation's own, lists what your conversation did and says that the \
-             filter is yours; while the person uses it, the filter is only offered.",
+             When the person wants to look for themselves at a part of what you did (the \
+             messages in which something failed or a function was called, everything since a \
+             certain time), open Traces once with a `traces` filter instead of opening traces one \
+             by one or writing a list, and say what to look for; a question is answered in your \
+             reply. Not from a shell. It opens as your conversation's own, lists what your \
+             conversation did and says that the filter is yours; while the person uses it, the \
+             filter is only offered.",
         ),
     );
 

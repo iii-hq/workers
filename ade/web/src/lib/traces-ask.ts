@@ -16,7 +16,6 @@ import { type ChatPanels, holdsTraces } from '@/lib/chat-panels'
 export interface TracesFilter {
   search?: string
   status?: 'ok' | 'error' | 'unset'
-  worker?: string
   operation?: string
   last_minutes?: number
   trace_id?: string
@@ -52,13 +51,12 @@ const isText = (value: unknown): value is string =>
   value !== '' &&
   value.length <= MAX_TEXT * 2 &&
   !UNSEEN.test(value)
-/** The page reads a `*` in these two as "anything". */
+/** The page reads a `*` in it as "anything". */
 const isName = (value: unknown) => isText(value) && !value.includes('*')
 
 const FIELDS: Record<keyof TracesFilter, (value: unknown) => boolean> = {
   search: isText,
   status: (value) => value === 'ok' || value === 'error' || value === 'unset',
-  worker: isName,
   operation: isName,
   last_minutes: (value) =>
     Number.isInteger(value) &&
@@ -131,10 +129,11 @@ export function tracesStateFor(
     list: {
       groupBy: 'none',
       hiddenFunctions: [],
-      label: { mode: 'function' },
+      // A chat's traces all start at the same function: what the person wrote
+      // tells them apart.
+      label: { mode: 'attribute', attribute: 'iii.tag.message' },
       filters: {
         status: filter.status ?? null,
-        workerName: filter.worker,
         operationName: filter.operation,
         timeRangeMs: filter.last_minutes ? filter.last_minutes * MINUTE : null,
       },
@@ -154,7 +153,6 @@ export function whatIsLeft(
   const now: TracesFilter = {
     search,
     status: filters.status ?? undefined,
-    worker: filters.workerName,
     operation: filters.operationName,
     last_minutes: (filters.timeRangeMs ?? 0) / MINUTE,
     trace_id: trace ?? undefined,
@@ -181,11 +179,10 @@ function lastMinutes(minutes: number): string {
 export function describeTracesFilter(
   filter: TracesFilter,
 ): { words: string; text?: string }[] {
-  const { status, last_minutes, worker, operation, search, trace_id } = filter
+  const { status, last_minutes, operation, search, trace_id } = filter
   return [
     status && { words: `status ${status}` },
     last_minutes && { words: lastMinutes(last_minutes) },
-    worker && { words: 'worker', text: worker },
     operation && { words: 'operation', text: operation },
     search && { words: 'search', text: search },
     trace_id && { words: `trace ${trace_id.slice(0, 8)}` },

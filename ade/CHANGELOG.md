@@ -38,7 +38,7 @@
   traces while another chat beside it is in use. Two chats can each have their own.
 - **An agent opens its chat's Traces with a filter.** `ade::workspace::open { screen: "traces",
   traces: { status: "error", last_minutes: 60 } }` opens Traces beside the chat that calls, with
-  what the agent wants to point at: `search` or `operation`, `status`, `worker`, `last_minutes`,
+  what the agent wants to point at: `search` or `operation`, `status`, `last_minutes`,
   `trace_id`. The page says "Filtered by the agent" and what is filtered for as long as any of it is
   on, and "Back to yours" brings your own filters back. In a panel you are using, or after you
   changed or turned down an earlier one, it only offers the filter. A page in front stays there. The Traces every chat shows never changes.
