@@ -29,8 +29,9 @@ export function readReply(reading: Reading) {
       mark.current = markedIn(element())
       setMarked(mark.current !== null)
     }
-    // A chat that was read again draws the reply elsewhere: the light goes there. By the name it is read under.
-    useEffect(() => { if (read && now) reader.drawnBy(now.id, elements) })
+    // A chat that was read again draws the reply elsewhere: the light goes there. In a voice chat an entry is read
+    // whole, and this button may be under one of several texts of it.
+    useEffect(() => { if (read && now) reader.drawnBy(now.id, now.id === id ? elements : now.elements) })
     return (
       <IconButton
         label={read ? 'Stop reading aloud' : 'Read aloud'}
