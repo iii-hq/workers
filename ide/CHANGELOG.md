@@ -438,6 +438,9 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **A diff comes back at the line you left.** Going from one diff tab to
+  another and back started at the top again. Each open diff now keeps its
+  place.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored
