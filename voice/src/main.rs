@@ -253,7 +253,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         options.tell();
         let engine = reload_engine.clone();
         tokio::spawn(look_at_the_yes(state.clone(), false));
-        tokio::spawn(state.settings_changed(&cfg, functions::LAST_WORDS));
+        tokio::spawn(AppState::clone(&state).end_what_is_off(functions::LAST_WORDS));
         tokio::spawn(async move {
             let now = LoadKey::from_config(&cfg);
             if engine.live_key().await.is_some_and(|key| key != now) {

@@ -76,24 +76,10 @@ pub struct AppState {
 pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl AppState {
-    /// The settings are `now`: what the answer does ends what runs of a part that
-    /// is off. That dictation is on counts here and at once, so a switch-off from
-    /// before knows of it however late the answer gets its turn.
-    pub fn settings_changed(
-        &self,
-        now: &WorkerConfig,
-        last_words: std::time::Duration,
-    ) -> impl Future<Output = ()> + Send + use<> {
-        if now.parts.dictation {
-            self.sessions.is_on();
-        }
-        let state = self.clone();
-        async move { state.end_what_is_off(last_words).await }
-    }
-
-    /// Nothing said is lost: a call keeps its talk so far, a dictation closes as
-    /// by its own stop.
-    async fn end_what_is_off(&self, last_words: std::time::Duration) {
+    /// The settings changed: ends what runs of a part that is off. Nothing said
+    /// is lost: a call keeps its talk so far, a dictation closes as by its own
+    /// stop.
+    pub async fn end_what_is_off(self, last_words: std::time::Duration) {
         if !self.cfg.read().await.parts.voice_chat {
             tokio::join!(
                 self.calls.stop_all(EndReason::Stopped),
@@ -101,13 +87,12 @@ impl AppState {
             );
         }
         if !self.cfg.read().await.parts.dictation {
-            let times_on = self.sessions.times_on();
+            // Only these: it may be on and off again meanwhile, and a dictation
+            // of then has its own time for the last words.
+            let running = self.sessions.ids().await;
             tokio::time::sleep(last_words).await;
-            // It may be on again; and when it is off once more since, that one
-            // has its own time for the last words.
-            let is_off = !self.cfg.read().await.parts.dictation;
-            if is_off && times_on == self.sessions.times_on() {
-                self.sessions.stop_all("switched_off").await;
+            if !self.cfg.read().await.parts.dictation {
+                self.sessions.stop_these(running, "switched_off").await;
             }
         }
         if !self.cfg.read().await.parts.listens() {
