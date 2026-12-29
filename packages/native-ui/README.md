@@ -207,6 +207,25 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   `onKeyboard(false)` when the person closes the keyboard, `onError(message)`
   when the stream fails. The wire of the browser and the placeholders:
   design §6.7 and §6.8, `catalog.json` › `remoteScreen`.
+  Two more keys, for an iii app that knows them (one that doesn't ignores
+  them and observes `frames`, so keep that key too):
+  - `stream`: the screen as video over WebRTC. `start` (`{ fn, args,
+    renewMs }`) returns the offer, `answer`, `renew` and `stop` are
+    `{ fn, args }`, all in the app's namespace. The app starts it as soon as
+    the view is on screen, and shows the pictures while no video arrives.
+    What the person does then goes back on the video's own data channel, not
+    through `input`. Placeholders of its own: `$sdp` (the answer), `$sw` and
+    `$sh` (the largest size the view can take, in dp).
+  - `pull`: `{ fn, args, window }`, the pictures without a queue. The app
+    keeps `window` calls (1 to 4, default 2) waiting and does not observe
+    `frames`: an observer's calls queue in the engine when the network is
+    slow, and the picture falls behind. The function answers a call as soon
+    as it has a picture this viewer was not given, or without `frame` when
+    none comes in time, `{ frame?, width, height, frame_seq, timestamp,
+    active }`; `active: false` starts the lease again.
+
+  Both, message by message: `projects/browser-redesign/live-view.md` in
+  iii-hq/app; a worker that serves them: `browser`.
   From the iii app that draws catalogue 6 on, what the person does reaches the
   functions of `input` in the order it was done: keys and text once everything
   before them was answered, a press, a long press or a scroll once the keys
