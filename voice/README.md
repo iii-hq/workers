@@ -688,8 +688,6 @@ The chat footer has three independent controls:
 - **Read aloud** reads the last final assistant reply, in clips of whole
   sentences of at most 600 characters (or the configured speech cap, whichever
   is smaller), with one clip made ahead.
-  While it reads, a phone's lock screen and a computer's media panel have pause,
-  go on and stop too, without saying what is read.
 - **Read selection** appears when you highlight a passage in this conversation's
   messages. It reads only that passage, not selections in other panes or forms.
   The Voice → Read aloud text area also supports selecting only a passage.
@@ -705,6 +703,11 @@ The chat footer has three independent controls:
   the unread tail, not the full response again. A new turn or cancellation clears
   the old queue. **Stop** in the player also turns automatic reading off. Switching
   chats, closing the view, or a playback error disables it; other clients are unaffected.
+
+While a chat is read, by any of the three, a phone's lock screen and a computer's
+media panel can pause it, go on and stop it, without saying what is read. The
+browser decides when it shows them; Chrome leaves out a clip of under about five
+seconds.
 
 Streaming speech still synthesizes on the worker, one short text request
 at a time, with at most one next clip prepared ahead of the current audio. It is not

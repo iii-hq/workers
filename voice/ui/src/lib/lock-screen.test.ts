@@ -46,6 +46,8 @@ describe('the controls on the lock screen', () => {
     expect(playback.pause).toHaveBeenCalledOnce()
     go('paused')
     expect(session.playbackState).toBe('paused')
+    // The key is for other sound then.
+    expect(session.handlers.get('pause')).toBeNull()
     session.handlers.get('play')?.()
     expect(playback.resume).toHaveBeenCalledOnce()
     session.handlers.get('stop')?.()

@@ -1,7 +1,7 @@
 /**
  * The controls a phone shows on its lock screen, and a computer in its media
- * panel, while something is read aloud: pause, go on, stop. The sound goes on
- * without them, with the screen off too; they are the way to it from there.
+ * panel, while something is read aloud: pause, go on, stop. The browser decides
+ * whether to show them: Chrome leaves out a sound of under about five seconds.
  */
 import type { BrowserPlayback } from './playback'
 
@@ -41,11 +41,12 @@ export function showOnLockScreen(playback: Controlled, stop: () => void): () => 
         artwork: [{ src: new URL('./icons/iii-192.png', document.baseURI).href, sizes: '192x192', type: 'image/png' }],
       })
       handle('play', playback.resume)
-      handle('pause', playback.pause)
       handle('stop', stop)
     }
     // Between two clips it still reads, or the controls would blink at each.
     session.playbackState = phase === 'paused' ? 'paused' : 'playing'
+    // While it is paused the key is for whatever else sounds on the page.
+    handle('pause', phase === 'paused' ? null : playback.pause)
   }
 
   follow()
