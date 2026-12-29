@@ -21,6 +21,7 @@ use super::record::{Version, Versions, folder_of, key};
 use super::seal::{Look, Seal};
 use super::shelf::ShowRequest;
 use super::unpack;
+use super::updates::{Source, Updates};
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
 use crate::functions::REGISTRY_ON_CHANGED;
@@ -28,6 +29,9 @@ use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::probe;
 use crate::writer::now_ms;
+
+mod automatic;
+pub use automatic::UpdatesRequest;
 
 /// The second yes is waited for this long; then the download goes.
 const SECOND_YES: Duration = Duration::from_secs(15 * 60);
@@ -152,6 +156,8 @@ pub struct InstalledAgent {
     /// The files of the version that starts aren't the ones that were
     /// installed any more, so it doesn't: it has to be installed again.
     pub changed: bool,
+    pub update_by_itself: bool,
+    pub update_note: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -164,6 +170,7 @@ pub struct InstalledVersion {
     /// Who signed it, on a Mac.
     pub signed: Option<String>,
     pub installed_at_ms: i64,
+    pub updated_from: Option<String>,
     /// Who said yes to its page, and to its use in chats.
     pub agreed: Option<Yes>,
     pub taken: Option<Yes>,
@@ -178,6 +185,7 @@ impl InstalledVersion {
             address: version.program.address.clone(),
             signed: version.signed.clone(),
             installed_at_ms: version.installed_at_ms,
+            updated_from: version.updated_from.clone(),
             agreed: version.agreed.clone(),
             taken: version.taken.clone(),
         }
@@ -188,6 +196,10 @@ impl InstalledVersion {
 #[derive(Default)]
 pub(crate) struct Installs {
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// Manual installs can run together. A background check needs the worker to itself.
+    manual: Arc<tokio::sync::RwLock<()>>,
+    starts: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+    last_check: Mutex<Option<i64>>,
     /// Held while old folders go, and while an install begins: none loses its
     /// folder to the other.
     folders: tokio::sync::Mutex<()>,
@@ -210,6 +222,25 @@ impl Step {
 }
 
 impl Run {
+    fn new(page: &Page, program: &Program) -> Self {
+        Self {
+            progress: watch::Sender::new(Progress {
+                id: page.id.clone(),
+                name: page.name.clone(),
+                version: page.version.clone(),
+                fingerprint: page.fingerprint.clone(),
+                step: Step::Downloading,
+                bytes: 0,
+                size: program.size,
+                problem: None,
+                stopped: false,
+                npm: program.npm.is_some(),
+            }),
+            answer: Mutex::default(),
+            stopped: watch::Sender::new(false),
+        }
+    }
+
     fn change(&self, change: impl FnOnce(&mut Progress)) {
         self.progress.send_modify(change);
     }
@@ -287,6 +318,7 @@ impl Manager {
         req: InstallRequest,
     ) -> Result<Progress, String> {
         persons(&req.session_id)?;
+        let manual = self.installs.by_hand()?;
         let yes = Yes::now();
         let page = self.registry_show(ShowRequest { id: req.id }).await?;
         if let Some(refusal) = &page.refusal {
@@ -296,22 +328,7 @@ impl Manager {
             return Err(CHANGED.into());
         }
         let program = page.program.clone().ok_or("There is nothing to install.")?;
-        let run = Arc::new(Run {
-            progress: watch::Sender::new(Progress {
-                id: page.id.clone(),
-                name: page.name.clone(),
-                version: page.version.clone(),
-                fingerprint: page.fingerprint.clone(),
-                step: Step::Downloading,
-                bytes: 0,
-                size: program.size,
-                problem: None,
-                stopped: false,
-                npm: program.npm.is_some(),
-            }),
-            answer: Mutex::default(),
-            stopped: watch::Sender::new(false),
-        });
+        let run = Arc::new(Run::new(&page, &program));
         {
             let _none_goes = self.installs.folders.lock().await;
             let mut runs = lock(&self.installs.runs);
@@ -323,6 +340,7 @@ impl Manager {
         tokio::spawn(tell_steps(self.host().clone(), run.progress.subscribe()));
         let (manager, started) = (self.clone(), run.now());
         tokio::spawn(async move {
+            let _manual = manual;
             let ended = manager.install(&run, &page, program, yes).await;
             if let Err(why) = &ended {
                 tracing::warn!(agent = %page.id, %why, "an agent was not installed");
@@ -396,72 +414,9 @@ impl Manager {
         program: Program,
         yes: Yes,
     ) -> Result<(), String> {
-        let place = &self.options.registry;
-        let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
-        let arrived = |bytes: u64| run.change(|p| p.bytes += bytes);
-        let Arrived { new, seal } = match &program.npm {
-            None => {
-                let brought = bring(fetch.as_ref(), &program, &arrived);
-                run.unless_stopped(brought).await?
-            }
-            Some(npm) => {
-                let locked = self.shelf.listed(&page.id, &npm.list);
-                let (locked, npm) = (locked.ok_or(CHANGED)?, self.npm()?);
-                let brought = npm.bring(&program, &locked, &arrived);
-                run.unless_stopped(brought).await?
-            }
-        };
-
-        run.change(|p| p.step = Step::Checking);
-        let command = program.command.first().ok_or("It names no program.")?;
-        let signed = match &place.signer {
-            // Nobody signs a script, as nearly every program from npm is one.
-            // Its page says so.
-            Some(signer) if program.npm.is_none() || !is_script(&new.files().join(command)) => {
-                match run
-                    .unless_stopped(signer(new.files().join(command)))
-                    .await?
-                {
-                    Some(name) => Some(name),
-                    None => run
-                        .unless_stopped(self.second_yes(run))
-                        .await
-                        .map(|()| None)?,
-                }
-            }
-            _ => None,
-        };
-
-        self.goes_on(run)?;
-        run.change(|p| p.step = Step::Starting);
-        let folder = PathBuf::from(&program.folder);
-        let name = folder.file_name().and_then(|name| name.to_str());
-        let name = name.ok_or("It has no folder to go to.")?.to_string();
-        let put = tokio::task::spawn_blocking(move || put(&new, &folder, seal)).await;
-        let version = Version {
-            name: page.name.clone(),
-            version: page.version.clone(),
-            program,
-            fingerprint: page.fingerprint.clone(),
-            folder: name,
-            seal: put.map_err(|e| e.to_string())??,
-            signed,
-            installed_at_ms: now_ms(),
-            agreed: Some(yes),
-            taken: None,
-        };
-        self.goes_on(run)?;
-        run.unless_stopped(self.starts(&page.id, &version)).await?;
-        // Else it would be installed, and refused at every start after this.
-        let (seal, at) = (version.seal.clone(), self.agents().join(&page.id));
-        let at = at.join(&version.folder);
-        let held = tokio::task::spawn_blocking(move || seal.holds(&at)).await;
-        if !held.map_err(io::Error::other).flatten().unwrap_or(false) {
-            return Err(format!(
-                "{} changed its own files when it started, so iii can't keep it as it was installed.",
-                version.name
-            ));
-        }
+        let mut version = self.prepare(run, page, program, None).await?;
+        version.agreed = Some(yes);
+        self.try_start(run, &page.id, &version).await?;
         // From here on it ends by itself: what stops it takes away what it
         // wrote down.
         self.goes_on(run)?;
@@ -472,6 +427,109 @@ impl Manager {
                 Ok(())
             })
             .await
+    }
+
+    async fn prepare(
+        &self,
+        run: &Run,
+        page: &Page,
+        program: Program,
+        previous: Option<&Source>,
+    ) -> Result<Version, String> {
+        let place = &self.options.registry;
+        let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
+        let arrived = |bytes: u64| run.change(|p| p.bytes += bytes);
+        let mut source = Source {
+            repository: page.repository.clone(),
+            npm: None,
+            team: None,
+            script: false,
+        };
+        let Arrived { new, seal } = match &program.npm {
+            None => {
+                let brought = bring(fetch.as_ref(), &program, &arrived);
+                run.unless_stopped(brought).await?
+            }
+            Some(npm) => {
+                let locked = self.shelf.listed(&page.id, &npm.list);
+                let (locked, npm) = (locked.ok_or(CHANGED)?, self.npm()?);
+                source.npm = Some(locked.identity());
+                if let Some(old) = previous
+                    && !old.same_packages(&source)
+                {
+                    return Err(CHANGED.into());
+                }
+                let brought = npm.bring(&program, &locked, &arrived);
+                run.unless_stopped(brought).await?
+            }
+        };
+
+        run.change(|p| p.step = Step::Checking);
+        let command = program.command.first().ok_or("It names no program.")?;
+        source.script = is_script(&new.files().join(command));
+        let signed = match &place.signer {
+            // Nobody signs a script, as nearly every program from npm is one.
+            // Its page says so.
+            Some(signer) if program.npm.is_none() || !source.script => {
+                match run
+                    .unless_stopped(signer(new.files().join(command)))
+                    .await?
+                {
+                    Some(signed) => {
+                        source.team = signed.team;
+                        Some(signed.name)
+                    }
+                    None if previous.is_some() => return Err(CHANGED.into()),
+                    None => run
+                        .unless_stopped(self.second_yes(run))
+                        .await
+                        .map(|()| None)?,
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(old) = previous
+            && !old.permits(&source, place.signer.is_some())
+        {
+            return Err(CHANGED.into());
+        }
+        self.goes_on(run)?;
+        run.change(|p| p.step = Step::Starting);
+        let folder = PathBuf::from(&program.folder);
+        let name = folder.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or("It has no folder to go to.")?.to_string();
+        let put = tokio::task::spawn_blocking(move || put(&new, &folder, seal)).await;
+        Ok(Version {
+            source: Some(source),
+            updated_from: None,
+            name: page.name.clone(),
+            version: page.version.clone(),
+            program,
+            fingerprint: page.fingerprint.clone(),
+            folder: name,
+            seal: put.map_err(|e| e.to_string())??,
+            signed,
+            installed_at_ms: now_ms(),
+            agreed: None,
+            taken: None,
+        })
+    }
+
+    async fn try_start(&self, run: &Run, id: &str, version: &Version) -> Result<(), String> {
+        self.goes_on(run)?;
+        run.unless_stopped(self.starts(id, version)).await?;
+        // Else it would be installed, and refused at every start after this.
+        let (seal, at) = (version.seal.clone(), self.agents().join(id));
+        let at = at.join(&version.folder);
+        let held = tokio::task::spawn_blocking(move || seal.holds(&at)).await;
+        if !held.map_err(io::Error::other).flatten().unwrap_or(false) {
+            return Err(format!(
+                "{} changed its own files when it started, so iii can't keep it as it was installed.",
+                version.name
+            ));
+        }
+        Ok(())
     }
 
     /// Nothing starts, and nothing is recorded, once the worker stops or the
@@ -542,6 +600,8 @@ impl Manager {
             let listed = self.shelf.version(&id);
             agents.push(InstalledAgent {
                 changed: matches!(self.damaged(&id, &versions).await, Ok(Some(_))),
+                update_by_itself: versions.updates.enabled,
+                update_note: versions.updates.note.clone(),
                 agent: key(&id),
                 now: of(&versions.now),
                 before: of(&versions.before),
@@ -563,6 +623,7 @@ impl Manager {
     /// The person saw the entry of this version: it takes over.
     pub async fn registry_seen(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let _manual = self.installs.by_hand()?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
         let yes = Yes::now();
@@ -630,6 +691,7 @@ impl Manager {
     /// Back to this version, the one before, which was started once already.
     pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let _manual = self.installs.by_hand()?;
         // Both stay when nobody can tell: nothing is lost with that.
         let damaged = self.damaged_now(&req.id).await.unwrap_or_default();
         self.change_installed(&req.id, |versions| {
@@ -640,6 +702,7 @@ impl Manager {
             if before.fingerprint != req.fingerprint {
                 return Err(ANOTHER.into());
             }
+            versions.updates = Updates::default();
             let old = versions.now.replace(before);
             versions.before = old.filter(|old| Some(&old.folder) != damaged.as_ref());
             Ok(())
@@ -651,6 +714,7 @@ impl Manager {
     /// What the agent keeps itself, its settings and its sign-in, stays.
     pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let _manual = self.installs.by_hand()?;
         let run = {
             let mut runs = lock(&self.installs.runs);
             let run = runs.get(&req.id).filter(|run| !run.ended()).cloned();

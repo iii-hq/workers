@@ -354,6 +354,7 @@ impl Manager {
         key: &str,
         owner: Option<String>,
     ) -> Result<SignInState, String> {
+        let _using = self.installs.using(key).await;
         check_owner(&owner)?;
         let mut records = self.sign_ins.records();
         // Under the lock `shutdown` ends them all with.
@@ -418,7 +419,11 @@ impl Manager {
             screen: screen_tx,
             typed,
         };
-        tokio::spawn(run(self.clone(), entry, id, tx, pty, ends, chosen));
+        let work = run(self.clone(), entry, id, tx, pty, ends, chosen);
+        tokio::spawn(async move {
+            let _guard = _using;
+            work.await;
+        });
         Ok(first)
     }
 

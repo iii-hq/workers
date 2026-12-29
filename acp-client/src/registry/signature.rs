@@ -17,9 +17,15 @@ const TOOL: &str = "/usr/bin/codesign";
 const LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Signed {
+    pub name: String,
+    pub team: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Signature {
     /// Signed with a certificate Apple gave to this name.
-    By(String),
+    By(Signed),
     /// Not signed, or signed by hand, which anybody can do under any name.
     Nobody,
 }
@@ -38,9 +44,28 @@ pub(super) async fn signature(program: &Path) -> Result<Signature, String> {
     if !ask(&apples, program).await?.0 {
         return Ok(Signature::Nobody);
     }
-    let (_, said) = ask(&["--display", "--verbose=2"], program).await?;
+    let (displayed, said) = ask(&["--display", "--verbose=4"], program).await?;
+    if !displayed {
+        return Err("Could not read the program's signature.".into());
+    }
     let name = who_signed(&said).ok_or("The program's signature names nobody.")?;
-    Ok(Signature::By(name))
+    Ok(Signature::By(Signed {
+        name,
+        team: team_id(&said),
+    }))
+}
+
+fn team_id(said: &str) -> Option<String> {
+    let mut teams = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("TeamIdentifier="));
+    let id = teams.next()?;
+    (teams.next().is_none()
+        && id.len() == 10
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+    .then(|| id.to_owned())
 }
 
 /// [`signature`] on a Mac; elsewhere nobody asks who signed a program.
@@ -101,6 +126,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_an_explicit_team_identifies_a_signer_across_releases() {
+        let said = "Authority=Developer ID Application: Example Inc. (ABCDE12345)";
+        assert_eq!(team_id(said), None);
+        assert_eq!(team_id("TeamIdentifier=not set"), None);
+        assert_eq!(
+            team_id("TeamIdentifier=ABCDE12345").as_deref(),
+            Some("ABCDE12345")
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_signed_a_changed_and_an_unsigned_program_are_told_apart() {
@@ -109,7 +145,7 @@ mod tests {
         let Ok(Signature::By(name)) = signature(own).await else {
             panic!("Apple signs its own programs");
         };
-        assert!(name.ends_with("Software Signing"), "{name}");
+        assert!(name.name.ends_with("Software Signing"), "{name:?}");
 
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("script");

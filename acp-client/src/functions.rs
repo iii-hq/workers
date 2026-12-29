@@ -19,7 +19,8 @@ use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
 use crate::registry::install::{
-    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, Progress, VersionRequest,
+    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, Progress, UpdatesRequest,
+    VersionRequest,
 };
 use crate::registry::shelf::{ListRequest, ShowRequest};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
@@ -38,6 +39,7 @@ pub const REGISTRY_ANSWER: &str = "acp-client::registry::answer";
 pub const REGISTRY_STOP: &str = "acp-client::registry::stop";
 pub const REGISTRY_INSTALLED: &str = "acp-client::registry::installed";
 pub const REGISTRY_SEEN: &str = "acp-client::registry::seen";
+pub const REGISTRY_UPDATES: &str = "acp-client::registry::updates";
 pub const REGISTRY_BACK: &str = "acp-client::registry::back";
 pub const REGISTRY_REMOVE: &str = "acp-client::registry::remove";
 pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
@@ -502,6 +504,16 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
     );
     let m = manager.clone();
     iii.register_function(
+        REGISTRY_UPDATES,
+        RegisterFunction::new_async(move |request: UpdatesRequest| {
+            let m = m.clone();
+            async move { done(m.registry_updates(request).await) }
+        })
+        .description("Turn automatic updates on or off for this installed version of one agent.")
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
         REGISTRY_BACK,
         RegisterFunction::new_async(move |request: VersionRequest| {
             let m = m.clone();
@@ -633,8 +645,10 @@ mod tests {
 
     /// Every route that has rules refuses agents this prefix.
     #[test]
-    fn the_sign_in_functions_are_the_persons() {
+    fn sign_in_and_install_functions_are_the_persons() {
         for id in [
+            REGISTRY_INSTALL,
+            REGISTRY_UPDATES,
             SIGN_IN_START,
             SIGN_IN_CHOOSE,
             SIGN_IN_STATUS,

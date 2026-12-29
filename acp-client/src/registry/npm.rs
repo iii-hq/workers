@@ -87,11 +87,18 @@ impl Locked {
         self.brings.missing.iter().map(String::as_str)
     }
 
+    pub(super) fn identity(&self) -> super::updates::NpmIdentity {
+        super::updates::NpmIdentity {
+            bin: self.brings.bin.clone(),
+            scripts: self.brings.scripts.clone(),
+        }
+    }
+
     pub(super) fn shown(&self) -> FromNpm {
         FromNpm {
             package: format!("{}@{}", self.package.name, self.package.version),
             packages: self.brings.comes.len(),
-            scripts: self.brings.scripts,
+            scripts: self.brings.scripts.len(),
             list: format!("{:x}", Sha256::digest(&self.text)),
         }
     }

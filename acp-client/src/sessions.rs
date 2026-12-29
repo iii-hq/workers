@@ -81,6 +81,7 @@ impl Manager {
         key: &str,
         req: SessionsRequest,
     ) -> Result<SessionsResponse, String> {
+        let _using = self.installs.using(key).await;
         let entry = self
             .entry(key)
             .await

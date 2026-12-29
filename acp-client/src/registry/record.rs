@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::check;
 use super::page::Program;
 use super::seal::Seal;
+use super::updates::{Source, Updates};
 use crate::checked::Installed;
 use crate::config::AgentEntry;
 use crate::host::{Host, private_get, private_restore, private_set};
@@ -29,6 +30,8 @@ pub(super) const PREFIX: &str = "reg-";
 /// The versions of one agent. Each has a folder of its own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Versions {
+    #[serde(default)]
+    pub(super) updates: Updates,
     /// The one that starts.
     pub(super) now: Option<Version>,
     /// The one that started before it, to go back to.
@@ -39,6 +42,11 @@ pub(super) struct Versions {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Version {
+    /// Older installs need one manual update to establish their source.
+    #[serde(default)]
+    pub(super) source: Option<Source>,
+    #[serde(default)]
+    pub(super) updated_from: Option<String>,
     pub(super) name: String,
     pub(super) version: String,
     /// As its page showed it.
@@ -103,6 +111,7 @@ impl Versions {
             return;
         };
         new.taken = Some(yes);
+        self.updates.clear_candidate();
         let old = self.now.replace(new);
         if old
             .as_ref()

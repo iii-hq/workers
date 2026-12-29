@@ -80,6 +80,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     if booted {
         manager.start_rechecks();
+        manager.start_updates();
         shutdown.await;
     }
     manager.shutdown().await;
