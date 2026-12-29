@@ -24,6 +24,7 @@ use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
+use super::disk::on_disk;
 use super::git::{At, command, hooks_of};
 use super::index_stat::{Index, os_path};
 use super::list::listed;
@@ -53,8 +54,9 @@ const QUIET: [&str; 2] = ["core.hooksPath=/dev/null", "submodule.recurse=false"]
 /// Whether [`CheckoutCache::fill`] did the checkout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filled {
-    /// Every file is there and git's index matches.
-    Yes,
+    /// Every file is there and git's index matches. So many bytes are the
+    /// worktree's own, as the kept checkout had these files otherwise.
+    Yes { own: u64 },
     /// The worktree is unusable now: take it back and use plain git.
     No,
 }
@@ -105,7 +107,7 @@ impl CheckoutCache {
     /// the caller's.
     pub async fn fill(&self, worktree: &Path, cfg: &ShellConfig) -> Filled {
         match self.try_fill(At { dir: worktree, cfg }).await {
-            Some(()) => Filled::Yes,
+            Some(own) => Filled::Yes { own },
             None => Filled::No,
         }
     }
@@ -130,7 +132,7 @@ impl CheckoutCache {
             .join(digest([common.as_os_str().as_encoded_bytes()]))
     }
 
-    async fn try_fill(&self, worktree: At<'_>) -> Option<()> {
+    async fn try_fill(&self, worktree: At<'_>) -> Option<u64> {
         // Never a main checkout, whose `.git` is the repository.
         if !worktree.dir.join(".git").symlink_metadata().ok()?.is_file() {
             return None;
@@ -148,7 +150,7 @@ impl CheckoutCache {
             return None;
         }
         let Some(changes) = changes else {
-            return Some(());
+            return Some(0);
         };
         if clashes_before(worktree.dir, &staged.index, &changes.added)
             || writes_with_filter(worktree, &changes.written).await?
@@ -158,7 +160,12 @@ impl CheckoutCache {
         let mut args: Vec<&str> = QUIET.iter().flat_map(|set| ["-c", *set]).collect();
         args.extend(["read-tree", "-m", "-u", &base.tree, &target.tree]);
         git(worktree, &args, None, None).await?;
-        (!target.hook.exists() && !clash_after(worktree.dir, &changes.added)).then_some(())
+        if target.hook.exists() || clash_after(worktree.dir, &changes.added) {
+            return None;
+        }
+        let files = changes.written.iter().map(|path| os_path(path));
+        let files = files.filter_map(|path| worktree.dir.join(path).symlink_metadata().ok());
+        Some(files.map(|file| on_disk(file.len())).sum())
     }
 
     async fn keep(&self, worktree: At<'_>) -> Option<()> {

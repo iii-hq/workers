@@ -33,8 +33,8 @@ pub struct UsageResponse {
     /// The space of files that also have a name outside the worktree, as with
     /// pnpm's store: they stay there, so this is not freed.
     pub linked_bytes: u64,
-    /// This disk lets files share their space and does not say which do:
-    /// `frees_bytes` is the most it can be.
+    /// Files here can share their space, and this disk or system does not say
+    /// which do: `frees_bytes` is the most it can be.
     pub at_most: bool,
     /// `false` when not all could be looked at: it took too long, or a folder
     /// could not be read.
@@ -174,9 +174,11 @@ fn kind_shares_space(stat: &libc::statfs) -> bool {
     name.take_while(|c| *c != 0).eq(*b"apfs")
 }
 
+/// Elsewhere only Windows does not even say which files have a second name, as
+/// with pnpm's store. Opening every file to ask would take long.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn shares_space(_: &Path) -> bool {
-    false
+    cfg!(windows)
 }
 
 #[cfg(all(test, unix))]
