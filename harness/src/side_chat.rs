@@ -1141,6 +1141,7 @@ pub async fn close(
         deps,
         crate::functions::delete_session_tree::DeleteRequest {
             session_id: req.session_id.clone(),
+            keep_jobs: false,
         },
     )
     .await?;

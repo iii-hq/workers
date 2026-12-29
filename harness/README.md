@@ -707,9 +707,13 @@ repeats and recovery retain the attempt.
 
 The durable queue operation closes admission, cancels every durable descendant,
 waits for terminal turns/in-flight calls, delivers one consolidated message to
-the surviving direct parent, and deletes child-first. The side chats of every
-session it deletes (`side_chat_of`, see [Side chats](#side-chats)) go with it,
-with their own subtrees, before the session they belong to. With
+the surviving direct parent, ends the background jobs those sessions started
+with `shell::exec_bg`, and deletes child-first. `keep_jobs: true` in the request
+leaves those jobs running; a repeated request doesn't change it while the
+deletion is pending, and a retry after a failure has to send it again. The side
+chats of every session it deletes (`side_chat_of`, see
+[Side chats](#side-chats)) go with it, with their own subtrees, before the
+session they belong to. With
 approval-gate on the stack, each deleted session's approval records are
 purged through `approval::on-session-deleted`, called with a payload both
 the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an

@@ -127,6 +127,11 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **Deleting a chat ends the commands its agent left running.** A server or a build
+  started with `shell::exec_bg` ran on after its chat was gone, and nothing led to
+  it any more; only Stop ended them. `harness::delete-session-tree` now ends those of
+  every session it deletes, sub-agents and side chats included, once their calls have
+  ended. `keep_jobs: true` in its request leaves them running.
 
 ### Changed
 
