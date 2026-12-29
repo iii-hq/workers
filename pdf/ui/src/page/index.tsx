@@ -28,7 +28,7 @@ import {
   type Host,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   documentTypeLabel,
@@ -51,6 +51,7 @@ export function PdfPage({
 }: { host: Host } & Partial<PageRenderProps>) {
   const [state, setState] = useState<State>({ status: 'idle' })
   const [dragging, setDragging] = useState(false)
+  useLayoutEffect(() => setDragging(false), [])
   const input = useRef<HTMLInputElement>(null)
 
   const run = useCallback(
