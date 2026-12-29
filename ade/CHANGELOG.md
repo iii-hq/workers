@@ -39,6 +39,8 @@
 - **An iPhone photo that can't be read says so before you send.** Only Safari can convert HEIC. In
   other browsers the composer now tells you when you attach one, not after the agent answered
   without it.
+- **A file you send right after attaching it is stored once.** A message sent before the file had
+  arrived in the store sent it a second time. It now goes out with the copy that was on its way.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
