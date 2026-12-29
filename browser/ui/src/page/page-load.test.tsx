@@ -13,7 +13,14 @@ let menuAction: (() => void) | undefined
 
 vi.mock('@iii-dev/console-ui', () => ({
   PageShell: 'div',
-  Button: 'button',
+  Badge: 'span',
+  Button: ({ children, onClick, disabled }: ComponentProps<'button'>) => (
+    <button type="button" onClick={onClick} disabled={disabled}>
+      {children}
+    </button>
+  ),
+  Toolbar: 'div',
+  SegmentedControl: () => null,
   StatusPanel: () => null,
   Input: ({ onChange, preserveCase: _, ...props }: Omit<ComponentProps<'input'>, 'onChange'> & {
     onChange(value: string): void
@@ -68,7 +75,9 @@ it('loads once, keeps the preview and page in sync and starts frames only for a 
     headless: true,
   }
   const sessions = [tab, { ...tab, session_id: 'b2', incognito: true }]
-  let answer = Promise.resolve({ sessions })
+  let answer: Promise<{ sessions: typeof sessions }> = Promise.resolve({
+    sessions: sessions.map((row) => ({ ...row, read_only: true })),
+  })
   const call = vi.fn(async (id: string) => {
     if (id === 'browser::sessions::list') return answer
     if (id === 'browser::zoom') return { ok: true, level: 100 }
@@ -86,7 +95,7 @@ it('loads once, keeps the preview and page in sync and starts frames only for a 
       observe: () => () => {},
       addConnectionStateListener: () => () => {},
     },
-    components: { PageShell: 'div', PageHeader: () => null },
+    components: { PageShell: 'div', PageHeader: () => null, EmptyState: () => null },
     pages: { register: (page: PageRegistration) => { Page = page.render } },
     configForms: { register: vi.fn() },
     functionCalls: { register: vi.fn() },
@@ -106,6 +115,7 @@ it('loads once, keeps the preview and page in sync and starts frames only for a 
     expect(importModule).toHaveBeenCalledWith('browser/page-body.js')
     expect(browserOverlaySessions()).toEqual([])
     expect(starts()).toHaveLength(1)
+    expect(container.textContent).toContain('read-only')
     await render(null)
     expect(browserOverlaySessions()).toEqual([])
 
@@ -117,10 +127,11 @@ it('loads once, keeps the preview and page in sync and starts frames only for a 
     expect(importModule).toHaveBeenCalledTimes(1)
     expect(container.querySelectorAll('[role="tab"]')).toHaveLength(1)
     expect(container.textContent).toContain('example.com')
-    expect(container.innerHTML).not.toMatch(/Sign in|pass|code=123|secret/)
+    expect(container.innerHTML).not.toMatch(/Sign in|pass|code=123|secret|read-only/)
     expect(container.querySelector<HTMLButtonElement>('.br-ui-tab-title + button')?.disabled).toBe(true)
     expect(starts()).toHaveLength(1)
     await act(async () => finish())
+    expect(container.textContent).not.toContain('read-only')
     expect(starts()).toHaveLength(2)
     const clearButton = () => Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Clear')
     const previousMenu = menuAction
