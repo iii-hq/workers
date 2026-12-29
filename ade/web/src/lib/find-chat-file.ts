@@ -1,8 +1,9 @@
 /**
  * The file a reply means by a short path. Agents write `gate.ts`, or a path
  * from their package or repository, where the chat's folder is another one.
- * The path as it is written always wins; only when nothing is there, the one
- * file that ends in it is looked for in the chat's folder.
+ * The path as it is written always wins. When nothing is there, it is tried in
+ * the folders the agent worked in, and then the one file that ends in it is
+ * looked for.
  */
 import { type CallFn, callOr } from './attachments/shared'
 import { SEARCH_FUNCTION_ID } from './file-search'
@@ -31,8 +32,15 @@ function withoutRepeatedFolder(path: string, folder: string): string | null {
   return null
 }
 
+/** The places `path` can mean in `folder`. */
+function placesIn(folder: string, path: string): string[] {
+  const shorter = withoutRepeatedFolder(path, folder)
+  return [path, shorter].flatMap((p) => (p === null ? [] : `${folder}/${p}`))
+}
+
 /**
- * `path` is the relative path as written, `folder` the one it is meant in.
+ * `path` is the relative path as written, `folder` the one it is meant in,
+ * `worked` the folders the agent worked in, the latest first.
  * Resolves to an absolute path; to the path as written when there is no better
  * answer, so the IDE can say what is wrong with it. Rejects when several files
  * could be meant: the wrong one would be opened without a word.
@@ -41,36 +49,56 @@ export async function findChatFile(
   path: string,
   folder: string,
   invoke?: CallFn,
+  worked?: () => Promise<string[]>,
 ): Promise<string> {
   const root = folder.replace(/\/+$/, '')
   const written = `${root}/${path}`
   // `./a.ts` and `../a.ts` say exactly where.
   if (/^\.{1,2}\//.test(path)) return written
   const call = callOr(invoke)
-  let found: string[]
-  try {
-    const shorter = withoutRepeatedFolder(path, root)
-    const places = shorter ? [written, `${root}/${shorter}`] : [written]
+  const look = async (places: string[]) => {
     const { results = [] } = (await call('coder::read-file', {
       paths: places.map((place) => ({ path: place, stat: true })),
     })) as StatWire
-    const there = places.find((_, i) => results[i]?.success)
-    // Anything but "not found" is for the IDE to say.
-    if (there || results[0]?.error?.code !== 'C211') return there ?? written
+    return {
+      there: places.find((_, i) => results[i]?.success),
+      code: results[0]?.error?.code,
+    }
+  }
+  const search = async (where: string): Promise<string[]> => {
     const { path_matches = [], truncated } = (await call(SEARCH_FUNCTION_ID, {
       query: '',
       path: '.',
-      fs_scope: workspaceScope(root),
+      fs_scope: workspaceScope(where),
       include_globs: [`**/${path.replace(/[*?[\]{}]/g, '\\$&')}`],
       search_content: false,
       search_paths: true,
       respect_gitignore: true,
       max_matches: MATCHES,
     })) as SearchWire
-    found = path_matches
+    const files = path_matches
       .filter((match) => match.kind !== 'dir')
       .map((match) => match.path)
-    if (found.length === 1 && truncated) return written
+    // Cut off after one: there can be another.
+    return files.length === 1 && truncated ? [] : files
+  }
+  let found: string[] = []
+  try {
+    const own = await look(placesIn(root, path))
+    // Anything but "not found" is for the IDE to say.
+    if (own.there || own.code !== 'C211') return own.there ?? written
+    const folders = (await worked?.().catch(() => [])) ?? []
+    if (folders.length > 0) {
+      const { there } = await look(folders.flatMap((f) => placesIn(f, path)))
+      if (there) return there
+    }
+    // One after the other: each of them walks a tree.
+    const outside = folders.filter((f) => !`${f}/`.startsWith(`${root}/`))
+    for (const where of [root, ...outside]) {
+      // A folder can be gone by now.
+      found = await search(where).catch(() => [])
+      if (found.length > 0) break
+    }
   } catch {
     // An IDE from before one of the two, or a worker that is away.
     return written

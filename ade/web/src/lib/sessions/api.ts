@@ -487,6 +487,26 @@ export async function fetchTranscriptRange(
   }
 }
 
+/** The arguments of the calls in these entries, by call id, for a reader that
+    needs them without the page showing the calls. */
+export async function fetchCallArguments(
+  sessionId: string,
+  entryIds: string[],
+): Promise<Map<string, unknown>> {
+  const items = await fetchTranscriptRange(sessionId, { entryIds })
+  return new Map(
+    items.flatMap(({ message }) =>
+      message?.role === 'assistant'
+        ? message.content.flatMap((block) =>
+            block.type === 'function_call'
+              ? [[block.id, block.arguments] as const]
+              : [],
+          )
+        : [],
+    ),
+  )
+}
+
 /**
  * The worker predates the function. The engine answers a call to an
  * unregistered id with `function_not_found`; older engines phrased it as

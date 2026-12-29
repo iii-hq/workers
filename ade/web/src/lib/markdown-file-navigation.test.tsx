@@ -438,7 +438,10 @@ describe('chat file navigation', () => {
       </ChatFileNavigation>,
     )
     await click()
-    expect(findChatFile).toHaveBeenCalledWith('gate.ts', '/repo')
+    expect(findChatFile.mock.lastCall?.slice(0, 2)).toEqual([
+      'gate.ts',
+      '/repo',
+    ])
     expectFile('/repo/packages/api/src/gate.ts', 12, 12)
   })
 

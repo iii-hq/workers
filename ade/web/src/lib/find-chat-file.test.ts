@@ -16,7 +16,10 @@ function worker(files: string[], over: { truncated?: boolean } = {}) {
     }
     const [glob] = payload.include_globs as string[]
     const end = glob.replace(/^\*\*/, '').replace(/\\/g, '')
-    const matches = files.filter((file) => file.endsWith(end))
+    const { root } = payload.fs_scope as { root: string }
+    const matches = files.filter(
+      (file) => file.startsWith(`${root}/`) && file.endsWith(end),
+    )
     return {
       path_matches: matches.map((path) => ({ path, kind: 'file' })),
       ...over,
@@ -75,6 +78,49 @@ describe('findChatFile', () => {
     })
     expect(await findChatFile('gate.ts', '/repo', denied)).toBe('/repo/gate.ts')
     expect(denied).toHaveBeenCalledTimes(1)
+  })
+
+  it('looks in the folders the agent worked in', async () => {
+    const worked = async () => ['/repo/packages/api', '/other', '/other/old']
+    const find = (path: string, files: string[]) =>
+      findChatFile(path, '/repo', worker(files), worked)
+    // Where the agent stood tells which of two is meant; the latest goes first.
+    const two = ['/repo/packages/api/gate.ts', '/repo/packages/web/gate.ts']
+    expect(await find('gate.ts', two)).toBe(two[0])
+    expect(await find('a.ts', ['/other/old/a.ts', '/other/a.ts'])).toBe(
+      '/other/a.ts',
+    )
+    // A short path in another checkout, after the chat's own folder.
+    expect(await find('a.ts', ['/other/src/a.ts'])).toBe('/other/src/a.ts')
+    expect(await find('a.ts', ['/other/src/a.ts', '/repo/src/a.ts'])).toBe(
+      '/repo/src/a.ts',
+    )
+    await expect(
+      find('a.ts', ['/other/x/a.ts', '/other/y/a.ts']),
+    ).rejects.toThrow('Several files fit: /other/x/a.ts, /other/y/a.ts.')
+  })
+
+  it('goes on when one of those folders is gone', async () => {
+    const disk = worker(['/other/src/a.ts'])
+    const call: typeof disk = vi.fn(async (id, payload) => {
+      if ((payload.fs_scope as { root?: string })?.root === '/gone')
+        throw new Error('no such folder')
+      return disk(id, payload)
+    })
+    const worked = async () => ['/gone', '/other']
+    expect(await findChatFile('a.ts', '/repo', call, worked)).toBe(
+      '/other/src/a.ts',
+    )
+  })
+
+  it('asks for those folders only when nothing is there', async () => {
+    const worked = vi.fn().mockRejectedValue(new Error('away'))
+    const files = ['/repo/a.ts', '/repo/src/b.ts']
+    await findChatFile('a.ts', '/repo', worker(files), worked)
+    expect(worked).not.toHaveBeenCalled()
+    expect(await findChatFile('b.ts', '/repo', worker(files), worked)).toBe(
+      '/repo/src/b.ts',
+    )
   })
 
   it('looks nowhere else for a path that says exactly where', async () => {

@@ -9,9 +9,11 @@ import {
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
+import { agentFolders } from './agent-folders'
 import type { FileMentionRef } from './file-mention-token'
 import { findChatFile } from './find-chat-file'
 import { requestPanelOpen } from './panel-context'
+import { fetchCallArguments } from './sessions/api'
 import { getExtPage } from './ui-slots'
 
 // A newer intent in ANY chat supersedes an older confirmation.
@@ -173,12 +175,15 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
 
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
+  chatId,
   workingDir,
   enabled,
   messages,
   historyComplete = false,
   children,
 }: {
+  /** The chat the links are in. */
+  chatId?: string
   workingDir: string | null
   enabled: boolean
   messages?: readonly Message[]
@@ -236,11 +241,20 @@ export function ChatFileNavigation({
         openChatFile(ref, directory.path)
         return
       }
-      const found = await findChatFile(ref.path, directory.path)
+      const worked = () =>
+        agentFolders(messages ?? [], messageId, async (entryIds) =>
+          chatId ? fetchCallArguments(chatId, entryIds) : new Map(),
+        )
+      const found = await findChatFile(
+        ref.path,
+        directory.path,
+        undefined,
+        worked,
+      )
       if (sequence !== requestSeq.current || intent !== latestFileIntent) return
       openChatFile({ ...ref, path: found }, directory.path)
     },
-    [workingDir, enabled, directories, messages, confirm],
+    [chatId, workingDir, enabled, directories, messages, confirm],
   )
   return (
     <FileNavigationContext.Provider value={open}>
