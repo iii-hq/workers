@@ -2958,17 +2958,24 @@ H26) are the commands that the agents of a conversation of iii left running with
 
 The shell workers run the jobs and keep their output: the harness asks each one
 that lists `shell::exec_bg` through its `shell::background::*`, and observes
-their changes. It stamps every agent's `shell::exec_bg` with the session and the
-call it came from, whatever the model wrote there, so a job started by a
-`fp::pipe` step or an observer's delivery is in no conversation. An `id` that is
-not the asked session's is `harness/invalid_request`.
+their changes, and believes only the observers it registered itself. It stamps
+every agent's `shell::exec_bg` with the session and the call it came from,
+whatever the model wrote there. A `fp::pipe` or `fp::batch` step gets the session
+of the call that runs it, and an observer's delivery the observer's owner. A
+script (`code-runner`), a schedule or a queue has no session to give, so its job
+is in no conversation: the shell worker takes an owner only from a call whose
+metadata the harness stamped. An `id` that is not the asked session's is
+`harness/invalid_request`.
 
 An item's `state` is `running`, `stopping`, `exited`, `stopped` or `lost`. Jobs
 live in their shell worker's memory. The harness keeps the ones it knows in state
 (`harness_background`, private): one its shell answers without is `lost` at once,
 and one whose shell does not answer for 30 s is too, with a notice, or an app
 would show it running for ever. What its shell no longer has stays listed for an
-hour after it ended, without its output. An older shell worker, or none, is an empty list.
+hour after it ended, without its output, and then leaves the state; a deleted
+session leaves nothing there. `rev` never goes back, a restart included: what the
+state holds may be a little old, so a restored item's goes on from the clock.
+An older shell worker, or none, is an empty list.
 
 ### Needs-you index
 

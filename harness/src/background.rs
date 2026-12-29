@@ -25,11 +25,13 @@ use iii_sdk::{Capture, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::clients::engine::resolve_namespace;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::observed::Delivered;
+use crate::observers::Kept;
 use crate::types::message::AgentMessage;
 
 pub const LIST_ID: &str = "iii::background::list";
@@ -71,6 +73,11 @@ const LOST_GRACE: Duration = Duration::from_secs(30);
 /// How often jobs that run are compared with their shells when no engine
 /// worker change asks for it sooner.
 const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+/// The least time between two writes of what is known: a conversation is
+/// written whole, and one that starts and ends many jobs changes all the time.
+const SAVE_EVERY: Duration = Duration::from_millis(250);
+/// The wait after the state did not answer.
+const STATE_RETRY: Duration = Duration::from_secs(5);
 /// The shells answer from memory; a slow answer is an unhealthy one.
 const SHELL_TIMEOUT_MS: u64 = 5_000;
 
@@ -328,8 +335,7 @@ struct Known {
     /// Where its shell runs.
     namespace: String,
     job: Job,
-    /// Added to the shell's `rev`: being lost, and coming back, are changes
-    /// the shell knows nothing of.
+    /// Added to the shell's `rev`; see [`Known::raise`].
     #[serde(default)]
     rev_offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +369,14 @@ impl Known {
         self.job.rev + self.rev_offset
     }
 
+    /// Puts `rev` above all that was told of the job, also by a run of the
+    /// harness that ended before keeping it: the apps drop a notice that is not
+    /// above the last. The clock is, since a job changes far less often than
+    /// once a millisecond (the other harnesses count from it too).
+    fn raise(&mut self, told: u64, now_ms: u64) {
+        self.rev_offset = (told + 1).max(now_ms).saturating_sub(self.job.rev);
+    }
+
     /// Whether its shell can still say what it wrote.
     fn has_output(&self) -> bool {
         self.lost_at_ms.is_none() && !self.forgotten
@@ -380,7 +394,7 @@ impl Known {
     fn lose(&mut self, now_ms: u64) {
         self.lost_at_ms = Some(now_ms);
         self.missing_since = None;
-        self.rev_offset += 1;
+        self.raise(self.rev(), now_ms);
     }
 
     fn item(&self, root: &str) -> Item {
@@ -419,13 +433,26 @@ struct Conversation {
 }
 
 impl Conversation {
+    fn of(root: &str) -> Self {
+        Conversation {
+            session_id: root.to_string(),
+            ..Conversation::default()
+        }
+    }
+
     /// What the shell of `namespace` says of a job now. `None`: nothing new.
-    fn apply(&mut self, namespace: &str, job: Job, at: Instant) -> Option<Change> {
-        let Some(known) = self.jobs.get_mut(&job.id) else {
-            self.last_n += 1;
-            self.jobs.insert(
-                job.id.clone(),
-                Known {
+    fn apply(&mut self, namespace: &str, job: Job, at: Instant, now_ms: u64) -> Option<Change> {
+        let known = match self.jobs.get_mut(&job.id) {
+            // A job is only its own shell's to speak of.
+            Some(known) if known.namespace != namespace => return None,
+            // An agent may name its job, and give the name again once that
+            // ended: this is the news of the one before.
+            Some(known) if known.job.started_at_ms > job.started_at_ms => return None,
+            Some(known) if known.job.started_at_ms == job.started_at_ms => known,
+            before => {
+                let told = before.map_or(0, |known| known.rev());
+                self.last_n += 1;
+                let mut known = Known {
                     n: self.last_n,
                     namespace: namespace.to_string(),
                     job,
@@ -435,26 +462,35 @@ impl Conversation {
                     untold: false,
                     missing_since: None,
                     seen: Some(at),
-                },
-            );
-            return Some(Change::Added);
+                };
+                known.raise(told, now_ms);
+                self.jobs.insert(known.job.id.clone(), known);
+                return Some(Change::Added);
+            }
         };
         known.seen = Some(at);
         known.missing_since = None;
         known.forgotten = false;
         let untold = std::mem::take(&mut known.untold);
-        if known.lost_at_ms.take().is_some() {
-            // Its shell was only away. The apps have seen the last `rev`.
-            known.rev_offset = (known.rev() + 1).saturating_sub(job.rev);
-        } else if job.rev <= known.job.rev {
+        if known.lost_at_ms.is_some() {
+            // Its shell was only away.
+            let told = known.rev();
+            known.lost_at_ms = None;
+            known.job = job;
+            known.raise(told, now_ms);
+            return Some(Change::State);
+        }
+        if job.rev <= known.job.rev {
             // Notices may arrive out of order.
             return untold.then_some(Change::Output);
-        } else if job.state == known.job.state {
-            known.job = job;
-            return Some(Change::Output);
         }
+        let change = if job.state == known.job.state {
+            Change::Output
+        } else {
+            Change::State
+        };
         known.job = job;
-        Some(Change::State)
+        Some(change)
     }
 
     /// What the shells asked at `asked` answered for `sessions`: `None` for one
@@ -477,7 +513,7 @@ impl Conversation {
             jobs.sort_by_key(|job| job.started_at_ms);
             for job in jobs {
                 let id = job.id.clone();
-                match self.apply(&namespace, job, asked) {
+                match self.apply(&namespace, job, asked, now_ms) {
                     Some(Change::Output) => {
                         if let Some(known) = self.jobs.get_mut(&id) {
                             known.untold = true;
@@ -502,14 +538,18 @@ impl Conversation {
                     }
                     // The person still sees how it ended.
                     Some(_) => known.forgotten = true,
-                    None if known.job.state.is_live() => {
+                    None => {
                         let since = *known.missing_since.get_or_insert(asked);
-                        if asked.duration_since(since) >= LOST_GRACE {
+                        if asked.duration_since(since) < LOST_GRACE {
+                            continue;
+                        }
+                        if known.job.state.is_live() {
                             known.lose(now_ms);
                             changes.push((id.clone(), Change::State));
+                        } else {
+                            known.forgotten = true;
                         }
                     }
-                    None => {}
                 }
             }
         }
@@ -531,6 +571,12 @@ impl Conversation {
     fn has_live(&self) -> bool {
         self.jobs.values().any(|known| known.state().is_live())
     }
+
+    /// Whether a job ended so long ago that only its shell may still keep it.
+    fn has_old(&self, now_ms: u64) -> bool {
+        let mut ended = self.jobs.values().filter_map(Known::ended_at_ms);
+        ended.any(|at| now_ms.saturating_sub(at) >= KEPT_MS)
+    }
 }
 
 /// Every conversation's jobs. Cloned into [`Deps`].
@@ -539,20 +585,37 @@ pub struct Background {
     world: Arc<Mutex<World>>,
     /// The state was read, once.
     restored: Arc<tokio::sync::OnceCell<()>>,
-    /// One write of a conversation at a time, so the last is the newest.
-    saving: Arc<tokio::sync::Mutex<()>>,
-    /// What changed and nobody was told yet, in the order it did.
-    outbox: Arc<Mutex<VecDeque<Notice>>>,
-    announcing: Arc<tokio::sync::Mutex<()>>,
+    /// Something to tell ([`announce`]).
+    untold: Arc<Notify>,
+    /// Something to write down ([`keep`]).
+    unsaved: Arc<Notify>,
 }
 
 #[derive(Default)]
 struct World {
+    /// Only those with a job.
     conversations: HashMap<String, Conversation>,
     /// The conversation a session belongs to, as looked up.
     roots: HashMap<String, String>,
-    /// The namespaces whose shell is observed.
-    watched: BTreeSet<String>,
+    /// The observer of each shell's notices, by the shell's namespace.
+    watched: BTreeMap<String, Kept>,
+    /// What changed and nobody was told yet, in the order it did.
+    outbox: VecDeque<Notice>,
+    /// The conversations whose jobs are not written down as they are.
+    unsaved: BTreeSet<String>,
+    /// The sessions the state had jobs of, until each is known to exist: one
+    /// deleted while the harness was away left them there.
+    unchecked: BTreeSet<String>,
+    /// The sessions deleted in the last minutes; see [`World::deleted_since`].
+    deleted: HashMap<String, Instant>,
+}
+
+impl World {
+    /// Whether `session_id` was deleted after `since`: who looked it up before
+    /// that must not bring its jobs back.
+    fn deleted_since(&self, session_id: &str, since: Instant) -> bool {
+        self.deleted.get(session_id).is_some_and(|at| *at >= since)
+    }
 }
 
 impl Background {
@@ -560,47 +623,74 @@ impl Background {
         self.world.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn with<T>(&self, root: &str, f: impl FnOnce(&mut Conversation) -> T) -> T {
+    /// Applies `f` to `root`'s jobs, looked up at `since`, and has what changed
+    /// told and written down. The changes are queued with the jobs still
+    /// locked: a list and a shell's notice apply theirs at once, and an app
+    /// must not hear what a job wrote before that it exists.
+    fn change(
+        &self,
+        root: &str,
+        since: Instant,
+        now_ms: u64,
+        f: impl FnOnce(&mut Conversation) -> Vec<(String, Change)>,
+    ) {
         let mut world = self.world();
-        let conversation = world.conversations.entry(root.to_string()).or_default();
-        conversation.session_id = root.to_string();
-        f(conversation)
-    }
-
-    /// A job of `root`, when it is `only`'s.
-    fn find(&self, root: &str, only: Option<&str>, id: &str) -> Option<Known> {
-        self.world()
-            .conversations
-            .get(root)?
-            .jobs
-            .get(id)
-            .filter(|known| only.is_none_or(|session| known.job.session_id == session))
-            .cloned()
-    }
-
-    /// Says that `id` changed, once [`announce`] runs. Called with the change
-    /// still locked: a list and a shell's notice apply theirs at once, and an
-    /// app must not hear what a job wrote before that it exists.
-    fn tell(&self, c: &Conversation, id: &str, change: Change, now_ms: u64) {
-        if let Some(notice) = notice(c, id, change, now_ms) {
-            self.outbox().push_back(notice);
+        if world.deleted_since(root, since) {
+            return;
+        }
+        let conversation = world.conversations.remove(root);
+        let mut c = conversation.unwrap_or_else(|| Conversation::of(root));
+        let before = c.jobs.len();
+        let changes = f(&mut c);
+        c.jobs
+            .retain(|_, known| !world.deleted_since(&known.job.session_id, since));
+        let notices = changes
+            .iter()
+            .filter_map(|(id, change)| notice(&c, id, *change, now_ms));
+        world.outbox.extend(notices);
+        // What it wrote isn't worth a write of its own: a `rev` never goes back
+        // for want of it ([`Known::raise`]).
+        if c.jobs.len() < before || changes.iter().any(|(_, change)| *change != Change::Output) {
+            world.unsaved.insert(root.to_string());
+            self.unsaved.notify_one();
+        }
+        if !c.jobs.is_empty() {
+            world.conversations.insert(root.to_string(), c);
+        }
+        if !changes.is_empty() {
+            self.untold.notify_one();
         }
     }
 
-    fn outbox(&self) -> MutexGuard<'_, VecDeque<Notice>> {
-        self.outbox.lock().unwrap_or_else(|p| p.into_inner())
+    fn find(&self, asked: &Asked, id: &str) -> Option<Known> {
+        let world = self.world();
+        let known = world.conversations.get(&asked.root)?.jobs.get(id)?;
+        let only = asked.only.as_ref();
+        only.is_none_or(|session| known.job.session_id == *session)
+            .then(|| known.clone())
     }
 
-    fn live_roots(&self) -> Vec<String> {
+    fn items(&self, asked: &Asked) -> Vec<Item> {
         let world = self.world();
-        let live = world.conversations.values().filter(|c| c.has_live());
-        live.map(|c| c.session_id.clone()).collect()
+        let c = world.conversations.get(&asked.root);
+        c.map(|c| c.items(asked.only.as_deref()))
+            .unwrap_or_default()
+    }
+
+    /// The conversations whose jobs must be compared with their shells though
+    /// nobody asks: one runs, or is to be forgotten.
+    fn due(&self, now_ms: u64) -> Vec<String> {
+        let world = self.world();
+        let due = world.conversations.values();
+        due.filter(|c| c.has_live() || c.has_old(now_ms))
+            .map(|c| c.session_id.clone())
+            .collect()
     }
 
     fn any_missing(&self) -> bool {
         let world = self.world();
         let mut jobs = world.conversations.values().flat_map(|c| c.jobs.values());
-        jobs.any(|known| known.missing_since.is_some())
+        jobs.any(|known| known.missing_since.is_some() && known.state().is_live())
     }
 }
 
@@ -666,22 +756,22 @@ async fn jobs_in(deps: &Deps, namespace: &str, sessions: &BTreeSet<String>) -> O
 }
 
 /// Compares `root`'s jobs with what the shells have of `sessions` and of the
-/// jobs known, and tells who observes what changed.
-async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>) {
+/// jobs known. The conversation was there at `since`.
+async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>, since: Instant) {
     let mut namespaces = shells(deps).await;
-    deps.background.with(root, |c| {
+    if let Some(c) = deps.background.world().conversations.get(root) {
         for known in c.jobs.values() {
             sessions.insert(known.job.session_id.clone());
             namespaces.insert(known.namespace.clone());
         }
-    });
+    }
     let asked = Instant::now();
     // Calling a function nobody registered is an error in the engine's log
     // each time, and an older shell has none of these.
     let absent = deps.function_known_absent(SHELL_LIST).await;
     let sessions_ref = &sessions;
     let answers = namespaces.into_iter().map(|namespace| async move {
-        watch(deps, &namespace);
+        observe(deps, &namespace);
         let jobs = if absent {
             None
         } else {
@@ -691,23 +781,9 @@ async fn refresh(deps: &Deps, root: &str, mut sessions: BTreeSet<String>) {
     });
     let answers = futures_util::future::join_all(answers).await;
     let now_ms = now_ms();
-    let changed = deps.background.with(root, |c| {
-        let before = c.jobs.len();
-        let changes = c.compare(&sessions, answers, asked, now_ms);
-        for (id, change) in &changes {
-            deps.background.tell(c, id, *change, now_ms);
-        }
-        c.jobs.len() < before || !changes.is_empty()
+    deps.background.change(root, since, now_ms, |c| {
+        c.compare(&sessions, answers, asked, now_ms)
     });
-    announce(deps).await;
-    if changed {
-        save(deps, root).await;
-    }
-    // Most conversations never have one.
-    let mut world = deps.background.world();
-    if world.conversations.get(root).is_some_and(|c| c.last_n == 0) {
-        world.conversations.remove(root);
-    }
 }
 
 fn notice(c: &Conversation, id: &str, change: Change, now_ms: u64) -> Option<Notice> {
@@ -719,11 +795,10 @@ fn notice(c: &Conversation, id: &str, change: Change, now_ms: u64) -> Option<Not
     })
 }
 
-/// Calls [`ON_CHANGED_ID`] with what is still to say, one at a time.
+/// Calls [`ON_CHANGED_ID`] with what is still to say, in order.
 async fn announce(deps: &Deps) {
-    let _one = deps.background.announcing.lock().await;
     loop {
-        let next = deps.background.outbox().pop_front();
+        let next = deps.background.world().outbox.pop_front();
         let Some(notice) = next else { return };
         let payload = serde_json::to_value(notice).expect("a notice serializes");
         crate::events::emit_void(&deps.iii, ON_CHANGED_ID, payload).await;
@@ -737,108 +812,140 @@ fn now_ms() -> u64 {
 // ---------------------------------------------------------------------------
 // The conversation a session belongs to
 
-/// The conversation `session_id` belongs to. `None` when the lookup failed:
-/// the session may be any conversation's.
-async fn root_of(deps: &Deps, session_id: &str) -> Option<String> {
+/// The conversation `session_id` belongs to; `None` when there is no such
+/// session (any more). An error when it could not be read: it may be any
+/// conversation's.
+async fn root_of(deps: &Deps, session_id: &str) -> Result<Option<String>, HarnessError> {
     if let Some(root) = deps.background.world().roots.get(session_id) {
-        return Some(root.clone());
+        return Ok(Some(root.clone()));
     }
+    let since = Instant::now();
     let tree = crate::needs_you::tree(deps, session_id).await;
     if tree.failed {
-        return None;
+        return Err(HarnessError::Dependency(format!(
+            "the session {session_id} could not be read"
+        )));
+    }
+    if !tree.known && tree.parent_session_id.is_none() {
+        return Ok(None);
     }
     let root = tree.root_session_id;
-    if tree.known {
-        let mut world = deps.background.world();
+    let mut world = deps.background.world();
+    if tree.known && !world.deleted_since(session_id, since) {
         world.roots.insert(session_id.to_string(), root.clone());
     }
-    Some(root)
+    Ok(Some(root))
 }
 
-/// The conversation of `session_id`, and the session itself when it is a
-/// sub-agent's: only its own jobs are asked for then.
-async fn asked_for(
-    deps: &Deps,
-    session_id: &str,
-) -> Result<(String, Option<String>), HarnessError> {
-    restore(deps).await;
-    let root = root_of(deps, session_id).await.ok_or_else(|| {
-        HarnessError::Dependency(format!("the session {session_id} could not be read"))
-    })?;
-    let only = (root != session_id).then(|| session_id.to_string());
-    Ok((root, only))
+/// What a request may see.
+struct Asked {
+    /// The conversation.
+    root: String,
+    /// The session asked for, when it is a sub-agent's: its own jobs only.
+    only: Option<String>,
+    /// Before it was looked up.
+    since: Instant,
+}
+
+/// `None`: there is no session `session_id`.
+async fn asked_for(deps: &Deps, session_id: &str) -> Result<Option<Asked>, HarnessError> {
+    restore(deps).await?;
+    let since = Instant::now();
+    let root = root_of(deps, session_id).await?;
+    Ok(root.map(|root| Asked {
+        only: (root != session_id).then(|| session_id.to_string()),
+        root,
+        since,
+    }))
 }
 
 // ---------------------------------------------------------------------------
 // The state
 
-/// Reads the jobs the last run of the harness knew, once.
-async fn restore(deps: &Deps) {
-    deps.background
-        .restored
-        .get_or_init(|| async {
-            let timeout_ms = deps.cfg().await.session_timeout_ms;
-            let kept = match crate::state::list_values::<Value>(&deps.iii, SCOPE, timeout_ms).await
-            {
-                Ok(kept) => kept,
-                Err(error) => {
-                    tracing::warn!(%error, "the background jobs known before could not be read");
-                    return;
-                }
+/// Reads the jobs the last run of the harness knew, once. Until that worked
+/// nothing is taken in: it would be written over them.
+async fn restore(deps: &Deps) -> Result<(), HarnessError> {
+    let read = || async {
+        let timeout_ms = deps.cfg().await.session_timeout_ms;
+        let kept = crate::state::list_values::<Value>(&deps.iii, SCOPE, timeout_ms).await?;
+        let now_ms = now_ms();
+        let mut world = deps.background.world();
+        for value in kept {
+            // Null: a conversation whose jobs are gone.
+            let Ok(mut c) = serde_json::from_value::<Conversation>(value) else {
+                continue;
             };
-            let mut world = deps.background.world();
-            for value in kept {
-                // Null: a conversation whose jobs are gone.
-                if let Ok(c) = serde_json::from_value::<Conversation>(value) {
-                    world.conversations.entry(c.session_id.clone()).or_insert(c);
-                }
+            for known in c.jobs.values_mut() {
+                known.raise(known.rev(), now_ms);
+                world.unchecked.insert(known.job.session_id.clone());
             }
-        })
-        .await;
+            world.unchecked.insert(c.session_id.clone());
+            world.conversations.insert(c.session_id.clone(), c);
+        }
+        Ok(())
+    };
+    let restored = deps.background.restored.get_or_try_init(read).await;
+    restored.map(|_| ()).inspect_err(|error: &HarnessError| {
+        tracing::warn!(%error, "the background jobs known before could not be read");
+    })
 }
 
-/// Keeps `root`'s jobs. Best effort: what is lost with it is a job's number,
+/// Writes down the conversations that changed, or removes them; whether the
+/// state took them all. Best effort: what is lost with one is a job's number,
 /// and the end of one whose shell restarts while the harness does.
-async fn save(deps: &Deps, root: &str) {
-    let _one = deps.background.saving.lock().await;
-    let kept = {
-        let world = deps.background.world();
-        let kept = world.conversations.get(root);
-        kept.filter(|c| !c.jobs.is_empty())
-            .map(|c| serde_json::to_value(c).expect("jobs serialize"))
-    };
+async fn keep(deps: &Deps) -> bool {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
-    let saved = match kept {
-        Some(value) => crate::state::state_set(&deps.iii, SCOPE, root, value, timeout_ms).await,
-        None => crate::state::state_delete(&deps.iii, SCOPE, root, timeout_ms).await,
-    };
-    if let Err(error) = saved {
-        tracing::warn!(session_id = root, %error, "background jobs not kept");
+    let unsaved = std::mem::take(&mut deps.background.world().unsaved);
+    let mut all = true;
+    for root in unsaved {
+        // As it is now, and without holding anything while the state writes.
+        let kept = {
+            let world = deps.background.world();
+            let kept = world.conversations.get(&root);
+            kept.map(|c| serde_json::to_value(c).expect("jobs serialize"))
+        };
+        let saved = match kept {
+            Some(value) => {
+                crate::state::state_set(&deps.iii, SCOPE, &root, value, timeout_ms).await
+            }
+            None => crate::state::state_delete(&deps.iii, SCOPE, &root, timeout_ms).await,
+        };
+        if let Err(error) = saved {
+            tracing::warn!(session_id = root, %error, "background jobs not kept");
+            deps.background.world().unsaved.insert(root);
+            all = false;
+        }
     }
+    all
 }
 
 /// A deleted session's jobs go with it.
 pub async fn forget(deps: &Deps, session_id: &str) {
-    let root = {
-        let mut world = deps.background.world();
-        let root = world.roots.remove(session_id);
-        world.roots.retain(|_, root| root != session_id);
-        root.unwrap_or_else(|| session_id.to_string())
-    };
-    let changed = {
-        let mut world = deps.background.world();
-        if root == session_id {
-            world.conversations.remove(session_id).is_some()
-        } else {
-            world.conversations.get_mut(&root).is_some_and(|c| {
-                let before = c.jobs.len();
-                c.jobs.retain(|_, known| known.job.session_id != session_id);
-                c.jobs.len() != before
-            })
+    let mut world = deps.background.world();
+    let now = Instant::now();
+    // Nothing that looked a session up takes longer.
+    world
+        .deleted
+        .retain(|_, at| now.duration_since(*at) < Duration::from_secs(300));
+    world.deleted.insert(session_id.to_string(), now);
+    world
+        .roots
+        .retain(|session, root| session != session_id && root != session_id);
+    world.unchecked.remove(session_id);
+    let mut changed = Vec::new();
+    // By its jobs: after a restart nothing else says whose a sub-agent is.
+    world.conversations.retain(|root, c| {
+        let before = c.jobs.len();
+        c.jobs
+            .retain(|_, known| root != session_id && known.job.session_id != session_id);
+        if c.jobs.len() < before {
+            changed.push(root.clone());
         }
-    };
-    if changed {
-        save(deps, &root).await;
+        !c.jobs.is_empty()
+    });
+    if !changed.is_empty() {
+        world.unsaved.extend(changed);
+        deps.background.unsaved.notify_one();
     }
 }
 
@@ -857,14 +964,12 @@ fn already_ended(id: &str, state: State) -> HarnessError {
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListAnswer, HarnessError> {
-    let (root, only) = asked_for(deps, &req.session_id).await?;
-    let sessions = match &only {
-        Some(session) => BTreeSet::from([session.clone()]),
-        None => conversation_sessions(deps, &root).await?,
-    };
-    refresh(deps, &root, sessions).await;
+    let mut items = Vec::new();
+    if let Some(asked) = asked_for(deps, &req.session_id).await? {
+        look(deps, &asked).await?;
+        items = deps.background.items(&asked);
+    }
     let now_ms = now_ms();
-    let mut items = deps.background.with(&root, |c| c.items(only.as_deref()));
     items.retain(|item| {
         req.all
             || item.state.is_live()
@@ -875,44 +980,51 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListAnswer, HarnessEr
     Ok(ListAnswer { items, now_ms })
 }
 
+/// Asks the shells for all that `asked` may see.
+async fn look(deps: &Deps, asked: &Asked) -> Result<(), HarnessError> {
+    let sessions = match &asked.only {
+        Some(session) => BTreeSet::from([session.clone()]),
+        None => conversation_sessions(deps, asked).await?,
+    };
+    refresh(deps, &asked.root, sessions, asked.since).await;
+    Ok(())
+}
+
 /// The conversation's session and its sub-agents'.
-async fn conversation_sessions(deps: &Deps, root: &str) -> Result<BTreeSet<String>, HarnessError> {
-    let tree = crate::functions::session_tree::collect(deps, root).await?;
-    let mut sessions: BTreeSet<String> = tree.sessions.into_iter().map(|s| s.session_id).collect();
+async fn conversation_sessions(
+    deps: &Deps,
+    asked: &Asked,
+) -> Result<BTreeSet<String>, HarnessError> {
+    let tree = crate::functions::session_tree::collect(deps, &asked.root).await?;
+    let sessions: BTreeSet<String> = tree.sessions.into_iter().map(|s| s.session_id).collect();
     let mut world = deps.background.world();
     for session in &sessions {
-        world.roots.insert(session.clone(), root.to_string());
+        if !world.deleted_since(session, asked.since) {
+            world.roots.insert(session.clone(), asked.root.clone());
+        }
     }
-    // One not stored (yet) has no tree; its shell may know it.
-    sessions.insert(root.to_string());
     Ok(sessions)
 }
 
-/// The job `id` when it is the asked session's.
-async fn known(
-    deps: &Deps,
-    root: &str,
-    only: Option<&str>,
-    id: &str,
-) -> Result<Known, HarnessError> {
-    if let Some(known) = deps.background.find(root, only, id) {
-        return Ok(known);
-    }
-    let sessions = match only {
-        Some(session) => BTreeSet::from([session.to_string()]),
-        None => conversation_sessions(deps, root).await?,
+/// The job `id` when it is the asked session's, and what may be seen with it.
+async fn known(deps: &Deps, session_id: &str, id: &str) -> Result<(Asked, Known), HarnessError> {
+    let Some(asked) = asked_for(deps, session_id).await? else {
+        return Err(no_item(id));
     };
-    refresh(deps, root, sessions).await;
-    deps.background
-        .find(root, only, id)
-        .ok_or_else(|| no_item(id))
+    if let Some(known) = deps.background.find(&asked, id) {
+        return Ok((asked, known));
+    }
+    look(deps, &asked).await?;
+    let known = deps.background.find(&asked, id);
+    known.map(|known| (asked, known)).ok_or_else(|| no_item(id))
 }
 
 /// What the job is once its shell refused a call about it: asked again, since
 /// it may have ended or gone meanwhile.
-async fn again(deps: &Deps, root: &str, known: &Known) -> Option<Known> {
-    refresh(deps, root, BTreeSet::from([known.job.session_id.clone()])).await;
-    deps.background.find(root, None, &known.job.id)
+async fn again(deps: &Deps, asked: &Asked, known: &Known) -> Option<Known> {
+    let sessions = BTreeSet::from([known.job.session_id.clone()]);
+    refresh(deps, &asked.root, sessions, asked.since).await;
+    deps.background.find(asked, &known.job.id)
 }
 
 fn shell_error(error: Error) -> HarnessError {
@@ -923,8 +1035,7 @@ fn shell_error(error: Error) -> HarnessError {
 }
 
 pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessError> {
-    let (root, only) = asked_for(deps, &req.session_id).await?;
-    let mut known = known(deps, &root, only.as_deref(), &req.id).await?;
+    let (asked, mut known) = known(deps, &req.session_id, &req.id).await?;
     if known.has_output() {
         let payload = json!({
             "session_ids": [known.job.session_id],
@@ -951,7 +1062,7 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
                     truncated: output.truncated,
                 });
             }
-            Err(error) => match again(deps, &root, &known).await {
+            Err(error) => match again(deps, &asked, &known).await {
                 Some(now) if !now.has_output() => known = now,
                 Some(_) => return Err(shell_error(error)),
                 None => return Err(no_item(&req.id)),
@@ -978,8 +1089,7 @@ pub async fn read(deps: &Deps, req: ReadRequest) -> Result<ReadAnswer, HarnessEr
 }
 
 pub async fn stop(deps: &Deps, req: StopRequest) -> Result<StopAnswer, HarnessError> {
-    let (root, only) = asked_for(deps, &req.session_id).await?;
-    let known = known(deps, &root, only.as_deref(), &req.id).await?;
+    let (asked, known) = known(deps, &req.session_id, &req.id).await?;
     if !known.state().is_live() {
         return Err(already_ended(&req.id, known.state()));
     }
@@ -994,7 +1104,7 @@ pub async fn stop(deps: &Deps, req: StopRequest) -> Result<StopAnswer, HarnessEr
                 via,
             })
         }
-        Err(error) => match again(deps, &root, &known).await {
+        Err(error) => match again(deps, &asked, &known).await {
             Some(now) if !now.state().is_live() => Err(already_ended(&req.id, now.state())),
             Some(_) => Err(shell_error(error)),
             None => Err(no_item(&req.id)),
@@ -1005,65 +1115,94 @@ pub async fn stop(deps: &Deps, req: StopRequest) -> Result<StopAnswer, HarnessEr
 // ---------------------------------------------------------------------------
 // The shells' notices
 
-async fn on_job_changed(deps: &Deps, namespace: Option<String>, event: Value) {
+/// The target of the observers of [`observe`]. Only what one of them delivers
+/// is a shell's word: a direct call, or another observer with this target,
+/// could put a command in anyone's conversation, or end one there.
+async fn on_delivery(deps: &Deps, delivered: Delivered<Value>) -> bool {
+    let activation = iii_sdk::current_invocation().and_then(|ctx| ctx.activation);
+    let shell = activation.and_then(|activation| {
+        let world = deps.background.world();
+        let mut shells = world.watched.iter();
+        shells
+            .find(|(_, kept)| kept.id().as_ref() == Some(&activation.observer_id))
+            .map(|(namespace, _)| namespace.clone())
+    });
+    let Some(namespace) = shell else {
+        tracing::warn!(
+            function_id = %delivered.function_id,
+            "{ON_JOB_CHANGED_ID} called by no observer of a shell's"
+        );
+        return false;
+    };
+    if let Some(event) = delivered.output {
+        on_job_changed(deps, &namespace, event).await;
+    }
+    true
+}
+
+async fn on_job_changed(deps: &Deps, namespace: &str, event: Value) {
     let Ok(job) = serde_json::from_value::<Job>(event) else {
         tracing::warn!("{SHELL_ON_CHANGED} carried no job");
         return;
     };
-    restore(deps).await;
-    // A notice missed for want of its conversation comes with the next list.
-    let Some(root) = root_of(deps, &job.session_id).await else {
-        tracing::debug!(session_id = %job.session_id, "a background job of a session that could not be read");
-        return;
+    let session_id = job.session_id.clone();
+    let asked = match asked_for(deps, &session_id).await {
+        Ok(Some(asked)) => asked,
+        // It ended with the conversation that was deleted.
+        Ok(None) => return,
+        // It comes with the next list.
+        Err(error) => {
+            tracing::debug!(session_id, %error, "a background job's change was missed");
+            return;
+        }
     };
-    let namespace = namespace.unwrap_or_else(own_shell);
-    let id = job.id.clone();
     let now_ms = now_ms();
-    let change = deps.background.with(&root, |c| {
-        let change = c.apply(&namespace, job, Instant::now())?;
-        deps.background.tell(c, &id, change, now_ms);
-        Some(change)
-    });
-    let Some(change) = change else { return };
-    announce(deps).await;
-    if change != Change::Output {
-        save(deps, &root).await;
-    }
+    deps.background
+        .change(&asked.root, asked.since, now_ms, |c| {
+            let id = job.id.clone();
+            let change = c.apply(namespace, job, Instant::now(), now_ms);
+            change.map(|change| (id, change)).into_iter().collect()
+        });
 }
 
 /// Observes the notices of `namespace`'s shell, once. The observer stays
 /// pending until that shell registers the function: an older one never does.
-pub fn watch(deps: &Deps, namespace: &str) {
-    if !deps
-        .background
-        .world()
-        .watched
-        .insert(namespace.to_string())
-    {
+fn observe(deps: &Deps, namespace: &str) {
+    let mut world = deps.background.world();
+    if world.watched.contains_key(namespace) {
         return;
     }
     let iii = deps.iii.clone();
-    let namespace = namespace.to_string();
-    let _observer = crate::observers::keep(move || {
+    let shell = namespace.to_string();
+    let kept = crate::observers::keep(move || {
         let source = Source::function(SHELL_ON_CHANGED).capture([Capture::Output]);
-        let source = if namespace == own_shell() {
+        let source = if shell == own_shell() {
             source
         } else {
-            source.namespace(namespace.clone())
+            source.namespace(shell.clone())
         };
         iii.observe(source, ON_JOB_CHANGED_ID)
     });
+    world.watched.insert(namespace.to_string(), kept);
+}
+
+/// Hears from now on of the jobs of `namespace`'s shell, which is about to be
+/// given one. Only of one that is there: an agent writes the namespace.
+pub async fn watch(deps: &Deps, namespace: &str) {
+    if shells(deps).await.contains(namespace) {
+        observe(deps, namespace);
+    }
 }
 
 /// Compares the jobs that run with their shells: now, on every engine worker
 /// change (a shell that restarted) and every [`RECONCILE_EVERY`], and sooner
 /// while a shell does not answer.
-async fn run(deps: Arc<Deps>) {
-    restore(&deps).await;
+async fn run(deps: Deps) {
+    while restore(&deps).await.is_err() {
+        tokio::time::sleep(STATE_RETRY).await;
+    }
     loop {
-        for root in deps.background.live_roots() {
-            refresh(&deps, &root, BTreeSet::new()).await;
-        }
+        sweep(&deps).await;
         let wait = if deps.background.any_missing() {
             LOST_GRACE + Duration::from_secs(1)
         } else {
@@ -1073,24 +1212,38 @@ async fn run(deps: Arc<Deps>) {
     }
 }
 
-/// Registers the four functions and the target of the shells' notices, and
-/// starts comparing what is known with the shells.
+async fn sweep(deps: &Deps) {
+    // One whose jobs came from the state may have been deleted meanwhile.
+    let unchecked = std::mem::take(&mut deps.background.world().unchecked);
+    for session_id in unchecked {
+        match root_of(deps, &session_id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => forget(deps, &session_id).await,
+            Err(_) => {
+                deps.background.world().unchecked.insert(session_id);
+            }
+        }
+    }
+    // Those a pipe's step may give a job to, too.
+    for namespace in shells(deps).await {
+        observe(deps, &namespace);
+    }
+    let since = Instant::now();
+    for root in deps.background.due(now_ms()) {
+        refresh(deps, &root, BTreeSet::new(), since).await;
+    }
+}
+
+/// Registers the target of the shells' notices, and starts comparing what is
+/// known with the shells, telling what changes and writing it down. Each is a
+/// task of its own: the engine drops notices when too many of them wait here.
 pub fn register(deps: &Arc<Deps>) {
     let target = deps.clone();
     deps.iii.register_function(
         ON_JOB_CHANGED_ID,
         RegisterFunction::new_async(move |delivered: Delivered<Value>| {
             let deps = target.clone();
-            async move {
-                // Only the engine's delivery: a direct call could put a
-                // command in anyone's conversation.
-                let delivery =
-                    iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some());
-                if let Some(event) = delivered.output.filter(|_| delivery) {
-                    on_job_changed(&deps, delivered.namespace, event).await;
-                }
-                Ok::<_, Error>(json!({ "ok": delivery }))
-            }
+            async move { Ok::<_, Error>(json!({ "ok": on_delivery(&deps, delivered).await })) }
         })
         .description(
             "Internal: put a shell worker's background job in its conversation and call \
@@ -1098,8 +1251,28 @@ pub fn register(deps: &Arc<Deps>) {
         )
         .metadata(json!({ "internal": true })),
     );
-    watch(deps, &own_shell());
+    observe(deps, &own_shell());
+    let deps: Deps = Deps::clone(deps);
     tokio::spawn(run(deps.clone()));
+    tokio::spawn(tell(deps.clone()));
+    tokio::spawn(save(deps));
+}
+
+async fn tell(deps: Deps) {
+    loop {
+        deps.background.untold.notified().await;
+        announce(&deps).await;
+    }
+}
+
+async fn save(deps: Deps) {
+    loop {
+        deps.background.unsaved.notified().await;
+        while !keep(&deps).await {
+            tokio::time::sleep(STATE_RETRY).await;
+        }
+        tokio::time::sleep(SAVE_EVERY).await;
+    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@ use crate::side_chat::tests::Fake;
 
 const ROOT: &str = "s_root";
 const CHILD: &str = "s_child";
+/// The clock of the tests without an engine.
+const NOW: u64 = 5_000;
 
 fn job(id: &str, session: &str, state: &str, rev: u64) -> Value {
     json!({ "id": id, "session_id": session, "tool_call_id": format!("call-{id}"),
@@ -79,22 +81,51 @@ fn a_notice_out_of_order_changes_nothing() {
     let mut c = conversation();
     let at = Instant::now();
     assert_eq!(
-        c.apply("default", parsed(job("a", ROOT, "running", 5)), at),
+        c.apply("default", parsed(job("a", ROOT, "running", 5)), at, NOW),
         Some(Change::Added)
     );
     assert_eq!(
-        c.apply("default", parsed(job("a", ROOT, "running", 7)), at),
+        c.apply("default", parsed(job("a", ROOT, "running", 7)), at, NOW),
         Some(Change::Output)
     );
     assert_eq!(
-        c.apply("default", parsed(job("a", ROOT, "running", 6)), at),
+        c.apply("default", parsed(job("a", ROOT, "running", 6)), at, NOW),
         None
     );
     assert_eq!(
-        c.apply("default", parsed(job("a", ROOT, "exited", 8)), at),
+        c.apply("default", parsed(job("a", ROOT, "exited", 8)), at, NOW),
         Some(Change::State)
     );
-    assert_eq!(states(&c), [("a".into(), State::Exited, 8)]);
+    assert_eq!(states(&c), [("a".into(), State::Exited, NOW + 3)]);
+}
+
+#[test]
+fn a_job_is_its_own_shell_s_to_speak_of() {
+    let mut c = conversation();
+    let at = Instant::now();
+    c.apply("default", parsed(job("a", ROOT, "running", 1)), at, NOW);
+    let end = parsed(job("a", ROOT, "exited", 9));
+    assert_eq!(c.apply("other", end, at, NOW), None);
+    assert_eq!(states(&c), [("a".into(), State::Running, NOW)]);
+}
+
+/// An agent may name its job, and uses the same name for the next one.
+#[test]
+fn a_name_given_again_is_another_job() {
+    let mut c = conversation();
+    let at = Instant::now();
+    let mut over = job("dev", ROOT, "exited", 40);
+    over["ended_at_ms"] = json!(2_000);
+    c.apply("default", parsed(over.clone()), at, NOW);
+    let mut next = job("dev", ROOT, "running", 1);
+    next["started_at_ms"] = json!(3_000);
+    let change = c.apply("default", parsed(next), at, NOW);
+    assert_eq!(change, Some(Change::Added));
+    // Above what was told of the one before, whose late news is no news.
+    assert_eq!(states(&c), [("dev".into(), State::Running, NOW + 1)]);
+    assert_eq!(c.items(None)[0].n, 2);
+    over["rev"] = json!(41);
+    assert_eq!(c.apply("default", parsed(over), at, NOW), None);
 }
 
 #[test]
@@ -111,7 +142,7 @@ fn a_running_job_its_shell_no_longer_has_is_lost_and_stays_listed_a_while() {
     );
     assert_eq!(changes, [("live".into(), Change::State)]);
     // Its `rev` grew, or the apps would not take it.
-    assert_eq!(states(&c), [("live".into(), State::Lost, 5)]);
+    assert_eq!(states(&c), [("live".into(), State::Lost, 6_000)]);
     let item = &c.items(None)[0];
     assert_eq!(item.ended_at_ms, Some(6_000));
     assert_eq!((item.exit_code, item.stopped_by), (None, None));
@@ -148,7 +179,7 @@ fn what_ended_stays_listed_when_its_shell_no_longer_has_it() {
     };
     assert_eq!(
         ask(6_000),
-        (vec![("over".into(), State::Stopped, 9)], false)
+        (vec![("over".into(), State::Stopped, NOW)], false)
     );
     // As long as a shell keeps one, whose record is over then too.
     assert_eq!(ask(5_000 + KEPT_MS - 1).0.len(), 1);
@@ -173,10 +204,10 @@ fn what_a_list_brings_first_is_told_once_by_the_shell_s_notice() {
     for rev in 2..6 {
         assert!(list(&mut c, rev).is_empty());
     }
-    let mut notice = |rev| c.apply("default", parsed(job("a", ROOT, "running", rev)), at);
+    let mut notice = |rev| c.apply("default", parsed(job("a", ROOT, "running", rev)), at, NOW);
     assert_eq!(notice(4), Some(Change::Output));
     assert_eq!(notice(5), None);
-    assert_eq!(states(&c), [("a".into(), State::Running, 5)]);
+    assert_eq!(states(&c), [("a".into(), State::Running, NOW + 4)]);
 }
 
 #[test]
@@ -188,10 +219,11 @@ fn an_answer_older_than_the_news_loses_nothing() {
         "default",
         parsed(job("new", ROOT, "running", 1)),
         asked + Duration::from_millis(1),
+        NOW,
     );
     let changes = c.compare(&sessions(&[ROOT]), answer("default", &[]), asked, 5_000);
     assert!(changes.is_empty());
-    assert_eq!(states(&c), [("new".into(), State::Running, 1)]);
+    assert_eq!(states(&c), [("new".into(), State::Running, NOW)]);
 }
 
 #[test]
@@ -240,15 +272,37 @@ fn a_shell_that_does_not_answer_has_a_moment_to_come_back() {
     );
     let changes = c.compare(&ids, silence("default"), at(70), 7_000);
     assert_eq!(changes, [("a".into(), Change::State)]);
-    assert_eq!(states(&c), [("a".into(), State::Lost, 11)]);
+    assert_eq!(states(&c), [("a".into(), State::Lost, 7_000)]);
 
     // It was only away: the job is back, above what the apps have seen.
     let changes = c.compare(&ids, answer("default", &running), at(80), 8_000);
     assert_eq!(changes, [("a".into(), Change::State)]);
-    assert_eq!(states(&c), [("a".into(), State::Running, 12)]);
+    assert_eq!(states(&c), [("a".into(), State::Running, 8_000)]);
     let next = parsed(job("a", ROOT, "running", 11));
-    assert_eq!(c.apply("default", next, at(81)), Some(Change::Output));
-    assert_eq!(states(&c), [("a".into(), State::Running, 13)]);
+    assert_eq!(
+        c.apply("default", next, at(81), 8_000),
+        Some(Change::Output)
+    );
+    assert_eq!(states(&c), [("a".into(), State::Running, 8_001)]);
+}
+
+/// What ended has its hour also when no shell is there to say it has it.
+#[test]
+fn what_ended_leaves_without_its_shell_too() {
+    let mut c = conversation();
+    let asked = Instant::now();
+    let mut over = job("over", ROOT, "exited", 9);
+    over["ended_at_ms"] = json!(NOW);
+    let ids = sessions(&[ROOT]);
+    c.compare(&ids, answer("default", &[over]), asked, NOW);
+    let mut silent = |secs, ms| {
+        let at = asked + Duration::from_secs(secs);
+        assert!(c.compare(&ids, silence("default"), at, ms).is_empty());
+        c.jobs.len()
+    };
+    assert_eq!(silent(1, NOW + KEPT_MS), 1);
+    assert_eq!(silent(20, NOW + KEPT_MS), 1);
+    assert_eq!(silent(31, NOW + KEPT_MS), 0);
 }
 
 #[test]
@@ -260,16 +314,23 @@ fn what_is_kept_reads_back_and_is_compared_at_once() {
         &ids,
         answer("shop", &[job("a", ROOT, "running", 10)]),
         asked,
-        5_000,
+        NOW,
     );
     let kept = serde_json::to_value(&c).unwrap();
     let mut back: Conversation = serde_json::from_value(kept).unwrap();
     assert_eq!(states(&back), states(&c));
+    // What it wrote since is told, and not kept.
+    for rev in 11..=63 {
+        c.apply("shop", parsed(job("a", ROOT, "running", rev)), asked, NOW);
+    }
+    assert_eq!(states(&c), [("a".into(), State::Running, NOW + 53)]);
     // Both workers restarted: the shell answers, and has nothing.
     let changes = back.compare(&ids, answer("shop", &[]), asked, 9_000);
     assert_eq!(changes, [("a".into(), Change::State)]);
+    assert_eq!(states(&back), [("a".into(), State::Lost, 9_000)]);
     // Numbers go on.
-    back.apply("shop", parsed(job("b", ROOT, "running", 1)), asked);
+    let next = parsed(job("b", ROOT, "running", 1));
+    back.apply("shop", next, asked, 9_000);
     assert_eq!(back.items(None).last().unwrap().n, 2);
 }
 
@@ -399,7 +460,27 @@ fn ids(list: &Value) -> Vec<&str> {
     items.map(|i| i["id"].as_str().unwrap()).collect()
 }
 
+/// What the state has of [`ROOT`], once all is written down.
+async fn kept(fake: &Fake) -> Value {
+    assert!(keep(&fake.deps).await);
+    fake.state(SCOPE, ROOT)
+}
+
+async fn told_of(fake: &Fake, event: Value) {
+    on_job_changed(&fake.deps, &own_shell(), event).await;
+}
+
+/// The harness that starts next, over what this one kept.
+async fn restarted(before: &Fake, jobs: Option<Vec<Value>>) -> Fake {
+    let after = fake(jobs).await;
+    let key = (SCOPE.to_string(), ROOT.to_string());
+    let kept = kept(before).await;
+    after.data.lock().unwrap().state.insert(key, kept);
+    after
+}
+
 async fn notices(fake: &Fake, count: usize) -> Vec<Value> {
+    announce(&fake.deps).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let calls = fake.calls_to(ON_CHANGED_ID);
@@ -581,20 +662,20 @@ async fn a_shell_s_notice_reaches_the_conversation_and_is_kept() {
     let mut event = job("b", CHILD, "running", 1);
     event["change"] = json!("added");
     event["now_ms"] = json!(1);
-    on_job_changed(&fake.deps, None, event.clone()).await;
-    let kept = fake.state(SCOPE, ROOT);
-    assert_eq!(kept["jobs"]["b"]["job"]["session_id"], CHILD);
-    assert_eq!(kept["jobs"]["b"]["namespace"], json!(own_shell()));
+    told_of(&fake, event.clone()).await;
+    let state = kept(&fake).await;
+    assert_eq!(state["jobs"]["b"]["job"]["session_id"], CHILD);
+    assert_eq!(state["jobs"]["b"]["namespace"], json!(own_shell()));
 
     // The same news again, and what it wrote: only the second is news.
-    on_job_changed(&fake.deps, None, event.clone()).await;
+    told_of(&fake, event.clone()).await;
     event["rev"] = json!(2);
     event["bytes"] = json!(12);
-    on_job_changed(&fake.deps, None, event.clone()).await;
+    told_of(&fake, event.clone()).await;
     event["rev"] = json!(3);
     event["state"] = json!("exited");
     event["exit_code"] = json!(0);
-    on_job_changed(&fake.deps, None, event).await;
+    told_of(&fake, event).await;
     let sent = notices(&fake, 3).await;
     for notice in &sent {
         assert_h26("on-changed", notice);
@@ -606,50 +687,297 @@ async fn a_shell_s_notice_reaches_the_conversation_and_is_kept() {
     assert_eq!(sent[2]["exit_code"], 0);
 }
 
+/// A direct call could put a command in anyone's conversation, and so could
+/// somebody else's observer with the same target: even one of a function with
+/// the shell's own id, which any worker may register in its namespace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_observer_of_a_shell_is_believed() {
+    let fake = fake(None).await;
+    observe(&fake.deps, "shop");
+    let own = fake.deps.background.world().watched["shop"].id().unwrap();
+    let delivered = async |observer: Option<&str>| {
+        let event = job("a", ROOT, "running", 1);
+        let envelope = crate::observed::envelope(SHELL_ON_CHANGED, event);
+        let call = iii_sdk::InvocationCtx {
+            function_id: ON_JOB_CHANGED_ID.into(),
+            invocation_id: "inv-2".into(),
+            caller: None,
+            activation: observer.map(|id| iii_sdk::protocol::Activation {
+                observer_id: id.into(),
+                activation_id: Some("act-1".into()),
+            }),
+            observe_depth: 1,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let delivered = serde_json::from_value(envelope).unwrap();
+        iii_sdk::scope(call, on_delivery(&fake.deps, delivered)).await
+    };
+    for stranger in [None, Some("obs-1")] {
+        assert!(!delivered(stranger).await, "{stranger:?}");
+        assert!(fake.deps.background.world().conversations.is_empty());
+    }
+    assert!(delivered(Some(&own)).await);
+    let state = kept(&fake).await;
+    // Of the shell that was observed, whatever the delivery says.
+    assert_eq!(state["jobs"]["a"]["namespace"], "shop");
+}
+
+/// The first job an agent gives a shell is heard of from its start. The agent
+/// writes the namespace: one where there is none leaves no observer behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shell_an_agent_gives_a_job_is_observed() {
+    let fake = fake(None).await;
+    let exec_bg = crate::clients::engine::FunctionDescriptor {
+        function_id: "shell::exec_bg".into(),
+        namespace: "shop".into(),
+        description: None,
+        parameters: None,
+    };
+    crate::discovery::apply(&fake.deps.functions, vec![exec_bg]).await;
+    let engine = fake.deps.engine().await;
+    let policy = crate::policy::CompiledPolicy::from(None);
+    let observed = || {
+        let world = fake.deps.background.world();
+        world.watched.keys().cloned().collect::<Vec<_>>()
+    };
+    for namespace in ["made-up", "shop"] {
+        assert!(observed().is_empty(), "{:?}", observed());
+        crate::functions::observe::invoke(
+            &fake.deps,
+            &engine,
+            &policy,
+            "shell::exec_bg",
+            Some(namespace),
+            &json!({ "command": "sleep" }),
+            ROOT,
+            false,
+            None,
+        )
+        .await;
+    }
+    assert_eq!(observed(), ["shop"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_next_harness_loses_what_a_shell_lost_meanwhile() {
     let before = fake(Some(vec![job("a", ROOT, "running", 4)])).await;
     listed(&before, ROOT).await;
-    let kept = before.state(SCOPE, ROOT);
-    assert!(kept["jobs"]["a"].is_object(), "{kept}");
-
-    let after = fake(Some(Vec::new())).await;
-    crate::state::state_set(&after.deps.iii, SCOPE, ROOT, kept, 2_000)
-        .await
-        .unwrap();
+    let after = restarted(&before, Some(Vec::new())).await;
     let answer = listed(&after, ROOT).await;
     assert_eq!(answer["items"][0]["state"], "lost");
     assert_eq!(answer["items"][0]["n"], 1);
 
     // A deleted conversation keeps nothing.
     forget(&after.deps, ROOT).await;
-    assert_eq!(after.state(SCOPE, ROOT), Value::Null);
+    assert_eq!(kept(&after).await, Value::Null);
     assert!(ids(&listed(&after, ROOT).await).is_empty());
+}
+
+/// The harness and the shell restart together, with an engine or with an
+/// update of both. What the job wrote was told and not kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rev_never_goes_back_after_a_restart() {
+    for (shell, state) in [
+        (Some(Vec::new()), "lost"),
+        (Some(vec![job("a", ROOT, "running", 50)]), "running"),
+    ] {
+        let before = fake(None).await;
+        for rev in 1..=50 {
+            told_of(&before, job("a", ROOT, "running", rev)).await;
+            if rev == 1 {
+                kept(&before).await;
+            }
+        }
+        let told = notices(&before, 50).await;
+        let told = told.last().unwrap()["rev"].as_u64().unwrap();
+        let first = before.state(SCOPE, ROOT);
+        // A job that wrote 50 times runs for 12 s at least.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        let after = fake(shell).await;
+        let key = (SCOPE.to_string(), ROOT.to_string());
+        after.data.lock().unwrap().state.insert(key, first);
+        let answer = listed(&after, ROOT).await;
+        assert_eq!(answer["items"][0]["state"], state);
+        let rev = answer["items"][0]["rev"].as_u64().unwrap();
+        assert!(rev > told, "{state}: {rev} after {told}");
+    }
+}
+
+/// Killed before it wrote that it had lost the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kill_before_the_write_does_not_take_the_rev_back() {
+    let before = fake(Some(vec![job("a", ROOT, "running", 4)])).await;
+    listed(&before, ROOT).await;
+    let after = restarted(&before, Some(vec![job("a", ROOT, "running", 4)])).await;
+    before.data.lock().unwrap().shell = Some(Vec::new());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let told = listed(&before, ROOT).await["items"][0]["rev"].clone();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let answer = listed(&after, ROOT).await;
+    assert_eq!(answer["items"][0]["state"], "running");
+    assert!(answer["items"][0]["rev"].as_u64() > told.as_u64());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_sub_agent_takes_only_its_jobs() {
-    let fake = fake(Some(vec![
-        job("a", ROOT, "running", 1),
-        job("b", CHILD, "running", 1),
-    ]))
-    .await;
+    let jobs = vec![job("a", ROOT, "running", 1), job("b", CHILD, "running", 1)];
+    let before = fake(Some(jobs.clone())).await;
+    listed(&before, ROOT).await;
+    let after = restarted(&before, Some(jobs)).await;
+    restore(&after.deps).await.unwrap();
+    // After a restart nothing but its jobs says whose a sub-agent is.
+    for fake in [before, after] {
+        let since = Instant::now();
+        forget(&fake.deps, CHILD).await;
+        // Nor does who asked the shells before bring them back.
+        refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since).await;
+        let kept = kept(&fake).await;
+        assert!(kept["jobs"]["a"].is_object() && kept["jobs"]["b"].is_null());
+    }
+}
+
+/// Deleting a conversation stops its jobs, which say so after it is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_conversation_stays_deleted() {
+    let fake = fake(Some(vec![job("a", ROOT, "running", 1)])).await;
     listed(&fake, ROOT).await;
-    forget(&fake.deps, CHILD).await;
-    let kept = fake.state(SCOPE, ROOT);
-    assert!(kept["jobs"]["a"].is_object() && kept["jobs"]["b"].is_null());
+    assert!(kept(&fake).await["jobs"]["a"].is_object());
+    let since = Instant::now();
+    fake.data.lock().unwrap().sessions.remove(ROOT);
+    forget(&fake.deps, ROOT).await;
+    let mut end = job("a", ROOT, "stopped", 3);
+    end["ended_at_ms"] = json!(now_ms());
+    told_of(&fake, end.clone()).await;
+    // The shell still has it, whoever asks: one who asked before too, whose
+    // answer brings a sub-agent's that nobody deleted yet.
+    fake.data.lock().unwrap().shell = Some(vec![end, job("b", CHILD, "running", 1)]);
+    assert!(ids(&listed(&fake, ROOT).await).is_empty());
+    refresh(&fake.deps, ROOT, sessions(&[ROOT, CHILD]), since).await;
+    assert_eq!(kept(&fake).await, Value::Null);
+    assert!(fake.deps.background.world().conversations.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_deleted_while_the_harness_was_away_leaves_the_state() {
+    let jobs = vec![job("a", ROOT, "running", 1), job("b", CHILD, "running", 1)];
+    let before = fake(Some(jobs.clone())).await;
+    listed(&before, ROOT).await;
+    for (gone, left) in [(CHILD, vec!["a"]), (ROOT, Vec::new())] {
+        let after = restarted(&before, Some(jobs.clone())).await;
+        after.data.lock().unwrap().sessions.remove(gone);
+        restore(&after.deps).await.unwrap();
+        sweep(&after.deps).await;
+        let kept = kept(&after).await;
+        let kept = kept["jobs"].as_object().cloned().unwrap_or_default();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), left, "without {gone}");
+    }
+}
+
+/// A command line leaves the state an hour after its command ended, whether
+/// or not anyone opens the conversation again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_nobody_opens_again_leaves_the_state() {
+    let mut over = job("a", ROOT, "exited", 4);
+    over["ended_at_ms"] = json!(now_ms() - KEPT_MS);
+    let fake = fake(Some(vec![over.clone()])).await;
+    told_of(&fake, over).await;
+    // Its shell keeps it longer.
+    sweep(&fake.deps).await;
+    assert!(kept(&fake).await["jobs"]["a"].is_object());
+    fake.data.lock().unwrap().shell = Some(Vec::new());
+    sweep(&fake.deps).await;
+    assert_eq!(kept(&fake).await, Value::Null);
+    assert!(fake.deps.background.world().conversations.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_without_a_job_leaves_nothing() {
+    let fake = fake(Some(Vec::new())).await;
+    listed(&fake, ROOT).await;
+    let world = fake.deps.background.world();
+    assert!(world.conversations.is_empty() && world.unsaved.is_empty());
+}
+
+/// What the last run knew must not be written over because it could not be
+/// read at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_state_that_could_not_be_read_is_read_again() {
+    let before = fake(Some(vec![job("a", ROOT, "running", 4)])).await;
+    listed(&before, ROOT).await;
+    let after = restarted(&before, Some(Vec::new())).await;
+    after.data.lock().unwrap().unread_lists = 2;
+    told_of(&after, job("b", ROOT, "running", 1)).await;
+    let request = ListRequest {
+        session_id: ROOT.into(),
+        all: true,
+    };
+    assert!(list(&after.deps, request).await.is_err());
+    assert!(kept(&after).await["jobs"]["a"].is_object());
+    told_of(&after, job("b", ROOT, "running", 2)).await;
+    let state = kept(&after).await;
+    assert!(state["jobs"]["a"].is_object() && state["jobs"]["b"].is_object());
+}
+
+/// A conversation is written whole: a thousand jobs must not write it a
+/// thousand times, nor have the engine's notices wait for the state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_changes_are_written_together_and_wait_for_nobody() {
+    let fake = fake(None).await;
+    let write = "harness::state::compare-and-set";
+    let saves = |fake: &Fake| fake.calls_to(write).len();
+    let saver = tokio::spawn(save(fake.deps.clone()));
+    let started = Instant::now();
+    for n in 0..200 {
+        told_of(&fake, job(&format!("j{n}"), ROOT, "running", 1)).await;
+        told_of(&fake, job(&format!("j{n}"), ROOT, "exited", 2)).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let all_kept = |state: Value| {
+        let jobs = state["jobs"].as_object().map(|jobs| jobs.len());
+        jobs == Some(200) && !state.to_string().contains("\"running\"")
+    };
+    while !all_kept(fake.state(SCOPE, ROOT)) {
+        assert!(Instant::now() < deadline, "never kept");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let most = 2 + started.elapsed().as_millis() / SAVE_EVERY.as_millis();
+    let writes = saves(&fake) as u128;
+    assert!((1..=most).contains(&writes), "{writes} writes");
+
+    // The state stops answering in the middle of a write.
+    fake.data.lock().unwrap().silent = [write.to_string()].into();
+    let written = saves(&fake);
+    told_of(&fake, job("late", ROOT, "running", 1)).await;
+    while saves(&fake) == written {
+        assert!(Instant::now() < deadline, "never written");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let more = async {
+        told_of(&fake, job("later", ROOT, "running", 1)).await;
+        fake.deps.background.world().conversations[ROOT].jobs.len()
+    };
+    let known = tokio::time::timeout(Duration::from_millis(500), more).await;
+    assert_eq!(known, Ok(202));
+    saver.abort();
 }
 
 /// A list and the shell's notices bring the same news at once: whoever comes
 /// first tells it, once, and in the order it happened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_list_beside_the_shell_s_notices_tells_everything_in_order() {
-    let fake = fake(Some(vec![job("a", ROOT, "running", 3)])).await;
+    let wrote = |rev: u64| {
+        let mut event = job("a", ROOT, "running", rev);
+        event["bytes"] = json!(rev);
+        event
+    };
+    let fake = fake(Some(vec![wrote(3)])).await;
+    let teller = tokio::spawn(tell(fake.deps.clone()));
     let notices_of = async {
         for rev in 1..=20 {
-            let mut event = job("a", ROOT, "running", rev);
-            event["change"] = json!(if rev == 1 { "added" } else { "output" });
-            on_job_changed(&fake.deps, None, event).await;
+            told_of(&fake, wrote(rev)).await;
         }
     };
     let lists = async {
@@ -658,9 +986,17 @@ async fn a_list_beside_the_shell_s_notices_tells_everything_in_order() {
         }
     };
     tokio::join!(notices_of, lists);
-    let sent = fake.calls_to(ON_CHANGED_ID);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let sent = loop {
+        let sent = fake.calls_to(ON_CHANGED_ID);
+        if sent.last().is_some_and(|n| n["bytes"] == 20) {
+            break sent;
+        }
+        assert!(Instant::now() < deadline, "{sent:#?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    teller.abort();
     assert_eq!(sent[0]["change"], "added");
     let revs: Vec<u64> = sent.iter().map(|n| n["rev"].as_u64().unwrap()).collect();
     assert!(revs.windows(2).all(|pair| pair[0] < pair[1]), "{revs:?}");
-    assert_eq!(revs.last(), Some(&20));
 }

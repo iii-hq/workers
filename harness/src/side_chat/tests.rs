@@ -15,7 +15,7 @@ const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -28,6 +28,10 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
@@ -81,6 +85,10 @@ impl Data {
             "state::delete" | "harness::state::delete" => {
                 self.state.remove(&(scope, key));
                 json!({})
+            }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
             }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
@@ -463,7 +471,8 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = shared.lock().unwrap().silent.contains(function);
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",

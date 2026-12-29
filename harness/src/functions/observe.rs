@@ -499,7 +499,7 @@ pub async fn invoke(
             // finds it beside that call (`crate::background`); the stamps
             // overwrite forged ones.
             "shell::exec_bg" => {
-                crate::background::watch(deps, namespace.unwrap_or(&implicit));
+                crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
                 let call_id = caller.and_then(|caller| caller.function_call_id);
                 let args = with_job_owner(arguments, session_id, call_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
@@ -649,6 +649,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: whoever calls it, or has an
+            // observer call it, puts a command in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
@@ -794,7 +797,7 @@ fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
 }
 
 /// [`with_caller_session_id`], and the call that starts the job.
-fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
+pub(super) fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
     let mut args = with_caller_session_id(arguments, session_id);
     if let Some(map) = args.as_object_mut() {
         match call_id {
@@ -3586,6 +3589,7 @@ pub(crate) mod tests {
             "iii::background::on-changed",
             "shell::background::list",
             "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
