@@ -276,6 +276,21 @@ describe('reading again', () => {
     expect(page.reads).toHaveLength(2)
   })
 
+  it('keeps what it showed when a later read is refused, but not as fresh', async () => {
+    const page = await open()
+    await page.reads[0].answer('orders')
+    await page.refresh()
+    await page.reads[1].fail(REFUSED)
+    expect(page.now).toMatchObject({ data: 'orders', fresh: false })
+    // Nobody there says nothing about it.
+    await page.refresh()
+    await page.reads[2].fail(GONE)
+    expect(page.now).toMatchObject({ data: 'orders', fresh: false })
+    await page.refresh()
+    await page.reads[3].answer('orders again')
+    expect(page.now).toMatchObject({ data: 'orders again', fresh: true })
+  })
+
   it('waits in the background, and is not fresh until it was read again', async () => {
     const page = await open()
     await page.reads[0].answer('one')
