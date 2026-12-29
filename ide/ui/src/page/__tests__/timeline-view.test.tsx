@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TimelineTab } from '../TimelineTab'
+import { revertText, TimelineTab } from '../TimelineTab'
 import { buildChangeTree, readScmViewMode, relativeDisplayPath, writeScmViewMode } from '../scm-view'
 import { relativeToRoot, type TurnFileHead } from '../turns'
 
@@ -156,5 +156,16 @@ describe('Timeline file views', () => {
     storage('tree')
     expect(renderToStaticMarkup(<TimelineTab {...props} hasSession={false} />)).toContain('beside a chat')
     expect(renderToStaticMarkup(<TimelineTab {...props} turns={[]} />)).toContain('No turn has changed files yet.')
+  })
+})
+
+describe('the question before a revert', () => {
+  it('promises the state before the turn only while the turn is recorded whole', () => {
+    expect(revertText('turn', 1)).toContain('Every file this turn changed goes back to how it was before the turn: 1 file.')
+    expect(revertText('turn', 399)).not.toContain('may stay')
+    expect(revertText('file', 399)).not.toContain('may stay')
+    expect(revertText('turn', 400)).toContain('a file it created may stay')
+    expect(revertText('turn', 400)).not.toContain('Every file')
+    expect(revertText('file', 400)).toContain('a file it created may stay')
   })
 })

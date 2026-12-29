@@ -291,7 +291,10 @@
   and from "Revert". Files that calls write now have 400 places of their own.
   In a turn that reached the limit, "Revert" no longer removes a file that
   wasn't there when the turn started but that a call read before changing it.
-  It puts back what the call read, so a file that a command created can stay.
+  It puts back what the call read, so a file that a command created can stay, and
+  the question before a revert says so. What was read from a binary file or one
+  over 64 KB isn't kept: such a file stays as the call left it, and "Revert" says
+  that it couldn't take it back.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

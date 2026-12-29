@@ -63,7 +63,24 @@ const VIEW_STORAGE_KEY = 'iii::ide::timeline-view-mode'
 
 type PendingRevert =
   | { kind: 'turn'; turnId: string; title: string; count: number }
-  | { kind: 'file'; turnId: string; path: string }
+  /** `count` is the turn's here too. */
+  | { kind: 'file'; turnId: string; path: string; count: number }
+
+/** `MAX_FILES_PER_TURN` in the worker: from here on a record may lack some. */
+const FULL_RECORD = 400
+
+/** What a revert does, for the question before it. */
+export function revertText(kind: PendingRevert['kind'], count: number): string {
+  const full = count >= FULL_RECORD
+  if (kind === 'file') {
+    return full
+      ? 'The file goes back to how it was before this turn. This turn changed so many files that some may not be recorded, so a file it created may stay, as it was before the first recorded edit. Later edits to it are lost.'
+      : 'The file goes back to how it was before this turn. Later edits to it are lost.'
+  }
+  return full
+    ? `The recorded files go back to how they were before the turn: ${count} files. This turn changed so many files that some may not be recorded, so a file it created may stay. Edits made after the turn to the same files are lost.`
+    : `Every file this turn changed goes back to how it was before the turn: ${count} ${count === 1 ? 'file' : 'files'}. Edits made after the turn to the same files are lost.`
+}
 
 function TimelineTabView({
   turns,
@@ -176,11 +193,7 @@ function TimelineTabView({
           if (!open) setPending(null)
         }}
         title={pending?.kind === 'turn' ? `Revert "${pending.title}"?` : `Revert ${pending ? basename(pending.path) : ''}?`}
-        description={
-          pending?.kind === 'turn'
-            ? `Every file this turn changed goes back to how it was before the turn: ${pending.count} ${pending.count === 1 ? 'file' : 'files'}. Edits made after the turn to the same files are lost.`
-            : 'The file goes back to how it was before this turn. Later edits to it are lost.'
-        }
+        description={revertText(pending?.kind ?? 'file', pending?.count ?? 0)}
         confirmLabel={pending?.kind === 'turn' ? 'Revert turn' : 'Revert file'}
         onConfirm={() => {
           const target = pending
@@ -314,7 +327,7 @@ const TurnSection = memo(function TurnSection({
                     <IconButton
                       label="Revert this file"
                       disabled={locked || running}
-                      onClick={() => onRevert({ kind: 'file', turnId: turn.turn_id, path: file.path })}
+                      onClick={() => onRevert({ kind: 'file', turnId: turn.turn_id, path: file.path, count: turn.file_count })}
                     >
                       <Undo2 aria-hidden />
                     </IconButton>
