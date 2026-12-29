@@ -311,7 +311,9 @@ mod tests {
         let run = json!({ "command": "node", "args": ["server.js"] });
         let within = |folder: &str| {
             let mut run = run.clone();
-            run["cwd"] = json!(folder);
+            // Absolute on Windows too.
+            let drive = if cfg!(windows) { "C:" } else { "" };
+            run["cwd"] = json!(format!("{drive}{folder}"));
             of(run)
         };
         assert_eq!(within("/srv/garden"), within("/srv/garden"));
