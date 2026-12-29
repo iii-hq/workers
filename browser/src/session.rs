@@ -3942,7 +3942,8 @@ impl Sessions {
                 dead.close(&*shared.browser.lock().await).await;
             }
         }
-        let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url());
+        let software = crate::live::composites_in_software(&*shared.browser.lock().await).await;
+        let mut params = cdp_target::CreateTargetParams::new(crate::live::host_url(software));
         params.new_window = Some(true);
         params.background = Some(true);
         let page = tokio::time::timeout(crate::live::CALL_TIMEOUT, open_page(shared, params))

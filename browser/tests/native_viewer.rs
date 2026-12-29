@@ -1915,6 +1915,56 @@ async fn in_host(h: &Harness, expression: &str) {
     assert!(!answer.contains("exceptionDetails"), "{answer}");
 }
 
+/// Four pure colours, each a quarter of the page.
+const COLOUR_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
+content='width=device-width'><style>body{margin:0;height:100vh;background:\
+conic-gradient(#0000ff 25%,#c83c28 0 50%,#ff0000 0 75%,#00ff00 0)}</style></head>\
+<body></body></html>";
+
+/// A video shows the page's own colours, whatever the machine converts them
+/// with: Chromium's software compositor says BT.709 of a picture in BT.601,
+/// and a pure green came as (0, 216, 0), with either codec.
+#[tokio::test]
+async fn a_video_has_the_colours_of_its_page() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(COLOUR_PAGE)).await;
+    for codec in ["video/H264", "video/VP8"] {
+        let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+        let viewer = json!({ "session_id": id, "viewer_id": codec, "scale": 1 });
+        let offer = call(&client, "browser::stream::start", viewer).await;
+        let answer = format!("{VIEWER}({}, '{codec}')", offer["sdp"]);
+        let sdp = evaluate(&client, &watcher, &answer).await;
+        let answer = json!({ "session_id": id, "viewer_id": codec, "sdp": sdp });
+        call(&client, "browser::stream::answer", answer).await;
+        wait_for(&client, &watcher, "window.frames > 0").await;
+        let shown = evaluate(
+            &client,
+            &watcher,
+            "(async () => {
+                const video = document.querySelector('video')
+                await video.play()
+                const { videoWidth: w, videoHeight: h } = video
+                const picture = new OffscreenCanvas(w, h).getContext('2d')
+                picture.drawImage(video, 0, 0)
+                const at = (x, y) => [...picture.getImageData(w * x, h * y, 1, 1).data].slice(0, 3)
+                return [at(0.25, 0.25), at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75)]
+            })()",
+        )
+        .await;
+        let page = [[0, 255, 0], [0, 0, 255], [255, 0, 0], [200, 60, 40]];
+        for (colour, shown) in page.iter().zip(shown.as_array().expect("four")) {
+            let shown: Vec<i64> = serde_json::from_value(shown.clone()).expect("a colour");
+            let off = colour.iter().zip(&shown).map(|(a, b)| (a - b).abs()).max();
+            assert!(off <= Some(8), "{codec}: {colour:?} is shown as {shown:?}");
+        }
+    }
+    client.shutdown_async().await;
+}
+
 /// Chromium captures a tab once at a time and lets go of a capture a moment
 /// after its end: a stream started in that moment waits for it.
 #[tokio::test]

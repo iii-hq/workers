@@ -1546,6 +1546,14 @@ keep the video path close to a local window:
   stream goes back to the sharp, exactly sized track. The capture is opened
   with a floor of another shape, so Chromium sends frames in the tab's own
   shape and the host can tell which requested size each one shows.
+- **The page's own colours.** Without a GPU, Chromium turns the captured page
+  into YUV with BT.601 and labels it BT.709, for H.264 and VP8 alike: a pure
+  green was drawn as (0, 216, 0). There (`SystemInfo.getInfo`:
+  `gpu_compositing` is not enabled) the host puts each frame in a new one
+  with the right label before the encoder, so a viewer goes by the stream's
+  own header. It costs a copy (2 ms for 824x1520) and changes neither the
+  frame rate nor the delay; with a GPU the label is right and no frame is
+  touched.
 - **A ceiling sized to the screen.** A tab capture's maximum size is fixed
   for its life and Chromium allocates its buffers at that size, so the
   viewer sends its screen size (`screen_width`, `screen_height`) and the

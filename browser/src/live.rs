@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chromiumoxide::cdp::browser_protocol::target;
+use chromiumoxide::cdp::browser_protocol::{system_info, target};
 use chromiumoxide::cdp::js_protocol::runtime;
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
@@ -61,8 +61,27 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// has nothing long to do: past this it hangs.
 const ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn host_url() -> String {
-    format!("chrome-extension://{EXTENSION_ID}/host.html")
+/// The host's page. In a browser that composites in software (`software`) it
+/// corrects the name Chromium gives the captured colours there (`MISNAMED` in
+/// host.js).
+pub fn host_url(software: bool) -> String {
+    let colours = if software { "?bt601" } else { "" };
+    format!("chrome-extension://{EXTENSION_ID}/host.html{colours}")
+}
+
+/// Whether a browser composites its pages without a GPU.
+pub async fn composites_in_software(browser: &Browser) -> bool {
+    let info = browser.execute(system_info::GetInfoParams::default());
+    match tokio::time::timeout(ALIVE_TIMEOUT, info).await {
+        Ok(Ok(info)) => software_compositing(info.gpu.feature_status.as_ref()),
+        _ => false,
+    }
+}
+
+fn software_compositing(features: Option<&Value>) -> bool {
+    features
+        .and_then(|features| features.get("gpu_compositing")?.as_str())
+        .is_some_and(|status| !status.starts_with("enabled"))
 }
 
 /// Chromium flags the live view needs: extensions may be loaded over CDP
@@ -380,6 +399,25 @@ mod tests {
             modified
         );
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_browser_without_a_gpu_is_known_by_its_compositing() {
+        let with = |status: &str| serde_json::json!({ "gpu_compositing": status });
+        for (status, software) in [
+            ("disabled_software", true),
+            ("unavailable_software", true),
+            ("disabled_off", true),
+            ("enabled", false),
+            ("enabled_force", false),
+        ] {
+            assert_eq!(
+                software_compositing(Some(&with(status))),
+                software,
+                "{status}"
+            );
+        }
+        assert!(!software_compositing(None));
     }
 
     /// Without the zero playout delay a viewer's jitter buffer holds every

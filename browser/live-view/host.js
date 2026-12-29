@@ -98,6 +98,89 @@ function onTab(tabId, job, late) {
 const exactSize = (size) => ({ width: size.width, height: size.height, frameRate: { max: 60 } })
 
 /**
+ * Chromium's software compositor (a machine without a GPU) turns the page
+ * into YUV with the matrix of BT.601 and calls it BT.709, and a viewer that
+ * believes it shows a pure green as (0, 216, 0). A GPU converts to what it
+ * says. The worker knows which one its browser has (`host_url`).
+ */
+const MISNAMED = new URLSearchParams(location.search).has('bt601')
+
+/** The same picture in a new frame, under the true name of its colours: that
+ * is fixed when a frame is made. (A copy, 2 ms for a phone's page at density
+ * 2: neither the pictures a second nor their age change by it.) */
+async function trulyNamed(frame, timestamp = frame.timestamp) {
+  if (frame.format !== 'I420') return frame.clone()
+  const pixels = new ArrayBuffer(frame.allocationSize())
+  const { width, height } = frame.visibleRect
+  const colorSpace = { ...frame.colorSpace.toJSON(), matrix: 'smpte170m' }
+  const layout = await frame.copyTo(pixels)
+  return new VideoFrame(pixels, {
+    format: 'I420',
+    codedWidth: width,
+    codedHeight: height,
+    layout,
+    timestamp,
+    colorSpace,
+    transfer: [pixels],
+  })
+}
+
+/**
+ * `track`, its frames truly named. Chromium asks a capture for its picture
+ * when a viewer needs one the page did not paint: once a second at rest, and
+ * for a track put on a sender (`showNow`). It cannot ask a track made here,
+ * so `again` sends the last picture once more, by itself at rest. (As a new
+ * frame: a sender leaves out one it has had.)
+ */
+function namedTrack(track) {
+  const generator = new MediaStreamTrackGenerator({ kind: 'video' })
+  const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader()
+  const writer = generator.writable.getWriter()
+  let last = null
+  let came = 0
+  let sent = 0
+  const send = (frame) => {
+    sent = performance.now()
+    writer.write(frame).catch(() => frame.close())
+  }
+  const again = async () => {
+    if (!last) return
+    sent = performance.now()
+    const from = last
+    const late = Math.round((sent - came) * 1000)
+    const frame = await trulyNamed(from, from.timestamp + late).catch(() => null)
+    // Else the page painted meanwhile, and that went out.
+    if (frame && from === last) send(frame)
+    else frame?.close()
+  }
+  const rest = setInterval(() => {
+    if (performance.now() - sent >= 1000) again()
+  }, 100)
+  const run = async () => {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      const frame = await trulyNamed(value).catch(() => null)
+      value.close()
+      if (!frame) continue
+      last?.close()
+      last = frame.clone()
+      came = performance.now()
+      send(frame)
+    }
+  }
+  run()
+    .catch(() => {})
+    .then(() => {
+      clearInterval(rest)
+      last?.close()
+      last = null
+      generator.stop()
+    })
+  return { track: generator, again }
+}
+
+/**
  * Chromium captures a tab once at a time, and lets go of a capture a moment
  * after its end (its track stopped, its host's page gone), longer on a busy
  * machine: until then it refuses another ("an active stream").
@@ -163,7 +246,9 @@ async function acquireCapture(tabId, size, fps, ceiling = size) {
   const media = await captureTab(tabId, ceiling, fps)
   const track = media.getVideoTracks()[0]
   await track.applyConstraints(exactSize(size)).catch(() => {})
-  capture = { tabId, track, refs: 1, size, ceiling, fps }
+  // What the streams send: the capture itself, or the same under its true name.
+  const sent = MISNAMED ? namedTrack(track) : { track }
+  capture = { tabId, track, sent, refs: 1, size, ceiling, fps }
   captures.set(tabId, capture)
   track.addEventListener('ended', () => {
     // The tab closed (or Chromium took the capture away): every stream of
@@ -220,7 +305,7 @@ async function regrowCapture(tabId, size) {
     return
   }
   for (const stream of live) {
-    const track = fresh.track.clone()
+    const track = fresh.sent.track.clone()
     track.contentHint = 'motion'
     stream.track = track
     await stream.transceiver?.sender.replaceTrack(track).catch(() => {})
@@ -795,6 +880,7 @@ async function showNow(stream) {
   try {
     await sender.replaceTrack(null)
     await sender.replaceTrack(stream.track)
+    await captures.get(stream.tabId)?.sent.again?.()
   } catch {
     // Closed meanwhile.
   }
@@ -886,7 +972,7 @@ async function openStream(options) {
     tabId,
     targetId,
     pc: null,
-    track: capture.track.clone(),
+    track: capture.sent.track.clone(),
     inputAllowed: !!input,
     debugger: false,
     viewport: { width, height },
@@ -1107,6 +1193,11 @@ async function padStream(stream) {
         const next = await reader.read()
         if (next.done) return
         frame = next.value
+        const named = MISNAMED ? await trulyNamed(frame).catch(() => null) : null
+        if (named) {
+          frame.close()
+          frame = named
+        }
       } catch {
         return
       }
