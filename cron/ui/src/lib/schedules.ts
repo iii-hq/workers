@@ -24,9 +24,9 @@ export type Cadence =
   | { kind: 'once'; at: number }
   | { kind: 'custom' }
 
-/** Its model cannot work now: nothing runs until it can, and then one run is made. */
+/** What the schedule or a run in progress waits for. */
 export interface Waiting {
-  /** `limit`: the usage limit. `provider_away`, `signed_out`. A newer worker may name others. */
+  /** `limit`: the usage limit. `provider_away`, `signed_out`, `answer`. A newer worker may name others. */
   reason: string
   /** When it goes on, epoch ms. Only while `named` or `started`; else the worker's own guess, which it moves on. */
   until?: number
@@ -241,6 +241,7 @@ function momentLabel(at: number, now: number): string {
 const backAt = ({ until, named, started }: Waiting): number | undefined => (named || started ? until : undefined)
 
 const WAITS_FOR: Record<string, string> = {
+  answer: 'Waits until the question in its chat is answered',
   limit: 'Waits for the limit',
   provider_away: 'Waits for its provider',
   signed_out: 'Waits until somebody signs in',
@@ -250,7 +251,7 @@ const WAITS_FOR: Record<string, string> = {
 export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIVE_INFINITY): string {
   const what = WAITS_FOR[waiting.reason] ?? 'Waits for its model'
   // Another try is no help there, and a time would only promise one.
-  if (waiting.reason === 'signed_out') return what
+  if (waiting.reason === 'signed_out' || waiting.reason === 'answer') return what
   const goesOn = waiting.named ? 'goes on' : 'tries again'
   const at = backAt(waiting)
   if (at === undefined) return `${what}, tries again by itself`
@@ -261,9 +262,12 @@ export function waitLabel(waiting: Waiting, now: number, endsAt = Number.POSITIV
 /** Whether a run is at work, and not waiting for its model. */
 export const works = ({ running, waiting }: Schedule): boolean => running > 0 && !waiting?.started
 
+export const canRun = (schedule: Schedule): boolean => !works(schedule) && schedule.waiting?.reason !== 'answer'
+
 /** What the button that starts a run says; with a `name`, to who cannot see the row. */
 export function runLabel({ waiting }: Schedule, name?: string): string {
   const what = name ? ` ${name}` : ''
+  if (waiting?.reason === 'answer') return `Run${what} now`
   if (waiting?.started) return `Try${what} again now`
   return `Run${what} now${waiting ? ' anyway' : ''}`
 }
@@ -310,6 +314,7 @@ export function runWords(schedule: Schedule): string {
   if (works(schedule)) return RUN_WORDS.running
   if (schedule.waiting) {
     const { passed, reason, started } = schedule.waiting
+    if (reason === 'answer') return 'Its message goes when the last question or approval is settled'
     if (started) {
       return reason === 'signed_out'
         ? 'Sign in to its provider, and its run goes on by itself'

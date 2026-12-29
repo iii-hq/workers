@@ -66,6 +66,9 @@ impl From<String> for MessageInput {
 /// Per-send options frozen onto the turn record (harness.md § `harness::send`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SendOptions {
+    /// Send only when the chat is free. Otherwise returns accepted: false, busy: true and open_asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub when_free: bool,
     /// Refuse a missing session and never ensure/create it. Durable ask
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -307,11 +310,16 @@ fn apply_resolved_reasoning(
     options.provider_options = (!map.is_empty()).then_some(map);
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SendResponse {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub turn_id: String,
     pub accepted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_asks: Option<usize>,
     /// True when folded into an in-flight turn (steering).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<bool>,
@@ -396,7 +404,8 @@ pub(crate) async fn send_and_settle(
     let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
-    let written_at = person.then(|| deps.cancels.tick(None));
+    let written_at = (person && !req.options.as_ref().is_some_and(|o| o.when_free))
+        .then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
@@ -408,7 +417,7 @@ pub(crate) async fn send_and_settle(
         written_at,
     ))
     .await?;
-    let settle = answer.map(|text| {
+    let settle = answer.filter(|_| response.accepted).map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();
         tokio::spawn(async move {
@@ -549,6 +558,30 @@ pub(crate) async fn handle_from_invoke(
     .await
 }
 
+/// Check under the session lock, which the send keeps through the start.
+pub(super) async fn chat_busy(
+    deps: &Deps,
+    id: &str,
+    route: &super::harnesses::Route,
+) -> Result<bool, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let working = match route {
+        super::harnesses::Route::Iii => crate::state::get_turn_unhydrated(&deps.iii, id, timeout)
+            .await?
+            .is_some_and(|turn| {
+                !turn.status.is_terminal() || turn.continues || turn.owes_completion
+            }),
+        super::harnesses::Route::Foreign(_) => super::ext_turn::get_record(deps, id)
+            .await?
+            .is_some_and(|turn| !turn.status.is_terminal() || super::ext_turn::holds_queue(&turn)),
+    };
+    Ok(working
+        || deps.compactions.is_running(id)
+        || !crate::state::list_queued(&deps.iii, id, timeout)
+            .await?
+            .is_empty())
+}
+
 async fn handle_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
@@ -575,9 +608,25 @@ async fn handle_with_delivery_lock(
             Value::Null,
         ));
     }
+    let when_free = req
+        .session_id
+        .as_deref()
+        .filter(|_| req.options.as_ref().is_some_and(|o| o.when_free));
+    let guard = when_free.and_then(|id| deps.locks.try_guard(id));
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    if let Some(id) = when_free {
+        let open_asks = crate::ask_store::open_count(deps, id).await?;
+        if guard.is_none() || open_asks > 0 || chat_busy(deps, id, &route).await? {
+            return Ok(SendResponse {
+                session_id: id.into(),
+                busy: true,
+                open_asks: Some(open_asks),
+                ..Default::default()
+            });
+        }
+    }
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
@@ -604,15 +653,20 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return super::ext_turn::send(deps, req, target, stored, person).await;
+        return super::ext_turn::send(deps, req, target, stored, person, guard).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
+    let written_at = if guard.is_some() && is_person(iii_sdk::current_invocation().as_ref(), &req) {
+        Some(deps.cancels.tick(None))
+    } else {
+        written_at
+    };
     let (out, queued_entry_id) = start_with_delivery_lock(
         deps,
         req,
-        caller_holds_target_session_lock,
+        caller_holds_target_session_lock || guard.is_some(),
         channel,
         written_at,
     )
@@ -626,7 +680,7 @@ async fn handle_with_delivery_lock(
         entry_id: queued_entry_id,
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
-        compaction: None,
+        ..Default::default()
     })
 }
 
@@ -712,12 +766,8 @@ async fn start_compaction(
             session_id: existing.session_id,
             turn_id: existing.turn_id,
             accepted: true,
-            merged: None,
-            queued: None,
-            entry_id: None,
             deduplicated: Some(true),
-            reasoning: None,
-            compaction: None,
+            ..Default::default()
         });
     }
     let (model, provider) = resolve_model_route(
@@ -760,12 +810,8 @@ async fn start_compaction(
             session_id,
             turn_id,
             accepted: true,
-            merged: None,
-            queued: None,
-            entry_id: None,
             deduplicated: Some(true),
-            reasoning: None,
-            compaction: None,
+            ..Default::default()
         });
     }
     let request = crate::compaction::Request {
@@ -829,15 +875,11 @@ async fn start_compaction(
         session_id,
         turn_id,
         accepted: true,
-        merged: None,
-        queued: None,
-        entry_id: None,
-        deduplicated: None,
-        reasoning: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,
         }),
+        ..Default::default()
     })
 }
 

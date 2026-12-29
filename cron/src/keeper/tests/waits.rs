@@ -876,3 +876,59 @@ async fn a_new_chat_goes_by_the_model_its_profile_names_now() {
     assert!(keeper.held_back(&entry).await.is_some());
     keeper.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_free_a_newer_fire_replaces_a_run_waiting_for_an_answer() {
+    for overlap in [Overlap::Queue, Overlap::Skip] {
+        let world = with_limits(no_limit());
+        let busy = json!({"accepted":false, "busy":true, "open_asks":1});
+        world.serves(SEND, Duration::ZERO, Ok(busy));
+        let keeper = start(&world).await;
+        let (_, expression) = seconds(1).await;
+        let id = create(
+            &keeper,
+            Wanted {
+                overlap: Some(overlap),
+                ..waking(&expression)
+            },
+        )
+        .await;
+        let manual = keeper.run_now(&id, None).await.ok().unwrap().run.id;
+        until("the run by hand waits", || {
+            carried(&keeper, &id)
+                .is_some_and(|wait| wait.0 == manual && wait.1.reason == Reason::Answer)
+        })
+        .await;
+        assert_eq!(
+            code(keeper.run_now(&id, None).await),
+            codes::ALREADY_RUNNING
+        );
+        assert!(world.calls_of("harness::retry").is_empty());
+        until("the fire is accounted for", || {
+            let log = log(&keeper, &id);
+            match overlap {
+                Overlap::Queue => {
+                    log.totals.failed == 1
+                        && carried(&keeper, &id).is_some_and(|wait| wait.0 != manual)
+                }
+                Overlap::Skip => log.totals.skipped == 1,
+            }
+        })
+        .await;
+        let log = log(&keeper, &id);
+        match overlap {
+            Overlap::Queue => {
+                let failed = with_status(&log, RunStatus::Failed);
+                assert_eq!(failed[0].id, manual);
+                assert_eq!(
+                    failed[0].error.as_deref(),
+                    Some("a newer run took its place")
+                );
+            }
+            Overlap::Skip => assert_eq!(carried(&keeper, &id).unwrap().0, manual),
+        }
+        assert_eq!(log.active.len(), 1);
+        assert!(world.calls_of("harness::unqueue").is_empty());
+        keeper.shutdown();
+    }
+}

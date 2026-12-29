@@ -183,7 +183,7 @@ impl Default for Patience {
 pub struct Kept {
     pub definition: Arc<Definition>,
     pub log: Arc<Log>,
-    /// The id of the run in progress, while its model cannot work.
+    /// The id of the run in progress and what it waits for.
     pub carried: Option<Arc<(String, Carried)>>,
 }
 
@@ -438,6 +438,21 @@ impl Entry {
         }
         *handed = Some(at);
         Some(Due::new(self, at.timestamp_millis()))
+    }
+
+    /// A later fire that will take the place of a message waiting for an answer.
+    fn newer(&self, at: i64) -> bool {
+        let definition = self.definition();
+        if definition.overlap != Overlap::Queue {
+            return false;
+        }
+        let log = self.log();
+        lock(&self.due).iter().any(|&due| {
+            due > at
+                && due > since(&definition, &log)
+                && !log.skips(due)
+                && self.expects(&definition, &log, due)
+        })
     }
 
     /// The fires up to `until` that were not dealt with. One on its way to be
@@ -1545,11 +1560,13 @@ impl Keeper {
                 Cause::ByHand(Some(own)) => Some(own),
                 _ => definition.authority.as_ref(),
             };
+            let scheduled_at = run.scheduled_at.or(run.started_at).unwrap_or_default();
             Firing {
                 definition: &definition,
                 authority,
                 run_id: &run.id,
-                scheduled_at: run.scheduled_at.or(run.started_at).unwrap_or_default(),
+                scheduled_at,
+                newer: &|| entry.newer(scheduled_at),
                 waited: matches!(cause, Cause::Owed),
                 on_carried: &|carried| {
                     self.note_carried(entry, carried.map(|carried| (run.id.clone(), carried)));

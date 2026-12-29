@@ -247,6 +247,14 @@ describe('the list of saved schedules', () => {
     expect(sent('cron::schedules::run')).toEqual([{ id: 'a' }])
   })
 
+  it('shows a scheduled message waiting for an answer', async () => {
+    schedules = [row('a', { running: 1, waiting: { reason: 'answer', run_id: 'r1' } })]
+    await render()
+    expect(view.textContent).toContain('Waits until the question in its chat is answered · ')
+    expect(view.textContent).toContain('Waiting')
+    expect(view.textContent).not.toContain('Try again now')
+  })
+
   it('has one whose run waits on its way tried again', async () => {
     const waiting = { reason: 'signed_out', until: Date.now() + 3_600_000, provider_named: false, run_id: 'r1' }
     schedules = [row('a', { running: 1, waiting })]

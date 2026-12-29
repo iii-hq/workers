@@ -26,7 +26,16 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { EllipsisVertical, Pencil, Play, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useState } from 'react'
-import { readSaved, runLabel, type Schedule, scheduleLine, viewerTimezone, wentWrong, works } from '../lib/schedules'
+import {
+  canRun,
+  readSaved,
+  runLabel,
+  type Schedule,
+  scheduleLine,
+  viewerTimezone,
+  wentWrong,
+  works,
+} from '../lib/schedules'
 import { type Draft, TEMPLATES } from './draft'
 import { ScheduleEditor } from './editor'
 
@@ -274,7 +283,7 @@ function SavedRow({
                 <Pencil aria-hidden />
                 Edit
               </ShadcnDropdownMenuItem>
-              <ShadcnDropdownMenuItem disabled={working} onClick={() => void ask('cron::schedules::run')}>
+              <ShadcnDropdownMenuItem disabled={!canRun(schedule)} onClick={() => void ask('cron::schedules::run')}>
                 <Play aria-hidden />
                 {runLabel(schedule)}
               </ShadcnDropdownMenuItem>
@@ -291,7 +300,7 @@ function SavedRow({
         open={deleting}
         onOpenChange={setDeleting}
         title={`Delete ${schedule.name}?`}
-        description="Its history goes too, and this cannot be undone. A run at work goes on, one that waits ends, and its chats stay."
+        description="Its history goes too, and this cannot be undone. A run at work goes on, one waiting for its model ends, and its chats stay."
         confirmLabel="Delete"
         tone="danger"
         onConfirm={async () => {

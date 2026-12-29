@@ -409,12 +409,15 @@ only shows them as a function call. What comes of it later is in the chat, and n
 in this run. What an agent says only
 beside a call, on its way, is no answer.
 
-A run whose time is up while its chat waits for a permission or an answer is
-`failed`, and says that this is what it waited for. The card stays, and the agent
-goes on when somebody answers. A question from before the run that is still open
-does not hold it up, and neither does what the chat observed before it, such as a
-timer set for tomorrow. What the agent observes since the run began (or since a
-minute before, as clocks differ) does: a sub-agent's report, an event it waits for,
+A scheduled message waits until its chat is free, including a chat you chose.
+While a question or approval is open, the run says `waiting.reason: "answer"`.
+Cron asks again every five seconds within the run's `timeout_ms`. With
+`overlap: "queue"` a newer run takes the place of one waiting for an answer.
+
+A run whose agent asks for a permission or an answer is `failed` if its time
+runs out waiting. The agent goes on when somebody answers. A timer set before
+the run can stay in the chat too. The run waits for what the agent observes since
+it began (or since a minute before, as clocks differ): a sub-agent's report, an event it waits for,
 or a timer it sets again. An agent that observes something it already observed gets
 the observer from then, and its run does not wait for that one. A card of a
 sub-agent is not seen: that run says that the agent was still working.
@@ -427,8 +430,7 @@ that starts in another minute than it was planned for says that too. From five
 minutes on (it makes up for a missed one, or waited behind another) it says that
 it is late: the agent of "remind me at 16:00" then knows that 16:00 was two days
 ago. A prompt that starts with `/` is sent as it is: words after a command are
-part of it. How long a prompt then waits in the queue of a busy chat is not known
-when it is sent, and not said. A run that waited for
+part of it. A run that waited for
 [its model](#a-model-that-cannot-work) says what time it is and nothing else. One
 that meets the limit on its way keeps the time it was sent with.
 
@@ -445,7 +447,7 @@ ordinary one: it hears nothing of the wait.
 
 | `waiting` | Description |
 |---|---|
-| `reason` | `limit`: the usage limit. `provider_away`: the provider does not answer. `signed_out`: nobody is signed in there any more, and a person has to. `unknown`: something a newer harness names and this worker doesn't know, so an update may say more. |
+| `reason` | `answer`: the chat has an open question or approval. `limit`: the usage limit. `provider_away`: the provider does not answer. `signed_out`: nobody is signed in there any more, and a person has to. `unknown`: something a newer harness names and this worker doesn't know, so an update may say more. |
 | `since` | The first time that did not run; with a `run_id`, when that run began to wait. |
 | `until` | When it goes on, or a run on its way tries again. Else, without a named time, an estimate, which moves on. |
 | `provider_named` | Whether the provider said that the limit is back at `until`. |
@@ -516,6 +518,9 @@ says so:
 - Another harness that refuses the turn before its agent has the prompt (no
   account it can read, say) does not keep it for the next turn or for
   `harness::retry`. It stays in the chat, with the error.
+
+An older harness can queue a scheduled message while its chat is busy.
+
 - In another harness, a prompt that waits behind another turn starts when that
   turn ends, however it ends. iii's own agent reads it in the running turn or in
   the next one. The run follows the turn that has it. If somebody stops iii's

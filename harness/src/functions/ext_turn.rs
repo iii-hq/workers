@@ -663,6 +663,7 @@ pub async fn send(
     target: ForeignTarget,
     stored: Option<StoredSession>,
     person: bool,
+    mut guard: Option<crate::locks::LockGuard>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -676,10 +677,11 @@ pub async fn send(
     let cfg = deps.cfg().await;
     // Taken before the idempotency read, so a retried send waits for the
     // first one's answer instead of racing it.
-    let mut guard = match req.session_id.as_deref() {
-        Some(id) => Some(deps.locks.guard(id).await),
-        None => None,
-    };
+    if guard.is_none()
+        && let Some(id) = req.session_id.as_deref()
+    {
+        guard = Some(deps.locks.guard(id).await);
+    }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
@@ -1251,12 +1253,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         session_id,
         turn_id,
         accepted: true,
-        merged: None,
-        queued: None,
-        entry_id: None,
-        deduplicated: None,
-        reasoning: None,
-        compaction: None,
+        ..Default::default()
     }
 }
 

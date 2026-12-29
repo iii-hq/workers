@@ -269,6 +269,17 @@ describe('the Schedules section', () => {
     expect(call).toHaveBeenCalledWith('cron::schedules::run', { id: 'a' })
   })
 
+  it('shows the question wait in the chat while the run is in progress', async () => {
+    schedules = [row('a', 'main', { running: 1, waiting: { reason: 'answer', run_id: 'r1' } })]
+    await render()
+    expect(view.querySelector('.cron-ctx-line')?.textContent).toMatch(
+      /^Waits until the question in its chat is answered · /,
+    )
+    expect(control('Run Schedule a now').getAttribute('aria-disabled')).toBe('true')
+    await click('Run Schedule a now')
+    expect(call).not.toHaveBeenCalledWith('cron::schedules::run', expect.anything())
+  })
+
   it('has a run that waits on its way tried again', async () => {
     const waiting = { reason: 'provider_away', until: Date.now() + 119.5 * 60_000, provider_named: false, run_id: 'r1' }
     schedules = [row('a', 'main', { running: 1, waiting })]

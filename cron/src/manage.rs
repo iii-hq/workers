@@ -43,6 +43,8 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. quiet: a run that finds nothing is marked so, and nobody has to be told. \
+     A scheduled message waits for the last open question or approval in its chat. This counts toward timeout_ms. \
+     With overlap queue, a newer run replaces one waiting for an answer. \
      The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
@@ -73,8 +75,8 @@ pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: {
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
      starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
      A schedule that waits for its model starts all the same, and waits no more once that run got \
-     through. When a run in progress is what waits, it is tried again now, and is the answer; an agent \
-     gets ALREADY_RUNNING then too.";
+     through. A run in progress waiting for its model is tried again now, and is the answer. An agent \
+     gets ALREADY_RUNNING then too, as does anyone while the run waits for an answer in its chat.";
 
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \

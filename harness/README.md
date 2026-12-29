@@ -1197,6 +1197,11 @@ began marking, made of the card's own option labels (one `Header: label` line
 per question, a multi-select's labels in option order joined with `, `): a
 card an earlier harness left open clears without anyone writing.
 
+A scheduled message waits until the chat is free, including when a question or
+approval is open. With `options.when_free: true`, `harness::send` answers
+`{ session_id, accepted: false, busy: true, open_asks }` while a turn or
+compaction runs, a message waits or a card is open. The sender can try again.
+
 `harness::ask::dismiss { session_id, question_id, by }` clears a question
 the person knows has gone stale, for any class. It closes the entry as
 `dismissed` and delivers nothing: the agent is not told and no turn starts.

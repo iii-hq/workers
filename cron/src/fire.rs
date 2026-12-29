@@ -134,13 +134,13 @@ pub struct Firing<'a> {
     /// It starts when its model can work again, and not when it was scheduled.
     /// Its agent hears nothing of that.
     pub waited: bool,
-    /// Hears that the harness carries the run's chat on once its model can work
-    /// again, how that stands, and `None` when it is over.
+    /// Whether a later fire waits for this run's place.
+    pub newer: &'a (dyn Fn() -> bool + Sync),
+    /// What the run waits for and `None` when it goes on.
     pub on_carried: &'a (dyn Fn(Option<Carried>) + Sync),
 }
 
-/// A run whose turn failed because its model could not work, and whose chat
-/// the harness carries on: it is still the same run.
+/// What a run in progress waits for in its chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carried {
     pub session_id: String,
@@ -343,9 +343,6 @@ impl Firing<'_> {
         if agent.quiet {
             prompt = quiet::asked(&prompt);
         }
-        // Without an `idempotency_key`: the harness takes a send with one for a
-        // person's own message, which answers what the chat is asking. A run
-        // is sent once.
         let mut request = json!({
             "session_id": session_id,
             "message": prompt,
@@ -353,7 +350,7 @@ impl Firing<'_> {
             // prompt for later. One whose model cannot work is not: nobody
             // sits in front of it, so the harness tries again by itself. An
             // older one ignores these.
-            "options": { "drop_if_refused": true, "carry_on": true },
+            "options": { "drop_if_refused": true, "carry_on": true, "when_free": true },
         });
         if let Some(model) = &agent.model {
             request["model"] = json!(model);
@@ -392,47 +389,72 @@ impl Firing<'_> {
                 request["options"]["agent"] = json!(profile);
             }
         }
-        let mut patience = within(SEND_TIMEOUT);
-        // The engine counts in milliseconds.
-        if patience.as_millis() == 0 {
-            return Outcome::Failed(no_answer(self.timeout()));
-        }
-        let mut sent = bus
-            .call(Outgoing::new(HARNESS_SEND_FN, request.clone(), patience).traced(self.run_id))
-            .await;
-        if agent.other_harness().is_some() && sent.as_ref().is_err_and(moved_elsewhere) {
-            // Somebody moved the schedule's chat to another harness: it goes on
-            // there, with that harness's model. Nothing was sent yet.
-            if let Some(request) = request.as_object_mut() {
-                request.remove("harness");
-                request.remove("model");
-            }
-            patience = within(SEND_TIMEOUT);
+        let mut answering = false;
+        let sent = loop {
+            let patience = within(SEND_TIMEOUT);
             if patience.as_millis() == 0 {
                 return Outcome::Failed(no_answer(self.timeout()));
             }
-            sent = bus
-                .call(Outgoing::new(HARNESS_SEND_FN, request, patience).traced(self.run_id))
-                .await;
-        }
-        let sent = match sent {
-            Ok(sent) => sent,
-            Err(error) => {
-                let out_of_time = patience < SEND_TIMEOUT;
-                let waited = if out_of_time {
-                    self.timeout()
-                } else {
-                    patience
-                };
-                // Only the answer may be lost. Nothing says then which prompt
-                // in the queue is this run's, so none is taken back.
-                if matches!(error, Error::Timeout) {
-                    return Outcome::Failed(format!(
-                        "{}; the prompt may be waiting in its chat, or have started",
-                        no_answer(waited)
-                    ));
+            let call =
+                Outgoing::new(HARNESS_SEND_FN, request.clone(), patience).traced(self.run_id);
+            let sent = match bus.call(call).await {
+                Ok(sent) => sent,
+                Err(error) if request["harness"].is_string() && moved_elsewhere(&error) => {
+                    // The chat moved to another harness. Use its model.
+                    if let Some(request) = request.as_object_mut() {
+                        request.remove("harness");
+                        request.remove("model");
+                    }
+                    continue;
                 }
-                return failed(&error, waited);
+                Err(error) => {
+                    let waited = if patience < SEND_TIMEOUT {
+                        self.timeout()
+                    } else {
+                        patience
+                    };
+                    if matches!(error, Error::Timeout) {
+                        return Outcome::Failed(format!(
+                            "{}; the prompt may be waiting in its chat, or have started",
+                            no_answer(waited)
+                        ));
+                    }
+                    return failed(&error, waited);
+                }
+            };
+            let busy = sent["busy"] == true && sent["accepted"] == false;
+            let question = busy && sent["open_asks"].as_u64().is_some_and(|n| n > 0);
+            if answering != question {
+                answering = question;
+                (self.on_carried)(question.then(|| Carried {
+                    session_id: session_id.clone(),
+                    reason: Reason::Answer,
+                    since: Some(Utc::now().timestamp_millis()),
+                    until: None,
+                    provider_named: false,
+                    tries: None,
+                }));
+            }
+            if !busy {
+                break sent;
+            }
+            let replaced = || question && (self.newer)();
+            if !replaced() {
+                tokio::time::sleep(within(FOLLOW_EVERY)).await;
+            }
+            if replaced() {
+                return Outcome::Failed("a newer run took its place".into());
+            }
+            if within(SEND_TIMEOUT).as_millis() == 0 {
+                let why = if question {
+                    "a question in its chat was still open"
+                } else {
+                    "its chat was still busy"
+                };
+                return Outcome::Failed(format!(
+                    "the prompt was not sent: {why} after {}",
+                    spoken(self.timeout())
+                ));
             }
         };
         // The prompt waits behind another turn of its chat. An older harness
@@ -914,6 +936,7 @@ mod tests {
     /// one over and over.
     struct Harness {
         sends: Result<Value, &'static str>,
+        busy: Mutex<VecDeque<usize>>,
         statuses: Mutex<VecDeque<Value>>,
         calls: Mutex<Vec<Outgoing>>,
         /// The harness the chat was moved to: a send that names one is refused.
@@ -953,6 +976,7 @@ mod tests {
         fn with(statuses: &[Value]) -> Self {
             Self {
                 sends: Ok(json!({ "accepted": true })),
+                busy: Mutex::default(),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
                 calls: Mutex::default(),
                 moved: false,
@@ -1051,6 +1075,10 @@ mod tests {
                     in_chat.pop_front();
                 }
                 next.map_err(|()| Error::Timeout)
+            } else if call.function_id == HARNESS_SEND_FN
+                && let Some(open) = self.busy.lock().unwrap().pop_front()
+            {
+                Ok(json!({"accepted":false,"busy":true,"open_asks":open}))
             } else if self.moved && call.payload.get("harness").is_some() {
                 Err(Error::Remote {
                     code: "invocation_failed".to_string(),
@@ -1122,6 +1150,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: planned.timestamp_millis(),
             waited: false,
+            newer: &|| false,
             on_carried: &|_| (),
         }
         .run(harness)
@@ -1158,6 +1187,7 @@ mod tests {
                 "options": {
                     "drop_if_refused": true,
                     "carry_on": true,
+                    "when_free": true,
                     "functions": { "allow": ["*"] },
                     "agent": "ops",
                 },
@@ -1168,7 +1198,7 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "drop_if_refused": true, "carry_on": true, "functions": { "allow": ["*"] } })
+            json!({ "drop_if_refused": true, "carry_on": true, "when_free": true, "functions": { "allow": ["*"] } })
         );
     }
 
@@ -1249,7 +1279,7 @@ mod tests {
                 "session_id": "cron-s1-claude-code",
                 "message": "Look at the failed runs",
                 "harness": "claude-code",
-                "options": { "drop_if_refused": true, "carry_on": true },
+                "options": { "drop_if_refused": true, "carry_on": true, "when_free": true },
                 "session": {
                     "title": "Morning check",
                     "kind": "automation",
@@ -1643,6 +1673,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: planned.timestamp_millis(),
             waited: true,
+            newer: &|| false,
             on_carried: &|_| (),
         };
         assert_eq!(waited.run(&harness).await, Outcome::Ok);
@@ -1719,6 +1750,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
+            newer: &|| false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
         };
         assert_eq!(firing.run(&harness).await, Outcome::Ok);
@@ -1777,6 +1809,7 @@ mod tests {
             run_id: "r1",
             scheduled_at: Utc::now().timestamp_millis(),
             waited: false,
+            newer: &|| false,
             on_carried: &|carried| told.lock().unwrap().push(carried),
         };
         assert_eq!(firing.run(&harness).await, Outcome::Ok);
@@ -1820,7 +1853,7 @@ mod tests {
         assert_eq!(sent["session_id"], "chat-7");
         assert_eq!(
             sent["options"],
-            json!({ "drop_if_refused": true, "carry_on": true, "require_existing_session": true })
+            json!({ "drop_if_refused": true, "carry_on": true, "when_free": true, "require_existing_session": true })
         );
         assert_eq!(
             sent["session"],
@@ -1867,6 +1900,75 @@ mod tests {
             outcome,
             Outcome::Failed("INVALID_REQUEST: no model".to_string())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn when_free_asks_again_and_sends_the_command_once_the_chat_is_free() {
+        let harness = Harness {
+            busy: Mutex::new([0, 2, 1, 0].into()),
+            ..Harness::with(&[json!({"status":"completed"})])
+        };
+        let mut saved = schedule(Some("chosen"), None);
+        let Work::Agent { agent } = &mut saved.target else {
+            unreachable!()
+        };
+        agent.prompt = "/compact".into();
+        let told = Mutex::new(Vec::new());
+        let firing = Firing {
+            definition: &saved,
+            authority: None,
+            run_id: "r1",
+            scheduled_at: Utc::now().timestamp_millis(),
+            waited: false,
+            newer: &|| false,
+            on_carried: &|now| told.lock().unwrap().push(now.map(|it| it.reason)),
+        };
+        let began = Instant::now();
+        assert_eq!(firing.run(&harness).await, Outcome::Ok);
+        assert!(began.elapsed() >= 5 * FOLLOW_EVERY);
+        assert!(harness.taken_back().is_empty());
+        let told = told.into_inner().unwrap();
+        assert_eq!(&told[..2], &[Some(Reason::Answer), None]);
+        let calls = harness.calls.lock().unwrap();
+        assert_eq!(calls.len(), 6);
+        for call in &calls[..5] {
+            assert_eq!(call.function_id, HARNESS_SEND_FN);
+            assert_eq!(call.payload["session_id"], "chosen");
+            assert_eq!(call.payload["options"]["when_free"], true);
+            assert_eq!(call.payload["message"], "/compact");
+        }
+        assert_eq!(calls[5].function_id, HARNESS_STATUS_FN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn when_free_spends_the_runs_own_time_and_takes_nothing_back() {
+        for (open, why) in [
+            (0, "its chat was still busy"),
+            (1, "a question in its chat was still open"),
+        ] {
+            let mut saved = in_claude_code(None);
+            saved.timeout_ms = 12_000;
+            let harness = Harness {
+                sends: Ok(json!({"accepted":false,"busy":true,"open_asks":open})),
+                ..Harness::with(&[])
+            };
+            let began = Instant::now();
+            assert_eq!(
+                run(&harness, &saved).await,
+                Outcome::Failed(format!("the prompt was not sent: {why} after 12 s"))
+            );
+            assert!(
+                began.elapsed() >= Duration::from_secs(12)
+                    && began.elapsed() < Duration::from_secs(13)
+            );
+            assert!(harness.taken_back().is_empty());
+            let calls = harness.calls.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(
+                calls.iter().all(|c| c.function_id == HARNESS_SEND_FN
+                    && c.payload["options"]["when_free"] == true)
+            );
+        }
     }
 
     /// Prevents: the prompt of a run that failed starting later all the same.

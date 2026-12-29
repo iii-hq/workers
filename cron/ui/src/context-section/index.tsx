@@ -14,6 +14,7 @@ import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { CalendarClock, Pencil, Play, Settings2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import {
+  canRun,
   nextOf,
   runLabel,
   runWords,
@@ -182,16 +183,16 @@ function ScheduleRow({
                 type="button"
                 className={`${uiClasses.treeItemAction} cron-ctx-run`}
                 aria-label={runLabel(schedule, schedule.name)}
-                aria-disabled={busy || works(schedule) || undefined}
+                aria-disabled={busy || !canRun(schedule) || undefined}
                 onClick={() => {
-                  if (!works(schedule)) void ask('cron::schedules::run')
+                  if (canRun(schedule)) void ask('cron::schedules::run')
                 }}
               >
                 <Play aria-hidden />
               </button>
             }
           />
-          <TooltipContent side="bottom">{works(schedule) ? 'Running now' : runLabel(schedule)}</TooltipContent>
+          <TooltipContent side="bottom">{canRun(schedule) ? runLabel(schedule) : state}</TooltipContent>
         </Tooltip>
         <Switch
           checked={schedule.enabled}

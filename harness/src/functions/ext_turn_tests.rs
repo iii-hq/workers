@@ -994,6 +994,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
         )
     };
 
@@ -5394,3 +5395,68 @@ mod aloud;
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+async fn send_when_free(stack: &Stack, text: &str) -> SendResponse {
+    let req = request(json!({"session_id":"s1","message":text,"options":{"when_free":true}}));
+    handle(&stack.deps, req).await.unwrap()
+}
+
+async fn still_busy(stack: &Stack, text: &str, open: usize) {
+    let before = stack.data.lock().unwrap().state.clone();
+    let messages = stack.appended("s1");
+    let ensured = stack.calls("session::ensure").len();
+    let sent = send_when_free(stack, text).await;
+    assert!(sent.busy && !sent.accepted && sent.queued.is_none());
+    assert_eq!(sent.open_asks, Some(open));
+    assert_eq!(stack.data.lock().unwrap().state, before);
+    assert_eq!(stack.appended("s1"), messages);
+    assert_eq!(stack.calls("session::ensure").len(), ensured);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_the_other_harness_and_its_approval() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let first = send_when_free(&stack, "first").await;
+    assert!(first.accepted);
+    still_busy(&stack, "morning", 0).await;
+    ask_open(&stack.deps, ask_open_req(&first.turn_id, json!({})))
+        .await
+        .unwrap();
+    complete_turn(&stack, &first.turn_id).await;
+    still_busy(&stack, "morning", 1).await;
+    let answer = serde_json::from_value(json!({
+        "session_id":"s1","question_id":"q","by":{"channel":"chat"},
+        "answers":[{"header":"Permission","choice":"Allow once"}]
+    }))
+    .unwrap();
+    crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+    let compacting = stack.deps.compactions.begin("s1", "c").unwrap();
+    still_busy(&stack, "morning", 0).await;
+    drop(compacting);
+    let sent = send_when_free(&stack, "morning").await;
+    assert!(sent.accepted && !sent.busy && sent.queued.is_none());
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_free_waits_for_the_queue_and_a_turn_awaiting_retry() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "first").await;
+    assert!(holds_queue(&stack.record("s1").await));
+    assert!(queued_entries(&stack).await.is_empty());
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    still_busy(&stack, "morning", 0).await;
+
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    start(&stack, "second").await;
+    stack.data.lock().unwrap().fail_append = true;
+    let end = report_req(json!({"session_id":"s1","turn_id":turn,"kind":"completed"}));
+    assert!(report(&stack.deps, end).await.is_err());
+    stack.data.lock().unwrap().fail_append = false;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    assert_eq!(queued_entries(&stack).await.len(), 1);
+    still_busy(&stack, "morning", 0).await;
+}
