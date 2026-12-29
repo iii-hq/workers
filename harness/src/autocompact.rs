@@ -717,15 +717,52 @@ pub(crate) fn take_compact_first(options: &mut crate::types::turn::TurnOptions) 
     marked == Some(json!(true))
 }
 
-/// Compact before a turn's first step when its send asked for it. The turn's
-/// message stays word for word; without a summary the turn goes on with the
-/// whole conversation.
+/// How long a conversation is left alone at least before it is compacted for
+/// having gone cold, however soon its cache ended.
+const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
+
+/// What is stored speaks against compacting before a message: the
+/// conversation is short by now, was `answered` within the hour, or is still
+/// cached for the model that answers now (`same_model`). A client decides
+/// from its own copy, which can be behind: another device may have gone on or
+/// compacted meanwhile. Where nobody answered last, its word counts.
+pub(crate) fn stays_whole(
+    last: &ContextSnapshotV1,
+    answered: bool,
+    same_model: bool,
+    now: i64,
+) -> bool {
+    let quiet_until = last.timestamp.saturating_add(IDLE_MIN_PAUSE_MS);
+    let cached = same_model && last.cache_expires_at_ms.is_some_and(|ends| now < ends);
+    measure(last) < IDLE_MIN_TOKENS || (answered && (now < quiet_until || cached))
+}
+
+/// Compact before a turn's first step when its send asked for it, unless the
+/// conversation [`stays_whole`]. The turn's message stays word for word;
+/// without a summary the turn goes on with the whole conversation.
 pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
     if !take_compact_first(&mut record.options) {
         return Ok(());
     }
     let cfg = deps.cfg().await;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    let timeout = cfg.session_timeout_ms;
+    let last = crate::context_snapshot::get(&deps.iii, &record.session_id, timeout).await;
+    if let Ok(Some(last)) = last
+        && stays_whole(
+            &last,
+            // Some providers send an empty usage with a refusal.
+            last.usage
+                .as_ref()
+                .is_some_and(|usage| *usage != Default::default()),
+            last.model == record.options.model
+                && (last.provider.is_none() || last.provider == record.options.provider),
+            AgentMessage::now_ms(),
+        )
+    {
+        tracing::info!(session_id = %record.session_id, "not compacted before the message: short or cached by now");
+        return Ok(());
+    }
     crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
     let options = record.options.provider_options.as_ref();
     let request = crate::compaction::Request {
@@ -744,10 +781,6 @@ pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(
     Box::pin(crate::compaction::run(deps, request, id)).await;
     Ok(())
 }
-
-/// How long a conversation is left alone at least before it is compacted for
-/// having gone cold, however soon its cache ended.
-const IDLE_MIN_PAUSE_MS: i64 = 60 * 60_000;
 
 /// The conversation is long, its provider no longer has it cached, and its
 /// last answer is an hour or more ago: the next request reads all of it
