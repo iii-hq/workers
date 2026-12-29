@@ -36,6 +36,9 @@ const READS = new Set([
   'show',
 ])
 
+/** The verbs sent through `git` that write files on disk in the folder it runs in. */
+const WRITES_FILES = new Set(['apply', 'merge', 'pull', 'rebase', 'restore', 'revert', 'stash', 'switch'])
+
 function isRead(args: string[]): boolean {
   let at = 0
   while (args[at] === '-c') at += 2
@@ -50,7 +53,7 @@ export async function git(
   timeoutMs = 30_000,
   options: { stdin?: string; env?: Record<string, string> } = {},
 ): Promise<ExecResponse> {
-  return host.iii.call<ExecResponse>(
+  const out = await host.iii.call<ExecResponse>(
     'shell::exec',
     {
       command: 'git',
@@ -63,6 +66,23 @@ export async function git(
     // The bus must outwait the command: a push can take the whole cap.
     { timeoutMs: timeoutMs + 10_000 },
   )
+  if (WRITES_FILES.has(args[0])) await settleFiltered(host, cwd)
+  return out
+}
+
+/** Sees to it that a file with a filter, as with Git LFS, shows as changed
+    only when it is. A read runs no filter, so one written in the same second
+    as the index looks changed, until an ordinary git compares it in a later
+    second and notes in the index that it is not. */
+export async function settleFiltered(host: Host, cwd: string): Promise<void> {
+  try {
+    const filtered = await git(host, cwd, ['ls-files', '-m', '-z', '--', ':/', ':(top,exclude,attr:!filter)'])
+    if (filtered.exit_code !== 0 || filtered.stdout === '') return
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await git(host, cwd, ['update-index', '-q', '--refresh'], 120_000)
+  } catch {
+    // What was done stands; such a file may show as changed.
+  }
 }
 
 /** The value of git attribute `name` for each of `paths`; null when git did

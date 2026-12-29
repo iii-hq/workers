@@ -3,11 +3,22 @@
    page's tsconfig (DOM only) type-checks `src`. */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { checkoutBranch } from '../src/page/branch-actions'
 import {
   branchStanding,
   checkRemovable,
@@ -436,6 +447,48 @@ describe('worktrees', () => {
     await mergeBranch(watched, await listWorktrees(host, repo), 'side', { squash: true, message: 'side' })
     expect(trees.map((args) => args[0])).toEqual(['--no-optional-locks', 'merge-tree'])
   })
+
+  it('has no file as changed for a filter alone, after a checkout, a new worktree and a merge', async () => {
+    // A read as the worker runs it: with the filter off.
+    const off = ['clean=', 'smudge=', 'required=false'].flatMap((setting) => ['-c', `filter.f.${setting}`])
+    const call = (fn: string, payload: { args?: string[] }) => {
+      const read = payload.args?.[0] === '--no-optional-locks'
+      return host.iii.call(fn, read ? { ...payload, args: [...off, ...(payload.args ?? [])] } : payload)
+    }
+    const worker = { iii: { call } } as unknown as Host
+    const changed = async () => (await listWorktrees(worker, repo)).worktrees.filter((wt) => wt.dirty)
+    sh(repo, 'config', 'filter.f.clean', 'sed s/shown/stored/')
+    sh(repo, 'config', 'filter.f.smudge', 'sed s/stored/shown/')
+    sh(repo, 'config', 'filter.f.required', 'true')
+    commit(repo, '.gitattributes', '*.f filter=f\n', 'attributes')
+    commit(repo, 'a.f', 'shown 1\n', 'one')
+    sh(repo, 'switch', '-q', '-c', 'side')
+    commit(repo, 'a.f', 'shown 2\n', 'two')
+
+    // In a subfolder: the file is outside it.
+    await checkoutBranch(worker, join(repo, 'sub'), 'main')
+    expect(await changed()).toEqual([])
+    const { path } = await createWorktree(worker, await listWorktrees(worker, repo), 'side')
+    expect(readFileSync(join(path, 'a.f'), 'utf8')).toBe('shown 2\n')
+    expect(await changed()).toEqual([])
+
+    // Committed in there as fast as an agent does; main moves meanwhile.
+    commit(repo, 'main.f', 'shown on main\n', 'main moves')
+    commit(path, 'b.f', 'shown\n', 'b')
+    const list = await listWorktrees(worker, repo)
+    const wt = list.worktrees.find((other) => other.path === path)
+    if (!wt) throw new Error('no worktree')
+    await mergeWorktree(worker, list, wt, { squash: false, message: '' })
+    expect(sh(repo, 'show', 'main:b.f')).toBe('stored')
+    expect(readFileSync(join(repo, 'b.f'), 'utf8')).toBe('shown\n')
+    expect(await changed()).toEqual([])
+    await expect(checkRemovable(worker, list, wt, false)).resolves.toBeUndefined()
+
+    // An edit is still one.
+    writeFileSync(join(path, 'b.f'), 'shown too\n')
+    await expect(mergeWorktree(worker, list, wt, { squash: false, message: '' })).rejects.toThrow(/commit the changes/)
+    await expect(checkRemovable(worker, list, wt, false)).rejects.toThrow(/has uncommitted changes$/)
+  }, 30_000)
 
   it('keeps a branch whose changes a merge driver drops', async () => {
     commit(repo, '.gitattributes', 'CHANGELOG.md merge=ours\n', 'attributes')

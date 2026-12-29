@@ -42,6 +42,8 @@ function reply(
 function hostWith(...responses: unknown[]) {
   const calls: unknown[] = []
   const call = vi.fn(async (_fn: string, payload: unknown) => {
+    // The look for files with a filter after each write finds none.
+    if ((payload as { args?: string[] }).args?.includes(':(top,exclude,attr:!filter)')) return reply()
     calls.push(payload)
     const next = responses.shift()
     if (next instanceof Error) throw next
@@ -138,7 +140,7 @@ describe('gitDiscard', () => {
   })
 
   it('discards many files in one call per step, in each change’s order', async () => {
-    const { host, calls, call } = hostWith(reply(), reply(), {
+    const { host, calls } = hostWith(reply(), reply(), {
       results: [{ success: true }, { success: false, error: { code: 'io', message: 'busy' } }, { success: true }],
     })
     const results = await gitDiscard(host, '/r', [
@@ -147,7 +149,7 @@ describe('gitDiscard', () => {
       { path: 'add.ts', status: 'added', staged: true },
       { path: 'b.ts', status: 'renamed', staged: true, from: 'a.ts' },
     ])
-    expect(call).toHaveBeenCalledTimes(3)
+    expect(calls).toHaveLength(3)
     expect((calls[0] as { args: string[] }).args.slice(4)).toEqual(['--', 'm.ts', 'a.ts'])
     expect((calls[1] as { args: string[] }).args).toEqual(['restore', '--staged', '--', 'add.ts', 'b.ts'])
     expect(calls[2]).toEqual({ paths: ['/r/new.ts', '/r/add.ts', '/r/b.ts'], recursive: false })

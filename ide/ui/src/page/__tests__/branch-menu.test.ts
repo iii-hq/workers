@@ -186,6 +186,8 @@ function reply(overrides: Partial<{ exit_code: number; stdout: string; stderr: s
 function hostAnswering(answer: (args: string[]) => ReturnType<typeof reply>) {
   const calls: string[][] = []
   const call = vi.fn(async (_fn: string, payload: { args: string[] }) => {
+    // The look for files with a filter after each write finds none.
+    if (payload.args.includes(':(top,exclude,attr:!filter)')) return reply()
     calls.push(payload.args)
     return answer(payload.args)
   })

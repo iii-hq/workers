@@ -14,7 +14,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } from './branch-actions'
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
 import { READ_ONLY } from './git'
-import { git, gitAttribute, run } from './git-actions'
+import { git, gitAttribute, run, settleFiltered } from './git-actions'
 import { basename } from './paths'
 
 // ponytail: adding or removing a tree, and rebasing, run in the foreground
@@ -412,6 +412,7 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
     if (known.exit_code !== 0) await git(host, main.path, ['branch', '-d', name])
     throw err
   }
+  await settleFiltered(host, path)
   return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
 }
 
@@ -595,6 +596,7 @@ export async function mergeWorktree(
     const pending = await git(host, cwd, ['rev-parse', '--quiet', '--verify', ref])
     if (pending.exit_code === 0) throw new Error(`finish the ${ref.split('_')[0].toLowerCase()} in progress first`)
   }
+  if (!options.squash) await settleFiltered(host, cwd)
   const status = await run(host, cwd, STATUS, 'git status')
   if (/^(?:U.|.U|AA|DD) /m.test(status.stdout)) throw new Error('resolve the conflicted files first')
   if (options.squash) {

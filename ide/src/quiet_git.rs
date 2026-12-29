@@ -45,7 +45,7 @@ pub(crate) const QUIET_ENV: [(&str, &str); 2] =
 /// need the repository's filters, hooks and transport, so they run as they are
 /// whatever flags they carry; so do the few that are there to start a program,
 /// or take no flag that keeps them from it. Any other counts as a read.
-const AS_GIVEN: [&str; 39] = [
+const AS_GIVEN: [&str; 40] = [
     "add",
     "am",
     "apply",
@@ -59,6 +59,7 @@ const AS_GIVEN: [&str; 39] = [
     "clone",
     "commit",
     "commit-tree",
+    "describe",
     "difftool",
     "fetch",
     "filter-branch",
@@ -666,6 +667,7 @@ mod tests {
             (&["git", "--no-optional-locks", "stash", "push"], None),
             (&["git", "--no-optional-locks", "stash", "show"], None),
             (&["git", "--no-optional-locks", "archive", "HEAD"], None),
+            (&["git", "--no-optional-locks", "describe", "--dirty"], None),
             (
                 &["git", "--no-optional-locks", "worktree", "add", "x"],
                 None,
