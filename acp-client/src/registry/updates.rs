@@ -232,7 +232,7 @@ pub(super) fn allowed(old: &Version, page: &Page, new: &Program) -> bool {
                     .ends_at
                     .as_deref()
                     .zip(new.ends_at.as_deref())
-                    .is_some_and(|(a, b)| same_address(without_query(a), without_query(b)))
+                    .is_some_and(|(a, b)| same_address(&without_query(a), &without_query(b)))
         }
         (Some(a), Some(b)) => {
             let Some((name, from)) = check::npm_package(&a.package) else {
