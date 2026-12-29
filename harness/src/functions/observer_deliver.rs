@@ -1241,6 +1241,11 @@ async fn call_target(
         &grants,
         deps.filesystem_boundary(target, turn.as_ref()).await,
     );
+    // The payload is the agent's, and a job shows in its session's Chat.
+    if target == "shell::exec_bg" {
+        let owner = &binding.owner.session_id;
+        payload = crate::functions::observe::with_job_owner(&payload, owner, None);
+    }
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
     if let Err(e) = crate::functions::observe::approval_allows_unattended(
@@ -1787,6 +1792,38 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: a job in another conversation's Chat, put there by the payload
+    // an agent gave its observer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_an_observer_starts_is_its_owner_s() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let fake = Fake::with_conversation().await;
+        // Known, and with it that there is no gate to ask.
+        let exec_bg = crate::clients::engine::FunctionDescriptor {
+            function_id: "shell::exec_bg".into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        crate::discovery::apply(&fake.deps.functions, vec![exec_bg]).await;
+        let policy = json!({ "allow": ["shell::exec_bg"] });
+        let mut record = main_record();
+        record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+        fake.put_turn(&record).await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": policy,
+            "owner": { "session_id": MAIN }, "target": { "function_id": "shell::exec_bg" },
+        }))
+        .unwrap();
+        let payload = json!({ "command": "sleep", "session_id": "s_other",
+            "function_call_id": "call_9" });
+        let (_, outcome) = call_target(&fake.deps, &binding, "shell::exec_bg", payload).await;
+        let sent = fake.calls_to("shell::exec_bg");
+        assert_eq!(sent.len(), 1, "{outcome:?}");
+        assert_eq!(sent[0]["session_id"], MAIN);
+        assert!(sent[0].get("function_call_id").is_none(), "{}", sent[0]);
     }
 
     // Prevents: a chat that its own call wakes, to call the same again, for as
