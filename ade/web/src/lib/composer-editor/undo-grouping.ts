@@ -34,7 +34,7 @@ export function markAsCompositionReplace(tr: Transaction): Transaction {
   return closeHistory(tr).setMeta(COMPOSITION_REPLACE_META, true)
 }
 
-function changeKindOf(tr: Transaction): ComposerChangeKind | null {
+function changeKindOf(tr: Transaction): ComposerChangeKind | 'replace' | null {
   if (!tr.docChanged) return null
   const uiEvent = tr.getMeta('uiEvent')
   if (uiEvent === 'paste' || uiEvent === 'drop' || uiEvent === 'cut')
@@ -49,11 +49,13 @@ function changeKindOf(tr: Transaction): ComposerChangeKind | null {
   if (!(step instanceof ReplaceStep)) return 'other'
   const inserts = step.slice.size > 0
   const deletes = step.to > step.from
-  return inserts && !deletes
-    ? 'insert'
-    : deletes && !inserts
-      ? 'delete'
+  if (inserts && deletes) {
+    const { content } = step.slice
+    return content.childCount === 1 && content.firstChild?.isText
+      ? 'replace'
       : 'other'
+  }
+  return inserts ? 'insert' : deletes ? 'delete' : 'other'
 }
 
 /** Must run before the transaction is applied. */
@@ -68,5 +70,6 @@ export function groupUndoByChangeKind(
   if (kind === null) return previous
   if (previous !== null && (kind !== previous || kind === 'other'))
     closeHistory(tr)
-  return kind
+  // A letter typed over a selection starts a word: one undo takes both back.
+  return kind === 'replace' ? 'insert' : kind
 }
