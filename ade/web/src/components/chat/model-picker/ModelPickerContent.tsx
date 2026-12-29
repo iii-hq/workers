@@ -8,6 +8,7 @@ import { type CSSProperties, useRef, useState } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { cn } from '@/lib/utils'
+import { PickerHarnessNotices } from '../HarnessNotice'
 import {
   isProviderInstancePickerReady,
   isProviderInstancePickerVisible,
@@ -271,6 +272,15 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
             : entry.instanceId === tab),
       )
 
+  // Of the rows in sight: a tab's own harness, also before it has a model.
+  const shownHarnesses = instanceEntries.filter((entry) =>
+    isSearching || tab === FAVORITES_TAB
+      ? rows.visibleModels.some(
+          (model) => model.instanceId === entry.instanceId,
+        )
+      : entry.instanceId === tab,
+  )
+
   /** What Enter or a click on a row does. */
   const activate = (key: string, additive: boolean) => {
     const legacyInstanceId = parseModelPickerLegacySectionKey(key)
@@ -478,6 +488,9 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                   : 'No models found'
             }
             onOpenProviderSetup={onOpenProviderSetup}
+          />
+          <PickerHarnessNotices
+            harnesses={shownHarnesses.map((entry) => entry.harness)}
           />
           {props.listFooter}
         </div>

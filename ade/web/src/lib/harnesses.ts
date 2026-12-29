@@ -17,6 +17,7 @@
  * registered or left since shows or goes). A failed read keeps the last answer.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { webLink } from '@/lib/backend/acp-sign-in'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -58,6 +59,13 @@ export interface HarnessCapabilities {
   background: boolean
 }
 
+/** What a person should know before their first message to a harness. */
+export interface HarnessNotice {
+  text: string
+  /** An https page to read more on. */
+  url?: URL
+}
+
 export interface HarnessEntry {
   id: string
   name: string
@@ -75,6 +83,12 @@ export interface HarnessEntry {
   mark?: string
   /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
   icon_svg?: string
+  notice?: HarnessNotice
+  /**
+   * It can't ask before a step, so its worker refuses a message in a chat on
+   * Manual or Auto. The Chat says so before one is sent.
+   */
+  full_only?: boolean
   capabilities: HarnessCapabilities
 }
 
@@ -136,6 +150,17 @@ function iconSvgOf(value: unknown): string | undefined {
     : undefined
 }
 
+/** Whole or not at all: with a part that can't be shown it would say less. */
+function noticeOf(value: unknown): HarnessNotice | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const row = value as Record<string, unknown>
+  const words = text(row.text)
+  if (!words) return undefined
+  if (row.url === undefined || row.url === null) return { text: words }
+  const url = webLink(row.url)
+  return url?.protocol === 'https:' ? { text: words, url } : undefined
+}
+
 function capabilitiesOf(value: unknown): HarnessCapabilities {
   const row =
     value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
@@ -155,9 +180,9 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
 /**
  * The rows of a `harness::harnesses::list` answer. A row without an id is
  * left out, an unknown state reads as `soon` (a newer harness's state this
- * console can't act on), a missing control as unsupported, and a `mark` or
- * `icon_svg` this console can't use as absent. The default is the answer's,
- * else iii.
+ * console can't act on), a missing control as unsupported, and a `mark`,
+ * `icon_svg` or `notice` this console can't use as absent. The default is the
+ * answer's, else iii.
  */
 export function parseHarnessCatalog(response: unknown): HarnessCatalog {
   const body =
@@ -176,6 +201,7 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
       const state = text(row.state)
       const mark = markOf(row.mark)
       const iconSvg = iconSvgOf(row.icon_svg)
+      const notice = noticeOf(row.notice)
       harnesses.push({
         id,
         name: text(row.name) ?? id,
@@ -188,6 +214,8 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
         ...(text(row.detail) ? { detail: text(row.detail) } : {}),
         ...(mark ? { mark } : {}),
         ...(iconSvg ? { icon_svg: iconSvg } : {}),
+        ...(notice ? { notice } : {}),
+        ...(row.full_only === true ? { full_only: true } : {}),
         capabilities: capabilitiesOf(row.capabilities),
       })
     }

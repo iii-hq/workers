@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
+use acp_client::before::Before;
 use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
@@ -32,6 +33,7 @@ const TABLE: &[Builtin] = &[Builtin {
     protocol: 1,
     moves_sessions: false,
     account_family: None,
+    before: Before::NONE,
     asks_in: &[],
 }];
 

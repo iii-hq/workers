@@ -32,6 +32,14 @@
 
 ### Added
 
+- **Settings › Harnesses knows an agent whose key iii keeps.** Before a sign-out it says that iii
+  deletes the key, not that it signs out outside iii too. After it, the row says where the key stays
+  valid, with the link. A key that its maker refused shows why, beside Sign in.
+- **What to know before the first message to an agent.** An agent can say something a person
+  should know first, such as whose account pays for it. The model picker shows it under that
+  agent's models, and a new chat above its composer. One that can't ask before a step runs on
+  Full only: in a chat on Manual or Auto the chat says so, with what Full means and a button to
+  enable it for that chat. Nothing switches by itself.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **Agents of the public ACP registry, in Settings.** With an acp-client that installs them,

@@ -177,6 +177,9 @@ export function signIn(name: string): string {
 export function removeTitle(name: string): string {
   return `Remove ${name}?`
 }
+export function removed(name: string): string {
+  return `${name} is removed`
+}
 export function removeBody(name: string, chats: number): string {
   const used =
     chats === 0

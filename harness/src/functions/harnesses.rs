@@ -47,7 +47,7 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
+     icon_svg?, account_family, limits_detail?, notice?: { text, url? }, full_only?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
      switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
@@ -67,7 +67,9 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      that could doesn't now. `mark` names the \
      provider mark that stands for a harness (\"claude-code\"), `icon_svg` is its own monochrome <svg>. \
      `account_family` names the accounts its turns run on in harness::accounts::list (\"claude-code\", \
-     \"codex\"), null for none.";
+     \"codex\"), null for none. `notice` is what a person should know before the first message to it, \
+     with an https page to read more on; `full_only`: true says it can't ask before a step, so it takes \
+     no message in a conversation on manual or auto.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -174,6 +176,10 @@ const MAX_DETAIL_CHARS: usize = 200;
 /// Largest `icon_svg` a description may carry: llm-router's bound for a
 /// provider's.
 const MAX_ICON_SVG_BYTES: usize = 32 * 1024;
+/// Longest notice: one or two sentences. A longer one is left out, not cut:
+/// half of it could say something else.
+const MAX_NOTICE_CHARS: usize = 400;
+const MAX_NOTICE_URL_BYTES: usize = 500;
 
 /// Whether a harness can start a conversation now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -308,6 +314,18 @@ pub struct HarnessCapabilities {
     pub limits: bool,
 }
 
+/// What a person should know of a harness before the first message to it, such
+/// as whose account pays for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessNotice {
+    /// One or two plain sentences that name the harness, at most 400
+    /// characters.
+    pub text: String,
+    /// An `https` page to read more on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// One harness in the catalogue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HarnessEntry {
@@ -337,6 +355,14 @@ pub struct HarnessEntry {
     /// of `harness::accounts::list`, `null` for none. Always written.
     #[serde(default)]
     pub account_family: Option<String>,
+    /// What a client shows before the first message to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<HarnessNotice>,
+    /// It can't ask before a step, so it takes no message in a conversation
+    /// on `manual` or `auto`. Its worker is what refuses one; a client says so
+    /// before that. Written only when it is so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_only: bool,
     /// Why a harness that can hold a conversation to its limits doesn't
     /// declare `limits` now, for the person: a rule of theirs in its agent
     /// lets it past them (chat-harnesses H56).
@@ -381,6 +407,9 @@ struct Description {
     #[serde(default)]
     account_family: Option<Value>,
     #[serde(default)]
+    notice: Option<Value>,
+    #[serde(default)]
+    full_only: Option<Value>,
     limits_detail: Option<String>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
@@ -399,6 +428,8 @@ pub fn iii_entry() -> HarnessEntry {
         icon_svg: None,
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
+        notice: None,
+        full_only: false,
         limits_detail: None,
         capabilities: HarnessCapabilities {
             model: true,
@@ -505,6 +536,8 @@ pub fn catalogue<'a>(
     for (function_id, value) in described {
         let declared = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
         let (declared_mark, declared_icon) = (declared("mark"), declared("icon_svg"));
+        let declared_notice = declared("notice");
+        let odd_full_only = declared("full_only") && !value["full_only"].is_boolean();
         match entry_from(function_id, value) {
             Ok(entry) if entry.id == III => {
                 tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
@@ -515,6 +548,12 @@ pub fn catalogue<'a>(
                 }
                 if declared_icon && entry.icon_svg.is_none() {
                     tracing::warn!(%function_id, "harness icon_svg is not an <svg> document within 32 KiB; left out");
+                }
+                if declared_notice && entry.notice.is_none() {
+                    tracing::warn!(%function_id, "harness notice is not {{ text, url? }} with at most 400 characters and an https url; left out");
+                }
+                if odd_full_only {
+                    tracing::warn!(%function_id, "harness full_only is neither true nor false; left out");
                 }
                 let own = namespace_of(function_id) == entry.id;
                 match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
@@ -597,9 +636,27 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         mark,
         icon_svg,
         account_family,
+        notice: description.notice.as_ref().and_then(accepted_notice),
+        full_only: description.full_only == Some(Value::Bool(true)),
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
         capabilities,
     })
+}
+
+/// The notice a description gives, as it is, or none: one with a part a
+/// client couldn't show would say less than its worker meant.
+fn accepted_notice(notice: &Value) -> Option<HarnessNotice> {
+    let notice = notice.is_object().then(|| notice.clone())?;
+    let notice: HarnessNotice = serde_json::from_value(notice).ok()?;
+    let said = !notice.text.trim().is_empty() && notice.text.chars().count() <= MAX_NOTICE_CHARS;
+    let reachable = notice.url.as_ref().is_none_or(|url| {
+        url.len() <= MAX_NOTICE_URL_BYTES
+            && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+            && url
+                .strip_prefix("https://")
+                .is_some_and(|rest| !rest.is_empty())
+    });
+    (said && reachable).then_some(notice)
 }
 
 /// The families several harnesses share besides `claude-code` (harness-hub
@@ -1645,6 +1702,64 @@ mod tests {
         assert!(LIST_DESC.contains("`account_family` names the accounts"));
     }
 
+    // Prevents: a person who hears of the bill only once it is there, a notice
+    // cut in half, or a harness lost over a field it got wrong.
+    #[test]
+    fn what_a_person_should_know_first_is_passed_on_as_it_is() {
+        let describe = |id: &str, notice: Value, full_only: Value| {
+            let function_id = format!("{id}::harness::describe");
+            let value = json!({ "id": id, "name": id, "state": "ready", "notice": notice,
+                "full_only": full_only });
+            (function_id, value)
+        };
+        let told =
+            json!({ "text": "Runs on your own account.", "url": "https://example.com/plans?a=b" });
+        let long = "ä".repeat(MAX_NOTICE_CHARS);
+        let good = [
+            describe("a", told.clone(), json!(true)),
+            describe("b", json!({ "text": long }), json!(false)),
+        ];
+        let bad = [
+            (Value::Null, Value::Null),
+            (json!("Runs on your own account."), json!("true")),
+            (json!(["Runs on your own account."]), json!("yes")),
+            (json!({ "text": " " }), json!(1)),
+            (json!({ "text": format!("{long}!") }), json!({})),
+            (json!({ "text": 7 }), json!([true])),
+            (
+                json!({ "text": "A", "url": "http://example.com" }),
+                Value::Null,
+            ),
+            (
+                json!({ "text": "A", "url": "javascript:alert(1)" }),
+                Value::Null,
+            ),
+            (json!({ "text": "A", "url": "https://" }), Value::Null),
+            (
+                json!({ "text": "A", "url": "https://a.example/ b" }),
+                Value::Null,
+            ),
+            (json!({ "text": "A", "url": 7 }), Value::Null),
+        ];
+        let bad = (bad.into_iter().enumerate())
+            .map(|(i, (notice, full_only))| describe(&format!("c{i}"), notice, full_only));
+        let described: Vec<(String, Value)> = good.into_iter().chain(bad).collect();
+        let list = catalogue(described.iter().map(|(id, v)| (id.as_str(), v.clone())));
+        let wire = serde_json::to_value(&list).unwrap();
+        let rows = wire["harnesses"].as_array().unwrap();
+        assert_eq!(rows.len(), 14);
+        assert_eq!(rows[1]["notice"], told);
+        assert_eq!(rows[1]["full_only"], true);
+        assert_eq!(rows[2]["notice"], json!({ "text": long }));
+        for row in [&rows[0]].into_iter().chain(&rows[3..]) {
+            assert!(row.get("notice").is_none(), "{row}");
+        }
+        for row in [&rows[0]].into_iter().chain(&rows[2..]) {
+            assert!(row.get("full_only").is_none(), "{row}");
+        }
+        assert!(LIST_DESC.contains("`full_only`: true says"));
+    }
+
     #[test]
     fn an_unknown_state_reads_as_soon() {
         let list = catalogue(vec![("codex::harness::describe", codex("warming_up"))]);
@@ -1979,22 +2094,25 @@ mod tests {
                 (
                     "claude-tmux::harness::describe",
                     json!({ "id": "claude-tmux", "name": "Claude Code (tmux)", "state": "ready",
-                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n") }),
+                        "mark": " claude-code ", "icon_svg": format!("  {svg}\n"),
+                        "full_only": false }),
                 ),
                 (
                     "odd::harness::describe",
                     json!({ "id": "odd", "name": "Odd", "state": "ready",
-                        "mark": "Claude Code", "icon_svg": "<img src=x>" }),
+                        "mark": "Claude Code", "icon_svg": "<img src=x>",
+                        "full_only": "true" }),
                 ),
                 (
                     "typed::harness::describe",
                     json!({ "id": "typed", "name": "Typed", "state": "ready",
-                        "mark": 7, "icon_svg": { "svg": svg } }),
+                        "mark": 7, "icon_svg": { "svg": svg }, "full_only": 1 }),
                 ),
                 (
                     "edge::harness::describe",
                     json!({ "id": "edge", "name": "Edge", "state": "ready",
-                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES) }),
+                        "mark": null, "icon_svg": sized(MAX_ICON_SVG_BYTES),
+                        "full_only": null }),
                 ),
                 (
                     "big::harness::describe",
@@ -2052,6 +2170,11 @@ mod tests {
                 "typed::harness::describe",
                 "big::harness::describe"
             ],
+            "{logs}"
+        );
+        assert_eq!(
+            warned("harness full_only is neither true nor false"),
+            ["odd::harness::describe", "typed::harness::describe"],
             "{logs}"
         );
     }

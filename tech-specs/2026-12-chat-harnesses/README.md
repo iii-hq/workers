@@ -163,6 +163,8 @@ keeps its harness whatever a later `ensure` names.
     detail?: string;       // what to do about the state, at most 200
     mark?: string;         // the provider mark that stands for it, by provider id (H20)
     icon_svg?: string;     // its own mark: one monochrome <svg>, at most 32 KiB (H20)
+    notice?: { text: string; url?: string };  // to know before the first message, at most 400; https
+    full_only?: true;      // it can't ask before a step: no message on manual or auto
     capabilities: {
       model: boolean;      // the model picker, from harness::harnesses::models
       effort: boolean; profiles: boolean; attachments: boolean;
@@ -202,6 +204,8 @@ function:
   detail?: string;         // "Run claude login on this computer"
   mark?: string;           // "claude-code": the provider whose agent it runs (H20)
   icon_svg?: string;       // its own monochrome <svg>, when the apps carry no mark for it (H20)
+  notice?: { text: string; url?: string };  // "Runs on your … account, which pays for it."
+  full_only?: boolean;     // its worker refuses a turn on manual or auto; the apps say so before
   capabilities?: { … };    // as in §2; missing controls are unsupported
 }
 ```

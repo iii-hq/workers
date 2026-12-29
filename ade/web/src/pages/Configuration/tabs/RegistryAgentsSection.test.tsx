@@ -100,6 +100,9 @@ const probed: AcpAgentRow = {
   detail: null,
   canSignIn: true,
   canSignOut: false,
+  keptKey: false,
+  why: null,
+  note: null,
 }
 
 let root: Root | null = null
@@ -754,6 +757,36 @@ describe('an installed agent', () => {
     await click('Go back to 1.1.0', 'menuitem')
     expect(called('back')).toEqual([{ id: 'one', fingerprint: 'of-1.1.0' }])
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('says after a removal what stays, until it is installed again', async () => {
+    const both = engine.answers.installed as { agents: object[] }
+    const two = { ...both.agents[0], id: 'two', agent: 'reg-two' }
+    const now = version('1.0.0')
+    engine.answers.installed = {
+      installs: [],
+      agents: [...both.agents, { ...two, now: { ...now, name: 'TWO' } }],
+    }
+    engine.answers.remove = () => {
+      engine.answers.installed = {
+        installs: [],
+        agents: [{ ...two, now: { ...now, name: 'TWO' } }],
+      }
+      return { note: 'Its key stays in iii’s secrets.' }
+    }
+    await render()
+    await click('More for ONE')
+    await click('Remove', 'menuitem')
+    await click('Remove')
+    expect(text()).toContain('ONE is removed')
+    expect(text()).toContain('Its key stays in iii’s secrets.')
+
+    engine.answers.installed = { installs: [], agents: both.agents }
+    engine.answers.remove = new Error('Could not save it.')
+    await click('More for TWO')
+    await click('Remove', 'menuitem')
+    await click('Remove')
+    expect(text()).not.toContain('ONE is removed')
   })
 
   it('is removed only after a yes, and says when that fails', async () => {

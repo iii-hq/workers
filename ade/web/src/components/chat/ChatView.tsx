@@ -305,6 +305,7 @@ import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
+import { ComposerHarnessNotice, isFirstMessageTo } from './HarnessNotice'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -5477,6 +5478,26 @@ export function ChatView({
                       }
                     : null
                 }
+              />
+              <ComposerHarnessNotice
+                harness={harness}
+                fresh={
+                  (freshChat || shownMessages.length > 0) &&
+                  isFirstMessageTo(harness.id, shownMessages) &&
+                  conversation.hydrated !== false &&
+                  !transcriptLoadFailed &&
+                  !isThinking
+                }
+                mode={
+                  approvalEnabled && approvalSettings.loaded
+                    ? approvalSettings.settings.mode
+                    : null
+                }
+                disabled={streamingIndicator || harnessBlocked}
+                onFull={(byKey) => {
+                  void approvalSettings.setMode('full')
+                  if (byKey) requestComposerFocus(composerId)
+                }}
               />
               {sessionTurnSummaries ? (
                 <div

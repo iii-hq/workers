@@ -3,6 +3,7 @@
 //! is skipped when an entry has its key or runs the same command, file or
 //! package.
 
+use crate::before::Before;
 use crate::config::{AgentEntry, RawConfig, Settings};
 use crate::process::is_executable;
 use serde_json::Value;
@@ -31,6 +32,8 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// What a person should know before their first message to it.
+    pub before: Before,
     /// The modes in which it asks before a command that can reach the
     /// engine: they hold a conversation with limits, which runs in the first
     /// unless the person picked another of them (`limits.rs`). Empty: the
@@ -292,6 +295,7 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        before: Before::NONE,
         asks_in: &[],
     }
 }
@@ -596,6 +600,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            before: Before::NONE,
             asks_in: &[],
         },
         Builtin {
@@ -608,6 +613,7 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            before: Before::NONE,
             asks_in: &[],
         },
     ];
@@ -730,6 +736,7 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    before: row.before,
                     asks_in: row.asks_in,
                 }
             );
@@ -848,6 +855,7 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    before: Before::NONE,
                     asks_in: &[],
                 })
                 .collect()

@@ -11,6 +11,7 @@ import {
   listAcpAgents,
   probeAcpAgent,
   signOutAcpAgent,
+  webLink,
 } from '@/lib/backend/acp-sign-in'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { errText } from '@/lib/errors'
@@ -41,6 +42,33 @@ function stateClass(entry: HarnessEntry): string {
     default:
       return 'text-ink-faint'
   }
+}
+
+/** What to know after a sign-out, with the page it names as a link. */
+function SignedOutNote({ note }: { note: string }) {
+  const at = note.match(/https:\/\/[^\s]*[^\s.,;)]/)
+  const url = webLink(at?.[0])
+  const start = at?.index ?? 0
+  return (
+    <span role="status" className="block [overflow-wrap:anywhere]">
+      {at && url ? (
+        <>
+          {note.slice(0, start)}
+          <a
+            href={url.href}
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent-ink hover:underline"
+          >
+            {at[0]}
+          </a>
+          {note.slice(start + at[0].length)}
+        </>
+      ) : (
+        note
+      )}
+    </span>
+  )
 }
 
 /**
@@ -81,6 +109,8 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     },
     [caps.agentSignIn],
   )
+  // By agent: what its sign-out said to know.
+  const [notes, setNotes] = useState<Record<string, string | null>>({})
   const { signIn, dialogs: signIns } = useAgentSignIns((agent, done) => {
     setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
     reload(true)
@@ -100,20 +130,22 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const agentOf = (harness: string) =>
     caps.agentSignIn ? agents.find((a) => a.harness === harness) : undefined
 
-  const signOut = async (agent: string, name: string) => {
+  const signOut = async ({ agent, keptKey }: AcpAgentRow, name: string) => {
     const yes = await confirm({
       title: W.signOutTitle(name),
-      description: W.signOutBody(name),
+      description: W.signOutBody(name, keptKey),
       confirmLabel: W.SIGN_OUT,
       cancelLabel: W.CANCEL,
     })
     if (!yes) return
     setSigningOut((s) => ({ ...s, [agent]: true }))
     setSignOutErrors((e) => ({ ...e, [agent]: undefined }))
+    setNotes((n) => ({ ...n, [agent]: null }))
     try {
       const row = await signOutAcpAgent(agent)
       // The reload below drops every read that started before this answer.
       setAgents((rows) => rows.map((r) => (r.agent === row.agent ? row : r)))
+      setNotes((n) => ({ ...n, [agent]: row.note }))
     } catch (error) {
       setSignOutErrors((e) => ({ ...e, [agent]: errText(error) }))
     } finally {
@@ -145,9 +177,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           // On a signed-out row a failed sign-out says nothing any more.
           const failure =
             agent && !agent.canSignIn ? signOutErrors[agent.agent] : undefined
+          const note = agent?.canSignIn ? notes[agent.agent] : null
           // Signed out with a button: the text about a command is hidden.
-          const text =
-            entry.detail && entry.state !== 'ready' && !agent?.canSignIn
+          const text = agent?.canSignIn
+            ? (agent.why ?? entry.description)
+            : entry.detail && entry.state !== 'ready'
               ? entry.detail
               : entry.description
           return (
@@ -164,16 +198,15 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                 </span>
               }
               description={
-                failure ? (
-                  <>
-                    {text}
+                <>
+                  {text}
+                  {failure ? (
                     <span role="alert" className="block text-alert">
                       {failure}
                     </span>
-                  </>
-                ) : (
-                  text
-                )
+                  ) : null}
+                  {note ? <SignedOutNote note={note} /> : null}
+                </>
               }
               control={
                 <span
@@ -222,7 +255,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                     }
                     disabled={signingOut[agent.agent]}
                     focusableWhenDisabled
-                    onClick={() => void signOut(agent.agent, entry.name)}
+                    onClick={() => void signOut(agent, entry.name)}
                   >
                     {signingOut[agent.agent] ? W.SIGNING_OUT : W.SIGN_OUT}
                   </Button>

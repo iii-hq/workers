@@ -231,9 +231,13 @@ function ProgramFacts({
       <Fact label={computer ? `Goes to, on ${computer}` : 'Goes to'} code>
         {program.folder}
       </Fact>
-      <Fact label="iii starts" code>
-        {program.command.map(quoted).join(' ')}
-      </Fact>
+      {program.command.length > 0 ? (
+        <Fact label="iii starts" code>
+          {program.command.map(quoted).join(' ')}
+        </Fact>
+      ) : (
+        <Fact label="iii starts">A program of iii’s own, with Node.js</Fact>
+      )}
       {program.env.length > 0 ? (
         <Fact label="With" code>
           {program.env.map(([name, value]) => (

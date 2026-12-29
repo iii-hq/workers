@@ -44,6 +44,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: the toolbar folds into the one-line phone composer',
   },
   'components/chat/CopyMessageButton.tsx': { max: 1, reason: TOUCH },
+  'components/chat/HarnessNotice.tsx': {
+    max: 1,
+    reason: 'phone chrome: the picker is a sheet whose list needs the room',
+  },
   'components/chat/QueuedStrip.tsx': {
     max: 2,
     reason:

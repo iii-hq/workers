@@ -4,6 +4,11 @@
 
 ### Added
 
+- **What a person should know before the first message to a harness.** A
+  harness may describe a `notice {text, url?}`, such as whose account pays for
+  it, and `full_only: true` when it can't ask before a step and so takes no
+  message in a conversation on Manual or Auto. `harness::harnesses::list`
+  passes both on; one of an unknown shape is left out.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

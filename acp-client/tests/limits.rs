@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
+use acp_client::before::Before;
 use acp_client::builtin::Builtin;
 use acp_client::manager::ManagerOptions;
 use acp_client::options::SCOPE;
@@ -28,6 +29,7 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        before: Before::NONE,
         asks_in: &["workspace-write", "read-only"],
     }
 }

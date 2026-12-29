@@ -52,6 +52,12 @@ export function RegistryAgentsSection({
   const [open, setOpen] = useState<{ start: Opened | null } | null>(null)
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [errors, setErrors] = useState<Record<string, string | undefined>>({})
+  /** What the last removal said to know. */
+  const [removed, setRemoved] = useState<{
+    id: string
+    name: string
+    note: string
+  } | null>(null)
   const { confirm, dialog } = useConfirm()
 
   const changed = async () => {
@@ -83,11 +89,16 @@ export function RegistryAgentsSection({
     })
     if (!yes) return
     await change(agent.id, async () => {
-      await removeAgent(agent.id)
+      const note = await removeAgent(agent.id)
+      setRemoved(note ? { id: agent.id, name, note } : null)
       store.drop(agent.id)
     })
   }
 
+  // Not once it is installed again.
+  const left = store.agents.some((agent) => agent.id === removed?.id)
+    ? null
+    : removed
   // A first install has no agent yet.
   const alone = Object.values(store.installs).filter(
     ({ id }) => !store.agents.some((agent) => agent.id === id),
@@ -136,6 +147,12 @@ export function RegistryAgentsSection({
             onDismiss={() => store.dismiss(install)}
           />
         ))}
+        {left ? (
+          <SettingsRow
+            label={W.removed(left.name)}
+            description={<span role="status">{left.note}</span>}
+          />
+        ) : null}
         {store.problem ? (
           <SettingsRow
             label={W.UNREAD}

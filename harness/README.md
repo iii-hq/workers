@@ -2529,7 +2529,7 @@ answers the harnesses a conversation can run in:
 
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
-worker?, state, detail?, limits_detail?, mark?, icon_svg?, account_family?, capabilities? }` within 3 s (one
+worker?, state, detail?, limits_detail?, mark?, icon_svg?, account_family?, notice?, full_only?, capabilities? }` within 3 s (one
 that fails, times out, names a malformed id or `iii` is left out and logged).
 `mark` names the provider mark that stands for the harness, by provider id
 (`claude-code` for a harness that runs Claude Code), and `icon_svg` is the
@@ -2558,6 +2558,15 @@ for a harness that declares `accounts`, unless its description names another.
 A description may name a family harnesses share (`codex`, `antigravity`) or
 the harness's own id; any other name is left out, and `claude-code` counts
 only with `accounts`, which is what puts its turns on those accounts.
+`notice {text, url?}` is what a person should know before the first message to
+the harness, such as whose account pays for it: one or two sentences of at most
+400 characters that name the harness, and an `https` page to read more on. It
+is passed on as it is; one of another shape is dropped whole and logged, never
+cut. `full_only: true` says the harness can't ask before a step, so it takes no
+message in a conversation on `manual` or `auto`. The harness only passes it on:
+the worker is what refuses such a turn, and a client says so before the person
+sends. Any other value reads as not set and is logged, and iii's own loop has
+neither.
 `retry` says it takes `harness::retry`. `steer` says a message sent while
 one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in
