@@ -3994,7 +3994,7 @@ mod child_reports {
         Some(text_of(notice))
     }
 
-    // Prevents: a parent woken at six hours for a child that still works, and
+    // Prevents: a parent notified at six hours for a child that still works, and
     // the result of seven hours of work never reaching it. The pass here is
     // the one at boot: nothing observes the report yet.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -815,7 +815,7 @@ async fn stop_child(stack: &Stack, child: &ChildIds) {
     assert!(answer.unwrap().stopping);
 }
 
-// Prevents: a parent never woken because the person stopped its sub-agent in
+// Prevents: a parent never notified because the person stopped its sub-agent in
 // another harness; also when the harness restarted before the turn ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_the_person_stopped_is_told_to_its_parent() {
