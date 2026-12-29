@@ -779,6 +779,11 @@ mod tests {
                 harness: Some(SECRET.into()),
                 each_run: Some(EachRun::NewChat),
                 quiet: true,
+                only_if: Some(Target {
+                    function_id: SECRET.into(),
+                    namespace: None,
+                    input: Some(json!(SECRET)),
+                }),
             },
         };
         let agent = serde_json::to_value(target_of_others(agent)).unwrap();

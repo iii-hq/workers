@@ -76,6 +76,28 @@ pub struct FunctionWork {
     pub input: Value,
 }
 
+impl FunctionWork {
+    fn check(&self, path: &str) -> Result<(), Refusal> {
+        let function_id = self.function_id.trim();
+        if function_id.is_empty() || function_id != self.function_id {
+            return refuse(
+                codes::INVALID_TARGET,
+                format!("{path}.function_id must name the function to call"),
+            );
+        }
+        if let Some(named) = NOT_TARGETS
+            .iter()
+            .find(|named| is_named(function_id, named))
+        {
+            return refuse(
+                codes::INVALID_TARGET,
+                format!("a schedule cannot call {named}: call it yourself"),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// By its fields, so that what is wrong in one is what the error says.
 impl<'de> Deserialize<'de> for Work {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -120,6 +142,10 @@ pub struct AgentWork {
     /// how to say so, and the run is `quiet`. Not in a chat somebody chose.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// Before a scheduled run, ask this function whether to start the agent.
+    /// Only false or { "run": false } leaves the chat alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_if: Option<FunctionWork>,
 }
 
 /// Where each run of a schedule goes that starts an agent and names no chat.
@@ -473,7 +499,11 @@ impl Definition {
     fn tidy(&mut self) {
         self.name = self.name.trim().to_string();
         self.expression = self.expression.trim().to_string();
-        if let Work::Function(target) = &mut self.target {
+        let function = match &mut self.target {
+            Work::Function(target) => Some(target),
+            Work::Agent { agent } => agent.only_if.as_mut(),
+        };
+        if let Some(target) = function {
             if target.input.is_null() {
                 target.input = json!({});
             }
@@ -525,30 +555,16 @@ impl Definition {
 
     fn check_target(&self) -> Result<(), Refusal> {
         match &self.target {
-            Work::Function(target) => {
-                let function_id = target.function_id.trim();
-                if function_id.is_empty() || function_id != target.function_id {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        "target.function_id must name the function to call",
-                    );
-                }
-                if let Some(named) = NOT_TARGETS
-                    .iter()
-                    .find(|named| is_named(function_id, named))
-                {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        format!("a schedule cannot call {named}: call it yourself"),
-                    );
-                }
-            }
+            Work::Function(target) => target.check("target")?,
             Work::Agent { agent } => {
                 if self.authority.is_some() {
                     return refuse(
                         codes::INVALID_TARGET,
                         "only a person's schedule starts an agent: an agent's calls a function",
                     );
+                }
+                if let Some(check) = &agent.only_if {
+                    check.check("target.agent.only_if")?;
                 }
                 if agent.prompt.trim().is_empty() {
                     return refuse(
@@ -772,6 +788,7 @@ mod tests {
                             harness: None,
                             each_run: EachRun::default(),
                             quiet: false,
+                            only_if: None,
                         },
                     });
                 },
@@ -805,6 +822,44 @@ mod tests {
             );
         }
         assert!(calling("cron::schedules::pause".to_string()).is_ok());
+    }
+
+    #[test]
+    fn only_if_is_a_function_target_of_a_persons_agent_schedule() {
+        let with = |id: &str, authority| {
+            let agent = json!({
+                "prompt": "Look", "model": "m", "only_if": { "function_id": id, "namespace": " " }
+            });
+            made(Wanted {
+                target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+                authority: Some(authority),
+                ..wanted()
+            })
+        };
+        let saved = with("acme::pending", None).unwrap();
+        assert_eq!(
+            json!(saved.target)["agent"]["only_if"],
+            json!({ "function_id": "acme::pending", "input": {} })
+        );
+        for id in [
+            "",
+            " acme::pending",
+            "cron::schedules::create",
+            "other::cron::schedules::run",
+        ] {
+            assert_eq!(code(with(id, None)), "INVALID_TARGET");
+        }
+        let grant = Authority::Harness {
+            grant: "g".into(),
+            session_id: None,
+        };
+        assert_eq!(code(with("acme::pending", Some(grant))), "INVALID_TARGET");
+        for invalid in [
+            json!({ "function_id": "acme::sync", "only_if": { "function_id": "acme::pending" } }),
+            json!({ "agent": { "prompt": "Look", "only_if": { "command": "look" } } }),
+        ] {
+            assert!(serde_json::from_value::<Work>(invalid).is_err());
+        }
     }
 
     #[test]
@@ -864,6 +919,7 @@ mod tests {
                         harness: None,
                         each_run: EachRun::default(),
                         quiet: false,
+                        only_if: None,
                     },
                 }),
                 authority: Some(authority),

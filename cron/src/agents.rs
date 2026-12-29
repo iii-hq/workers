@@ -224,6 +224,7 @@ mod tests {
                     harness: None,
                     each_run: EachRun::default(),
                     quiet: false,
+                    only_if: None,
                 },
             }),
             ..Wanted::default()
