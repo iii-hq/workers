@@ -27,6 +27,40 @@ async fn a_turn_names_the_folder() {
     assert_eq!(named(json!("/w/shop.fix"), true), None);
 }
 
+// Prevents: the folder picked last that is forgotten, because the conversation
+// was still in it while it was being taken to another one.
+#[tokio::test]
+async fn one_on_its_way_counts_as_there() {
+    let mut s = Sess::new("c1", "/w/shop");
+    s.going_to = Some("/w/shop.fix".into());
+    let mut named = |cwd: &str| {
+        from_turn(&mut s, &json!({ "cwd": cwd, "follow_folder": true }));
+        s.goes_to.clone()
+    };
+    assert_eq!(named("/w/shop"), Some("/w/shop".into()));
+    assert_eq!(named("/w/shop.fix"), None);
+}
+
+// Prevents: a Claude Code that starts in the old folder again, with what its last
+// start there recorded, because the first start in the new one didn't come about.
+#[tokio::test]
+async fn what_the_last_start_recorded_is_not_for_the_new_folder() {
+    let yard = Yard::new();
+    yard.turn(1, "shop", "first").await;
+    let launch = |yard: &Yard| {
+        yard.w
+            .with("c1", |s| s.launch.as_ref().unwrap().forgotten())
+    };
+    assert_eq!(launch(&yard), Some(false));
+    // As if the daemon had kept it: nothing is forgotten there.
+    let to = yard.at("shop.fix").to_string_lossy().into_owned();
+    yard.w.with("c1", |s| s.bg = None);
+    yard.w.goes_to("c1", &to, None).await.unwrap();
+    assert_eq!(launch(&yard), Some(true));
+    let now = yard.w.with("c1", |s| (s.cwd.clone(), s.going_to.clone()));
+    assert_eq!(now, Some((to, None)));
+}
+
 // Prevents: a folder that another chat's agent named, which an older harness
 // hands on as it came.
 #[tokio::test]

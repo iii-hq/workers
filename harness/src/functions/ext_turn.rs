@@ -750,6 +750,11 @@ pub async fn send(
     let named = sent_root
         .or(init_root)
         .filter(|_| person || stored.is_none());
+    // Kept in the chat below, so that a message without a folder follows it there.
+    let picked = named
+        .clone()
+        .filter(|named| stored.is_some() && stored_root().as_ref() != Some(named));
+    let left = stored_root().or_else(|| last.as_ref().and_then(|last| last.cwd.clone()));
     let own = named.or_else(stored_root);
     let last_turns = last.as_ref().filter(|_| own.is_none());
     let follow_folder =
@@ -871,6 +876,10 @@ pub async fn send(
         stamp_root,
     )
     .await;
+    if let Some(picked) = &picked {
+        let left = left.as_deref().unwrap_or_default();
+        crate::turn_loop::name_folder(&session, &session_id, picked, left).await?;
+    }
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
@@ -1942,6 +1951,9 @@ pub(crate) async fn finalize_locked(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
+        // The agent can have moved its chat while this one waited. Read before the
+        // row goes, so that one that can't be read keeps the message.
+        let stored = deps.session().await.stored(session_id).await?;
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,
@@ -1953,13 +1965,7 @@ pub(crate) async fn finalize_locked(
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
-        // The agent can have moved its chat while this one waited.
-        match deps.session().await.stored(session_id).await {
-            Ok(stored) => opts.go_along(stored.as_ref()),
-            Err(error) => {
-                tracing::warn!(session_id, %error, "a waiting message keeps the folder it was sent in")
-            }
-        }
+        opts.go_along(stored.as_ref());
         let (next, failed) = launch(
             deps,
             &target,

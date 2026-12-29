@@ -55,8 +55,8 @@ pub struct MoveResponse {
     pub branch: String,
     /// This turn stays in the old folder: the next message starts in the new.
     pub after_this_turn: bool,
-    /// The files with changes that are not committed, up to 20. They are in the
-    /// old folder only.
+    /// What has changes that are not committed, up to 20 names: files, and folders
+    /// in which all is new. They are in the old folder only.
     pub left_behind: Vec<String>,
     /// How many there are.
     pub left_behind_count: usize,
@@ -87,8 +87,21 @@ pub(crate) async fn answer(deps: &Deps, arguments: &Value, session_id: &str) -> 
         Err(error) => Err(HarnessError::InvalidRequest(error.to_string())),
     };
     match moved {
-        Ok(moved) => ok_result(&moved),
+        Ok(moved) => fitting(moved, deps.cfg().await.max_result_bytes),
         Err(error) => error_result(error.to_string()),
+    }
+}
+
+/// The answer with as many names as `max_bytes` has room for. The cap on results
+/// would take the folder with them.
+fn fitting(mut moved: MoveResponse, max_bytes: usize) -> ResultData {
+    loop {
+        let result = ok_result(&moved);
+        let bytes = serde_json::to_vec(&(&result.content, &result.details));
+        let fits = max_bytes == 0 || bytes.is_ok_and(|bytes| bytes.len() <= max_bytes.max(1024));
+        if fits || moved.left_behind.pop().is_none() {
+            return result;
+        }
     }
 }
 
@@ -173,6 +186,13 @@ async fn here(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
     let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
         return Err(refused(NO_TURN));
     };
+    // Whoever calls the function for a chat from outside has no turn to take along.
+    let own = |call: &CallCheckpoint| {
+        call.state == CallState::Dispatched && call.function_id.as_deref() == Some(ID)
+    };
+    if !turn.calls.values().any(own) {
+        return Err(refused("only a call of its own agent moves it"));
+    }
     // A released call keeps the folder its approver saw (`adopt_moved_root`).
     let waits = |call: &CallCheckpoint| call.state == CallState::Pending && call.held_by.is_some();
     if turn.calls.values().any(waits) {
@@ -219,6 +239,11 @@ async fn uncommitted(deps: &Deps, folder: &str) -> Result<Vec<String>, HarnessEr
     let said = said.map_err(|error| refused(reason(&error)))?;
     if said["exit_code"] != json!(0) {
         return Err(refused("git could not say which files have changes"));
+    }
+    if said["stdout_truncated"] == json!(true) {
+        return Err(refused(
+            "so many files have changes that git's list of them is cut off. Commit them first",
+        ));
     }
     let files = said["stdout"].as_str().unwrap_or_default().split('\0');
     // Two letters and a blank stand before each name.

@@ -615,6 +615,15 @@ async fn only_the_persons_own_message_picks_another_folder() {
         .unwrap();
     assert_eq!(went(), "/elsewhere");
     done().await;
+    // The chat keeps that folder, so what names none goes there too.
+    let kept = stack.calls("session::set-meta").pop().unwrap();
+    let scope = json!({ "root": "/elsewhere", "moved_from": "/work" });
+    assert_eq!(kept["metadata"]["fs_scope"], scope);
+    stack.data.lock().unwrap().metadata = kept["metadata"].clone();
+    let plain = request(json!({ "session_id": "s1", "message": "and now?" }));
+    handle(&stack.deps, plain).await.unwrap();
+    assert_eq!(went(), "/elsewhere");
+    done().await;
     // Nor does a conversation without a stored folder leave the one it is in.
     stack.data.lock().unwrap().metadata = json!({});
     crate::functions::send::handle_call(&stack.deps, send(None))

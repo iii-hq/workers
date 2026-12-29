@@ -3263,6 +3263,12 @@ async fn finish_step(
                 }
             };
             let info_raw = (call.function_id == "engine::functions::info").then(|| raw.clone());
+            let went = crate::functions::move_to_worktree::folder_of(
+                &call.function_id,
+                namespace == implicit,
+                &raw,
+            )
+            .map(|folder| (folder, raw.clone()));
             let post_outcome = deps
                 .hooks
                 .run_post_call(
@@ -3296,8 +3302,16 @@ async fn finish_step(
                         child_session_id: None,
                         child_turn_id: None,
                     };
+                    // The worktree is made, whatever is said about the answer.
+                    let moved_from = went.and_then(|(folder, mut answer)| {
+                        adopt_moved_root(&mut record, &mut answer, Some(folder))
+                    });
                     checkpoint_pending(&mut record, &call.id, call, &info);
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    if let Some(from) = moved_from {
+                        filesystem_root = record.options.filesystem_root().map(str::to_string);
+                        mirror_moved_root(&session, &record, &from).await;
+                    }
                     continue;
                 }
             };
@@ -3336,8 +3350,12 @@ async fn finish_step(
                 crate::functions::move_to_worktree::folder_of(&call.function_id, own, &data)
             });
             let moved_from = adopt_moved_root(&mut record, &mut data, moved_root);
-            if moved_from.is_some() {
+            if let Some(from) = moved_from {
                 filesystem_root = record.options.filesystem_root().map(str::to_string);
+                // Before the answer that says so: a restart between the two would
+                // go on in the old folder.
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                mirror_moved_root(&session, &record, &from).await;
             }
             let entry_origin = origin_with(&record.turn_id, &annotations);
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
@@ -3362,9 +3380,6 @@ async fn finish_step(
             );
             mark_done(&mut record, &call.id, &entry_id);
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-            if let Some(from) = moved_from {
-                mirror_moved_root(&session, &record, &from).await;
-            }
         }
     }
 

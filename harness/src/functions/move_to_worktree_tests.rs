@@ -40,6 +40,9 @@ impl Yard {
         turn.session_id = "s1".into();
         turn.status = TurnStatus::Running;
         turn.calls.clear();
+        let asks = json!({ "state": "dispatched", "function_id": ID });
+        let asks = serde_json::from_value(asks).unwrap();
+        turn.calls.insert("moves".into(), asks);
         turn.options.metadata = Some(crate::types::turn::fs_scope_metadata("/w/shop"));
         let yard = Self {
             stack,
@@ -147,6 +150,38 @@ async fn what_is_not_committed_is_named() {
     assert_eq!(yard.made().len(), before);
 }
 
+// Prevents: a list that ends in half a name, with a count that is too low.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_of_changes_that_is_cut_off_moves_nothing() {
+    let yard = Yard::new().await;
+    let cut = json!({ "exit_code": 0, "stdout": " M a\0 M b", "stdout_truncated": true });
+    yard.answer(&format!("{EXEC_FN} status"), cut);
+    assert!(yard.refused("s1").await.contains("cut off"));
+}
+
+// Prevents: a worktree nobody works in, because the cap on results took the
+// folder out of the answer.
+#[test]
+fn the_folder_is_in_the_answer_however_little_room_there_is() {
+    let moved = |names: usize| MoveResponse {
+        folder: "/w/shop.fix".into(),
+        branch: "fix".into(),
+        after_this_turn: false,
+        left_behind: (0..names).map(|n| format!("{n:0>80}")).collect(),
+        left_behind_count: names,
+        note: None,
+    };
+    for (max, all) in [(1, false), (1024, false), (262_144, true), (0, true)] {
+        let result = fitting(moved(20), max);
+        let kept = crate::call::cap_result(result.clone(), max);
+        let folder = Some("/w/shop.fix".to_string());
+        assert_eq!(folder_of(ID, true, &kept), folder, "{max}");
+        assert_eq!(kept.details["left_behind_count"], 20);
+        let names = kept.details["left_behind"].as_array().unwrap().len();
+        assert_eq!(names == 20, all, "{max}: {names}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_stays_where_a_worktree_makes_no_sense() {
     let mut yard = Yard::new().await;
@@ -193,6 +228,11 @@ async fn only_the_running_agent_of_a_chat_moves_it() {
     yard.store().await;
     assert!(yard.refused("s1").await.contains("no turn"));
     yard.turn.status = TurnStatus::Running;
+    // The agent runs, but it isn't the one that calls.
+    let asks = yard.turn.calls.remove("moves").unwrap();
+    yard.store().await;
+    assert!(yard.refused("s1").await.contains("its own agent"));
+    yard.turn.calls.insert("moves".into(), asks);
     yard.store().await;
     for key in ["parent_session_id", "side_chat_of"] {
         yard.stack.data.lock().unwrap().metadata = json!({ key: "s0" });

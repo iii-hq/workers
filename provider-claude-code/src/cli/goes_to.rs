@@ -26,7 +26,9 @@ pub(crate) fn from_turn(s: &mut Sess, payload: &Value) {
     let Some(to) = named.filter(|to| Path::new(to).is_absolute()) else {
         return;
     };
-    let to = (!crate::cli::bg::same_dir(to, &s.cwd)).then(|| to.to_string());
+    // While it is being taken to one, that one is where it will be.
+    let at = s.going_to.as_deref().unwrap_or(&s.cwd);
+    let to = (!crate::cli::bg::same_dir(to, at)).then(|| to.to_string());
     if to != s.goes_to {
         s.goes_to_told = false;
     }
@@ -65,6 +67,24 @@ impl Worker {
         to: &str,
         ran_in: Option<&str>,
     ) -> Result<(), String> {
+        self.with(id, |s| s.going_to = Some(to.to_string()));
+        let went = self.carry_to(id, to, ran_in).await;
+        self.with(id, |s| {
+            s.going_to = None;
+            // Named while it was on its way there, and there it is.
+            let at = s.cwd.clone();
+            s.goes_to
+                .take_if(|named| crate::cli::bg::same_dir(named, &at));
+        });
+        went
+    }
+
+    async fn carry_to(
+        self: &Arc<Self>,
+        id: &str,
+        to: &str,
+        ran_in: Option<&str>,
+    ) -> Result<(), String> {
         let Some((bg_id, claude, from)) = self.with(id, |s| {
             (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
         }) else {
@@ -94,8 +114,11 @@ impl Worker {
         }
         self.with(id, |s| {
             s.cwd = to.to_string();
-            // Another one may have been named meanwhile.
-            s.goes_to.take_if(|named| named == to);
+            // What the last start recorded is for the old folder: should the next
+            // one not come about, the one after passes every flag too.
+            if let Some(launch) = s.launch.as_mut() {
+                launch.forget();
+            }
         });
         self.save_state();
         tracing::info!(session = %id, %from, %to, "Claude Code goes on in the conversation's new folder");

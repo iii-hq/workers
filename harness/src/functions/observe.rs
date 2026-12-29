@@ -517,6 +517,10 @@ pub async fn invoke(
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
     }
+    // It fits already, and the turn needs the folder it names.
+    if function_id == crate::functions::move_to_worktree::ID {
+        return result;
+    }
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 

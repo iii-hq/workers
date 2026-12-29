@@ -378,6 +378,8 @@ pub struct Sess {
     /// Another folder the last turn named for it, where Claude Code goes on
     /// once it can start there (`goes_to.rs`).
     pub goes_to: Option<String>,
+    /// The one it is being taken to right now.
+    pub going_to: Option<String>,
     /// The Chat was told that it goes there later.
     pub goes_to_told: bool,
     /// The background session's short id (`claude attach <bg>`), once started.
@@ -634,6 +636,7 @@ impl Sess {
             session_id: session_id.to_string(),
             cwd: cwd.to_string(),
             goes_to: None,
+            going_to: None,
             goes_to_told: false,
             bg: None,
             claude_session_id: None,
