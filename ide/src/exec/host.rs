@@ -212,8 +212,9 @@ pub(crate) fn group_runs(pid: u32) -> bool {
     };
     processes.flatten().any(|process| {
         // `<pid> (<command>) <state> <parent> <group> …`; a command may hold
-        // anything, parentheses too.
-        let stat = std::fs::read_to_string(process.path().join("stat")).unwrap_or_default();
+        // anything, parentheses and bytes that are no text too.
+        let stat = std::fs::read(process.path().join("stat")).unwrap_or_default();
+        let stat = String::from_utf8_lossy(&stat);
         let mut fields = stat
             .rsplit_once(')')
             .map(|(_, rest)| rest.split_ascii_whitespace())

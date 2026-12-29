@@ -153,9 +153,9 @@ fn the_other_stream_never_lands_inside_a_character() {
     assert_eq!(text_of(&b), "err €");
     // A stream that ends inside a character still says it wrote.
     err.write(&euro[..1]);
-    err.close();
+    drop(err);
     assert_eq!(text_of(&b), "err €\u{fffd}");
-    out.close();
+    drop(out);
     assert_eq!(b.live().output.end, 8);
 }
 
@@ -518,10 +518,12 @@ async fn a_server_behind_a_shell_has_its_moment_to_close() {
                   while :; do sleep 0.02; done";
     let line = format!(
         "cd {} && sh -c '{server}' > server.log 2>&1; true",
-        dir.path().display()
+        shell_words::quote(dir.path().to_str().unwrap())
     );
     let job = start(cfg(0), &line).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
     while !dir.path().join("up").exists() {
+        assert!(Instant::now() < deadline, "the server never started");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let asked = Instant::now();
@@ -531,6 +533,48 @@ async fn a_server_behind_a_shell_has_its_moment_to_close() {
     assert!(dir.path().join("closed").exists(), "killed while it closed");
     // Nor does the stop wait for more than that.
     assert!(asked.elapsed() < Duration::from_millis(450));
+}
+
+/// A process may name itself with any bytes, and is one of the job's all the
+/// same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_whose_name_is_no_text_runs_too() {
+    use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xffname"));
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let mut child = std::process::Command::new(&program)
+        .args(["-c", "echo up; read line"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    // Its name is its own from the moment it runs.
+    let mut up = [0; 3];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut up).unwrap();
+    let runs = crate::exec::host::group_runs(child.id());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(runs);
+    assert!(!crate::exec::host::group_runs(child.id()));
+}
+
+/// Something that left the job's group holds the output open past its end, in
+/// the middle of a character.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn half_a_character_is_kept_when_the_output_never_closes() {
+    let _alone = alone().await;
+    let job = start(cfg(0), "setsid sleep 30 & echo $! >&2; printf 'ok\\342'").await;
+    assert_eq!(job.ended().await["state"], "exited");
+    let text = job.read(None).await.text;
+    let left: String = text.chars().filter(char::is_ascii_digit).collect();
+    let left = left.parse().unwrap();
+    assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0, "it closed");
+    let rest = text.replace(&format!("{left}\n"), "");
+    assert_eq!(rest, "ok\u{fffd}");
 }
 
 #[cfg(unix)]

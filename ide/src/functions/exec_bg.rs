@@ -581,9 +581,7 @@ pub(crate) async fn spawn_sandbox_job(
 fn finish_sandbox(h: &mut JobHandle) {
     if let Some(background) = &h.background {
         for text in [&h.record.stdout, &h.record.stderr] {
-            let mut writer = StreamWriter::new(Some(background.clone()));
-            writer.write(text.as_bytes());
-            writer.close();
+            StreamWriter::new(Some(background.clone())).write(text.as_bytes());
         }
         background.ended(None, None);
     }
@@ -754,6 +752,8 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                // Before the wait below, where an abort may land.
+                writer.write(&chunk[..n]);
                 let take = n.min(limit.saturating_sub(buf.len()));
                 buf.extend_from_slice(&chunk[..take]);
                 truncated |= take < n;
@@ -766,12 +766,9 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
                 let (text, flag) = field(&mut h.record);
                 *text = String::from_utf8_lossy(live).into_owned();
                 *flag = truncated || live.len() < buf.len();
-                drop(h);
-                writer.write(&chunk[..n]);
             }
         }
     }
-    writer.close();
     (String::from_utf8_lossy(&buf).into_owned(), truncated)
 }
 

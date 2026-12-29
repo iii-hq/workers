@@ -472,7 +472,9 @@ impl Output {
 }
 
 /// Writes one stream into its job's output, a character at a time at least:
-/// the other stream's bytes may come between two reads of this one.
+/// the other stream's bytes may come between two reads of this one. Dropped
+/// when the stream closed, or nobody reads it any more: nothing completes what
+/// is held then.
 pub struct StreamWriter {
     job: Option<Arc<Background>>,
     held: Vec<u8>,
@@ -493,9 +495,10 @@ impl StreamWriter {
         job.write(&self.held[..whole]);
         self.held.drain(..whole);
     }
+}
 
-    /// The stream closed: nothing completes what is held.
-    pub fn close(self) {
+impl Drop for StreamWriter {
+    fn drop(&mut self) {
         if let Some(job) = &self.job {
             job.write(&self.held);
         }
