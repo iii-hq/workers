@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import type { Message } from '@/types/chat'
+import { attachToComposer, composerForSession } from './composer-insert'
 import {
   type DownloadOptions,
   downloadFile,
@@ -32,10 +33,16 @@ export const FileMessageContext = createContext<string | undefined>(undefined)
 export interface FileLinkPlace {
   path: string
   relative: string | null
+  /** What a message of the chat calls it: `relative` only while the chat still
+      works in that folder, else it would name a file of the new one. */
+  name: string
 }
 
 /** What the menu of a file link does besides opening the file. */
 export interface FileLinkActions {
+  /** Puts the file into this chat's message, unsent. False when its message
+      box isn't there to take it. */
+  attach: (file: File) => boolean
   /** Throws when the reference names no file, or its folder isn't known. */
   locate: (ref: FileMentionRef, messageId?: string) => FileLinkPlace
   /** Hands the path to `take`, which reads the file, once it's sure that the
@@ -168,12 +175,15 @@ export function openChatFile(ref: FileMentionRef, workingDir: string | null) {
 
 /** Provide message-scoped opening with explicit provenance checks and cancellable confirmation. */
 export function ChatFileNavigation({
+  chatId,
   workingDir,
   enabled,
   messages,
   historyComplete = false,
   children,
 }: {
+  /** The chat the links are in. */
+  chatId?: string
   workingDir: string | null
   enabled: boolean
   messages?: readonly Message[]
@@ -239,9 +249,17 @@ export function ChatFileNavigation({
     const locate: FileLinkActions['locate'] = (ref, messageId) => {
       const directory = directoryOf(messageId)
       const path = resolveChatFile(ref, directory.path)
-      return { path, relative: relativePath(path, directory.path) }
+      const relative = relativePath(path, directory.path)
+      const moved = directory.path !== workingDir
+      return { path, relative, name: moved ? path : (relative ?? path) }
     }
     return {
+      attach: (file) => {
+        const box = chatId === undefined ? null : composerForSession(chatId)
+        if (box === null) return false
+        attachToComposer([file], box)
+        return true
+      },
       locate,
       withFile: async (ref, messageId, verb, take) => {
         if (!enabled)
@@ -264,7 +282,7 @@ export function ChatFileNavigation({
         await take(path)
       },
     }
-  }, [enabled, directoryOf, confirm])
+  }, [chatId, workingDir, enabled, directoryOf, confirm])
   return (
     <FileNavigationContext.Provider value={open}>
       <FileLinkActionsContext.Provider value={actions}>
@@ -289,6 +307,7 @@ export function useFileLinkActions() {
   return useMemo(
     () =>
       actions && {
+        attach: actions.attach,
         locate: (ref: FileMentionRef) => actions.locate(ref, messageId),
         /** Saves the file on the computer the browser runs on. */
         download: (ref: FileMentionRef, options?: DownloadOptions) =>

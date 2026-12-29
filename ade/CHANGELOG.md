@@ -28,6 +28,12 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A picture opened from a chat goes into the message with one click.** "Add to message" in the
+  viewer attaches it to the message of that chat, for you to send.
+- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
+  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
+  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
+  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -38,10 +44,6 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
-- **A file link in a chat has a menu.** A right click on it offers "Download", which saves the file
-  on the computer the browser runs on, and copies its path, whole or from the chat's folder. On an
-  archive, a disk image or an installer a plain click opens the menu, since the IDE has nothing to
-  show of them. A picture the agent names by its path on the machine is a link of this kind too.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -63,11 +65,11 @@
 - **Several pictures in one message can be stepped through.** The viewer has arrows, on the keyboard
   too, and says which of how many it shows. `ImageViewer` takes `steps` for it, and `loading` while a
   picture is still being fetched.
+- **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
+  default): off makes the built-in Codex speak version 1, as every other agent does.
 - **A link to a picture opens the picture over the chat.** It has the viewer's zoom, "Download" and
   "Show in IDE", and is read from the disk each time. Before, a click opened it in the IDE beside
   the chat.
-- **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
-  default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
