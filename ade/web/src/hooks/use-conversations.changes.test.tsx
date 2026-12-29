@@ -427,12 +427,14 @@ describe('back after a lost connection', () => {
   })
 
   it('does not count as read while the chat above a new one could not be read', async () => {
-    // It may be archived, and then nothing under it is to be seen.
-    change('above', { updated_at: 1 })
-    await away()
+    // It may be archived, and then nothing under it is to be seen. The list
+    // ends before it, and it didn't change.
+    change('above', { created_at: 1 })
+    log.pop()
     unreadable.add('above')
     await away(() =>
       change('new', {
+        updated_at: 200,
         metadata: { spawned_by: 'agent', parent_session_id: 'above' },
       }),
     )
