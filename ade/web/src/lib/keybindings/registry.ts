@@ -405,7 +405,8 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
-    if (definition.scope === 'palette') continue
+    // The palette's and the chat's own keys work only in there.
+    if (definition.scope !== 'global') continue
     for (const own of resolveBindings(definition.bindings, platform)) {
       const variants = definition.digitIndex
         ? DIGITS.map((digit) => own.replace(/[1-9]$/, digit))
