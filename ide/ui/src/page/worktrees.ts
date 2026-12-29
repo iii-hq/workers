@@ -414,8 +414,101 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
   return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
 }
 
+const nul = (text: string) => text.split('\0').filter(Boolean)
+
+/** Whatever the worker's own environment says, `namesAfter` is read as meant. */
+const PATHSPECS = {
+  GIT_LITERAL_PATHSPECS: '0',
+  GIT_GLOB_PATHSPECS: '0',
+  GIT_NOGLOB_PATHSPECS: '0',
+  GIT_ICASE_PATHSPECS: '0',
+}
+
+/** Pathspecs for every name git sorts after `last`: what they have in common,
+    then a later character. */
+function namesAfter(last: string): string[] {
+  const specs: string[] = []
+  for (let i = 0; i < last.length; i++) {
+    const start = `:(top)${last.slice(0, i).replace(/[\\*?[]/g, '\\$&')}`
+    // Git compares bytes, so what isn't ASCII is only told apart from ASCII.
+    if (last[i] > '\x7f') return [...specs, `${start}[!\x01-\x7f]*`]
+    specs.push(`${start}[!\x01-\\${last[i]}]*`)
+  }
+  return [...specs, `:(top)${last.replace(/[\\*?[]/g, '\\$&')}?*`]
+}
+
+/** The files in `wt` that git was told to overlook, each behind its flag: `S`
+    for skip-worktree, a small letter for assume-unchanged. `all` is false when
+    the list could not be read to its end. */
+async function flagged(host: Host, wt: string): Promise<{ files: string[]; all: boolean }> {
+  const files = new Set<string>()
+  let from = [':(top)']
+  for (;;) {
+    const out = await git(host, wt, ['ls-files', '-v', '-z', '--', ...from], undefined, { env: PATHSPECS })
+    if (out.exit_code !== 0) throw new Error(out.stderr.trim() || 'git ls-files failed')
+    const entries = out.stdout.split('\0')
+    // Empty, or cut off in the middle of a name.
+    entries.pop()
+    for (const entry of entries) if (/^[a-zS] /.test(entry)) files.add(entry)
+    if (!out.stdout_truncated) return { files: [...files], all: true }
+    // More than the worker passes on at once: go on after the last whole name,
+    // of those short enough to fit into a command line with a pathspec for each
+    // character (32,767 on Windows).
+    const last = entries.filter((entry) => entry.length <= 200).at(-1)
+    const next = last === undefined ? from : namesAfter(last.slice(2))
+    if (next.join() === from.join()) return { files: [...files], all: false }
+    from = next
+  }
+}
+
+/** What is at `path`, which is assume-unchanged, is not what the index has. */
+async function differs(host: Host, wt: string, path: string): Promise<boolean> {
+  // Not UTF-8: git would not find it by this name.
+  if (path.includes('\uFFFD')) return true
+  const literal = '--literal-pathspecs'
+  // `git diff` would bring the index up to date first, and that writes it.
+  const still = ['-c', 'diff.autoRefreshIndex=false', 'diff', '--no-ext-diff', '--no-textconv', '--patch']
+  const diff = await git(host, wt, [literal, ...still, `:0:${path}`, '--', path])
+  if (diff.exit_code === 0) return diff.stdout !== ''
+  // Deleted, so there is nothing to lose, or a folder by now. Without an index
+  // git lists whatever is there.
+  const there = await git(host, wt, [literal, 'ls-files', '--others', '-z', '--', path], undefined, {
+    env: { GIT_INDEX_FILE: 'iii-no-such-index' },
+  })
+  return there.exit_code !== 0 || there.stdout !== ''
+}
+
+/** What would be lost in `wt` of the changed files that git was told to overlook
+    (`update-index --skip-worktree` or `--assume-unchanged`): `git status`
+    leaves them out, and a plain `git worktree remove` deletes them without a
+    word. */
+async function overlookedFiles(host: Host, wt: string): Promise<string[]> {
+  const { files, all } = await flagged(host, wt)
+  const found = new Set<string>()
+  if (files.some((entry) => /^s/i.test(entry))) {
+    // In a sparse checkout, git drops skip-worktree from files that are there.
+    // Said to be in one, its status shows them, and none that are left out.
+    const sparse = ['-c', 'core.sparseCheckout=true', '-c', 'sparse.expectFilesOutsideOfPatterns=false']
+    const status = async (...config: string[]) =>
+      nul((await run(host, wt, [...config, ...STATUS, '-z', '--no-renames'], 'git status')).stdout)
+    const shown = new Set(await status())
+    for (const entry of await status(...sparse)) {
+      if (!shown.has(entry)) found.add(entry.slice(3).replace(/\/$/, ''))
+    }
+  }
+  const assumed = files.filter((entry) => !entry.startsWith('S')).map((entry) => entry.slice(2))
+  // With `core.ignoreStat` that can be every file: too many to look at.
+  const looked = assumed.length <= 100
+  for (const path of assumed) if (!looked || (await differs(host, wt, path))) found.add(path)
+  const rest = all ? [] : ['more files than can be checked for changes git was told to overlook']
+  if (found.size === 0) return rest
+  const more = found.size > 3 ? ` and ${found.size - 3} more` : ''
+  const names = `${[...found].slice(0, 3).join(', ')}${more}`
+  return [`${looked ? 'changed files' : 'files'} git was told to overlook (${names})`, ...rest]
+}
+
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
-    words. Uncommitted or untracked files throw an error marked
+    words. Uncommitted, untracked or overlooked files throw an error marked
     `dirty: true`, which only `force` gets past, so the caller can ask
     before they are deleted. Git's list and status are read afresh: a lock,
     a nested worktree or an edit can be newer than `list`. */
@@ -441,6 +534,7 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
   const lost: string[] = []
   const status = await run(host, wt.path, STATUS, 'git status')
   if (status.stdout.trim() !== '') lost.push('uncommitted changes')
+  lost.push(...(await overlookedFiles(host, wt.path)))
   // A detached HEAD (a detached worktree, or one mid-rebase) can hold commits
   // no branch has; the worktree's own HEAD reflog goes with it.
   const head = await git(host, wt.path, ['symbolic-ref', '-q', 'HEAD'])
