@@ -50,9 +50,13 @@ beforeEach(() => {
 afterEach(() => setOutboxStoreForTests(null))
 
 it('keeps a message until the harness has it, and says whether it was asked', async () => {
-  const kept = keepMessage(plums)
+  const plan = { id: 'a', name: 'plan.pdf', size: 3, type: 'application/pdf' }
+  const kept = keepMessage({ ...plums, attachments: [plan] })
   await settled()
-  expect(rows.get('e_1')).toMatchObject({ ...plums, state: 'preparing' })
+  expect(rows.get('e_1')).toMatchObject({
+    text: plums.text,
+    state: 'preparing',
+  })
   await kept.out()
   expect(rows.get('e_1')?.state).toBe('out')
   kept.done()
@@ -60,6 +64,13 @@ it('keeps a message until the harness has it, and says whether it was asked', as
   void kept.out()
   await settled()
   expect(rows.size).toBe(0)
+})
+
+it('holds up no send without files', async () => {
+  const kept = keepMessage(plums)
+  expect(kept.out()).toBeNull()
+  await settled()
+  expect(rows.get('e_1')?.state).toBe('out')
 })
 
 it('hands over what a page that is gone left in this chat, once and in order', async () => {

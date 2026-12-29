@@ -67,6 +67,16 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 }
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
+/** What a draft lacks of a message or an edit. A file that was stored with the draft
+ *  stands there under its stored id. */
+export function missingFromDraft(
+  copy: Copy,
+  now: { text: string; attachments: Attachment[] },
+): Copy | null {
+  const attachments = copy.attachments.map((a) => ({ ...a, id: storedId(a) }))
+  const there = now.attachments.map((a) => ({ id: storedId(a) }))
+  return missingFromComposer({ ...copy, attachments }, now.text, there)
+}
 
 async function settle(
   options: KeptMessagesOptions,
@@ -75,10 +85,10 @@ async function settle(
 ): Promise<void> {
   const { hasMessage, draft, putBack, clearDraft, saveDraft, tell } = options
   const { id, state, text } = message
-  let answer = await hasMessage?.(conversationId, id)
+  let answer = await hasMessage?.(message.conversationId, id)
   if (answer === false && state === 'out') {
     await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
-    answer = await hasMessage?.(conversationId, id)
+    answer = await hasMessage?.(message.conversationId, id)
   }
   // Nobody can tell, and it never went out: then it did not arrive.
   const arrived = answer ?? (state === 'preparing' ? false : undefined)
@@ -100,7 +110,7 @@ async function settle(
     return
   }
   const copy = { id, text, attachments }
-  const missing = missingFromComposer(copy, now.text, now.attachments)
+  const missing = missingFromDraft(copy, now)
   if (missing) putBack(conversationId, missing)
   tell(conversationId, copy, arrived === undefined)
   void cameBack(conversationId, message, () => saveDraft(conversationId))

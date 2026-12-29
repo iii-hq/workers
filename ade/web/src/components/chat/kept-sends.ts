@@ -4,6 +4,9 @@
  * saved, files and all.
  */
 
+import { forgetEdit, keepEdit } from '@/lib/outbox'
+import type { QueuedEditPayload } from './use-queued-edits'
+
 const TRY_AGAIN_MS = 500
 const TRIES = 30
 /** The harness can take a while to store what it was just asked to send. */
@@ -43,6 +46,31 @@ export function composerEmptied(conversationId: string): void {
     copies?.delete(copy)
     copy.done()
   }
+}
+
+/** Edits of queued messages that ended in the composer, by message. */
+const drafted = new Set<string>()
+
+/** The edit of a queued message is in the composer now, and kept until that is saved. Its
+ *  end can be told before or after this ({@link editIsOver}). */
+export function editWentToDraft(
+  conversationId: string,
+  queuedId: string,
+  edit: QueuedEditPayload,
+  save: () => Promise<boolean>,
+): void {
+  drafted.add(queuedId)
+  keepEdit(conversationId, queuedId, edit)
+  const done = () => {
+    drafted.delete(queuedId)
+    forgetEdit(queuedId)
+  }
+  void cameBack(conversationId, { done }, save)
+}
+
+/** The edit was saved, sent or given up, unless it went to the draft. */
+export function editIsOver(queuedId: string): void {
+  if (!drafted.has(queuedId)) forgetEdit(queuedId)
 }
 
 /** The send ended without a word on the message, after a Stop say: asks for it until the

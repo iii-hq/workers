@@ -311,7 +311,13 @@ import {
   sentNowNotice,
 } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
-import { askWhetherArrived, cameBack, composerEmptied } from './kept-sends'
+import {
+  askWhetherArrived,
+  cameBack,
+  composerEmptied,
+  editIsOver,
+  editWentToDraft,
+} from './kept-sends'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -356,7 +362,11 @@ import {
 } from './use-awaiting-questions'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useHeldQueue } from './use-held-queue'
-import { useKeptEdit, useKeptMessages } from './use-kept-messages'
+import {
+  missingFromDraft,
+  useKeptEdit,
+  useKeptMessages,
+} from './use-kept-messages'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -1514,27 +1524,15 @@ export function ChatView({
     async (id: string) => (await conversationsCtx?.saveDraftNow(id)) !== false,
     [conversationsCtx],
   )
-  // Edits that ended in the draft: kept until that is saved.
-  const draftedEditsRef = useRef(new Set<string>())
   const keepingEditRef = useRef<{ id: string; timer: number } | null>(null)
-  const forgetQueuedEdit = useCallback(
-    (id: string) => {
-      if (keepingEditRef.current?.id === id) {
-        window.clearTimeout(keepingEditRef.current.timer)
-        keepingEditRef.current = null
-      }
-      reopenedEditsRef.current.delete(id)
-      if (!draftedEditsRef.current.delete(id)) {
-        forgetEdit(id)
-        return
-      }
-      const copy = { done: () => forgetEdit(id) }
-      void cameBack(conversation.id, copy, () =>
-        saveDraftWhole(conversation.id),
-      )
-    },
-    [conversation.id, saveDraftWhole],
-  )
+  const forgetQueuedEdit = useCallback((id: string) => {
+    if (keepingEditRef.current?.id === id) {
+      window.clearTimeout(keepingEditRef.current.timer)
+      keepingEditRef.current = null
+    }
+    reopenedEditsRef.current.delete(id)
+    editIsOver(id)
+  }, [])
   const keepQueuedEdit = useCallback(
     (id: string, edit: QueuedEditPayload) => {
       window.clearTimeout(keepingEditRef.current?.timer)
@@ -1629,11 +1627,12 @@ export function ChatView({
         reason: KeptReason,
         id: string,
       ) => {
-        draftedEditsRef.current.add(id)
-        keepEdit(conversationId, id, payload)
         keepQueuedAsDraft(conversationId, payload, reason)
+        editWentToDraft(conversationId, id, payload, () =>
+          saveDraftWhole(conversationId),
+        )
       },
-      [keepQueuedAsDraft],
+      [keepQueuedAsDraft, saveDraftWhole],
     ),
     onSettled: forgetQueuedEdit,
     warn: useCallback(
@@ -3383,11 +3382,15 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         const answered = beginSend(conversationId, userMsg.id)
         try {
-          await kept.out()
+          const noted = kept.out()
+          if (noted) await noted
           // A Stop pressed meanwhile did not find it in the queue.
           if (stopped()) {
             // An older harness's Stop would take it for delivered.
             backInComposer.add(userMsg.id)
+            conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+              keepRow: false,
+            })
             setQueuedDrafts((drafts) =>
               drafts.filter((d) => d.id !== userMsg.id),
             )
@@ -3443,7 +3446,8 @@ export function ChatView({
             return
           }
           try {
-            await kept.out()
+            const noted = kept.out()
+            if (noted) await noted
             const { queued } = await sendIt()
             kept.done()
             // The agent works after all: it stands in the queue, not in the chat.
@@ -3761,7 +3765,8 @@ export function ChatView({
       let streamEndedNormally = false
 
       try {
-        await kept.out()
+        const noted = kept.out()
+        if (noted) await noted
         if (controller.signal.aborted) {
           conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
             keepRow: false,
@@ -4216,8 +4221,17 @@ export function ChatView({
         edit,
       }))
     },
-    keepAsDraft: (id, edit, unsure) =>
-      keepQueuedAsDraft(id, edit, unsure ? 'unsure' : 'edit'),
+    keepAsDraft: (id, edit, unsure) => {
+      // The draft can have some of it: the page went away while it was being saved.
+      const missing = missingFromDraft(
+        { id: 'edit', ...edit },
+        {
+          text: conversationsCtx?.getDraftText(id) ?? '',
+          attachments: conversationsCtx?.getDraftAttachments(id) ?? [],
+        },
+      )
+      if (missing) keepQueuedAsDraft(id, missing, unsure ? 'unsure' : 'edit')
+    },
   })
   useKeptMessages({
     conversationId:

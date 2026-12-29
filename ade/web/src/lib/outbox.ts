@@ -17,7 +17,7 @@ export interface KeptMessage {
   conversationId: string
   text: string
   attachments: Attachment[]
-  /** `preparing`: the harness was not asked yet. `out`: it was, and may have it. */
+  /** `preparing`: its files upload, and the harness was not asked yet. `out`: it was, and may have it. */
   state: 'preparing' | 'out'
   /** Its chat has no session yet, so nothing else knows of that chat after a reload. */
   newChat?: boolean
@@ -160,9 +160,10 @@ export interface Kept {
   readonly open: boolean
   /** The session of a new chat is there. */
   hasSession(): void
-  /** The harness is asked next. Wait for it: a page that goes away right after the
-   *  call must find that written, or the message would be offered again. */
-  out(): Promise<void>
+  /** The harness is asked next. What it answers is to be waited for: a page that goes
+   *  away right after the call must find that written. `null` when it stands there
+   *  already, and the send goes out at once. */
+  out(): Promise<void> | null
   /** The harness has it, or the words are safe elsewhere. */
   done(): void
 }
@@ -170,22 +171,26 @@ export interface Kept {
 const nothingKept: Kept = {
   open: false,
   hasSession() {},
-  out: () => Promise.resolve(),
+  out: () => null,
   done() {},
 }
 
-/** Keeps the message from now on. Each step is written after the one before it. */
+/**
+ * Keeps the message from now on. Each step is written after the one before it. Without
+ * files nothing holds the send up, so it counts as `out` from the start.
+ */
 export function keepMessage(
   message: Pick<
     KeptMessage,
-    'id' | 'conversationId' | 'text' | 'attachments' | 'newChat' | 'editOf'
+    'id' | 'conversationId' | 'text' | 'attachments' | 'newChat'
   >,
 ): Kept {
   const at = store()
   if (!at) return nothingKept
   const { id } = message
+  const state = message.attachments.length > 0 ? 'preparing' : 'out'
   let steps = saysItLives().then(() =>
-    at.put({ ...message, state: 'preparing', tab, at: Date.now() }),
+    at.put({ ...message, state, tab, at: Date.now() }),
   )
   let over = false
   const then = (step: () => Promise<void>) => {
@@ -203,6 +208,7 @@ export function keepMessage(
     },
     hasSession: () => then(() => at.patch(id, { newChat: false })),
     out: () => {
+      if (state === 'out') return null
       then(() => at.patch(id, { state: 'out' }))
       // A browser whose storage hangs does not keep the message from going out.
       const enough = new Promise<void>((resolve) =>
@@ -220,22 +226,48 @@ export function keepMessage(
 /** Another tab can have the same message open. */
 const idOfEdit = (queuedId: string) => `edit of ${queuedId} in ${tab}`
 
+/** What was asked for last of each edit's copy, so nothing is written after it went. */
+const editSteps = new Map<string, Promise<void>>()
+function nextOfEdit(id: string, step: () => Promise<void>): void {
+  const next = (editSteps.get(id) ?? Promise.resolve())
+    .then(step)
+    .catch(() => {})
+    .finally(() => {
+      if (editSteps.get(id) === next) editSteps.delete(id)
+    })
+  editSteps.set(id, next)
+}
+
 /** Keeps how a queued message is changed right now, in place of what was kept before. */
 export function keepEdit(
   conversationId: string,
   queuedId: string,
   edit: Pick<KeptMessage, 'text' | 'attachments'>,
 ): void {
+  const at = store()
+  if (!at) return
   const { text, attachments } = edit
   const id = idOfEdit(queuedId)
-  keepMessage({ id, conversationId, text, attachments, editOf: queuedId })
+  nextOfEdit(id, async () => {
+    await saysItLives()
+    await at.put({
+      id,
+      conversationId,
+      text,
+      attachments,
+      editOf: queuedId,
+      state: 'preparing',
+      tab,
+      at: Date.now(),
+    })
+  })
 }
 
 /** This tab's edit is saved, given up, or back in the composer. */
 export function forgetEdit(queuedId: string): void {
-  store()
-    ?.remove(idOfEdit(queuedId))
-    .catch(() => {})
+  const at = store()
+  const id = idOfEdit(queuedId)
+  if (at) nextOfEdit(id, () => at.remove(id))
 }
 
 /** The chat is deleted: what it still kept goes with it. */
