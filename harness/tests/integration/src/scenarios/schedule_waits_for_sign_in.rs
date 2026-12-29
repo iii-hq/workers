@@ -6,6 +6,7 @@
 //! out. The send said that nobody sits in front of it, so the harness keeps the
 //! turn and cron says what its run waits for. Somebody has signed in again and
 //! asks for a run: the same one goes on, and its agent has the prompt once.
+//! The next run finds the sign-in gone again, and a pause ends its wait.
 
 use serde_json::json;
 
@@ -40,7 +41,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         ID,
         "schedule-waits-for-sign-in",
         "A scheduled run whose provider wants a new sign-in says that it waits for one, and is \
-         tried again by hand as the same run, without a second prompt.",
+         tried again by hand as the same run, without a second prompt; a pause ends such a wait.",
         ScenarioDriver::Direct,
         Model::scripted(MODEL),
     )
@@ -72,6 +73,14 @@ pub(super) fn scenario() -> ScenarioFixture {
         Generation::new(3)
             .expect(of_the_run())
             .respond(Response::text(SORTED, 12, 6)),
+    )
+    .generation(
+        Generation::new(4)
+            .expect(of_the_run())
+            .respond(Response::startup_error(
+                "the sign-in ran out",
+                ErrorKind::AuthExpired,
+            )),
     )
     .other_harness_steps([
         Step::call_until(
@@ -109,6 +118,25 @@ pub(super) fn scenario() -> ScenarioFixture {
             json!({ "schedule": { "running": 0, "last": { "status": "ok" } } }),
         ),
         Step::call("chat", "session::messages", json!({ "session_id": CHAT })),
+        Step::call("next", "cron::schedules::run", json!({ "id": SCHEDULE })),
+        Step::call_until(
+            "waits_again",
+            "cron::schedules::get",
+            json!({ "id": SCHEDULE }),
+            json!({ "schedule": { "running": 1, "waiting": { "reason": "signed_out" } } }),
+        ),
+        Step::call(
+            "paused",
+            "cron::schedules::pause",
+            json!({ "id": SCHEDULE }),
+        ),
+        Step::call_until(
+            "ended",
+            "cron::schedules::get",
+            json!({ "id": SCHEDULE }),
+            json!({ "schedule": { "running": 0, "last": { "status": "failed" } } }),
+        ),
+        Step::call("left", "harness::status", json!({ "session_id": CHAT })),
     ])
     .scenario_timeout_ms(90_000)
     .verify(verify)
@@ -151,6 +179,23 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         "the schedule's chat: {}",
         control["chat"]
     );
+
+    let next = &control["next"]["run"]["id"];
+    let ended = &control["ended"]["schedule"];
+    anyhow::ensure!(
+        next != id && control["waits_again"]["schedule"]["waiting"]["run_id"] == *next,
+        "the next run {next} is not what waits: {}",
+        control["waits_again"]
+    );
+    anyhow::ensure!(
+        ended["last"]["id"] == *next && ended["waiting"].is_null() && ended["enabled"] == false,
+        "the pause did not end the wait: {ended}"
+    );
+    anyhow::ensure!(
+        control["left"]["status"] == "failed" && control["left"]["waiting_for_provider"].is_null(),
+        "the harness goes on with the run: {}",
+        control["left"]
+    );
     Ok(())
 }
 
@@ -159,10 +204,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_run_is_refused_once_and_then_answered() {
+    fn the_run_is_refused_and_answered_and_the_next_one_refused() {
         let fixture = scenario();
         fixture.validate().unwrap();
-        assert_eq!(fixture.script.generations.len(), 3);
+        assert_eq!(fixture.script.generations.len(), 4);
         assert_eq!(CHAT, format!("cron-{SCHEDULE}"));
     }
 }
