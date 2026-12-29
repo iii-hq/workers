@@ -300,10 +300,64 @@ describe('lastReplies', () => {
       says('e_t1_2_assistant:0'),
       asks('c'),
       says('e_t2_1_assistant:0'),
+      asks('d'),
+      does('e_t2_2_assistant:0'),
     ]
     expect(lines(chat)).toEqual([
       'e_t1_2_assistant:0: c1',
-      'e_t2_1_assistant:0: ',
+      'e_t2_1_assistant:0: e_t2_2_assistant:0',
+    ])
+  })
+
+  it('takes what woke the agent for a new turn', () => {
+    const woken = {
+      id: 'e_idem_cc_wake_1',
+      role: 'system',
+      kind: 'notice',
+      content: 'The build is done.',
+      createdAt: 1,
+    } as Message
+    const chat = [asks('a'), does('c1'), says('cc_msg_1'), woken, does('c2')]
+    expect(lines([...chat, says('cc_msg_2')])).toEqual([
+      'cc_msg_1: c1',
+      'cc_msg_2: c2',
+    ])
+  })
+
+  it('gives no turn the files of another one', () => {
+    const over = (id: string) =>
+      ({ id, role: 'system', content: '', createdAt: 1 }) as Message
+    // Stopped without a word.
+    expect(
+      lines([asks('a'), does('c1'), over('x_stopped'), asks('b'), says('two')]),
+    ).toEqual(['two: '])
+    // Tried again, without a message.
+    expect(
+      lines([
+        asks('a'),
+        does('e_t1_1_assistant:1'),
+        says('e_t1_2_assistant:0'),
+        does('e_t2_1_assistant:1'),
+        says('e_t2_2_assistant:0'),
+      ]),
+    ).toEqual([
+      'e_t1_2_assistant:0: e_t1_1_assistant:1',
+      'e_t2_2_assistant:0: e_t2_1_assistant:1',
+    ])
+  })
+
+  it('has none under a note while the agent goes on after a message', () => {
+    const note = { ...says('e_t1_1_assistant:0'), stopReason: 'function_call' }
+    const chat = [asks('a'), note as Message, does('e_t1_1_assistant:1')]
+    expect(lines([...chat, asks('b')], true)).toEqual([])
+  })
+
+  it('keeps the one of a finished answer during `/compact`', () => {
+    const done = { ...says('e_t1_1_assistant:0'), stopReason: 'end' } as Message
+    const chat = [asks('a'), done]
+    expect(lines(chat, true)).toEqual([])
+    expect(lines([...chat, asks('c', { command: true })], true)).toEqual([
+      'e_t1_1_assistant:0: ',
     ])
   })
 
