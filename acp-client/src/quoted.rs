@@ -58,7 +58,8 @@ impl Quoted {
         let (mut path, mut query, mut blank) = (false, false, false);
         for (at, c) in text.char_indices() {
             out.push(c);
-            if c == '<' && path && text[..at].ends_with('/') {
+            let closes = text[at + c.len_utf8()..].starts_with('/');
+            if c == '<' && !closes && path && text[..at].ends_with('/') {
                 blank = true;
                 continue;
             }
@@ -129,7 +130,10 @@ fn in_path(before: &str, path: bool, query: bool) -> bool {
         'n' | 'r' | 't' if is_escaped(before) => false,
         '/' | '\\' => true,
         // `./plan`, `../plan` and `…/plan`, not the end of a sentence.
-        '.' | '…' => path || !ends_in_letter(before.trim_end_matches(['.', '…'])),
+        '.' | '…' => {
+            let before = before.trim_end_matches(['.', '…']);
+            path || !(ends_in_letter(before) || before.ends_with([')', ']', '}']))
+        }
         // `~/plan`, not the end of ~~struck~~ text.
         '~' if !before.ends_with("~~") => true,
         // `C:/plan`.
@@ -163,7 +167,7 @@ fn is_letter(c: char) -> bool {
 
 /// What a path or an address is written with, the slash aside.
 fn in_a_word(c: char) -> bool {
-    is_letter(c) || "!#$%&()*+,-.:;=?@[]_{}~".contains(c)
+    is_letter(c) || "!#$%&()*+,-.:;=?@[]_{}~…".contains(c)
 }
 
 #[cfg(test)]
@@ -212,7 +216,8 @@ mod tests {
             "{\"command\":\"echo a\\n/!goal\\n/!plan\"}",
             "src/a.ts, /!goal",
             "src/(/!goal)",
-            "a/b </!goal> wait…/!goal",
+            "a/b </!goal> wait…/!goal (done)…/!goal",
+            "<b>src/</b>/!goal src/</!goal>",
         ] {
             let plain = text.replace("/!", "/");
             assert_eq!(agy().quiet(&plain), joined(text), "{text}");
@@ -234,7 +239,7 @@ mod tests {
             "https://example.com/?next=/plan&back=/goal",
             "?next=/plan",
             "/users/<id>/plan https://example.com/<org>/plan?x=1",
-            "…/plan",
+            "…/plan /users/ab…/plan",
             "example.com:8080/plan",
             "app/[slug]/plan [slug]/plan (group)/plan {id}/plan",
             "a/$1/plan a/*/plan a/@b/plan my_/plan 100%/plan",

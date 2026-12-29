@@ -140,30 +140,61 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
 }
 
 /// The person's own words go as they are, and the chat keeps nothing of it,
-/// also where the agent quotes what it got.
+/// also where the agent quotes what it got. A command that an earlier session
+/// listed counts before the new one lists any.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_command_in_the_earlier_messages_is_only_a_word_to_antigravity() {
-    for (name, sent) in [("agy", "User: /\u{2060}goal"), ("other", "User: /goal")] {
+    let thought = |text: &str| json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}});
+    let quotes = json!({"prompts": [{"updates": [
+        {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "review"}]},
+        {"sessionUpdate": "session_info_update", "title": "Why /\u{2060}goal"},
+        thought("They wrote /\u{2060}goal once"),
+        msg("You wrote /"),
+        msg("\u{2060}goal."),
+    ]}]});
+    for (name, first, second) in [
+        (
+            "agy",
+            "User: /\u{2060}goal /review",
+            "User: /\u{2060}goal /\u{2060}review",
+        ),
+        ("other", "User: /goal /review", "User: /goal /review"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join(name);
         std::os::unix::fs::symlink(support::fake_agent::BIN, &program).unwrap();
-        let quotes = json!({"prompts": [{"updates": [msg("You wrote /"), msg("\u{2060}goal.")]}]});
-        let s = boot(quotes, json!({"command": program}), fast_run()).await;
-        s.host
-            .answer(RENDER, json!({"text": "User: /goal", "omitted": null}));
-        s.turn("s1", "t1", says_text("then /goal on"))
-            .await
-            .unwrap();
-        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
-        assert_eq!(
-            prompts(&s),
-            [json!([ctx(sent), ctx("then /goal on")])],
-            "{name}"
+        let s = boot(quotes.clone(), json!({"command": program}), fast_run()).await;
+        s.host.answer(
+            RENDER,
+            json!({"text": "User: /goal /review", "omitted": null}),
         );
-        let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
-        assert!(transcript.contains("You wrote /goal."), "{transcript}");
-        assert!(!transcript.contains('\u{2060}'), "{transcript}");
+        for (session, turn, sent) in [("s1", "t1", first), ("s2", "t2", second)] {
+            let message = says_text("then /goal on");
+            s.turn(session, turn, message).await.unwrap();
+            assert_eq!(s.completed(session, turn).await["status"], "completed");
+            assert_eq!(
+                prompts(&s).last().unwrap(),
+                &json!([ctx(sent), ctx("then /goal on")]),
+                "{name}"
+            );
+            let transcript = serde_json::to_string(&s.host.transcript(session)).unwrap();
+            for kept in ["You wrote /goal.", "They wrote /goal once"] {
+                assert!(transcript.contains(kept), "{transcript}");
+            }
+            assert!(!transcript.contains('\u{2060}'), "{transcript}");
+            eventually("the chat's name", || async {
+                let named = json!({"session_id": session, "title": "Why /goal"});
+                let calls = s.host.calls();
+                (calls.iter()).any(|(id, p)| id == "harness::agent-named" && *p == named)
+            })
+            .await;
+            eventually("the list is kept", || async {
+                let cache = s.manager.cache("fake").await;
+                cache.is_some_and(|c| c.available_commands.is_some_and(|l| !l.is_empty()))
+            })
+            .await;
+        }
     }
 }
 
