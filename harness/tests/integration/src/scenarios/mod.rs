@@ -51,6 +51,7 @@ mod reseed_parked_message;
 mod router_midstream_terminal_error;
 mod schedule_in_other_harness;
 mod schedule_waits_for_limit;
+mod schedule_waits_for_sign_in;
 mod set_description_ends_turn;
 mod side_chat_same_prefix;
 mod spawn_reuse_guard;
@@ -129,6 +130,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         quiet_schedule::scenario(),
         schedule_in_other_harness::scenario(),
         schedule_waits_for_limit::scenario(),
+        schedule_waits_for_sign_in::scenario(),
         set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
         spawn_reuse_guard::scenario(),
@@ -163,7 +165,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 70);
+        assert_eq!(fixtures.len(), 71);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

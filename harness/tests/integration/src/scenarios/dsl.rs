@@ -872,6 +872,8 @@ pub(super) struct Request {
     /// context-manager's summariser call (`router::chat` from
     /// `context::compact`), not a turn step: it carries no request id.
     summary: bool,
+    /// The request names no provider.
+    no_provider: bool,
     turn_steps: Option<Vec<u64>>,
     system_prompt: Option<JsonMatcherV1>,
     messages: Option<JsonMatcherV1>,
@@ -884,6 +886,7 @@ impl Request {
         Self {
             turn_request: false,
             summary: false,
+            no_provider: false,
             turn_steps: None,
             system_prompt: None,
             messages: None,
@@ -928,6 +931,13 @@ impl Request {
             }),
             ..Self::new()
         }
+    }
+
+    /// A send that names a model and no provider leaves the choice to the
+    /// router: a schedule's in a chat of its own, for instance.
+    pub(super) fn without_provider(mut self) -> Self {
+        self.no_provider = true;
+        self
     }
 
     pub(super) fn turn_request_step(self, step: u64) -> Self {
@@ -1079,7 +1089,11 @@ impl Request {
                 }
             },
             model: exact(json!(model.id)),
-            provider: exact(json!(model.provider)),
+            provider: if self.no_provider {
+                JsonMatcherV1::Absent
+            } else {
+                exact(json!(model.provider))
+            },
             system_prompt: self
                 .system_prompt
                 .expect("system prompt matcher is required"),
@@ -2025,7 +2039,8 @@ fn truncated_function_call_frames(
 
 fn error_kind_code(kind: ErrorKind) -> &'static str {
     match kind {
-        ErrorKind::AuthExpired => "auth_expired",
+        // As the router says it: the harness knows a sign-in by its code.
+        ErrorKind::AuthExpired => "router/provider_auth_expired",
         ErrorKind::RateLimited => "rate_limited",
         ErrorKind::ContextOverflow => "context_overflow",
         ErrorKind::Transient => "transient",
