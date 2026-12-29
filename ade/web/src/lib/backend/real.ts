@@ -395,34 +395,35 @@ function realWatchApprovals(
         ? undefined
         : opts.sessionId
       const waiting = new Map<string, PendingApprovalRecord>()
-      const emitPending = (record: PendingApprovalRecord) => {
-        if (!matcher(record)) return
-        if (!acceptPendingApprovalRevision(seenPending, record)) return
+      /** Whether it is news: another one, or a later stage of it. */
+      const emitPending = (record: PendingApprovalRecord): boolean => {
+        if (!matcher(record)) return false
+        if (!acceptPendingApprovalRevision(seenPending, record)) return false
         waiting.set(pendingApprovalKey(record), record)
         emit({ kind: 'approval-created', record })
+        return true
       }
       const settled = (key: string) => {
         waiting.delete(key)
         seenPending.delete(key)
       }
       // What an event told during a read is newer than the read's answer.
-      const reads = new Set<Set<string>>()
-      const heard = (key: string) => {
-        for (const told of reads) told.add(key)
-      }
+      const reads = new Set<Map<string, 'asked' | 'answered'>>()
 
       const offEvents = startApprovalEventsSubscription(
         client,
         subscriptionSessionId,
         {
           onCreated: (record) => {
-            heard(pendingApprovalKey(record))
-            emitPending(record)
+            // One that was known already says nothing new.
+            if (!emitPending(record)) return
+            for (const told of reads)
+              told.set(pendingApprovalKey(record), 'asked')
           },
           onResolved: (event) => {
             if (matcher(event)) {
               const key = pendingApprovalKey(event)
-              heard(key)
+              for (const told of reads) told.set(key, 'answered')
               settled(key)
               emit({ kind: 'approval-resolved', event })
             }
@@ -433,15 +434,21 @@ function realWatchApprovals(
         // Only what waited before the read: one that comes in during it is
         // not in the answer yet.
         const before = [...waiting]
-        const told = new Set<string>()
+        const told = new Map<string, 'asked' | 'answered'>()
         reads.add(told)
         try {
           const records = await listPendingApprovals(
             client,
             subscriptionSessionId,
             (page) => {
-              for (const record of page)
-                if (!told.has(pendingApprovalKey(record))) emitPending(record)
+              for (const record of page) {
+                const key = pendingApprovalKey(record)
+                const shown = waiting.get(key)
+                const isOld =
+                  told.get(key) === 'answered' ||
+                  (shown && shown.pending_at > record.pending_at)
+                if (!isOld) emitPending(record)
+              }
             },
           )
           if (disposed) return
