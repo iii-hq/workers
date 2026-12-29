@@ -1,0 +1,115 @@
+//! The chat list needs the time before a quiet run, even on a first visit.
+//! Only cron knows which answer was quiet. Leave the transcript and the
+//! session's own clock alone.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::bus::{Bus, Outgoing};
+
+pub(crate) async fn read(bus: &dyn Bus, session_id: &str, timeout: Duration) -> Option<Value> {
+    let request = json!({ "session_id": session_id });
+    let reply = bus
+        .call(Outgoing::new("session::get", request, timeout))
+        .await
+        .ok()?;
+    if reply.is_null() {
+        return Some(Value::Null); // A new chat.
+    }
+    reply
+        .get("meta")
+        .filter(|meta| meta["session_id"] == session_id)
+        .cloned()
+}
+
+fn mark(before: &Value, after: &Value, messages: &[Value]) -> Option<Value> {
+    let schedule = after["metadata"]["cron_schedule"].as_str()?;
+    if after["status"] != "done" || after["status_reason"] == "stopped" {
+        return None;
+    }
+    let through = after["updated_at"].as_i64()?;
+    let created = after["created_at"].as_i64()?;
+    let (previous, count) = if before.is_null() {
+        (created, 0)
+    } else {
+        if before["metadata"]["cron_schedule"] != schedule
+            || before["created_at"] != created
+            || before["status"] == "working"
+        {
+            return None;
+        }
+        let updated = before["updated_at"].as_i64()?;
+        let quiet = &before["metadata"]["cron_quiet"];
+        let previous = if quiet["through"] == updated && before["status"] == "done" {
+            quiet["previous"].as_i64()?
+        } else {
+            updated
+        };
+        (previous, before["message_count"].as_u64()?)
+    };
+    // The last user message was our prompt (answered checked that). If
+    // someone wrote between the first read and the send, keep their place.
+    let prompt = messages
+        .iter()
+        .rposition(|m| m["message"]["role"] == "user")?;
+    let added = messages[prompt..]
+        .iter()
+        .filter(|m| m["message"].is_object())
+        .count();
+    if after["message_count"].as_u64()?.checked_sub(count)? != added as u64
+        || previous < created
+        || previous > through
+    {
+        return None;
+    }
+    Some(json!({ "previous": previous, "through": through }))
+}
+
+pub(crate) async fn remember(
+    bus: &dyn Bus,
+    before: &Value,
+    after: &Value,
+    messages: &[Value],
+    timeout: Duration,
+) {
+    if let Some(mark) = mark(before, after, messages) {
+        let patch = json!({
+            "session_id": after["session_id"],
+            "set": { "cron_quiet": mark },
+            "touch": false,
+        });
+        // A later message makes the mark stale, even if the patch lands last.
+        let _ = bus
+            .call(Outgoing::new("session::patch-meta", patch, timeout))
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_and_repeated_quiet_runs_keep_the_last_real_activity() {
+        let messages = [
+            json!({"message":{"role":"user"}}),
+            json!({"message":{"role":"assistant"}}),
+        ];
+        let mut chat = json!({
+            "created_at": 1, "updated_at": 5, "status": "done", "message_count": 2,
+            "metadata": { "cron_schedule": "s" }
+        });
+        let first = mark(&Value::Null, &chat, &messages).unwrap();
+        assert_eq!(first, json!({"previous":1, "through":5}));
+        chat["metadata"]["cron_quiet"] = first;
+        let mut next = chat.clone();
+        next["updated_at"] = json!(10);
+        next["message_count"] = json!(4);
+        assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 1);
+        chat["updated_at"] = json!(7);
+        assert_eq!(mark(&chat, &next, &messages).unwrap()["previous"], 7);
+        next["message_count"] = json!(5);
+        assert!(mark(&chat, &next, &messages).is_none());
+    }
+}

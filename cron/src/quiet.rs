@@ -6,6 +6,8 @@
 //! what happened. Any other answer is a finding, the sentence with something
 //! around it included: one message too many is better than a lost one.
 
+pub(crate) mod row;
+
 use serde_json::Value;
 
 const SAID: &str = "Nothing to report.";

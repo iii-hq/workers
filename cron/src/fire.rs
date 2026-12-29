@@ -392,6 +392,11 @@ impl Firing<'_> {
                 request["options"]["agent"] = json!(profile);
             }
         }
+        let before = if agent.quiet {
+            quiet::row::read(bus, &session_id, within(LAST_LOOK_TIMEOUT)).await
+        } else {
+            None
+        };
         let mut patience = within(SEND_TIMEOUT);
         // The engine counts in milliseconds.
         if patience.as_millis() == 0 {
@@ -466,6 +471,7 @@ impl Firing<'_> {
                             &sent,
                             &prompt,
                             time.waited,
+                            before.as_ref(),
                         )
                         .await =>
                 {
@@ -620,6 +626,7 @@ async fn found_nothing(
     sent: &Value,
     prompt: &str,
     waited: bool,
+    before: Option<&Value>,
 ) -> bool {
     let turn = &sent["turn_id"];
     if !turn.is_string() || sent["queued"] == true || sent["merged"] == true {
@@ -635,13 +642,27 @@ async fn found_nothing(
     if !its_own || ended(&status) != Some(Outcome::Ok) || !alone || !whole {
         return false;
     }
+    // Read the session clock before the answer: a later message must never
+    // be included in the time we say was quiet.
+    let after = if before.is_some() {
+        quiet::row::read(bus, session_id, LAST_LOOK_TIMEOUT).await
+    } else {
+        None
+    };
     // As far back as it goes: another harness writes each step on its own.
     let request = json!({ "session_id": session_id, "limit": 500, "include_image_data": false });
     let call = Outgoing::new(MESSAGES_FN, request, LAST_LOOK_TIMEOUT);
     let chat = bus.call(call).await.unwrap_or_default();
-    let messages = chat["messages"].as_array();
-    messages.is_some_and(|messages| quiet::answered(messages, prompt))
-        && nobody_below_worked(bus, session_id, began).await
+    let Some(messages) = chat["messages"].as_array() else {
+        return false;
+    };
+    if !quiet::answered(messages, prompt) || !nobody_below_worked(bus, session_id, began).await {
+        return false;
+    }
+    if let (Some(before), Some(after)) = (before, after) {
+        quiet::row::remember(bus, before, &after, messages, LAST_LOOK_TIMEOUT).await;
+    }
+    true
 }
 
 /// Whether no sub-agent of the chat worked since the run `began`. One of any
@@ -1030,6 +1051,18 @@ mod tests {
                 let state = &call.payload["state"];
                 let asks = self.asks.iter().filter(|ask| ask["state"] == *state);
                 Ok(json!({ "entries": asks.collect::<Vec<_>>() }))
+            } else if call.function_id == "session::get" {
+                let sent = self
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.function_id == HARNESS_SEND_FN);
+                Ok(json!({ "meta": {
+                    "session_id": call.payload["session_id"], "metadata": { "cron_schedule": "s1" },
+                    "status": "done", "created_at": 1, "updated_at": if sent { 30 } else { 10 },
+                    "message_count": if sent { 2 + self.after.len() } else { 1 },
+                } }))
             } else if call.function_id == MESSAGES_FN {
                 let sent = self.sent()["message"].clone();
                 let mut messages = vec![says("user", sent.as_str().unwrap())];
@@ -1310,6 +1343,26 @@ mod tests {
                 let harness = answering(json!({}), &done, after);
                 let outcome_of = run(&harness, &quietly(schedule.clone())).await;
                 assert_eq!(outcome_of, outcome, "{:?}", harness.after);
+                let patches: Vec<_> = harness
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|call| call.function_id == "session::patch-meta")
+                    .map(|call| call.payload.clone())
+                    .collect();
+                if outcome == Outcome::Quiet {
+                    assert_eq!(
+                        patches,
+                        [json!({
+                            "session_id": harness.sent()["session_id"],
+                            "set": { "cron_quiet": { "previous": 10, "through": 30 } },
+                            "touch": false,
+                        })]
+                    );
+                } else {
+                    assert!(patches.is_empty());
+                }
                 let sent = harness.sent();
                 let prompt = sent["message"].as_str().unwrap();
                 assert!(
