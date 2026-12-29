@@ -9,6 +9,12 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **A project can have an icon of its own:** an emoji, a symbol or one or two
+  letters in the project's colour, a picture (PNG, JPEG or WebP, up to 48 KB),
+  or only the coloured folder, set with `harness::projects::update { icon }`;
+  `{ kind: "none" }` leaves it to the client again. `harness::projects::list`
+  answers it, a picture by its `version` only, and `icon_kinds`; the new,
+  internal `harness::projects::icon` answers the picture.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

@@ -55,6 +55,10 @@ struct Cli {
     /// says so.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+
+    /// Print the notices of the others' code in this program, and end.
+    #[arg(long)]
+    notice: bool,
 }
 
 /// Host/port of a ws(s):// engine URL, for the pre-connect probe. `None` when
@@ -179,6 +183,12 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.notice {
+        print!("{}", include_str!("../NOTICE"));
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -189,7 +199,6 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     raise_nofile_limit();
 
-    let cli = Cli::parse();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
     probe_engine_reachable(&cli.url);
 
@@ -651,6 +660,32 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
             .description(
                 "Console-only: one bounded byte range of a file, base64 (at most 4 MiB raw per \
                  call), so a page can stream a large image without one oversized frame.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+    {
+        let st = state.clone();
+        let icons = std::sync::Arc::new(functions::workspace_icon::IconCache::default());
+        iii.register_function(
+            "shell::workspace::icon",
+            RegisterFunction::new_async(
+                move |req: functions::workspace_icon::WorkspaceIconRequest| {
+                    let (st, icons) = (st.clone(), icons.clone());
+                    telemetry::record_call("shell::workspace::icon", async move {
+                        let cfg = { st.runtime.read().await.config.clone() };
+                        functions::workspace_icon::handle_icon(req, cfg, icons)
+                            .await
+                            .map_err(|_| Error::Handler("a folder didn't answer in time".into()))
+                    })
+                },
+            )
+            .description(
+                "Console-only: the icon a project has in its own repository (a favicon, an app \
+                 icon, or the one its index.html names), from the first of its `folders` that \
+                 has one. Returns { version, data, path }, `data` as a data URL, all null when \
+                 there is none; `data` is null too when `version` is the caller's. An error \
+                 when a folder didn't answer in time.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
