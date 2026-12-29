@@ -126,7 +126,9 @@ it('writes, changes the text and steps through every version, and never touches 
 
 it('sends no earlier text along for another kind, another place or another note', async () => {
   const places = ['channel:#design']
-  const { asked, button, click, set, field, choice } = await show(() => ({ text: 'Private', model: 'a::tiny' }), { places })
+  const { asked, button, click, set, field, choice } = await show(() => ({ text: 'Private', model: 'a::tiny' }), {
+    places,
+  })
   await set(field('-note'), 'private')
   await click('Generate')
   expect(button('Try again')).toBeDefined()

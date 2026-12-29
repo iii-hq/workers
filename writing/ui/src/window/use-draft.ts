@@ -32,7 +32,11 @@ export function useDraft(iii: Pick<ExtensionIii, 'call'>, request: Request) {
     setError(null)
     setSaid('')
     try {
-      const draft = await write(iii, request, change && shown?.text.trim() ? { previous: shown.text, change } : undefined)
+      const draft = await write(
+        iii,
+        request,
+        change && shown?.text.trim() ? { previous: shown.text, change } : undefined,
+      )
       if (asked.current !== mine) return
       setVersions((current) => written(current, { ...draft, from: request }))
       setSaid(`Written by ${draft.model}`)
