@@ -704,13 +704,28 @@ async function showNow(stream) {
   }
 }
 
-function waitForIce(pc, ms) {
+/**
+ * This machine's addresses, for the offer. All of them are there within a few
+ * milliseconds; Chromium takes another tenth of a second for its TCP ones,
+ * which only dial out and so are of no use between two peers. Without a
+ * server to ask, the offer goes when no more come for `ICE_QUIET_MS`.
+ */
+const ICE_QUIET_MS = 30
+
+function waitForIce(pc, ms, servers) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve()
   return new Promise((resolve) => {
     const done = () => {
       if (pc.iceGatheringState === 'complete') resolve()
     }
+    let quiet
     pc.addEventListener('icegatheringstatechange', done)
+    if (!servers) {
+      pc.addEventListener('icecandidate', () => {
+        clearTimeout(quiet)
+        quiet = setTimeout(resolve, ICE_QUIET_MS)
+      })
+    }
     setTimeout(resolve, ms)
   })
 }
@@ -835,7 +850,7 @@ async function openStream(options) {
     await transceiver.sender.setParameters(params).catch(() => {})
     stream.bitrates = { startKbps, minKbps, maxKbps }
     await pc.setLocalDescription(await pc.createOffer())
-    await waitForIce(pc, 1500)
+    await waitForIce(pc, 1500, iceServers.length > 0)
     return {
       sdp: pc.localDescription.sdp,
       frame_width: size.width,

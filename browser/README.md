@@ -1437,6 +1437,10 @@ keep the video path close to a local window:
   paints, or once a second, so a page at rest kept a new viewer waiting up to
   that second. The track goes off and on the sender when the connection is
   up, which asks the capture for a frame.
+  The offer does not wait for the addresses only TCP would use, and a tab
+  that sleeps is shown (and sized) while its page loads. On one machine the
+  first frame is there 0.3 to 0.4 s after `browser::stream::start`, 1.0 to
+  1.7 s after it wakes a tab.
 - **No lock-in after a long scroll.** Once a region has repainted steadily
   for about a second (a held scroll), Chromium's tab capture keeps only
   frames that repaint that region, and for 250 ms after it stops drops every

@@ -586,6 +586,11 @@ async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>,
     sessions.activate(id).await.map_err(handler_err)
 }
 
+/// The same for a viewer, who does not wait for the page to load.
+async fn get_session_to_watch(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    sessions.activate_to_watch(id).await.map_err(handler_err)
+}
+
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
     sessions.tab(id).ok_or_else(|| {
@@ -3100,7 +3105,10 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: resize::ResizeInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = match req.fit {
+                    Some(true) => get_session_to_watch(&sx, &req.session_id).await?,
+                    _ => get_session(&sx, &req.session_id).await?,
+                };
                 ensure_writable(&session, "browser::resize")?;
                 session.touch();
                 let width = resize::clamp(req.width);
@@ -3994,7 +4002,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
                 // Register the viewer as a screencast consumer; the CDP
@@ -4062,7 +4070,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let request = req.request().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = get_session_to_watch(&sx, &req.session_id).await?;
                 sx.stream_start(&session, &request)
                     .await
                     .map_err(handler_err)

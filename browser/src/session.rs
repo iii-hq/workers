@@ -2464,9 +2464,28 @@ impl Sessions {
     /// The live session for a tab, opening its page again if it sleeps.
     /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
+        let (session, loading) = self.reopen(id).await?;
+        // The caller is about to act on the page: give the load the default
+        // navigation budget before handing the tab over.
+        if loading {
+            let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
+            let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
+        }
+        Ok(session)
+    }
+
+    /// `activate` for one who watches: the page is shown, and sized, while it
+    /// loads.
+    pub async fn activate_to_watch(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
+        self.reopen(id).await.map(|(session, _)| session)
+    }
+
+    /// The live session of a tab, and whether its page is loading because the
+    /// tab slept.
+    async fn reopen(self: &Arc<Self>, id: &str) -> Result<(Arc<Session>, bool), String> {
         if let Some(session) = self.get(id) {
             session.touch();
-            return Ok(session);
+            return Ok((session, false));
         }
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
@@ -2479,18 +2498,13 @@ impl Sessions {
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
         let session = self.wake(&tab, None).await?;
+        let mut loading = false;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
-            let navigation = session.navigate(&url).await;
+            loading = matches!(session.navigate(&url).await, Ok(None));
             let _ = session.take_navigation_error();
-            // The caller is about to act on the page: give the load the
-            // default navigation budget before handing the tab over.
-            if matches!(navigation, Ok(None)) {
-                let wait = std::time::Duration::from_millis(self.config.load().default_timeout_ms);
-                let _ = tokio::time::timeout(wait, session.page.wait_for_navigation()).await;
-            }
         }
-        Ok(session)
+        Ok((session, loading))
     }
 
     /// Open the page for `tab` in the shared browser (launching it if needed)
