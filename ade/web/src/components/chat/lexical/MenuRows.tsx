@@ -35,7 +35,13 @@ export function MenuRows(props: MenuRowsProps) {
  * Of hundreds of rows those near the view, and the highlighted one wherever it
  * is: the editor names it to a screen reader.
  */
-function LongRows({ count, rowHeight, active, keyOf, children }: MenuRowsProps) {
+function LongRows({
+  count,
+  rowHeight,
+  active,
+  keyOf,
+  children,
+}: MenuRowsProps) {
   const ref = useRef<HTMLDivElement>(null)
   const list = useVirtualizer<HTMLElement, HTMLDivElement>({
     count,

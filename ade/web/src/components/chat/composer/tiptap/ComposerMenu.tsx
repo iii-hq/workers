@@ -240,53 +240,55 @@ export function ComposerMenu({
           keyOf={(index) => items[index].key}
         >
           {(index, of) => {
-          const item = items[index]
-          const header =
-            item.section && item.section.key !== items[index - 1]?.section?.key
-              ? item.section
-              : null
-          return (
-            <>
-              {header ? (
+            const item = items[index]
+            const header =
+              item.section &&
+              item.section.key !== items[index - 1]?.section?.key
+                ? item.section
+                : null
+            return (
+              <>
+                {header ? (
+                  <div
+                    role="presentation"
+                    className={cn(
+                      'mx-1 flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-ink-faint',
+                      index > 0 && 'mt-1 border-t border-border',
+                    )}
+                  >
+                    {header.icon}
+                    <span className="truncate">{header.label}</span>
+                  </div>
+                ) : null}
                 <div
-                  role="presentation"
+                  role="option"
+                  id={`${listId}-${index}`}
+                  tabIndex={-1}
+                  aria-selected={index === active}
+                  aria-disabled={item.disabled || undefined}
+                  aria-posinset={of && index + 1}
+                  aria-setsize={of}
+                  // A menu that opens under a resting pointer keeps its row.
+                  onMouseMove={({ movementX, movementY }) => {
+                    if (index !== active && (movementX || movementY))
+                      moveTo(item)
+                  }}
+                  onMouseDown={(event) => {
+                    // The caret stays in the draft.
+                    event.preventDefault()
+                    pick(item)
+                  }}
                   className={cn(
-                    'mx-1 flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-ink-faint',
-                    index > 0 && 'mt-1 border-t border-border',
+                    'mx-1 flex h-control-md cursor-pointer items-center gap-2 rounded-sm px-2',
+                    index === active && 'bg-surface-hover',
+                    item.disabled && 'cursor-default opacity-60',
                   )}
                 >
-                  {header.icon}
-                  <span className="truncate">{header.label}</span>
+                  {item.row}
                 </div>
-              ) : null}
-              <div
-                role="option"
-                id={`${listId}-${index}`}
-                tabIndex={-1}
-                aria-selected={index === active}
-                aria-disabled={item.disabled || undefined}
-                aria-posinset={of && index + 1}
-                aria-setsize={of}
-                // A menu that opens under a resting pointer keeps its row.
-                onMouseMove={({ movementX, movementY }) => {
-                  if (index !== active && (movementX || movementY)) moveTo(item)
-                }}
-                onMouseDown={(event) => {
-                  // The caret stays in the draft.
-                  event.preventDefault()
-                  pick(item)
-                }}
-                className={cn(
-                  'mx-1 flex h-control-md cursor-pointer items-center gap-2 rounded-sm px-2',
-                  index === active && 'bg-surface-hover',
-                  item.disabled && 'cursor-default opacity-60',
-                )}
-              >
-                {item.row}
-              </div>
-            </>
-          )
-        }}
+              </>
+            )
+          }}
         </MenuRows>
       </div>
       {note ? (
