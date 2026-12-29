@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::after::{self, Tied};
 use crate::agents::{self, AgentList};
 use crate::board::{
     self, ActivityFilter, BoardContext, CommentFilter, CreateCommentInput, CreateTicketInput,
@@ -189,6 +190,9 @@ pub struct TicketCreateInput {
     /// What done means: one line each, something that can be checked ("Refuses a wrong signature").
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Tickets it comes after (uuid or key), at most 10, of any project. It only informs: nothing is held back.
+    #[serde(default)]
+    pub after: Option<Vec<String>>,
     /// Who is making the change. Defaults to `user`.
     #[serde(default)]
     pub actor: Option<String>,
@@ -350,6 +354,15 @@ pub struct TicketUpdateInput {
     /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
+    /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Prefer add_after / remove_after: they edit the ones it has when the write runs. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
+    #[serde(default)]
+    pub after: Option<Vec<String>>,
+    /// Tickets (uuid or key) to put at the end of the ones it comes after, refused as `after` refuses them; one already there is skipped. Applied after `after` and `remove_after`.
+    #[serde(default)]
+    pub add_after: Option<Vec<String>>,
+    /// Tickets (uuid or key) it comes after no more, deleted ones too; one that isn't in the list is skipped, one that names no ticket is refused. Applied after `after`, before `add_after`.
+    #[serde(default)]
+    pub remove_after: Option<Vec<String>>,
     #[serde(default)]
     pub actor: Option<String>,
     /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
@@ -970,14 +983,7 @@ pub fn views<'a>(
     ids: impl IntoIterator<Item = &'a String>,
 ) -> Vec<TicketView> {
     ids.into_iter()
-        .filter_map(|id| {
-            view_of(
-                board,
-                id,
-                &context.done_status,
-                context.canceled_status.as_deref(),
-            )
-        })
+        .filter_map(|id| view_of(board, id, context))
         .collect()
 }
 
@@ -993,14 +999,9 @@ pub fn ticket_outcome(
     after: Option<Ticket>,
     related: &[String],
 ) -> Outcome<Option<TicketView>> {
-    let view = after.as_ref().map(|ticket| {
-        ticket_view(
-            board,
-            ticket,
-            &context.done_status,
-            context.canceled_status.as_deref(),
-        )
-    });
+    let view = after
+        .as_ref()
+        .map(|ticket| ticket_view(board, ticket, context));
     // Subtasks may be written while the ticket itself stays as it was.
     let tickets = view
         .iter()
@@ -1096,7 +1097,7 @@ pub fn board_view(
                     stage: stages.of(&column.id),
                     tickets: board::page(matching, limit(input.offset), limit(input.limit))
                         .into_iter()
-                        .map(|ticket| row_at(board, ticket, input.compact, moment))
+                        .map(|ticket| row_at(board, ticket, input.compact, &stages, moment))
                         .collect(),
                     total,
                 }
@@ -1158,6 +1159,7 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         milestones: input.milestones,
         due_at: input.due_at,
         criteria: input.criteria,
+        after: input.after,
         actor: input.actor,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
@@ -1188,6 +1190,11 @@ pub struct TicketGetView {
     pub activity_total: u64,
     /// The agent session at work on it now; null when none is.
     pub working: Option<AtWork>,
+    /// The tickets that come after this one, by number, at most 50.
+    pub waited_by: Vec<Tied>,
+    /// How many there are, only when `waited_by` has not all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_by_total: Option<u64>,
 }
 
 /// Non-comment activity entries `kanban::ticket::get` returns (the newest).
@@ -1237,6 +1244,25 @@ pub fn bound_for_get(mut view: TicketView) -> TicketGetView {
         view,
         activity_total,
         working: None,
+        waited_by: Vec::new(),
+        waited_by_total: None,
+    }
+}
+
+/// What `kanban::ticket::get` answers: pure, so it is testable without an engine.
+pub fn ticket_get_view(
+    board: &Board,
+    ticket: &Ticket,
+    config: &KanbanConfig,
+    moment: &Moment,
+) -> TicketGetView {
+    let context = BoardContext::from(config);
+    let (waited_by, total) = after::waited_by(board, ticket, &context.stages());
+    TicketGetView {
+        working: moment.on(&ticket.id).map(AtWork::from),
+        waited_by_total: (total > waited_by.len()).then_some(total as u64),
+        waited_by,
+        ..bound_for_get(ticket_view(board, ticket, &context))
     }
 }
 
@@ -1244,17 +1270,8 @@ async fn ticket_get(ctx: Arc<Ctx>, input: TicketGetInput) -> Result<TicketGetVie
     let config = config_snapshot(&ctx.config);
     let board = read(&ctx).await?;
     let ticket = board::find_ticket(&board, &input.id).ok_or_else(|| not_found(&input.id))?;
-    let view = ticket_view(
-        &board,
-        ticket,
-        &config.done_status,
-        config.canceled_status.as_deref(),
-    );
     let moment = moment(&ctx, &board, &config, None)?;
-    Ok(TicketGetView {
-        working: moment.on(&ticket.id).map(AtWork::from),
-        ..bound_for_get(view)
-    })
+    Ok(ticket_get_view(&board, ticket, &config, &moment))
 }
 
 /// Why `kanban::ticket::lookup` refuses `input` (`invalid_request`): no keys, or more than
@@ -1427,7 +1444,7 @@ pub fn ticket_list_view(
     let total = matching.len() as u64;
     let tickets: Vec<TicketRow> = board::page(matching, limit(input.offset), limit(input.limit))
         .into_iter()
-        .map(|ticket| row_at(board, ticket, input.compact, moment))
+        .map(|ticket| row_at(board, ticket, input.compact, &stages, moment))
         .collect();
     Ok(TicketList {
         count: tickets.len() as u64,
@@ -1449,10 +1466,11 @@ async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLi
     let board = read(&ctx).await?;
     let (mentions, mentioned_by) = board::ticket_links(&board, &input.id, &config.id_prefix)
         .ok_or_else(|| not_found(&input.id))?;
+    let stages = config.stages();
     let rows = |tickets: Vec<&Ticket>| -> Vec<TicketRow> {
         tickets
             .into_iter()
-            .map(|ticket| row(&board, ticket, false))
+            .map(|ticket| row(&board, ticket, false, &stages))
             .collect()
     };
     Ok(TicketLinks {
@@ -1481,6 +1499,9 @@ async fn ticket_update(ctx: Arc<Ctx>, input: TicketUpdateInput) -> Result<Ticket
         add_subtasks: input.add_subtasks,
         due_at: input.due_at,
         criteria: input.criteria,
+        after: input.after,
+        add_after: input.add_after,
+        remove_after: input.remove_after,
     };
     let actor = input
         .actor
@@ -1596,12 +1617,7 @@ pub(crate) async fn comment_create(
     let outcome = apply(&ctx, "comment.created", |board, context, at| {
         Ok(match board::create_comment(board, &create, at)? {
             Some(result) => {
-                let view = ticket_view(
-                    board,
-                    &result.ticket,
-                    &context.done_status,
-                    context.canceled_status.as_deref(),
-                );
+                let view = ticket_view(board, &result.ticket, context);
                 Outcome {
                     result: Some(comment_created(
                         result.comment.clone(),
@@ -1809,12 +1825,13 @@ async fn release_ship(ctx: Arc<Ctx>, input: ReleaseShipInput) -> Result<ShipResu
     let outcome = apply(&ctx, "ticket.updated", |board, context, at| {
         let (release, moved) =
             plan::ship_release(board, &input.id, input.move_open_to.clone(), context, at)?;
+        let stages = context.stages();
         Ok(Outcome {
             result: ShipResult {
                 release,
                 moved: moved
                     .iter()
-                    .map(|id| row(board, &board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false, &stages))
                     .collect(),
             },
             tickets: views(board, context, &moved),
@@ -1875,6 +1892,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
         let planned = plan::plan_convert(board, &convert)?;
         let buckets = planned.buckets(board);
         let converted = plan::apply_convert(board, &planned, &convert, context, at);
+        let stages = context.stages();
         Ok(Outcome {
             tickets: views(board, context, &converted.changed),
             result: ConvertResult {
@@ -1884,7 +1902,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
                 tickets: converted
                     .changed
                     .iter()
-                    .map(|id| row(board, &board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false, &stages))
                     .collect(),
             },
             comment: None,
@@ -2043,19 +2061,19 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         ctx,
         "kanban::overview::get",
         "See how the projects are going",
-        "Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone. Give zone, the person's timezone, so that days are theirs.",
+        "Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone and what each comes after. Give zone, the person's timezone, so that days are theirs.",
         overview::overview_get,
     );
     register(
         ctx,
         "kanban::ticket::create",
-        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, or give it a due date (due_at, YYYY-MM-DD).",
+        "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, give it a due date (due_at, YYYY-MM-DD), or say which tickets it comes after (after): that only informs, nothing is held back.",
         said(ticket_create),
     );
     register(
         ctx,
         "kanban::ticket::get",
-        "Read one ticket with its comments and activity, its parent, its live subtasks and their progress. The activity is bounded to keep the result small: every comment.created entry plus the newest 50 other entries (activity_total says how many exist), and a changed text longer than 200 chars (a description edit) is cut to a prefix ending in [truncated, N chars; ...]. kanban::activity::list returns the full history and the full text. The id accepts the internal uuid or the human-readable key.",
+        "Read one ticket with its comments and activity, its parent, its live subtasks and their progress, the tickets it comes after (after) and the ones that come after it (waited_by), each with done: true when nobody waits for it any more. The activity is bounded to keep the result small: every comment.created entry plus the newest 50 other entries (activity_total says how many exist), and a changed text longer than 200 chars (a description edit) is cut to a prefix ending in [truncated, N chars; ...]. kanban::activity::list returns the full history and the full text. The id accepts the internal uuid or the human-readable key.",
         ticket_get,
     );
     register(
@@ -2079,7 +2097,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::update",
-        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
+        "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
         said(ticket_update),
     );
     register(
@@ -2097,7 +2115,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::ticket::restore",
-        "Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each). Restoring a ticket that is not deleted changes nothing.",
+        "Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each), and a ticket it came after that was put after it meanwhile leaves its list. Restoring a ticket that is not deleted changes nothing.",
         ticket_restore,
     );
     register_titled(
