@@ -54,12 +54,7 @@ function cut(value, depth) {
       return keep ? cut(item, depth + 1) : null
     })
   }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, field]) => [
-      key,
-      value.type === 'image' && key === 'data' ? '' : cut(field, depth + 1),
-    ]),
-  )
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, cut(field, depth + 1)]))
 }
 
 /** Also when a part of it does, as in `{ job: { exit_code: 1 } }`. */
@@ -79,7 +74,7 @@ export function briefOf({ content, details }) {
   const bytes = sizeOf(content, details)
   if (bytes <= WHOLE_UP_TO || anyFailed(details)) return null
   if (typeof details?.status === 'string' && Array.from(details.status).length > 2 * LINE_CHARS) return null
-  if (hasPicture(details, 0)) return null
+  if (content.some((block) => hasPicture(block, 0)) || hasPicture(details, 0)) return null
   const brief = {
     bytes,
     content: content.map((block) => cut(block, 0)),

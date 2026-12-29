@@ -32,7 +32,7 @@ pub struct ResultBrief {
     /// JSON bytes of the whole `content` and `details`.
     pub bytes: usize,
     /// The result's `content`: a text over 320 characters is its first line,
-    /// `…` and its last line; an image has no `data`.
+    /// `…` and its last line. Pictures travel whole.
     pub content: Vec<Value>,
     /// The result's `details`, texts cut in the same way. A list keeps its
     /// length: past the first 20 items only failed ones are kept, the others
@@ -67,6 +67,7 @@ pub(crate) fn of(message: &AgentMessage) -> Option<ResultBrief> {
         || failed(&details)
         || parts.is_some_and(|parts| parts.values().any(failed))
         || status.is_some_and(|text| text.chars().nth(2 * LINE_CHARS).is_some())
+        || content.iter().any(|block| has_picture(block, 0))
         || has_picture(&details, 0)
     {
         return None;
@@ -109,7 +110,6 @@ fn failed(value: &Value) -> bool {
 }
 
 /// A batch can carry pictures inside its results, even past the list cut.
-/// Unlike content blocks, these have no separate attachment to fetch.
 fn has_picture(value: &Value, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
@@ -145,18 +145,12 @@ fn cut(value: &Value, depth: usize) -> Value {
             });
             Value::Array(kept.collect())
         }
-        Value::Object(fields) => {
-            let image = fields.get("type").and_then(Value::as_str) == Some("image");
-            let kept = fields.iter().map(|(key, field)| {
-                let field = if image && key == "data" {
-                    Value::String(String::new())
-                } else {
-                    cut(field, depth + 1)
-                };
-                (key.clone(), field)
-            });
-            Value::Object(kept.collect::<Map<_, _>>())
-        }
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, field)| (key.clone(), cut(field, depth + 1)))
+                .collect::<Map<_, _>>(),
+        ),
         Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
     }
 }
@@ -264,14 +258,15 @@ mod tests {
     }
 
     #[test]
-    fn an_image_has_no_bytes_and_a_text_without_lines_only_its_start() {
-        let brief = brief(result(
-            json!([{ "type": "image", "data": "A".repeat(9_000), "mime": "image/png" }]),
-            json!({ "copy": "👋".repeat(1_000) }),
-        ))
-        .expect("a brief");
-        assert_eq!(brief.content[0]["type"], "image");
-        assert_eq!(brief.content[0]["data"], "");
+    fn pictures_in_content_travel_whole() {
+        let image = json!({ "type": "image", "data": "A".repeat(9_000), "mime": "image/png" });
+        assert_eq!(brief(result(json!([image]), Value::Null)), None);
+    }
+
+    #[test]
+    fn a_text_without_lines_keeps_its_start() {
+        let details = json!({ "copy": "👋".repeat(1_000) });
+        let brief = brief(result(json!([]), details)).expect("a brief");
         assert_eq!(brief.details["copy"], format!("{}…", "👋".repeat(160)));
     }
 

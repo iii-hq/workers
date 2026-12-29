@@ -387,8 +387,8 @@ as `session::on-message-updated`, with that filter too.
 
 A window that shows a result as one closed row doesn't need 200 kB of output
 for it. `session::on-result-brief` is sent for every function result, appended
-or changed. Failed results stay whole, as do results with a picture inside
-`details` (for example, in a batch) or a `details.status` too long to keep
+or changed. Failed results stay whole, as do results with a picture in
+`content` or `details` (including batches) or a `details.status` too long to keep
 verbatim. Other results over 2 kB that fit in half the space have empty
 `content`, null `details` and `elided: true`, and a `brief` with
 both cut down (texts to their first and last line, lists to their first items,
