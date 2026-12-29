@@ -1902,6 +1902,11 @@ fn returned_world() -> Store {
     world
 }
 
+/// S is long, and its last answer and the provider's cache are hours ago.
+fn gone_cold(store: &mut Store) {
+    store.put("harness_context", S, snapshot(S, 216_000, 0, 916_000));
+}
+
 async fn send_back(stack: &Stack, compact_first: Option<bool>) {
     let mut options = json!({});
     if let Some(on) = compact_first {
@@ -2496,6 +2501,7 @@ async fn a_returning_message_takes_the_summary_written_ahead() {
         let mut turn = turn_record(&store, S);
         turn["status"] = json!("completed");
         store.put("harness_turn", S, turn);
+        gone_cold(&mut store);
     }
     send_back(&stack, Some(true)).await;
     stack.run(S, 0).await;
