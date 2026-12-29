@@ -195,9 +195,9 @@ Record per line, discriminated by `type`:
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
   update; the superseded ones go when the file is trimmed.
-- **Trims.** After an append, a file holding at least 16 MiB of superseded
-  lines, and more of them than live ones, is rewritten without them in the
-  background, one file at a time. The live lines go to
+- **Trims.** After an append, or once its index is read from it, a file holding
+  at least 16 MiB of superseded lines, and more of them than live ones, is
+  rewritten without them in the background, one file at a time. The live lines go to
   `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
   meanwhile are copied after them, and the file is renamed into place under
   the lock. All but the last few lines are synced before the rename, those
@@ -570,8 +570,10 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **A file is trimmed only after an append** (§5.2): a large one nobody
-  writes to again keeps its superseded lines until it is deleted.
+- **A file nobody opens keeps its superseded lines** (§5.2). A file is trimmed
+  after an append or a read of its transcript, and passed over while another
+  trim runs. `session::search` reads every transcript it has no text of, so
+  the first searches after a start reach most files.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.

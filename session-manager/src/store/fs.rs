@@ -1618,6 +1618,7 @@ impl FsStore {
             }
             if cache.evictions(session_id) == evictions {
                 cache.insert(session_id, replayed);
+                self.trim_if_worth(&mut cache, session_id);
                 return Ok(cache);
             }
         }
@@ -1714,15 +1715,20 @@ impl FsStore {
         Ok(())
     }
 
-    /// Apply the record just appended at `loc` to the cache, and start a
-    /// [`Trim`] when the file is worth it. Here the file is known to end in
-    /// a whole line.
+    /// Apply the record just appended at `loc` to the cache.
     fn applied(&self, cache: &mut Cache, session_id: &str, record: Record, loc: Loc) {
         let session = cache.session(session_id);
         session.unread_lines |= loc.offset != session.next_line;
         session.apply(record, loc);
-        let end = session.next_line;
         cache.wrote(session_id);
+        self.trim_if_worth(cache, session_id);
+    }
+
+    /// Start a [`Trim`] of a session just read or written when its file is
+    /// worth it. A chat nobody writes to again, a finished sub-agent's say, is
+    /// trimmed the next time it is read whole, by a search at the latest.
+    fn trim_if_worth(&self, cache: &mut Cache, session_id: &str) {
+        let end = cache.session(session_id).next_line;
         if !cache.worth_trimming(session_id, end) {
             return;
         }
@@ -4859,6 +4865,31 @@ mod tests {
             assert_eq!(trimmed.permissions().mode() & 0o777, 0o600);
         }
         assert!(!path.with_extension("jsonl.trim").exists());
+    }
+
+    // Prevents: a finished sub-agent's file, which nobody writes to again,
+    // keeping its superseded lines for good.
+    #[tokio::test]
+    async fn a_mostly_dead_file_is_trimmed_when_it_is_only_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        bloat(&store).await;
+        let path = store.file_path("s_1");
+        let before = readable(&store).await;
+        let size = std::fs::metadata(&path).unwrap().len();
+
+        let restarted = FsStore::new(dir.path()).unwrap();
+        restarted.lock().trim_min_dead = 5_000;
+        restarted.list_metas().await.unwrap();
+        assert!(!restarted.lock().trimming, "a listing reads no transcript");
+        assert_eq!(readable(&restarted).await, before);
+        trim_finished(&restarted).await;
+
+        assert_eq!(restarted.lock().rewrites("s_1"), 1);
+        assert_eq!(readable(&restarted).await, before);
+        assert!(std::fs::metadata(&path).unwrap().len() * 3 < size);
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert_eq!(readable(&fresh).await, before);
     }
 
     // Prevents: a line written while a trim runs being lost, or having to
