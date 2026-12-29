@@ -58,7 +58,9 @@ jobs:
           shared-key: worker-acp-client
           save-if: 'false'
           workspaces: acp-client -> target
-      - name: Stub the embedded page
-        run: mkdir -p acp-client/ui/dist && touch acp-client/ui/dist/page.js acp-client/ui/dist/styles.css
+      - name: Stub the embedded page and Cursor's adapter
+        run: |
+          mkdir -p acp-client/ui/dist acp-client/cursor/dist
+          touch acp-client/ui/dist/page.js acp-client/ui/dist/styles.css acp-client/cursor/dist/adapter.mjs
       - name: Who is asked, and what runs
         run: acp-client/tests/real-agents.sh ${{ matrix.versions }}
