@@ -163,8 +163,9 @@ impl WorkerConfig {
     }
 
     /// The ids the proxy calls with a session's payload or context
-    /// (middleware, auth function, registration hooks): a pinned session
-    /// must not host them.
+    /// (middleware, auth function, registration hooks): no session may host
+    /// them. The engine cannot refuse them: to it the proxy's connections are
+    /// trusted workers.
     pub fn called_ids(&self) -> [Option<&str>; 4] {
         [
             self.middleware_function_id.as_deref(),
@@ -568,6 +569,25 @@ mod tests {
                 .get("session_max_age_ms")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn direct_calls_only_is_off_unless_set() {
+        let off = WorkerConfig::from_json(&json!({})).unwrap();
+        assert!(!off.rbac.direct_calls_only);
+        // The default writes no key: nothing changes for a stored entry.
+        assert!(
+            WorkerConfig::default().to_seed_json()["rbac"]
+                .get("direct_calls_only")
+                .is_none()
+        );
+        let on =
+            WorkerConfig::from_json(&json!({ "rbac": { "direct_calls_only": true } })).unwrap();
+        assert!(on.rbac.direct_calls_only);
+        assert_eq!(WorkerConfig::from_json(&on.to_json()).unwrap(), on);
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["definitions"]["RbacConfig"]["properties"]["direct_calls_only"];
+        assert_eq!(prop["type"], "boolean", "{prop}");
     }
 
     #[test]
