@@ -412,7 +412,7 @@ mod tests {
         let before = open_store(&fx);
         let id = save(&before, ID).await;
         before.once_take(&id, Some("ide"), None).await.unwrap();
-        // A store of its own, whose timer nothing has woken yet.
+        // A store of its own, whose timer has nothing to wait for yet.
         let store = Arc::new(open_store(&fx));
         store.erase_on_time().await;
         let mode = |bits| {
