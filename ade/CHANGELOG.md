@@ -132,6 +132,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- A footnote's number in a reply leads to the note and back again, and a link to
+  a heading leads to the heading. Each of them opened a second console in a new
+  tab.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

@@ -54,6 +54,7 @@ import {
   markdownFileLinkError,
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
+import { fragmentTarget, rehypeHeadingIds } from '@/lib/markdown-fragments'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -387,6 +388,19 @@ function MarkdownLink({
   )
 }
 
+/** A footnote, its way back, or a heading: a place in this text, not a page. */
+function goToPlaceInText(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const link = event.currentTarget
+  const target = fragmentTarget(link, link.getAttribute('href') ?? '')
+  if (!target) return
+  // The keyboard and a screen reader go on from there too.
+  if (target.tabIndex < 0) target.tabIndex = -1
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'center' })
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
 function LinkTarget({
@@ -394,6 +408,7 @@ function LinkTarget({
   className,
   children,
   title,
+  ...rest
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
   const storage = href ? parseStorageLink(href) : null
@@ -421,6 +436,19 @@ function LinkTarget({
       >
         {children}
       </FileReferenceButton>
+    )
+  }
+  if (href?.startsWith('#')) {
+    return (
+      <a
+        href={href}
+        className={cn(linkClassName, className)}
+        title={title}
+        {...rest}
+        onClick={goToPlaceInText}
+      >
+        {children}
+      </a>
     )
   }
   return (
@@ -1054,7 +1082,7 @@ function remarkListValues() {
 }
 
 const remarkPlugins = [remarkGfm, remarkListValues]
-const rehypePlugins = [rehypeFnMention]
+const rehypePlugins = [rehypeHeadingIds, rehypeFnMention]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
