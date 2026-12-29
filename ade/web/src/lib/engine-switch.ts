@@ -455,7 +455,9 @@ export async function switchEngine(
   }
   // Found now and not pinned: remember where its project runs.
   if (saved && !saved.namespace && result.namespace) {
-    upsertSavedEngine({ ...saved, namespace: result.namespace })
+    // Read again: another tab may have changed it while the check ran.
+    const kept = loadSavedEngines().find((e) => e.id === saved.id)
+    if (kept) upsertSavedEngine({ ...kept, namespace: result.namespace })
   }
   const previous = bootEngineId()
   if (!setActiveEngine(target.id)) {
