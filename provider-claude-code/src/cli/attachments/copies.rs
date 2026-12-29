@@ -371,6 +371,7 @@ mod tests {
                     entry_id: "e1".into(),
                     turn_id: "t1".into(),
                     text: None,
+                    typed: None,
                     held: false,
                 })
             },

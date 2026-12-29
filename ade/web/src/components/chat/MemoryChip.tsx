@@ -33,6 +33,10 @@ interface MemoryChipProps {
   }
 }
 
+/** Whether the chip has something to say: a reply can be fed nothing. */
+export const hasMemoryChip = (memory: MemoryChipProps['memory'] | undefined) =>
+  memory !== undefined && (memory.memories > 0 || Boolean(memory.rules))
+
 export type MemoryLoad =
   | { state: 'idle' | 'loading' | 'error' }
   | { state: 'done'; memories: MemoryItem[] }
