@@ -79,8 +79,10 @@ pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it i
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
-     when its agent found nothing to report, and skipped_by when somebody asked to skip it, waited_for: 'limit' when its model was at its \
-     usage limit (count fires, until the last one); its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     when its agent found nothing to report, skipped_by when somebody asked to skip it, and \
+     waited_for when its model could not work (count fires, until the last one): 'limit' at its \
+     usage limit, 'provider_away' when its provider did not answer, 'signed_out' when nobody was \
+     signed in there; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
