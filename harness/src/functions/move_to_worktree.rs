@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::harnesses::{Route, resolve_route};
+use super::harnesses::{ForeignTarget, Route, resolve_route};
 use super::observe::{error_result, ok_result};
 use super::projects::is_root;
 use crate::call::ResultData;
@@ -107,10 +107,11 @@ async fn handle(
              can give it a worktree with options.isolation \"worktree\"",
         ));
     }
-    let ours = chat.harness == super::harnesses::III;
-    let at = match ours {
-        true => here(deps, session_id).await?,
-        false => elsewhere(deps, session_id).await?,
+    let (route, _) = resolve_route(deps, None, Some(session_id)).await?;
+    let ours = matches!(route, Route::Iii);
+    let at = match route {
+        Route::Iii => here(deps, session_id).await?,
+        Route::Foreign(target) => elsewhere(deps, session_id, target).await?,
     };
     let Some(folder) = at.folder.as_deref() else {
         return Err(refused("it works in no folder"));
@@ -185,14 +186,17 @@ async fn here(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
     })
 }
 
-async fn elsewhere(deps: &Deps, session_id: &str) -> Result<At, HarnessError> {
+async fn elsewhere(
+    deps: &Deps,
+    session_id: &str,
+    target: ForeignTarget,
+) -> Result<At, HarnessError> {
     let turn = super::ext_turn::get_record(deps, session_id).await?;
     let Some(turn) = turn.filter(|turn| !turn.status.is_terminal()) else {
         return Err(refused(NO_TURN));
     };
-    let (route, _) = resolve_route(deps, None, Some(session_id)).await?;
-    if !matches!(route, Route::Foreign(target) if target.follows_folder) {
-        let name = turn.name;
+    if !target.follows_folder {
+        let name = target.name;
         return Err(refused(format!("{name} stays in the folder it started in")));
     }
     Ok(At {
