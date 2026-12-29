@@ -67,6 +67,19 @@ export function useKeptMessages(options: KeptMessagesOptions): void {
 }
 
 const storedId = (a: Attachment) => a.attachmentId ?? a.id
+/** Whether `stored` can be `file`: the session tidies a name, and numbers one it has. */
+function isStoredAs(stored: Attachment, file: Attachment): boolean {
+  const plain = (name: string) => name.normalize('NFC').trim().toLowerCase()
+  const [name, had] = [plain(stored.name), plain(file.name)]
+  const dot = had.lastIndexOf('.')
+  const [stem, end] = dot > 0 ? [had.slice(0, dot), had.slice(dot)] : [had, '']
+  const number =
+    name.startsWith(`${stem}-`) && name.endsWith(end)
+      ? name.slice(stem.length + 1, name.length - end.length)
+      : ''
+  return stored.size === file.size && (name === had || /^\d+$/.test(number))
+}
+
 /**
  * What a draft lacks of a message or an edit. Its words are there when that was noted, or
  * when they stand in a paragraph of their own, as they are put back: short ones can stand
@@ -86,7 +99,7 @@ export function missingFromDraft(
   const attachments = copy.attachments.map((a) => {
     const at = has.has(storedId(a))
       ? -1
-      : others.findIndex((b) => b.name === a.name && b.size === a.size)
+      : others.findIndex((b) => isStoredAs(b, a))
     const stored = at < 0 ? a : others.splice(at, 1)[0]
     return { ...a, id: storedId(stored) }
   })

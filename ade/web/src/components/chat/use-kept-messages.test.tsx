@@ -127,7 +127,8 @@ it('one whose words the draft has only brings what is missing of its files', asy
   ]
   draft = {
     text: 'And the plums, please',
-    attachments: [{ ...plan, id: 'stored' }],
+    // The chat had a plan.pdf before.
+    attachments: [{ ...plan, id: 'stored', name: 'plan-2.pdf' }],
   }
   await open()
   expect(steps.filter((step) => step.startsWith('back'))).toEqual(['back: |b'])
