@@ -3828,6 +3828,8 @@ export function useConversations(
 
   const createNew = useCallback(
     (draft?: { text: string; title?: string }) => {
+      // A chat picked before that is still being read must not come back.
+      pendingSelectIdRef.current = null
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.
