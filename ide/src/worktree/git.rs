@@ -107,11 +107,17 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     };
     let mut child = cmd.spawn().map_err(failed)?;
     let pid = child.id();
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let stdout = Pipe::read(child.stdout.take(), ANSWER);
     let stderr = Pipe::read(child.stderr.take(), PART);
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             kill_group(pid);
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
             // Where there are no groups, at least git itself.
             let _ = child.start_kill();
             let _ = child.wait().await;

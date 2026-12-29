@@ -16,6 +16,12 @@ const FOLDER: &str = "that is a folder on this computer: open it instead of clon
 /// These have a repository at `<owner>/<name>`, and its pages below that.
 const OWNER_AND_NAME: [&str; 3] = ["github.com", "bitbucket.org", "codeberg.org"];
 
+/// These have the same repositories with `www.` in front, and however large the
+/// letters of a path are.
+fn is_known(host: &str) -> bool {
+    host == "gitlab.com" || OWNER_AND_NAME.contains(&host)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Form {
     Https,
@@ -125,7 +131,8 @@ impl Address {
         // Clone addresses have no query: where there is one, it is a key.
         let login = !url.username().is_empty() || url.password().is_some() || url.query().is_some();
         let host = url.host_str().ok_or_else(|| refuse(NONE))?;
-        let host = host.strip_prefix("www.").unwrap_or(host);
+        let bare = host.strip_prefix("www.").filter(|bare| is_known(bare));
+        let host = bare.unwrap_or(host);
         let mut parts: Vec<&str> = url
             .path()
             .split('/')
@@ -223,8 +230,16 @@ impl Address {
 
     /// The same repository, whichever way it is reached.
     pub fn same_as(&self, other: &Self) -> bool {
-        let id = |address: &Self| (lower(&address.host), lower(repository_path(&address.path)));
-        id(self) == id(other)
+        let host = lower(&self.host);
+        let path = |address: &Self| match repository_path(&address.path) {
+            path if is_known(&host) => lower(path),
+            path => path.to_string(),
+        };
+        // Two ports are two servers, but https and ssh always have two.
+        let port = |address: &Self| address.port.or((!address.is_https()).then_some(22));
+        host == lower(&other.host)
+            && path(self) == path(other)
+            && (self.is_https() != other.is_https() || port(self) == port(other))
     }
 }
 
@@ -444,5 +459,21 @@ mod tests {
             "https://github.com/acme/web",
             "https://gitlab.com/acme/web"
         ));
+        // A server of one's own can tell more of them apart.
+        assert!(same(
+            "https://git.test/team/app",
+            "ssh://git@git.test:2222/team/app.git"
+        ));
+        assert!(same(
+            "ssh://git@git.test:22/team/app",
+            "git@git.test:team/app"
+        ));
+        for other in [
+            "https://git.test/Team/app",
+            "https://git.test:8443/team/app",
+            "https://www.git.test/team/app",
+        ] {
+            assert!(!same("https://git.test/team/app", other), "{other}");
+        }
     }
 }

@@ -42,20 +42,35 @@ impl Clones {
             let long_ago = now_ms().saturating_sub(REMEMBERED_MS);
             let old = record.status.ended_at.is_some_and(|at| at < long_ago);
             if old && record.made.is_none() {
-                note::forget(dir, &id);
+                if let Err(error) = note::forget(dir, &id) {
+                    tracing::warn!(%id, %error, "the note of an old clone could not be deleted");
+                }
                 continue;
             }
             if record.status.state.is_active() {
+                // Without the lock another worker can still be at it.
                 let _held = match note::lock(dir, &id) {
+                    Ok(held) => held,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         busy = true;
                         continue;
                     }
-                    held => held,
+                    Err(error) => {
+                        tracing::warn!(%id, %error, "whether a clone still runs cannot be told");
+                        continue;
+                    }
                 };
-                note::ended_without_us(&mut record);
-                if let Err(error) = note::save(dir, &record) {
-                    tracing::warn!(%id, %error, "how a clone ended could not be noted");
+                // It can have ended since the notes were read.
+                let Ok(now) = note::one(dir, &id) else {
+                    note::unlock(dir, &id);
+                    continue;
+                };
+                record = now;
+                if record.status.state.is_active() {
+                    note::ended_without_us(&mut record);
+                    if let Err(error) = note::save(dir, &record) {
+                        tracing::warn!(%id, %error, "how a clone ended could not be noted");
+                    }
                 }
                 note::unlock(dir, &id);
             }
