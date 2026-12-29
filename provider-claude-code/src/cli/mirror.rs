@@ -304,9 +304,7 @@ impl Worker {
         if m["model"] == "<synthetic>" {
             return;
         }
-        if self.with(id, |s| slow_in_fast_mode(s, &m["usage"])) == Some(true) {
-            self.notice(id, SLOW).await;
-        }
+        self.tell_slow(id, &m["usage"]);
         let ctx = self.label_ctx(id);
         let (blocks, calls) = map_assistant_blocks(&m["content"], &ctx);
         if blocks.is_empty() {
@@ -875,75 +873,10 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
-/// Said when fast mode is picked and Claude answers at normal speed. Why it
-/// does is not in the transcript, only in Claude Code's own window.
-const SLOW: &str = "Fast mode is picked, but Claude answers at normal speed. Fast mode needs \
-                    usage credits, a model that has it, and an organization that allows it; \
-                    it also pauses after a rate limit.";
-
-/// Whether the reply with this `usage` is the first at normal speed since fast
-/// mode was picked. Claude Code goes on without a word then. A `fastMode` in
-/// the person's settings says nothing here: not every model has it.
-fn slow_in_fast_mode(s: &mut crate::cli::sess::Sess, usage: &Value) -> bool {
-    let picked = |l: &crate::cli::sess::Launch| l.options.picked.fast_mode == Some(true);
-    if !s.launch.as_ref().is_some_and(picked) {
-        s.slow_said = false;
-        return false;
-    }
-    match usage["speed"].as_str() {
-        Some("fast") => {
-            s.slow_said = false;
-            false
-        }
-        Some("standard") => !std::mem::replace(&mut s.slow_said, true),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::worker::tests_support;
-
-    // Prevents: a person who picked fast mode, and pays for it, never told
-    // that Claude Code runs without it.
-    #[tokio::test]
-    async fn fast_mode_that_does_not_run_is_said_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let w = tests_support::worker(dir.path());
-        tests_support::record_calls(&w);
-        w.world()
-            .sessions
-            .insert("s1".into(), crate::cli::sess::Sess::new("s1", "/tmp"));
-        let start = |options: Value| {
-            let launch = json!({
-                "version": 1, "hooks": false, "stream": false, "model": "claude-opus-5-5",
-                "effort": null, "options": options,
-            });
-            w.with("s1", |s| s.launch = serde_json::from_value(launch).unwrap());
-        };
-        let said = async |speed: &str| {
-            let before = tests_support::notices(&w).len();
-            let line = json!({ "type": "assistant", "message": {
-                "id": "m1", "role": "assistant", "model": "claude-opus-5-5",
-                "content": [{ "type": "text", "text": "Rye." }], "usage": { "speed": speed },
-            } });
-            w.on_assistant("s1", &line).await;
-            tests_support::notices(&w)[before..].to_vec()
-        };
-        // Nobody asked for it.
-        start(json!({}));
-        assert!(said("standard").await.is_empty());
-        start(json!({ "own": { "fast_mode": true } }));
-        assert!(said("standard").await.is_empty());
-
-        start(json!({ "picked": { "fast_mode": true } }));
-        assert_eq!(said("standard").await, [SLOW]);
-        assert!(said("standard").await.is_empty());
-        // It ran, and stops again.
-        assert!(said("fast").await.is_empty());
-        assert_eq!(said("standard").await, [SLOW]);
-    }
 
     fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
         let mut s = crate::cli::sess::Sess::new("s1", "/tmp");

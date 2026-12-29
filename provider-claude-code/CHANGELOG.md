@@ -28,9 +28,10 @@
   option the model does not have is ignored and an effort it does not have is
   lowered, and the conversation says so; any other wrong value fails the turn.
   An agent's sub-agent cannot turn on Ultracode or fast mode this way.
-- **The conversation says when fast mode does not run.** Claude Code answers at
-  normal speed without a word when there are no usage credits, the organization
-  does not allow it, or it pauses after a rate limit.
+- **The conversation says when fast mode does not run, and why.** Claude Code
+  answers at normal speed without a word when there are no usage credits, the
+  organization does not allow it, or it pauses after a rate limit. The worker
+  asks it for the reason, without a request to a model.
 - **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
   settings, for that conversation. Before, Claude Code ran at the variable's.
 

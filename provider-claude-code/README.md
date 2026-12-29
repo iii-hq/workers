@@ -287,11 +287,12 @@ What the Chat gets:
   have fails the turn. On Opus 5, `xhigh` and `max` need thinking: without it
   they run at `high`, and the conversation says so. Fast mode is paid from
   usage credits on a subscription, and Claude Code may turn it off (no credits,
-  or your organization does not allow it): the conversation says so
-  when Claude answers at normal speed all the same. An agent's sub-agent never gets
-  Ultracode or fast mode by a pick: Ultracode starts sub-agents without a limit
-  and, in auto mode, workflows without asking. An `ultracode` or `fastMode` in
-  your own `settings.json` counts there as in any session.
+  or your organization does not allow it): the conversation says so once
+  when Claude answers at normal speed all the same, with the reason Claude Code
+  gives when it is asked. An agent's sub-agent never gets Ultracode or fast mode
+  by a pick: Ultracode starts sub-agents without a limit and, in auto mode,
+  workflows without asking. An `ultracode` or `fastMode` in your own
+  `settings.json` counts there as in any session.
 - **What is typed is the message.** Control characters never reach the
   terminal, and neither do the characters nobody sees that Claude Code takes
   out by itself, such as the marks around a phone number copied on a phone:
