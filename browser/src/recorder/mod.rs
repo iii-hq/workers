@@ -149,7 +149,7 @@ impl Recording {
         let film = library.film_path(&id);
         let (encoding, mut feed) = ffmpeg
             .encode(plan.format, size, &film, encoded.clone())
-            .inspect_err(|_| library.cancel(&id))?;
+            .inspect_err(|_| library.forget(&id))?;
         if !plan.incognito {
             let (library, id, picture) = (library.clone(), id.clone(), picture.clone());
             tokio::task::spawn_blocking(move || {
@@ -265,16 +265,18 @@ fn place_of(path: &Path) -> Result<PathBuf, String> {
 pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
     let mut given = PathBuf::from(path.trim());
     if !given.is_absolute() {
+        let whole = std::env::current_dir().unwrap_or_default().join(&given);
         return Err(format!(
-            "the path '{path}' is not absolute; give the whole path, or leave `path` out to \
-             keep the recording in the worker"
+            "the path '{path}' is not absolute; pass a whole one, such as '{}', or leave `path` \
+             out to keep the recording in the worker",
+            whole.display()
         ));
     }
     if given.is_symlink() {
         // The file it leads to is the one to replace, not the link.
-        given = given
-            .canonicalize()
-            .map_err(|e| format!("'{path}' is a link that leads nowhere: {e}"))?;
+        given = given.canonicalize().map_err(|e| {
+            format!("'{path}' is a link that leads nowhere ({e}); pass the path of the file")
+        })?;
     }
     let place = place_of(&given)?;
     if library
@@ -289,18 +291,29 @@ pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
         );
     }
     if given.is_dir() {
-        return Err(format!("'{}' is a folder", given.display()));
+        return Err(format!(
+            "'{}' is a folder; pass the path of a file in it",
+            given.display()
+        ));
     }
     if given.exists() {
         if !given.is_file() {
-            return Err(format!("'{}' is not a file", given.display()));
+            return Err(format!(
+                "'{}' is not a file; pass the path of one",
+                given.display()
+            ));
         }
         // It is replaced at the end, and a file that is protected is not to
         // be replaced.
         std::fs::OpenOptions::new()
             .write(true)
             .open(&given)
-            .map_err(|e| format!("cannot replace '{}': {e}", given.display()))?;
+            .map_err(|e| {
+                format!(
+                    "cannot replace '{}': {e}; pass another path",
+                    given.display()
+                )
+            })?;
     }
     let probe = given.with_file_name(format!(
         ".browser-recording-{}.probe",
@@ -310,7 +323,12 @@ pub fn check_path(path: &str, library: &Library) -> Result<PathBuf, String> {
         .write(true)
         .create_new(true)
         .open(&probe)
-        .map_err(|e| format!("cannot write next to '{}': {e}", given.display()))?;
+        .map_err(|e| {
+            format!(
+                "cannot write next to '{}': {e}; pass a path in another folder",
+                given.display()
+            )
+        })?;
     let _ = std::fs::remove_file(probe);
     Ok(given)
 }

@@ -92,11 +92,10 @@ async fn send_recording(
     let key = key_of(&info, folder)?;
     let bucket = match bucket.map(str::trim).filter(|bucket| !bucket.is_empty()) {
         Some(bucket) => bucket.to_string(),
-        None => the_bucket(&ask(storage, id, "storage::listBuckets", json!({})).await?)?,
+        None => the_bucket(&ask(storage, "storage::listBuckets", json!({})).await?)?,
     };
     let started = ask(
         storage,
-        id,
         "storage::uploadStart",
         json!({
             "bucket": bucket,
@@ -118,7 +117,6 @@ async fn send_recording(
     } else {
         send(
             storage,
-            id,
             &upload,
             file,
             info.size_bytes,
@@ -150,7 +148,6 @@ async fn send_recording(
 /// Send the whole file and commit it.
 async fn send(
     storage: &dyn Storage,
-    id: &str,
     upload: &str,
     mut file: std::fs::File,
     size: u64,
@@ -176,14 +173,14 @@ async fn send(
             return Err("the recording got shorter while it was being sent".to_string());
         }
         let input = json!({ "upload_id": upload, "offset": offset, "body_base64": body });
-        ask(storage, id, "storage::uploadChunk", input).await?;
+        ask(storage, "storage::uploadChunk", input).await?;
         offset += read;
     }
     let input = json!({
         "upload_id": upload,
         "sha256": STANDARD.encode(hash.finalize()),
     });
-    ask(storage, id, "storage::uploadFinish", input).await
+    ask(storage, "storage::uploadFinish", input).await
 }
 
 /// Work on the disk, and on megabytes at a time, off the async threads.
@@ -195,26 +192,20 @@ async fn on_disk<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
-async fn ask(
-    storage: &dyn Storage,
-    id: &str,
-    function: &str,
-    input: Value,
-) -> Result<Value, String> {
+async fn ask(storage: &dyn Storage, function: &str, input: Value) -> Result<Value, String> {
     storage.call(function, input).await.map_err(|error| {
         if !is_missing(&error) {
             return format!("Storage refused the recording: {error}");
         }
         let absent = function == "storage::listBuckets" || function == "storage::uploadStart";
         if absent {
-            format!(
-                "there is no storage worker on this engine that can take it: add the `storage` \
-                 worker (0.3.0 or later) with a bucket, then keep the recording again. {id} is \
-                 still in the browser worker"
-            )
+            "there is no storage worker on this engine that can take it: add the `storage` \
+             worker (0.3.0 or later) with a bucket, then keep the recording again"
         } else {
-            format!("the storage worker left while it was taking the recording; {id} is still in the browser worker")
+            "the storage worker left while it was taking the recording; keep it again once that \
+             worker is back"
         }
+        .to_string()
     })
 }
 

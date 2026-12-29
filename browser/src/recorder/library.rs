@@ -14,14 +14,14 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
-use super::encoder::{Ffmpeg, Filmed, Format};
+use super::encoder::{Ffmpeg, Filmed, Format, modified_ms};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::events::{Emitter, EventKind, RecordingChange, RecordingChangedEvent};
 use crate::session::now_ms;
@@ -155,7 +155,20 @@ pub struct Running {
 
 struct Entry {
     info: RecordingInfo,
+    /// When the video was written, as its file says.
+    modified_ms: Option<i64>,
+    /// The record on disk says the same.
+    saved: bool,
     running: Option<Running>,
+}
+
+/// `<id>.json`: what every function returns, and what only the worker needs.
+#[derive(Serialize, Deserialize)]
+struct Record<Info> {
+    #[serde(flatten)]
+    info: Info,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video_modified_ms: Option<i64>,
 }
 
 /// The limits of the settings; None is no limit.
@@ -286,12 +299,16 @@ impl Library {
     }
 
     /// Write the record beside its final name, then rename it.
-    fn save(&self, info: &RecordingInfo) -> Result<(), String> {
+    fn save(&self, info: &RecordingInfo, modified_ms: Option<i64>) -> Result<(), String> {
         let path = self.record_path(&info.recording_id);
         let partial = self
             .dir
             .join(format!(".{}.json.partial", info.recording_id));
-        let json = serde_json::to_vec_pretty(info).map_err(|e| e.to_string())?;
+        let record = Record {
+            info,
+            video_modified_ms: modified_ms,
+        };
+        let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
         std::fs::write(&partial, json)
             .and_then(|()| std::fs::rename(&partial, &path))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -317,11 +334,13 @@ impl Library {
                 id.clone(),
                 Entry {
                     info,
+                    modified_ms: None,
+                    saved: true,
                     running: Some(running),
                 },
             );
         }
-        self.save(&info).inspect_err(|_| self.forget(&id))
+        self.save(&info, None).inspect_err(|_| self.forget(&id))
     }
 
     /// Remember how the recording of a tab comes out, for a stop that comes
@@ -354,7 +373,10 @@ impl Library {
             .encode_image(&image)
             .map_err(|e| e.to_string())?;
         std::fs::write(self.poster_path(id), jpeg).map_err(|e| e.to_string())?;
-        if self.update(id, |info| info.has_poster = true).is_err() {
+        if self
+            .update(id, |entry| entry.info.has_poster = true)
+            .is_err()
+        {
             // Gone meanwhile.
             let _ = std::fs::remove_file(self.poster_path(id));
         }
@@ -362,23 +384,24 @@ impl Library {
     }
 
     /// Change a record in memory and on disk, one change at a time. Whether
-    /// the disk took it is returned too.
+    /// the disk took it is returned too; the keeper tries again.
     fn update(
         &self,
         id: &str,
-        change: impl FnOnce(&mut RecordingInfo),
+        change: impl FnOnce(&mut Entry),
     ) -> Result<(RecordingInfo, bool), String> {
         let mut entries = self.entries();
         let entry = entries.get_mut(id).ok_or_else(|| not_found(id))?;
-        change(&mut entry.info);
+        change(entry);
         if entry.info.state != RecordingState::Recording {
             entry.running = None;
         }
-        let saved = self.save(&entry.info);
+        let saved = self.save(&entry.info, entry.modified_ms);
         if let Err(error) = &saved {
             tracing::warn!(recording_id = %id, %error, "recording's record not saved");
         }
-        Ok((entry.info.clone(), saved.is_ok()))
+        entry.saved = saved.is_ok();
+        Ok((entry.info.clone(), entry.saved))
     }
 
     /// Turn the film of `id` into its video. `cut` is why the film ended
@@ -419,28 +442,25 @@ impl Library {
         let Some((path, filmed)) = made else {
             return self.keep_film(ffmpeg, info, note.unwrap_or_default()).await;
         };
-        let change = |info: &mut RecordingInfo| {
-            info.state = match note {
+        let change = |entry: &mut Entry| {
+            entry.info.state = match note {
                 None => RecordingState::Ready,
                 Some(_) => RecordingState::Recovered,
             };
-            info.note = note;
-            self.has_video(info, &path, filmed);
+            entry.info.note = note;
+            self.has_video(entry, &path, filmed);
         };
-        let saved = match self.update(id, change) {
-            Ok((_, saved)) => saved,
-            Err(gone) => {
-                // Deleted while it was being finished.
-                for file in [&film, &path] {
-                    let _ = std::fs::remove_file(file);
-                }
-                return Err(gone);
+        let (made, saved) = self.update(id, change).inspect_err(|_| {
+            // Deleted while it was being finished.
+            for file in [&film, &path] {
+                let _ = std::fs::remove_file(file);
             }
-        };
-        let _ = std::fs::remove_file(&film);
-        if !saved {
-            // The film made room. If not, the next start finds the video.
-            let _ = self.update(id, |_| {});
+        })?;
+        // While the disk does not say so, only its name tells the video from
+        // another file. In our folder that is enough, and the film makes
+        // room; at a path of the caller's the film stays until it does.
+        if saved || made.in_worker {
+            let _ = std::fs::remove_file(&film);
         }
         self.changed(id, &info.session_id, RecordingChange::Finished);
         self.changed.notify_one();
@@ -463,7 +483,6 @@ impl Library {
             return Err(not_found(id));
         }
         if matches!(found, Ok(None)) {
-            let _ = std::fs::remove_file(&film);
             self.forget(id);
             self.changed(id, &info.session_id, RecordingChange::Failed);
             return Err(format!(
@@ -478,18 +497,21 @@ impl Library {
             frames: info.frames,
             duration_ms: 0,
             size_bytes: std::fs::metadata(&film).map(|m| m.len()).unwrap_or(0),
+            modified_ms: None,
         });
-        self.update(id, |info| {
-            info.state = RecordingState::Unfinished;
-            info.note = Some(why);
-            self.has_video(info, &film, filmed);
+        self.update(id, |entry| {
+            entry.info.state = RecordingState::Unfinished;
+            entry.info.note = Some(why);
+            self.has_video(entry, &film, filmed);
         })?;
         self.changed(id, &info.session_id, RecordingChange::Finished);
         self.get(id)
     }
 
     /// What there is to play of a recording, and where.
-    fn has_video(&self, info: &mut RecordingInfo, path: &Path, filmed: Filmed) {
+    fn has_video(&self, entry: &mut Entry, path: &Path, filmed: Filmed) {
+        entry.modified_ms = filmed.modified_ms;
+        let info = &mut entry.info;
         info.in_worker = path.parent() == Some(&self.dir);
         info.path = path.display().to_string();
         info.ended_ms = Some(info.started_ms + filmed.duration_ms as i64);
@@ -505,16 +527,14 @@ impl Library {
         Some((entry.running.is_some(), entry.info.clone()))
     }
 
-    /// A film that never began.
-    pub fn cancel(&self, id: &str) {
-        let _ = std::fs::remove_file(self.film_path(id));
-        self.forget(id);
-    }
-
-    /// Drop the record and the poster, not the video.
-    fn forget(&self, id: &str) {
+    /// Drop the record, the poster and the film, not the video.
+    pub fn forget(&self, id: &str) {
         self.entries().remove(id);
-        for path in [self.record_path(id), self.poster_path(id)] {
+        for path in [
+            self.record_path(id),
+            self.poster_path(id),
+            self.film_path(id),
+        ] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -547,8 +567,9 @@ impl Library {
     }
 
     /// `info` with what is only known when it is asked for.
-    fn shown(&self, mut info: RecordingInfo, running: Option<&Running>) -> RecordingInfo {
-        if let Some(running) = running {
+    fn shown(&self, entry: &Entry) -> RecordingInfo {
+        let mut info = entry.info.clone();
+        if let Some(running) = &entry.running {
             info.duration_ms = running.began.elapsed().as_millis() as i64;
             info.frames = running.encoded.load(Ordering::Relaxed);
             info.size_bytes = std::fs::metadata(self.film_path(&info.recording_id))
@@ -556,7 +577,7 @@ impl Library {
                 .unwrap_or(0);
             return info;
         }
-        info.missing = checked_len(&info).is_err();
+        info.missing = !entry.is_video(std::fs::symlink_metadata(&info.path));
         info.expires_ms = Limits::of(&self.config.load())
             .age_ms
             .filter(|_| info.in_worker)
@@ -571,7 +592,7 @@ impl Library {
             .values()
             .filter(|entry| entry.presentable())
             .filter(|entry| session_id.is_none_or(|id| entry.info.session_id == id))
-            .map(|entry| self.shown(entry.info.clone(), entry.running.as_ref()))
+            .map(|entry| self.shown(entry))
             .collect();
         list.sort_by_key(|info| std::cmp::Reverse(info.started_ms));
         list
@@ -581,7 +602,7 @@ impl Library {
         self.entries()
             .get(id)
             .filter(|entry| entry.presentable())
-            .map(|entry| self.shown(entry.info.clone(), entry.running.as_ref()))
+            .map(|entry| self.shown(entry))
             .ok_or_else(|| not_found(id))
     }
 
@@ -614,12 +635,22 @@ impl Library {
         std::fs::read(self.poster_path(id)).map_err(|e| format!("cannot read the still: {e}"))
     }
 
-    /// The video's file, open for reading.
+    /// The video's file, open for reading, as long as it is still the one
+    /// the worker wrote: an id never leads to something else put at its path.
     pub fn open_video(&self, id: &str) -> Result<(RecordingInfo, std::fs::File), String> {
         let info = self.finished(id)?;
-        checked_len(&info)?;
+        let moved = || format!("the video of {id} is no longer at {}", info.path);
+        if info.missing {
+            return Err(moved());
+        }
         let file = std::fs::File::open(&info.path)
             .map_err(|e| format!("cannot read {}: {e}", info.path))?;
+        // What was opened, not what was at the path a moment ago.
+        let opened = file.metadata();
+        let same = |entry: &Entry| entry.is_video(opened);
+        if !self.entries().get(id).is_some_and(same) {
+            return Err(moved());
+        }
         Ok((info, file))
     }
 
@@ -643,7 +674,7 @@ impl Library {
     /// Remember the copy in Storage. The recording may have been deleted
     /// while it was sent: the copy is no less there.
     pub fn kept(&self, id: &str, kept: KeptCopy) {
-        if let Ok((info, _)) = self.update(id, |info| info.kept = Some(kept)) {
+        if let Ok((info, _)) = self.update(id, |entry| entry.info.kept = Some(kept)) {
             self.changed(id, &info.session_id, RecordingChange::Kept);
         }
     }
@@ -701,6 +732,7 @@ impl Library {
     /// Finish the films a crash cut, and the ones no video could be made of.
     async fn finish_films(&self) {
         let mut films = Vec::new();
+        let mut done = Vec::new();
         {
             let entries = self.entries();
             for entry in entries.values().filter(|entry| entry.running.is_none()) {
@@ -708,12 +740,15 @@ impl Library {
                     RecordingState::Recording | RecordingState::Unfinished => {
                         films.push(entry.info.clone());
                     }
-                    // The worker ended between the video and the end of its
-                    // film.
-                    _ => {
-                        let _ = std::fs::remove_file(self.film_path(&entry.info.recording_id));
-                    }
+                    _ => done.push((entry.info.recording_id.clone(), entry.saved)),
                 }
+            }
+        }
+        for (id, saved) in done {
+            // The worker ended between the video and the end of its film, or
+            // the disk did not take the record.
+            if saved || self.update(&id, |_| {}).is_ok_and(|(_, saved)| saved) {
+                let _ = std::fs::remove_file(self.film_path(&id));
             }
         }
         if films.is_empty() {
@@ -744,7 +779,7 @@ impl Library {
                     tracing::warn!(recording_id = %id, "unfinished recording left alone: its file still grows");
                     continue;
                 }
-                Some("the browser worker ended while it was recording".to_string())
+                Some("the browser worker ended before this recording was finished".to_string())
             };
             match self.develop(&ffmpeg, id, cut).await {
                 Ok(info) if info.state == RecordingState::Unfinished => {
@@ -760,46 +795,29 @@ impl Library {
         }
     }
 
-    /// A record says `recording` and there is no film: the video was made
-    /// and the record could not be written. Find it where it was to go. At a
-    /// path of the caller's, only a file written since can be it.
+    /// A record says `recording` and there is no film: the film made room
+    /// for a record that could not be written. That happens to a video in our
+    /// own folder only, where its name says whose it is.
     async fn find_video(&self, ffmpeg: &Ffmpeg, info: &RecordingInfo) {
         let id = &info.recording_id;
         let own = self.own_path(id, info.format);
-        let asked = PathBuf::from(&info.path);
-        let began = SystemTime::UNIX_EPOCH + Duration::from_millis(info.started_ms.max(0) as u64);
-        let since = |path: &Path| {
-            std::fs::symlink_metadata(path)
-                .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at >= began))
-        };
-        let video = [own.clone(), asked].into_iter().find(|path| {
-            if *path == own {
-                path.exists()
-            } else {
-                since(path)
-            }
-        });
-        let found = match &video {
-            Some(path) => ffmpeg.look(path).await,
-            None => Ok(None),
-        };
-        match (video, found) {
-            (_, Err(error)) => {
+        match ffmpeg.look(&own).await {
+            Err(error) => {
                 tracing::warn!(recording_id = %id, %error, "a recording's video could not be read");
             }
-            (Some(path), Ok(Some(filmed))) => {
-                let _ = self.update(id, |info| {
-                    info.state = RecordingState::Recovered;
-                    info.note = Some(
+            Ok(Some(filmed)) => {
+                let _ = self.update(id, |entry| {
+                    entry.info.state = RecordingState::Recovered;
+                    entry.info.note = Some(
                         "the worker could not write down how the recording ended; the video was \
                          found afterwards"
                             .to_string(),
                     );
-                    self.has_video(info, &path, filmed);
+                    self.has_video(entry, &own, filmed);
                 });
                 self.changed(id, &info.session_id, RecordingChange::Finished);
             }
-            _ => {
+            Ok(None) => {
                 self.forget(id);
                 self.changed(id, &info.session_id, RecordingChange::Failed);
             }
@@ -811,6 +829,19 @@ impl Entry {
     /// Not a film a crash cut and nobody finished yet.
     fn presentable(&self) -> bool {
         self.running.is_some() || self.info.state != RecordingState::Recording
+    }
+
+    /// Whether `file` is the video the worker wrote. In its own folder the
+    /// name and the length say so; at a path of the caller's another one can
+    /// be as long, and was written at another time.
+    fn is_video(&self, file: std::io::Result<std::fs::Metadata>) -> bool {
+        file.is_ok_and(|file| {
+            file.is_file()
+                && file.len() == self.info.size_bytes
+                && (self.info.in_worker
+                    || self.modified_ms.is_none()
+                    || self.modified_ms == modified_ms(&file))
+        })
     }
 }
 
@@ -829,21 +860,6 @@ fn partial_name(id: &str) -> String {
 
 fn not_found(id: &str) -> String {
     format!("no recording '{id}'; browser::recording::list names them")
-}
-
-/// The length of a recording's video, as long as it is still the file the
-/// worker wrote: an id never leads to something else put at its path.
-fn checked_len(info: &RecordingInfo) -> Result<u64, String> {
-    let moved = || {
-        format!(
-            "the video of {} is no longer at {}",
-            info.recording_id, info.path
-        )
-    };
-    let found = std::fs::symlink_metadata(&info.path).map_err(|_| moved())?;
-    (found.is_file() && found.len() == info.size_bytes)
-        .then_some(info.size_bytes)
-        .ok_or_else(moved)
 }
 
 /// The recordings to delete: the ones older than the age limit, then the
@@ -896,11 +912,14 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
         let read = std::fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|raw| {
-                serde_json::from_slice::<RecordingInfo>(&raw).map_err(|e| e.to_string())
+                serde_json::from_slice::<Record<RecordingInfo>>(&raw).map_err(|e| e.to_string())
             });
         match read {
             // The name decides which files are its own.
-            Ok(mut info) if path.file_stem().is_some_and(|s| *s == *info.recording_id) => {
+            Ok(Record {
+                mut info,
+                video_modified_ms,
+            }) if path.file_stem().is_some_and(|s| *s == *info.recording_id) => {
                 if info.in_worker {
                     // Beside its record, also when the whole folder moved.
                     let kind = match info.state {
@@ -914,6 +933,8 @@ fn read_records(dir: &Path) -> BTreeMap<String, Entry> {
                     info.recording_id.clone(),
                     Entry {
                         info,
+                        modified_ms: video_modified_ms,
+                        saved: true,
                         running: None,
                     },
                 );

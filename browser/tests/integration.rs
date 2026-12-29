@@ -4700,3 +4700,72 @@ async fn a_tab_is_recorded_in_real_time_and_kept() {
     );
     client.shutdown_async().await;
 }
+
+/// A recording that ended by itself is still to be asked about, and does not
+/// keep its tab from making room for another one.
+#[tokio::test]
+async fn a_tab_whose_recording_broke_makes_room() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
+    let Some(h) = boot_seeded("browser:\n  max_sessions: 1\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(55_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let page = serve_html("<!doctype html><title>Orders</title>");
+    let open = || call("browser::sessions::start", json!({ "url": page }));
+    let first = open().await.expect("a tab")["session_id"].clone();
+    call("browser::recording::start", json!({ "session_id": first }))
+        .await
+        .expect("a recording");
+    let error = open().await.expect_err("the only tab is being recorded");
+    assert!(error.to_string().contains("tab limit"), "{error}");
+    // Long enough for something to be on disk.
+    sleep(Duration::from_secs(3)).await;
+
+    // The ffmpeg this worker started, and no other.
+    let worker = h.worker.id().to_string();
+    let found = Command::new("pgrep")
+        .args(["-P", &worker, "ffmpeg"])
+        .output()
+        .expect("pgrep");
+    let pid = String::from_utf8_lossy(&found.stdout);
+    let pid: i32 = pid.trim().parse().expect("one ffmpeg");
+    // SAFETY: plain libc call on the pid of a child of the worker above.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let mut state = json!("recording");
+    for _ in 0..100 {
+        if state != "recording" {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        let listed = call("browser::recording::list", json!({})).await;
+        state = listed.expect("a list")["recordings"][0]["state"].clone();
+    }
+    assert_eq!(state, "recovered");
+
+    open().await.expect("room for another tab");
+    let told = call("browser::recording::stop", json!({ "session_id": first })).await;
+    let error = told.expect_err("it was cut").to_string();
+    assert!(error.contains("signal: 9"), "{error}");
+    client.shutdown_async().await;
+}

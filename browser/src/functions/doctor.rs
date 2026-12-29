@@ -60,8 +60,9 @@ pub struct DoctorOutput {
     /// How many proxies an incognito tab may be opened through
     /// (`allowed_proxies`); 0 = per-tab proxies are off.
     pub allowed_proxy_count: u64,
-    /// Whether browser::recording::start can record: ffmpeg is on PATH and
-    /// makes mp4. When false, one of `issues` says why and what to install.
+    /// Whether browser::recording::start can record a tab of the configured
+    /// engine: it draws the page, and ffmpeg is on PATH and makes mp4. When
+    /// false, one of `issues` says why and what to do.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,
 }
@@ -71,8 +72,10 @@ pub struct DoctorOutput {
 pub async fn recording_issue(cfg: &WorkerConfig) -> Option<DoctorIssue> {
     if cfg.engine == BrowserEngine::Lightpanda {
         return Some(DoctorIssue {
-            what: "Lightpanda draws no page, so there is nothing to record".to_string(),
-            enable_how: "set the worker config `engine` to chromium or obscura".to_string(),
+            what: "Lightpanda draws no page, so its tabs cannot be recorded".to_string(),
+            enable_how: "set the worker config `engine` to chromium or obscura; a tab attached \
+                         from a Chromium that runs already can be recorded as it is"
+                .to_string(),
         });
     }
     let found = match Ffmpeg::find().await {

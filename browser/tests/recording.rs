@@ -343,6 +343,7 @@ async fn a_still_page_lasts_as_long_as_it_did_in_webm() {
     lasts_five_seconds(Format::Webm, false).await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_encoder_that_stands_still_costs_pictures_and_no_time() {
     let Some(ffmpeg) = ffmpeg().await else { return };
@@ -528,21 +529,30 @@ async fn the_callers_own_path_gets_the_video_and_only_the_record_is_ours() {
     assert_true_to(&info);
     assert!(!library.own_path(&id, Format::Webm).exists());
 
-    // Something else at that path is not the recording.
+    // Something else at that path is not the recording, not even when it is
+    // as long, and not for a worker that starts later either.
     let video = std::fs::read(&path).unwrap();
-    std::fs::write(&path, "a secret").unwrap();
-    assert!(library.get(&id).unwrap().missing);
-    let error = library.read(&id, 0, 100).unwrap_err();
-    assert!(error.contains("no longer at"), "{error}");
-    std::fs::write(&path, &video).unwrap();
+    let moved = dir.0.join("moved.webm");
+    std::fs::rename(&path, &moved).unwrap();
+    let next = library_with(&dir, WorkerConfig::default()).0;
+    for other in [b"a secret".to_vec(), vec![7; video.len()]] {
+        std::fs::write(&path, other).unwrap();
+        for library in [&library, &next] {
+            assert!(library.get(&id).unwrap().missing);
+            let error = library.read(&id, 0, 100).unwrap_err();
+            assert!(error.contains("no longer at"), "{error}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
     #[cfg(unix)]
     {
-        let moved = dir.0.join("moved.webm");
-        std::fs::rename(&path, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &path).unwrap();
         assert!(library.read(&id, 0, 100).is_err(), "a link is not followed");
         std::fs::remove_file(&path).unwrap();
-        std::fs::rename(&moved, &path).unwrap();
+    }
+    std::fs::rename(&moved, &path).unwrap();
+    for library in [&library, &next] {
+        assert_eq!(library.read(&id, 0, 100).unwrap(), video[..100]);
     }
 
     assert!(!library.delete(&id).unwrap(), "the video stays");
@@ -552,6 +562,48 @@ async fn the_callers_own_path_gets_the_video_and_only_the_record_is_ours() {
 
 /// The real ffmpeg, but no video can be written while `full` is there, as on
 /// a full disk.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_is_open_to_whom_the_file_it_replaces_was() {
+    use std::os::unix::fs::PermissionsExt;
+    if ffmpeg().await.is_none() {
+        return;
+    }
+    let dir = Dir::new();
+    let library = library(&dir);
+    let page = Page::new((640, 480));
+    let seen = dir.0.join("seen");
+    // Says who may open the copy while it is being written.
+    let script = format!(
+        "ffmpeg \"$@\"; end=$?; ls -ln '{}'/.rec-*.partial >> '{}' 2>/dev/null; exit $end",
+        dir.0.display(),
+        seen.display()
+    );
+    let ffmpeg = false_ffmpeg(&dir, &script).await;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let usual = dir.0.join("usual");
+    std::fs::write(&usual, "").unwrap();
+    for (before, after, during) in [
+        (Some(0o600), 0o600, "-rw------- "),
+        (Some(0o640), 0o640, "-rw------- "),
+        (None, mode(&usual), "-rw"),
+    ] {
+        let path = dir.0.join(format!("{after:o}.mp4"));
+        if let Some(before) = before {
+            std::fs::write(&path, "an older take").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(before)).unwrap();
+        }
+        let _ = std::fs::remove_file(&seen);
+        let asked = plan(Format::Mp4, Some(path.clone()));
+        let recording = start(&library, &ffmpeg, asked, &page).await;
+        sleep(Duration::from_millis(500)).await;
+        assert_true_to(&recording.stop().await.expect("a whole video"));
+        assert_eq!(mode(&path), after, "{before:?}");
+        let seen = std::fs::read_to_string(&seen).unwrap();
+        assert!(seen.starts_with(during), "{seen}");
+    }
+}
+
 #[cfg(unix)]
 async fn ffmpeg_on_a_full_disk(dir: &Dir) -> Ffmpeg {
     std::fs::write(dir.0.join("full"), "").unwrap();
@@ -868,48 +920,84 @@ async fn an_encoder_nobody_waits_for_any_more_is_ended() {
     drop(feed);
 }
 
+/// Record for a moment with a disk that no longer takes the record once the
+/// film began: a folder is where it is written first. The second path is that
+/// folder.
+async fn record_unwritten(
+    library: &Arc<Library>,
+    ffmpeg: &Ffmpeg,
+    path: Option<PathBuf>,
+) -> (RecordingInfo, PathBuf) {
+    let page = Page::new((640, 480));
+    let recording = start(library, ffmpeg, plan(Format::Mp4, path), &page).await;
+    let id = recording.info.recording_id.clone();
+    // The still is noted in the record too, whenever it is ready.
+    wait_until(|| library.get(&id).unwrap().has_poster).await;
+    let refused = library.dir().join(format!(".{id}.json.partial"));
+    std::fs::create_dir(&refused).unwrap();
+    sleep(Duration::from_millis(500)).await;
+    (recording.stop().await.unwrap(), refused)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_video_whose_record_was_not_written_is_found_at_the_next_start() {
     let Some(ffmpeg) = ffmpeg().await else { return };
     let dir = Dir::new();
     let first = library(&dir);
-    let page = Page::new((640, 480));
-    let theirs = dir.0.join("theirs.mp4");
-    let old = dir.0.join("old.mp4");
-    let mut ids = Vec::new();
-    for path in [None, Some(theirs.clone()), Some(old.clone())] {
-        let recording = start(&first, &ffmpeg, plan(Format::Mp4, path), &page).await;
-        let id = recording.info.recording_id.clone();
-        // The still is noted in the record too, whenever it is ready.
-        wait_until(|| first.get(&id).unwrap().has_poster).await;
-        // What stays on disk when the last write of the record fails.
-        let record = first.dir().join(format!("{id}.json"));
-        let begun = std::fs::read(&record).unwrap();
-        sleep(Duration::from_millis(500)).await;
-        recording.stop().await.unwrap();
-        std::fs::write(&record, begun).unwrap();
-        ids.push(id);
-    }
-    // This one is from before its recording: somebody else's.
-    let before = std::time::SystemTime::now() - Duration::from_secs(3_600);
-    let file = std::fs::File::options().write(true).open(&old).unwrap();
-    file.set_modified(before).unwrap();
+    let path = dir.0.join("take.mp4");
+    let (ours, refused) = record_unwritten(&first, &ffmpeg, None).await;
+    std::fs::remove_dir(refused).unwrap();
+    let (theirs, refused) = record_unwritten(&first, &ffmpeg, Some(path.clone())).await;
+    std::fs::remove_dir(refused).unwrap();
+    assert!(!first.film_path(&ours.recording_id).exists(), "made room");
+    // The path is free again, and the next video there is another one.
+    let page = Page::new((320, 240));
+    let asked = plan(Format::Mp4, Some(path.clone()));
+    let recording = start(&first, &ffmpeg, asked, &page).await;
+    sleep(Duration::from_millis(500)).await;
+    let later = recording.stop().await.unwrap();
+    assert!(first.get(&theirs.recording_id).unwrap().missing);
 
     let (next, changes) = library_with(&dir, WorkerConfig::default());
-    assert!(next.list(None).is_empty());
+    assert_eq!(next.list(None).len(), 1);
     next.spawn_keeper();
-    changes.first(3).await;
-    for id in &ids[..2] {
-        let info = next.get(id).unwrap();
-        assert_eq!(info.state, RecordingState::Recovered);
-        assert_true_to(&info);
+    changes.first(2).await;
+    for info in [&ours, &theirs] {
+        let found = next.get(&info.recording_id).unwrap();
+        assert_eq!(found.state, RecordingState::Recovered);
+        assert!(found.in_worker);
+        assert_eq!(assert_true_to(&found).size, (640, 480));
     }
-    assert_eq!(
-        next.get(&ids[1]).unwrap().path,
-        theirs.display().to_string()
-    );
-    assert!(next.get(&ids[2]).is_err());
-    assert!(old.exists(), "not ours to delete");
+    let found = next.get(&later.recording_id).unwrap();
+    assert!(!found.missing);
+    assert_eq!(assert_true_to(&found).size, (320, 240));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_was_not_written_is_written_when_there_is_room() {
+    let Some(ffmpeg) = ffmpeg().await else { return };
+    let dir = Dir::new();
+    planted(&dir, "rec-other", 1, 10);
+    let library = library(&dir);
+    library.spawn_keeper();
+    let path = dir.0.join("take.mp4");
+    let (info, refused) = record_unwritten(&library, &ffmpeg, Some(path.clone())).await;
+    let film = library.film_path(&info.recording_id);
+    assert!(film.exists(), "nothing else says which video it was");
+    std::fs::remove_dir(refused).unwrap();
+    library.delete("rec-other").unwrap();
+    wait_until(|| !film.exists()).await;
+    assert!(!film.exists());
+    let (next, _) = library_with(&dir, WorkerConfig::default());
+    assert_eq!(next.get(&info.recording_id), Ok(info));
+
+    // One that is deleted before that leaves nothing in the worker.
+    std::fs::remove_file(&path).unwrap();
+    let (info, refused) = record_unwritten(&library, &ffmpeg, Some(path.clone())).await;
+    std::fs::remove_dir(refused).unwrap();
+    library.delete(&info.recording_id).unwrap();
+    assert!(!library.film_path(&info.recording_id).exists());
+    assert!(path.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -983,7 +1071,13 @@ fn a_wrong_path_is_refused_before_anything_is_recorded() {
     let library = library(&dir);
     library.create_dir().unwrap();
     let refused = |path: PathBuf| check_path(&path.display().to_string(), &library).unwrap_err();
-    assert!(refused("rel.mp4".into()).contains("not absolute"));
+    let relative = refused("rel.mp4".into());
+    assert!(relative.contains("not absolute"), "{relative}");
+    let whole = std::env::current_dir().unwrap().join("rel.mp4");
+    assert!(
+        relative.contains(&whole.display().to_string()),
+        "{relative}"
+    );
     let nowhere = refused(dir.0.join("nowhere/a.mp4"));
     assert!(nowhere.contains("cannot be used"), "{nowhere}");
     assert!(refused(dir.0.clone()).contains("is a folder"));

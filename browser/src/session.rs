@@ -2566,10 +2566,14 @@ impl Sessions {
             }
             let mut candidates: Vec<Arc<Session>> = Vec::new();
             for session in self.live_sessions() {
-                if session.id != for_id
-                    && !session.watched()
-                    && session.recording.lock().await.is_none()
-                {
+                if session.id == for_id || session.watched() {
+                    continue;
+                }
+                // One that ended by itself only waits for its stop, and
+                // needs the tab no more.
+                let recording = session.recording.lock().await;
+                if recording.as_ref().is_none_or(Recording::over) {
+                    drop(recording);
                     candidates.push(session);
                 }
             }

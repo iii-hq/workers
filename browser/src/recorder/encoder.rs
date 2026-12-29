@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -123,10 +123,14 @@ impl Format {
             (Some(named), Some(format)) if named == format => Ok(format),
             (named, _) => {
                 let format = named.unwrap_or(Format::Mp4).as_str();
+                let or = by_name.map_or(String::new(), |other| {
+                    format!(", or `format: \"{}\"` with this one", other.as_str())
+                });
                 Err(format!(
                     "the path '{}' does not end in .{format}, the format of this recording; \
-                     change its ending or `format` (mp4 or webm)",
-                    path.display()
+                     pass '{}'{or}",
+                    path.display(),
+                    path.with_extension(format).display()
                 ))
             }
         }
@@ -307,7 +311,8 @@ impl Ffmpeg {
 
     /// Copy the film in `input` into a `format` file at `output`, by way of
     /// `partial`, which is beside it and nobody else's: what is at `output`
-    /// is touched only once the copy is whole, and only if `replace`.
+    /// is touched only once the copy is whole, and only if `replace`. The
+    /// copy is then open to the same people as what it replaces.
     pub async fn copy(
         &self,
         input: &Path,
@@ -327,16 +332,20 @@ impl Ffmpeg {
             args.extend(words("-movflags +faststart"));
         }
         args.extend(["-f".into(), format.as_str().into(), file_arg(partial)]);
+        if output.exists() {
+            only_ours(partial)
+                .map_err(|e| format!("cannot write next to {}: {e}", output.display()))?;
+        }
         // The same pictures once more, counted: what the video holds is not
         // assumed.
         let (content, ended) = self.count(args, bytes).await;
         let copied = ended.map_err(|failure| failure.why).and_then(|()| {
-            let size_bytes = std::fs::metadata(partial).map(|m| m.len()).unwrap_or(0);
-            if content.pictures == 0 || size_bytes == 0 {
-                return Err("ffmpeg left a file with no picture in it".to_string());
-            }
+            let written = std::fs::metadata(partial)
+                .ok()
+                .filter(|file| file.len() > 0 && content.pictures > 0)
+                .ok_or("ffmpeg left a file with no picture in it")?;
             put_in_place(partial, output, replace)?;
-            Ok(content.filmed(size_bytes))
+            Ok(content.filmed(&written))
         });
         if copied.is_err() {
             let _ = std::fs::remove_file(partial);
@@ -347,20 +356,18 @@ impl Ffmpeg {
     /// What can be played of `file`; None when there is nothing. An error
     /// when ffmpeg did not get to say.
     pub async fn look(&self, file: &Path) -> Result<Option<Filmed>, String> {
-        let bytes = match std::fs::metadata(file) {
-            Ok(found) => found.len(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        let found = match std::fs::metadata(file) {
+            Ok(found) if found.len() > 0 => found,
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
         };
-        if bytes == 0 {
-            return Ok(None);
-        }
         let mut args = words("-hide_banner -loglevel error -nostats -i");
         args.push(file_arg(file));
-        let (content, ended) = self.count(args, bytes).await;
+        let (content, ended) = self.count(args, found.len()).await;
         match ended {
             // A film that was cut may end in an error, after its pictures.
-            _ if content.pictures > 0 => Ok(Some(content.filmed(bytes))),
+            _ if content.pictures > 0 => Ok(Some(content.filmed(&found))),
             Err(failure) if !failure.answered => Err(failure.why),
             _ => Ok(None),
         }
@@ -442,6 +449,27 @@ pub struct Filmed {
     pub frames: u64,
     pub duration_ms: u64,
     pub size_bytes: u64,
+    /// When the file was written, as the file says.
+    pub modified_ms: Option<i64>,
+}
+
+/// When a file was last written.
+pub fn modified_ms(file: &std::fs::Metadata) -> Option<i64> {
+    let since = file.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH);
+    i64::try_from(since.ok()?.as_millis()).ok()
+}
+
+/// Create `file` with nobody else allowed to open it.
+fn only_ours(file: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(file);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(file).map(drop)
 }
 
 /// Give the whole file at `partial` the name `output`. Unless `replace`, a
@@ -463,6 +491,9 @@ fn put_in_place(partial: &Path, output: &Path, replace: bool) -> Result<(), Stri
             }
             Err(e) => return Err(format!("cannot write {}: {e}", output.display())),
         }
+    } else if let Ok(old) = std::fs::metadata(output) {
+        std::fs::set_permissions(partial, old.permissions())
+            .map_err(|e| format!("cannot write {}: {e}", output.display()))?;
     }
     std::fs::rename(partial, output).map_err(|e| {
         if held {
@@ -552,11 +583,12 @@ impl Content {
         }
     }
 
-    fn filmed(&self, size_bytes: u64) -> Filmed {
+    fn filmed(&self, file: &std::fs::Metadata) -> Filmed {
         Filmed {
             frames: self.pictures,
             duration_ms: self.length_ms(),
-            size_bytes,
+            size_bytes: file.len(),
+            modified_ms: modified_ms(file),
         }
     }
 
@@ -797,14 +829,22 @@ mod tests {
         assert_eq!(choose(None, Some("/tmp/a.MP4")), Ok(Format::Mp4));
         assert_eq!(choose(Some("mp4"), Some("/tmp/a.mp4")), Ok(Format::Mp4));
         assert!(choose(Some("gif"), None).unwrap_err().contains("gif"));
-        for (asked, path) in [
-            (Some("mp4"), "/tmp/a.webm"),
-            (Some("webm"), "/tmp/a.mp4"),
-            (Some("mp4"), "/tmp/a"),
-            (None, "/tmp/a.gif"),
+        // What to pass instead is in the error, and is right.
+        for (asked, path, instead, other) in [
+            (Some("mp4"), "/tmp/a.webm", "/tmp/a.mp4", Some("webm")),
+            (Some("webm"), "/tmp/a.mp4", "/tmp/a.webm", Some("mp4")),
+            (Some("mp4"), "/tmp/a", "/tmp/a.mp4", None),
+            (None, "/tmp/a.gif", "/tmp/a.mp4", None),
         ] {
             let error = choose(asked, Some(path)).unwrap_err();
             assert!(error.contains("does not end in"), "{error}");
+            assert!(error.contains(&format!("pass '{instead}'")), "{error}");
+            assert!(choose(asked, Some(instead)).is_ok());
+            assert_eq!(error.contains("`format: "), other.is_some(), "{error}");
+            if let Some(other) = other {
+                assert!(error.contains(&format!("\"{other}\"")), "{error}");
+                assert!(choose(Some(other), Some(path)).is_ok());
+            }
         }
     }
 

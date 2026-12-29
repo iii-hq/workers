@@ -9,6 +9,7 @@
 //! pictures, never seconds.
 
 use std::future::Future;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -59,6 +60,33 @@ pub async fn asked(stop: &mut Stop) -> Instant {
     at.ok().and_then(|at| *at).unwrap_or_else(Instant::now)
 }
 
+/// The moment a recording was asked to stop, and the picture of that moment
+/// when it is a new one.
+type Ending = (Instant, Option<Vec<u8>>);
+
+async fn ending(stop: &mut Stop, pictures: &mut dyn Pictures) -> Ending {
+    let at = asked(stop).await;
+    (at, pictures.fresh())
+}
+
+/// Give the film a picture. A stop asked meanwhile is noted at once: the page
+/// goes on while the encoder holds us, and what it shows after the stop is
+/// not part of the film.
+async fn shoot<F: Film>(
+    film: &mut F,
+    slot: u64,
+    picture: &[u8],
+    stop: &mut Stop,
+    pictures: &mut dyn Pictures,
+) -> std::io::Result<Option<Ending>> {
+    let mut put = pin!(film.put(slot, picture));
+    tokio::select! {
+        biased;
+        done = &mut put => done.map(|()| None),
+        end = ending(stop, pictures) => put.await.map(|()| Some(end)),
+    }
+}
+
 /// Film until `stop`, beginning with `first` in slot 0 and ending with the
 /// picture that shows at the stop. `written` counts the pictures the encoder
 /// took. The error is the encoder's: it no longer takes pictures.
@@ -77,28 +105,30 @@ pub async fn run<F: Film>(
 
     let mut picture = first;
     let mut last = 0;
-    film.put(0, &picture).await?;
+    let mut end = shoot(film, 0, &picture, &mut stop, pictures).await?;
     written.fetch_add(1, Ordering::Relaxed);
     loop {
-        let stopping = tokio::select! {
-            biased;
-            at = asked(&mut stop) => Some(at),
-            _ = ticks.tick() => None,
-        };
-        let slot = match stopping {
-            // The moment it was asked: the encoder may have held us since.
-            Some(at) => slot_at(at.saturating_duration_since(began)),
-            None => tick_slot(began.elapsed()),
-        };
-        if slot > last {
-            if let Some(newer) = pictures.fresh() {
-                picture = newer;
+        if end.is_none() {
+            tokio::select! {
+                biased;
+                asked = ending(&mut stop, pictures) => end = Some(asked),
+                _ = ticks.tick() => {}
             }
-            film.put(slot, &picture).await?;
+        }
+        let over = end.is_some();
+        let (slot, newer) = match end.take() {
+            Some((at, newer)) => (slot_at(at.saturating_duration_since(began)), newer),
+            None => (tick_slot(began.elapsed()), pictures.fresh()),
+        };
+        if let Some(newer) = newer {
+            picture = newer;
+        }
+        if slot > last {
+            end = shoot(film, slot, &picture, &mut stop, pictures).await?;
             written.fetch_add(1, Ordering::Relaxed);
             last = slot;
         }
-        if stopping.is_some() {
+        if over {
             return Ok(());
         }
     }
@@ -228,14 +258,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stop_the_encoder_makes_wait_adds_no_time() {
-        // Slot 15 takes 2 s, and the stop comes half a second into them.
+    async fn a_stop_the_encoder_makes_wait_is_the_end_all_the_same() {
+        // Slot 15 takes 2 s, and the stop comes half a second into them. The
+        // page changes before the stop and after it.
         let roll = Roll {
             slow: Some((15, Duration::from_secs(2))),
             ..Roll::default()
         };
-        let (shots, _, _) = film(roll, Vec::new(), Duration::from_millis(1_500)).await;
+        let script = vec![(1_200, 7), (2_000, 9)];
+        let (shots, _, _) = film(roll, script, Duration::from_millis(1_500)).await;
         assert_eq!(slots(&shots), (0..=15).chain([22]).collect::<Vec<_>>());
+        assert_eq!(shots.last(), Some(&(22, 7)));
     }
 
     #[tokio::test(start_paused = true)]
