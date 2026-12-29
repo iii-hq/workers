@@ -52,7 +52,7 @@ pub(super) async fn start(
     let call = Outgoing::new(START, request, left).traced(firing.run_id);
     let sent = bus.call(call).await.map_err(|error| {
         if let super::Error::Remote { code, .. } = &error
-            && code == "NOT_FOUND"
+            && matches!(code.as_str(), "NOT_FOUND" | "function_not_found")
         {
             return unsupported();
         }
@@ -60,7 +60,7 @@ pub(super) async fn start(
             && let Some(at) = message.find('{')
             && let Ok(refusal) = serde_json::from_str::<Value>(&message[at..])
         {
-            if refusal["reason"] == "not_clearable" || refusal["code"] == "unsupported_harness" {
+            if refusal["code"] == "unsupported_harness" {
                 return unsupported();
             }
             if let Some(words) = refusal["message"].as_str() {
@@ -74,12 +74,9 @@ pub(super) async fn start(
         };
         failed(&error, waited)
     })?;
-    if !sent["cleared"].is_boolean() {
-        return Err(unsupported());
-    }
-    if sent["queued"] == true {
-        Ok(sent["entry_id"].as_str().map(str::to_owned))
-    } else {
-        Ok(None)
+    match (sent["cleared"].as_bool(), &sent["queued"]) {
+        (Some(false), Value::Bool(true)) => Ok(sent["entry_id"].as_str().map(str::to_owned)),
+        (Some(_), Value::Null | Value::Bool(false)) => Ok(None),
+        _ => Err(unsupported()),
     }
 }

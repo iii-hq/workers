@@ -28,7 +28,7 @@ fn done() -> Harness {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_an_existing_chat_gets_the_command_before_its_prompt() {
+async fn only_an_existing_chat_starts_fresh_before_its_prompt() {
     let first = Harness {
         chat: Some(Value::Null),
         ..done()
@@ -99,7 +99,10 @@ async fn a_move_checks_the_chat_again_and_only_retries_the_prompt() {
     harness.chat = chat("acp-codex");
     harness.clear =
         Err(r#"{"code":"clear_refused","reason":"not_clearable","message":"Start a new chat."}"#);
-    assert_eq!(run(&harness, &definition).await, Outcome::Failed("this harness can't start a fresh session in a chat yet; update it, or have each run start a new chat".into()));
+    assert_eq!(
+        run(&harness, &definition).await,
+        Outcome::Failed("Start a new chat.".into())
+    );
     assert_eq!(messages(&harness).len(), 3);
     harness.clear = Ok(json!({ "cleared": true }));
     harness.chat = chat("iii");
@@ -131,6 +134,17 @@ async fn a_refusal_stops_at_the_message_that_failed() {
         messages(&refused),
         [json!({ "session_id": "cron-s1", "schedule_id": "s1" })]
     );
+    let read_only = Harness {
+        clear: Err(
+            r#"{"code":"clear_refused","reason":"not_clearable","message":"This chat is read-only."}"#,
+        ),
+        ..done()
+    };
+    assert_eq!(
+        run(&read_only, &own()).await,
+        Outcome::Failed("This chat is read-only.".into())
+    );
+    assert_eq!(messages(&read_only).len(), 1);
     let unclear = Harness {
         clear: Ok(json!({ "accepted": true })),
         ..done()
@@ -149,7 +163,7 @@ async fn a_refusal_stops_at_the_message_that_failed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_taking_back_the_prompt_also_asks_for_the_waiting_command() {
+async fn only_taking_back_the_prompt_also_asks_for_the_waiting_reset() {
     for (removed, id, count) in [
         (true, Some("clear"), 2),
         (false, Some("clear"), 1),
@@ -166,7 +180,7 @@ async fn only_taking_back_the_prompt_also_asks_for_the_waiting_command() {
         assert_eq!(taken.len(), count);
         assert_eq!(taken[0]["entry_id"], "e_q_1");
         if count == 2 {
-            // The command's withdrawal fails. The prompt's result stands.
+            // The reset's withdrawal fails. The prompt's result stands.
             assert_eq!(taken[1]["entry_id"], "clear");
             assert_eq!(
                 outcome,
@@ -179,7 +193,7 @@ async fn only_taking_back_the_prompt_also_asks_for_the_waiting_command() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_queued_command_does_not_make_the_prompt_a_waiting_one() {
+async fn a_queued_reset_does_not_make_the_prompt_a_waiting_one() {
     let harness = Harness {
         clear: Ok(json!({ "cleared": false, "queued": true, "entry_id": "clear" })),
         ..done()

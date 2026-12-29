@@ -387,19 +387,20 @@ Leave out `session_id`. This works only in the schedule's own chat.
 Give it a prompt in words. A slash command is refused. The first run creates
 the chat. On later runs cron calls `harness::schedules::start_fresh` before
 sending the prompt, within the same time limit. This has the same effect as
-`/clear`. If the harness refuses the reset right away,
-the run fails without sending the prompt. If the chat is busy, the reset and
-the prompt wait in order. **If the harness refuses `/clear` when it reaches the front
-of the queue, it says so in the chat and the run still knows the earlier
-conversation.** If the prompt times out in the queue, cron takes it back
-and tries to remove its waiting reset too.
+`/clear`. If the harness refuses right away, the run fails without sending
+the prompt. If the prompt fails after the reset, the chat stays fresh.
+
+In a busy chat the reset and the prompt wait in order. If the harness
+refuses the queued reset, it says why in the chat and holds both entries.
+Resume tries the reset again. **If the reset is removed and the prompt goes
+ahead, that run still knows the earlier conversation.** When cron takes
+back a prompt that timed out, it tries to remove its waiting reset too.
 
 Each run needs a harness with `harness::schedules::start_fresh`. Cron checks
-before sending anything, including after a move to another harness. If it
-cannot confirm support, the
-run fails. Update the harness or choose `new_chat`. An older cron worker
-that does not know `fresh_session` marks the schedule `broken` and does not
-run it.
+before sending anything. The chat's current harness must support `/clear`,
+including after a move. If support is missing, update the harness or choose
+`new_chat`. An older cron worker that does not know `fresh_session` marks
+the schedule `broken` and does not run it.
 
 ### A new chat for each run
 
