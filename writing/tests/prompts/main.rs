@@ -149,6 +149,7 @@ fn leaving_the_rules_out_keeps_the_rest() {
         kind_template: None,
         rules: &rules,
         once: None,
+        is_answer: true,
         has_previous: true,
         change: Some(Change::Shorter),
     };
