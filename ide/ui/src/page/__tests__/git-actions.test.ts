@@ -422,7 +422,7 @@ describe('a patch of local changes', () => {
     )
     await expect(gitLocalPatch(host, '/r', ['a.ts'], ['new.md'])).resolves.toBe(tracked + added)
     const args = calls.map((call) => (call as { args: string[] }).args)
-    expect(args[1]).toEqual(expect.arrayContaining(['diff', 'HEAD', '--relative', '--binary', '--', 'a.ts']))
+    expect(args[1]).toEqual(expect.arrayContaining(['diff', 'HEAD', '--relative', '--binary', '--', ':(literal)a.ts']))
     expect(args[2]).toEqual(expect.arrayContaining(['diff', '--no-index', '--binary', '--', '/dev/null', 'new.md']))
   })
 

@@ -444,7 +444,9 @@ export async function gitLocalPatch(
     parts.push(out.stdout)
   }
   if (tracked.length > 0) {
-    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...tracked]
+    // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
+    const paths = tracked.map((path) => `:(literal)${path}`)
+    const args = ['--no-optional-locks', 'diff', 'HEAD', '--relative', '-M', ...PATCH_FLAGS, '--', ...paths]
     take(await run(host, root, args, 'git diff'))
   }
   for (const path of untracked) {

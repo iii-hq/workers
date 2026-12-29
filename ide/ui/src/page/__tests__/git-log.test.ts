@@ -174,9 +174,9 @@ describe('gitDescribeChanges', () => {
       '-U3',
       'HEAD',
       '--',
-      'a.ts',
-      'old.ts',
-      'b.ts',
+      ':(literal)a.ts',
+      ':(literal)old.ts',
+      ':(literal)b.ts',
     ])
     expect(calls.find((args) => args.includes('--no-index'))).toEqual([
       'diff',

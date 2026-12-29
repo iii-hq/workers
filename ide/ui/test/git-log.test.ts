@@ -82,6 +82,18 @@ describe('files a filter rewrites on commit', () => {
     const patch = await gitLocalPatch(host, repo, ['plain.env'], ['new.md'])
     expect(patch.match(/on disk: .*/g)).toEqual(['on disk: plain.env', 'on disk: new.md'])
   })
+
+  it('stay out when a selected name would match theirs as a pattern', async () => {
+    const file = 'a.[e]nv'
+    writeFileSync(join(repo, file), `on disk: ${file}\n`)
+    sh(repo, 'add', `:(literal)${file}`)
+    const text = await gitDescribeChanges(host, repo, [{ path: file, status: 'added' }])
+    const patch = await gitLocalPatch(host, repo, [file], [])
+    for (const out of [text, patch]) {
+      expect(out).toContain(`on disk: ${file}`)
+      expect(out).not.toContain('a.env')
+    }
+  })
 })
 
 /** Every commit `filter` leaves, read `size` at a time. */

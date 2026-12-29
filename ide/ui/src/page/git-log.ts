@@ -330,7 +330,10 @@ export async function gitDescribeChanges(
   if (tracked.length > 0) {
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
-    const paths = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
+    const paths = tracked
+      .flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+      .map((path) => `:(literal)${path}`)
     const [stat, patch] = await Promise.all([
       run(
         host,
