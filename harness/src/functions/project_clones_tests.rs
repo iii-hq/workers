@@ -12,7 +12,8 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::functions::projects::{
-    ProjectDeleteRequest, ProjectsListRequest, ProjectsListResponse, ProjectsListV2, delete, list,
+    ProjectDeleteRequest, ProjectsListRequest, ProjectsListResponse, ProjectsListV2, create,
+    delete, list, update,
 };
 use crate::projects::clones::{member_of, refuse_turn, settle};
 
@@ -791,6 +792,80 @@ async fn a_lost_clone_whose_files_are_there_is_done() {
     let kept = &fake.stored()["projects"][0]["repository"];
     assert_eq!(kept["account"], json!({ "worker": "github" }));
     assert_eq!(kept.get("clone_id"), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whose_account_it_is_stays_out_of_every_answer_and_event() {
+    let fake = Fake::new().await;
+    let account = json!({ "worker": "github", "login": "ada-lovelace", "repository_id": 7,
+        "full_name": "acme/web", "address": ACME });
+    begun_with_account(&fake, "k1", "/w/web", account.clone());
+    let project = fake.clone("k1").await;
+    let shown = json!({ "worker": "github", "repository_id": 7 });
+    assert_eq!(project.clone["account"], shown);
+    let mut said = vec![json!(project)];
+
+    let moved = fake.moves_on(json!({ "percent": 50 }));
+    fake.hears(moved).await;
+    said.push(json!(fake.listed().await.projects));
+    let turn = refuse_turn(&fake.deps, Some(&project.id), None).await;
+    said.push(json!(format!("{:?}", turn.unwrap_err())));
+    said.push(json!(fake.stop(&project.id).await.unwrap()));
+
+    fake.ide().clones.clear();
+    settle(&fake.deps).await;
+    let lost = json!(fake.listed().await.projects);
+    assert_eq!(lost[0]["clone"]["account"], shown);
+    said.push(lost);
+    let refused = fake.retry(&project.id).await.unwrap_err();
+    said.push(json!(format!("{refused:?}")));
+    until("the loss is told", || {
+        fake.told(&project.id)
+            .iter()
+            .any(|event| event["clone"]["state"] == "interrupted")
+    })
+    .await;
+    said.extend(fake.told(&project.id));
+    for said in said {
+        assert!(!said.to_string().contains("ada-lovelace"), "{said}");
+    }
+    // The store keeps the whole.
+    let kept = &fake.stored()["projects"][0]["repository"]["account"];
+    assert_eq!(kept, &account);
+}
+
+/// It says which clone is waited for, and with whose account that was: the
+/// harness alone writes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_sets_a_repository_from_outside() {
+    let fake = Fake::new().await;
+    begun_with_account(&fake, "k1", "/w/web", json!({ "worker": "github" }));
+    let cloned = fake.clone("k1").await;
+    let before = fake.stored()["projects"][0]["repository"].clone();
+    let theirs = |mut more: Value| {
+        more["repository"] = json!({ "url": "https://github.com/other/one", "path": "/w/api",
+            "clone_id": "clone-9", "account": { "worker": "github", "repository_id": 9 } });
+        more["clone"] = json!({ "id": "clone-9", "state": "running" });
+        more
+    };
+
+    let made = theirs(json!({ "name": "api", "color": "blue", "folders": ["/w/api"] }));
+    let made = create(&fake.deps, serde_json::from_value(made).unwrap()).await;
+    let made = made.unwrap().project;
+    assert_eq!(
+        (&made.repository, &made.clone),
+        (&Value::Null, &Value::Null)
+    );
+    for (id, name) in [(&cloned.id, "site"), (&made.id, "server")] {
+        let change = theirs(json!({ "id": id, "name": name }));
+        let change = serde_json::from_value(change).unwrap();
+        let changed = update(&fake.deps, change).await.unwrap().project;
+        assert_eq!(changed.name, name);
+    }
+    let stored = fake.stored();
+    assert_eq!(stored["projects"][0]["repository"], before);
+    assert_eq!(stored["projects"][1].get("repository"), None);
+    assert_eq!(stored["projects"][1].get("clone"), None);
 }
 
 /// The harness starts those itself: nobody hands it another one.

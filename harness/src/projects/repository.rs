@@ -59,8 +59,9 @@ pub struct Repository {
     pub older_files_later: bool,
     /// With whose account it was cloned and which repository that was, as the
     /// `ide` worker gave it (`account` in the clone's status). `None`: with
-    /// the login git has on this computer. Whoever fetches later goes by this:
-    /// the folder's own settings can be changed by anything that works there.
+    /// the login git has on this computer. A note of what was meant, and no
+    /// permission: whatever can write files here can change it. Whoever uses
+    /// it checks the worker, the host and, by its number, the repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub account: Option<Value>,

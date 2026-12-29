@@ -163,12 +163,17 @@ impl Clones {
         });
         // The worker gets the address without its login.
         status.login_removed |= unfinished.repository.login_removed;
+        if let Some(account) = status.extra.get_mut("account") {
+            *account = shown_account(account);
+        }
         status
     }
 
     /// `project` as clients get it, from what is known.
     pub fn show(&self, mut project: Project) -> Project {
         let Some(repository) = Repository::of(&project) else {
+            // None, or one that can't be read: then nobody knows what is in it.
+            project.repository = Value::Null;
             return project;
         };
         project.clone = Unfinished::of(&project)
@@ -177,6 +182,16 @@ impl Clones {
         project.repository = repository.shown();
         project
     }
+}
+
+/// What starting a clone again takes. Whose account it is, is nobody's
+/// business who reads the projects.
+fn shown_account(account: &Value) -> Value {
+    let kept = ["worker", "repository_id"].into_iter().filter_map(|name| {
+        let value = account.get(name)?;
+        Some((name.to_string(), value.clone()))
+    });
+    Value::Object(kept.collect())
 }
 
 /// The worker has no clone of this id: it was lost with the worker's data, or

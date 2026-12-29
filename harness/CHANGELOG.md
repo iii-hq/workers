@@ -10,7 +10,8 @@
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
 - **A project remembers the account its repository was cloned with**, as the
-  `ide` worker names it, in the store alone. A clone with an account that the
+  `ide` worker names it, in the store alone; answers and events name only the
+  worker and the repository's number, while it is cloned. A clone with an account that the
   `ide` worker has lost doesn't start again with this computer's login:
   `retry-clone` says `account_needed`, a screen of iii starts it for the person,
   and `retry-clone` takes that one with its `clone_id`.
