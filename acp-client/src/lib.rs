@@ -3,6 +3,7 @@ pub mod agent_path;
 mod allow;
 mod asked;
 mod between;
+mod bridge;
 pub mod builtin;
 pub mod cache;
 pub mod codex;

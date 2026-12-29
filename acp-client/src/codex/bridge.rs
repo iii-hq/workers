@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, WriteHalf,
+    AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, DuplexStream,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
@@ -23,7 +23,8 @@ use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::server::{self, OpenError};
-use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
+use crate::bridge::Acp;
+use crate::rpc::{Inbound, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
 const START: Duration = Duration::from_secs(120);
@@ -34,7 +35,6 @@ const STILL_ASLEEP: Duration = Duration::from_secs(60);
 /// Codex may wake a little late.
 const WAKES_LATE: Duration = Duration::from_secs(120);
 
-const PIPE_BYTES: usize = 64 * 1024;
 const STOP_TRIES: usize = 4;
 const STOP_AGAIN: Duration = Duration::from_millis(50);
 /// What Codex says of a steer for a turn that is over: none runs, or one it
@@ -111,10 +111,7 @@ fn serve(
     events: UnboundedReceiver<Event>,
     options: Options,
 ) -> (RpcClient, UnboundedReceiver<Inbound>) {
-    let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
-    tokio::spawn(run(peer, events, theirs, options));
-    let (reader, writer) = tokio::io::split(ours);
-    RpcClient::start(reader, writer, MAX_FRAME_BYTES)
+    crate::bridge::connect(|agent| run(peer, events, agent, options))
 }
 
 /// Serves one connection of the worker's (`agent`) with the Codex behind
@@ -129,7 +126,7 @@ async fn run(
     let mut lines = BufReader::new(reader).lines();
     let mut bridge = Bridge {
         peer: peer.clone(),
-        out: writer,
+        out: Acp(writer),
         options,
         modes: Modes::read(&Value::Null, &[], &Value::Null, ""),
         models: Vec::new(),
@@ -158,7 +155,7 @@ async fn run(
 
 struct Bridge {
     peer: Peer,
-    out: WriteHalf<DuplexStream>,
+    out: Acp,
     options: Options,
     modes: Modes,
     models: Vec<Model>,
@@ -187,23 +184,12 @@ struct Chat {
 }
 
 impl Bridge {
-    async fn send(&mut self, frame: Value) {
-        // The worker's end is gone: the loop ends with its next line.
-        let _ = self.out.write_all(format!("{frame}\n").as_bytes()).await;
-    }
-
-    async fn update(&mut self, thread: &str, update: Value) {
-        let params = json!({"sessionId": thread, "update": update});
-        self.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": params}))
-            .await;
-    }
-
     async fn updates(&mut self, updates: Vec<Value>) {
         let Some(thread) = self.chat.as_ref().map(|chat| chat.thread.clone()) else {
             return;
         };
         for update in updates {
-            self.update(&thread, update).await;
+            self.out.update(&thread, update).await;
         }
     }
 
@@ -229,7 +215,7 @@ impl Bridge {
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
                 let begun = method == "session/prompt" && answer.is_ok();
-                self.send(match answer {
+                self.out.send(match answer {
                     Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                     Err(refusal) => {
                         let mut error = json!({"code": refusal.code, "message": refusal.message});
@@ -612,7 +598,7 @@ impl Bridge {
         let number = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(number, (id, ask));
-        self.send(json!({"jsonrpc": "2.0", "id": number,
+        self.out.send(json!({"jsonrpc": "2.0", "id": number,
             "method": "session/request_permission", "params": request}))
             .await;
     }
@@ -628,7 +614,7 @@ impl Bridge {
 
     async fn withdraw(&mut self, number: u64) {
         self.asks.remove(&number);
-        self.send(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+        self.out.send(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
             "params": {"requestId": number}}))
             .await;
     }
