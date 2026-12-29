@@ -148,13 +148,16 @@ export function StateBrowser({
   const { data: scopes, error: scopesError, refresh: loadScopes, fresh, loading } = useWorkerLive({
     iii: host.iii,
     handlerId: `iii::state-ui::scopes-${id}`,
-    sources: [ON_CHANGED_FN],
+    sources: [{
+      function_id: ON_CHANGED_FN,
+      filters: { 'input.event_type': { $in: ['state:created', 'state:deleted'] } },
+    }],
     remember: ['state::list_groups'],
     fetch: async () => (await host.iii.call<{ groups: string[] }>('state::list_groups', {})).groups,
     onEvent: (groups, event) => {
       if (!event || typeof event !== 'object' || !('scope' in event) || !('event_type' in event)) return
       // A write in a known scope cannot change this list unless it deletes a key.
-      if (event.event_type !== 'state:deleted' && groups.includes(String(event.scope))) return groups
+      if (event.event_type === 'state:created' && typeof event.scope === 'string' && groups.includes(event.scope)) return groups
     },
   })
   const [scopeFlash, flashScope] = useFlash()
@@ -172,8 +175,10 @@ export function StateBrowser({
   const previous = useRef(scopes)
   useEffect(() => {
     if (!fresh || !scopes) return
-    const before = previous.current
-    if (before) for (const name of scopes) if (!before.includes(name)) flashScope(name)
+    if (previous.current) {
+      const before = new Set(previous.current)
+      for (const name of scopes) if (!before.has(name)) flashScope(name)
+    }
     previous.current = scopes
   }, [fresh, scopes, flashScope])
   const scopeRef = useRef(scope)
@@ -219,7 +224,7 @@ export function StateBrowser({
       request.current++
     }
   }, [loadKeys])
-  const writable = fresh && keysFresh
+  const writable = fresh && keysFresh && !keysError
 
   // A context from the palette source (or another worker's "inspect this
   // key" affordance) selects a scope, then its key, as each list loads —
@@ -442,7 +447,7 @@ export function StateBrowser({
                 </IconButton>
                 <IconButton
                   label="Delete scope"
-                  disabled={!writable}
+                  disabled={!writable || !keys?.length}
                   onClick={() => setPendingDelete({ kind: 'scope', scope })}
                 >
                   <Trash2 size={16} aria-hidden />
@@ -494,7 +499,7 @@ export function StateBrowser({
               narrow={narrow}
               onBack={backToKeys}
               onDirtyChange={onDirtyChange}
-              onRequestDelete={() => setPendingDelete({ kind: 'key', scope, key })}
+              onRequestDelete={keys?.includes(key) ? () => setPendingDelete({ kind: 'key', scope, key }) : undefined}
               commands={commands}
             />
           )}

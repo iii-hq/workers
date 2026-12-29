@@ -4,7 +4,7 @@
  * editor into a worker asset), under a stable document header (identity
  * crumb, dirty dot, revert/save) and over a status bar.
  *
- * Live semantics (the page-wide `state::on-changed` observer, filtered to
+ * Live semantics (the selected scope’s `state::on-changed` observer, filtered to
  * this entry): a clean editor applies server changes in place; an editor
  * with unsaved edits is never clobbered — a banner offers the new value
  * instead. A delete keeps the draft and warns that saving recreates the key.
@@ -137,7 +137,8 @@ export function ValueEditor({
     }
     if (lastOrder.current !== undefined && e.order <= lastOrder.current) return
     lastOrder.current = e.order
-    if (!fresh) {
+    // state::get has no order. A delayed event can predate a read made on return.
+    if (!fresh || JSON.stringify(e.old_value) !== JSON.stringify(storedRef.current.value)) {
       load()
       return
     }
@@ -321,7 +322,7 @@ export function ValueEditor({
           className="state-ui-banner"
           headline="This value changed on the server while you were editing."
           action={
-            <Button variant="ghost" size="sm" onClick={loadLatest}>
+            <Button variant="ghost" size="sm" disabled={!canWrite} onClick={loadLatest}>
               load latest (discards your draft)
             </Button>
           }
