@@ -3057,6 +3057,7 @@ async fn finish_step(
                 crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
+            let repaired = crate::hooks::changed::ChangedByHook::repaired(reconciled.is_some());
             let (eff_args, pre_ann, pre_changed) = match Box::pin(crate::limits::pre_call(
                 deps,
                 &record,
@@ -3086,7 +3087,7 @@ async fn finish_step(
                         ),
                         filesystem_boundary,
                     );
-                    (arguments, annotations, changed_by_hook)
+                    (arguments, annotations, repaired.and(changed_by_hook))
                 }
                 crate::hooks::runner::PreCallOutcome::Deny(reason) => {
                     let mut data = call::ResultData {
@@ -3134,7 +3135,7 @@ async fn finish_step(
                         held_by: Some(held_by),
                         held_arguments: Some(arguments),
                         reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
-                        changed_by_hook: Some(changed_by_hook),
+                        changed_by_hook: Some(repaired.and(changed_by_hook)),
                         child_session_id: None,
                         child_turn_id: None,
                     };

@@ -7,7 +7,7 @@
  * and draws the app, keeps the picture, and answers the next asker with it.
  */
 import { errorCode } from '@iii-dev/console-ui/format'
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
   getChatCapabilities,
   useKnownChatCapabilities,
@@ -71,11 +71,14 @@ export type AppPictureState =
   /** It can be drawn, when the person asks for it. */
   | { phase: 'offered' }
   | { phase: 'drawing' }
+  /** Nobody answered. Asking again can help. */
+  | { phase: 'failed' }
   | { phase: 'done'; app: AppPicture }
 
 const NONE: AppPictureState = { phase: 'none' }
 const OFFERED: AppPictureState = { phase: 'offered' }
 const DRAWING: AppPictureState = { phase: 'drawing' }
+const FAILED: AppPictureState = { phase: 'failed' }
 
 const states = new Map<string, AppPictureState>()
 const sessions = new Map<string, Promise<void>>()
@@ -151,7 +154,7 @@ export async function requestAppPicture(input: {
       hidden.delete(server)
     put(key, app ? { phase: 'done', app } : NONE)
   } catch {
-    put(key, now ?? NONE)
+    put(key, now?.phase === 'done' ? now : FAILED)
   }
 }
 
@@ -228,13 +231,45 @@ export function useTakesBack(
   return useSyncExternalStore(subscribe, read, read)
 }
 
+/**
+ * Reads a session's kept pictures when its transcript has a call of an MCP
+ * server, before any of its rows is shown: a folded group keeps a call with a
+ * picture in sight, also when its server is gone.
+ */
+export function useKeptAppPictures(
+  messages: readonly {
+    role: string
+    functionId?: string
+    sessionId?: string
+  }[],
+): void {
+  const { appPictures } = useKnownChatCapabilities()
+  const sessionId = appPictures
+    ? messages.find((call) => call.functionId?.startsWith('mcp::'))?.sessionId
+    : undefined
+  useEffect(() => {
+    if (sessionId) void readKept(sessionId)
+  }, [sessionId])
+}
+
+/** Whether this tool names an app now. */
+export function useIsAppTool(functionId: string): boolean {
+  return useKnownChatCapabilities().appTools.includes(functionId)
+}
+
+/** {@link useAppPicture}, once. */
+export const appPictureState = (
+  sessionId: string | undefined,
+  entryId: string | undefined,
+): AppPictureState =>
+  (sessionId && entryId && states.get(keyOf(sessionId, entryId))) || NONE
+
 /** What is known of this call's picture. `none` until something is. */
 export function useAppPicture(
   sessionId: string | undefined,
   entryId: string | undefined,
 ): AppPictureState {
-  const read = () =>
-    (sessionId && entryId && states.get(keyOf(sessionId, entryId))) || NONE
+  const read = () => appPictureState(sessionId, entryId)
   return useSyncExternalStore(subscribe, read, read)
 }
 
