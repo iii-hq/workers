@@ -238,7 +238,12 @@ fn an_animation_gives_its_first_frame() {
 
 #[test]
 fn a_bomb_is_refused_by_its_header() {
-    for (width, height) in [(60_000, 60_000), (8_001, 8_000), (2_000_000_000, 1)] {
+    for (width, height) in [
+        (60_000, 60_000),
+        (8_001, 8_000),
+        (2_000_000_000, 1),
+        (u32::MAX, u32::MAX),
+    ] {
         let bytes = crafted::png_that_claims(width, height);
         let began = std::time::Instant::now();
         for reason in [

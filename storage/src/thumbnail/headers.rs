@@ -118,7 +118,7 @@ fn png(bytes: &[u8]) -> Option<Headers> {
     let pixels = pixels(width, height);
     // Up to six rows wait for their turn, in a buffer that grows by doubling.
     let row = (u64::from(width) * stored * u64::from(depth)).div_ceil(8) + 1;
-    let rows = (12 * row).min(2 * row * u64::from(height));
+    let rows = (12 * row).min((2 * row).saturating_mul(u64::from(height)));
     // The chunk being read, doubled as it comes, and its copy.
     let limit = MAX_PROFILE as u64 + 3 * others;
     Some(Headers {
@@ -126,7 +126,8 @@ fn png(bytes: &[u8]) -> Option<Headers> {
         width,
         height,
         frame: (width, height),
-        opened: pixels * pixel,
+        // Its sides may say up to four thousand million each.
+        opened: pixels.saturating_mul(pixel),
         work: rows + row + 512 * 1024,
         // The profile is asked for, which copies it.
         aside: 2 * limit,
