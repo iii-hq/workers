@@ -387,8 +387,8 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
   that must ask in any case, use `always_ask`.
-- A gate older than this list refuses an entry that has it: empty the list
-  before going back to one.
+- A gate older than this list refuses an entry that has the field, even with an
+  empty list: remove the field, not only its entries, before going back to one.
 - A tool's own hints (`mcp.annotations`) are no mark.
 
 When the configuration entry omits `rules`, the gate denies only this
