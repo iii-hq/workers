@@ -404,6 +404,7 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
+        let builtins = self.manager.options.builtins;
         if let Some(missing) = self.manager.route(&self.entry).blocked() {
             return Err(Failure::Other(missing.to_string()));
         }
