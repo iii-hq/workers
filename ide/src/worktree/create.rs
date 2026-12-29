@@ -390,7 +390,8 @@ async fn add(
             },
         };
         for commit in [Some(&start.commit), moved.as_ref()].into_iter().flatten() {
-            let args = ["update-ref", "-d", &full, commit];
+            // Never the branch it leads to, should it be a symbolic one by now.
+            let args = ["update-ref", "--no-deref", "-d", &full, commit];
             if git(repo, &args, QUICK).await?.ok() {
                 // The upstream it got when it starts from a remote branch.
                 let section = format!("branch.{branch}");
