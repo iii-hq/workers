@@ -90,12 +90,12 @@ export function useHeldOrder<T>(
       item,
       place: Number.POSITIVE_INFINITY,
     }))
-    // From the end, so that something new knows the place of what follows it.
+    // From the end, so that something new stands above all that follows it.
     let next = Number.POSITIVE_INFINITY
     for (const entry of [...order].reverse()) {
       const key = keyOf(entry.item)
       const own = places.get(key)
-      if (own !== undefined) next = own
+      if (own !== undefined) next = Math.min(next, own)
       if (own !== undefined || placed(key)) entry.place = own ?? next - 0.5
     }
     const inPlace = order

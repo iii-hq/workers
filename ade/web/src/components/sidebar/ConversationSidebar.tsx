@@ -654,11 +654,14 @@ export function ConversationSidebar({
       ),
     [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement],
   )
+  const { groupOrder, archivedGroups: filedGroups } = shownArrangement
   const groups = useHeldOrder(sortedGroups, {
     held: picking,
+    // Not all of the arrangement: filing one chat away is no wish for another
+    // order of the projects.
     by: useMemo(
-      () => [grouping, shownArrangement],
-      [grouping, shownArrangement],
+      () => [grouping, groupOrder, filedGroups],
+      [grouping, groupOrder, filedGroups],
     ),
     keyOf: groupKey,
     placed: always,

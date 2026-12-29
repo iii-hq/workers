@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatProject } from '@/lib/backend/projects'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
+import { useHeldOrder } from './use-steady-order'
 
 const chat = (id: string, updatedAt: number): Conversation => ({
   id,
@@ -86,6 +87,10 @@ const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
 const before = [chat('a', 30), chat('b', 20), chat('c', 10)]
 const after = [chat('a', 30), chat('b', 20), chat('c', 40)]
 
+const inProject = (list: Conversation[]) =>
+  list.map((c) => ({ ...c, projectId: c.id === 'c' ? 'two' : 'one' }))
+const projects = { chatProjects: [project('one'), project('two')] }
+
 describe('the order of the list while somebody picks a chat', () => {
   it('follows the activity at once when nobody is in the list', () => {
     show(before)
@@ -154,15 +159,53 @@ describe('the order of the list while somebody picks a chat', () => {
 
   it('keeps the projects in place too', () => {
     sortBy('activity', 'project')
-    const inProject = (list: Conversation[]) =>
-      list.map((c) => ({ ...c, projectId: c.id === 'c' ? 'two' : 'one' }))
-    const props = { chatProjects: [project('one'), project('two')] }
-    show(inProject(before), null, props)
+    show(inProject(before), null, projects)
     expect(titles()).toEqual(['a', 'b', 'c'])
     pointer('pointermove', row('b'))
-    show(inProject(after), null, props)
+    show(inProject(after), null, projects)
     expect(titles()).toEqual(['a', 'b', 'c'])
     pass(5_100)
     expect(titles()).toEqual(['c', 'a', 'b'])
+  })
+
+  it('puts the first pin on top at once, and leaves the projects', () => {
+    sortBy('activity', 'project')
+    show(inProject(before), null, projects)
+    pointer('pointermove', row('b'))
+    show(inProject(after), null, projects)
+    act(() => row('b').querySelector<HTMLElement>('[data-row-pin]')?.click())
+    expect(titles()).toEqual(['b', 'a', 'c'])
+  })
+})
+
+describe('useHeldOrder', () => {
+  const keyOf = (item: string) => item
+  let shown: string[] = []
+  function Order(props: { items: string[]; by: readonly unknown[] }) {
+    shown = useHeldOrder(props.items, {
+      held: true,
+      by: props.by,
+      keyOf,
+      placed: (key) => key === 'made',
+    })
+    return null
+  }
+  const order = (items: string, by: unknown) =>
+    act(() => root.render(<Order items={[...items.split(' ')]} by={[by]} />))
+
+  it('shows another "Sort by" at once, and holds that order', () => {
+    order('a b c', 'activity')
+    order('c a b', 'activity')
+    expect(shown).toEqual(['a', 'b', 'c'])
+    order('b c a', 'title')
+    expect(shown).toEqual(['b', 'c', 'a'])
+    order('a b c', 'title')
+    expect(shown).toEqual(['b', 'c', 'a'])
+  })
+
+  it('puts something new above all that the list has below it', () => {
+    order('one two', 'activity')
+    order('made two one', 'activity')
+    expect(shown).toEqual(['made', 'one', 'two'])
   })
 })
