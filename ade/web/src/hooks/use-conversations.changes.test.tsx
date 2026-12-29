@@ -151,11 +151,12 @@ afterEach(async () => {
 })
 
 describe('back after a lost connection', () => {
-  it('reads nothing but the word that nothing changed', async () => {
+  it('hears that nothing changed, and reads no list or messages', async () => {
     await act(async () => api.olderConversations.load())
     await act(async () => void api.watchConversation('c1'))
     await away()
-    expect(asked()).toEqual(['session::changes'])
+    // The second is for the draft in the open chat (`useDraftAfterBreak`).
+    expect(asked()).toEqual(['session::changes', 'session::get'])
     expect(shown()).toEqual(['c1', 'c2', 'c3', 'c4'])
     expect(api.conversationsLoading).toBe(false)
     expect(api.olderConversations.hasMore).toBe(true)
