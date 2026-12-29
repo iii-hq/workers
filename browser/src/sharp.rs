@@ -47,9 +47,10 @@ struct Inner {
     pixels: Option<Gray>,
     /// Whether the viewers look at a sharp picture.
     sharp: bool,
-    /// Pictures that differed from the one before, so far, and how many of
-    /// them moved the page.
+    /// Pictures that differed from the one before, so far.
     changes: u64,
+    /// Times that a capture under way became an old picture: the page moved,
+    /// its viewers got a sharp one, or a screencast began.
     moves: u64,
     moved_at: Instant,
     /// `changes` as of the sharp picture shown.
@@ -102,6 +103,7 @@ impl Rest {
         inner.pixels = None;
         inner.sharp = true;
         inner.shown = inner.changes;
+        inner.moves += 1;
         inner.moved_at = now;
     }
 
@@ -199,6 +201,7 @@ impl Rest {
         inner.pixels = None;
         inner.sharp = false;
         inner.shown = inner.changes;
+        inner.moves += 1;
     }
 
     /// No capture came: the light picture has to do until the next change.
@@ -310,6 +313,17 @@ mod tests {
         assert!(rest.light_picture(&page(100, 100), after(t, 300)).await);
         assert!(!captured(&rest, &capture, after(t, 350)));
         assert_eq!(rest.next(after(t, 350)), Next::At(after(t, 550)));
+        // So is one that a sharp screencast passed, or another one began
+        // meanwhile.
+        for passes in [
+            |rest: &Rest, at| rest.sharp_picture(at),
+            |rest: &Rest, _| rest.forget(),
+        ] {
+            let capture = rest.capture();
+            passes(&rest, after(t, 600));
+            assert!(!captured(&rest, &capture, after(t, 650)));
+            assert!(captured(&rest, &rest.capture(), after(t, 700)));
+        }
     }
 
     #[tokio::test]

@@ -335,6 +335,8 @@ async function regrowCapture(tabId, size) {
   if (!old) return
   const mine = [...streams.values()].filter((s) => s.tabId === tabId)
   for (const stream of mine) await unpad(stream)
+  // Its time was up meanwhile, and the next job made another.
+  if (captures.get(tabId) !== old) return
   captures.delete(tabId)
   for (const stream of mine) stream.track.stop()
   old.track.stop()
@@ -359,6 +361,7 @@ async function regrowCapture(tabId, size) {
     return
   }
   for (const stream of live) {
+    if (captures.get(tabId) !== fresh) return
     const track = fresh.sent.track.clone()
     track.contentHint = 'motion'
     stream.track = track
@@ -790,6 +793,8 @@ function takeHand(stream, begin) {
     stream,
     /** The fingers left when one of several was lifted, until they move. */
     left: null,
+    /** Moves that wait for a slot (`TOUCH_IN_FLIGHT`): they go with the hand. */
+    moves: [],
     /**
      * When the fingers moved, on this machine's clock, from the time the
      * device gave (`ts`, ms from any origin): the distances are the
@@ -825,26 +830,31 @@ function dropHand(stream, type = 'touchCancel', timestamp = undefined) {
 
 /** The viewer is gone, or may be: fingers, mouse buttons and keys it holds
  * leave the page, which would feel them held for good. (A button where the
- * mouse was last, as if the person had let go there.) Resolves once the page
- * has it; undefined when it held nothing. */
+ * mouse was last, as if the person had let go there.) What another viewer of
+ * the tab holds as well stays down. Resolves once the page has it; undefined
+ * when it held nothing. */
 function letGo(stream) {
   const { buttons, keys, at } = stream.held
+  const others = [...streams.values()].filter((s) => s !== stream && s.tabId === stream.tabId)
+  const theirs = new Set(others.flatMap((other) => [...other.held.buttons]))
   const sent = [dropHand(stream)]
   const send = (method, params) =>
     sent.push(chrome.debugger.sendCommand({ tabId: stream.tabId }, method, params).catch(() => {}))
   for (const button of [...buttons]) {
     buttons.delete(button)
+    if (theirs.has(button)) continue
     send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       ...at,
       button: BUTTONS[button] ?? 'left',
-      buttons: [...buttons].reduce((bits, held) => bits | BUTTON_BITS[held], 0),
+      buttons: [...buttons, ...theirs].reduce((bits, held) => bits | BUTTON_BITS[held], 0),
       clickCount: 1,
     })
   }
   // The last pressed goes first, as from a hand: a shortcut's modifier after
   // its letter.
-  for (const key of [...keys.values()].reverse()) {
+  for (const [name, key] of [...keys].reverse()) {
+    if (others.some((other) => other.held.keys.has(name))) continue
     send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' })
   }
   keys.clear()
@@ -927,15 +937,19 @@ function inputPump(stream) {
   const sendTouch = (type, touchPoints, timestamp) =>
     send('Input.dispatchTouchEvent', { type, touchPoints, timestamp }).catch(() => {})
   let touchesOut = 0
-  let heldMoves = []
-  const flushMoves = () => {
-    for (const [points, timestamp] of heldMoves.splice(0)) moveFingers(points, timestamp)
+  /** The moves that wait go as slots come free, and all of them before what
+   * comes after them (`all`). */
+  const flushMoves = (all) => {
+    const hand = debuggees.get(stream.tabId)?.hand
+    if (hand?.stream !== stream) return
+    const slots = all ? hand.moves.length : Math.max(0, TOUCH_IN_FLIGHT - touchesOut)
+    for (const [points, timestamp] of hand.moves.splice(0, slots)) moveFingers(points, timestamp)
   }
   const moveFingers = (points, timestamp) => {
     touchesOut++
     sendTouch('touchMove', points, timestamp).finally(() => {
       touchesOut--
-      flushMoves()
+      flushMoves(false)
     })
   }
   /** A finger of several left, and the others went on: `left`, where they
@@ -969,11 +983,10 @@ function inputPump(stream) {
         hand.left = null
       }
       if (touchesOut < TOUCH_IN_FLIGHT) moveFingers(points, timestamp)
-      else heldMoves = [...heldMoves, [points, timestamp]].slice(-TOUCH_KEPT)
+      else hand.moves = [...hand.moves, [points, timestamp]].slice(-TOUCH_KEPT)
       return
     }
-    // The moves still held go before what comes after them.
-    flushMoves()
+    flushMoves(true)
     if (kind === 's' && points.length) {
       if (hand.left) touchAgain(points, timestamp)
       else sendTouch('touchStart', points, timestamp)

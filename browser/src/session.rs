@@ -409,6 +409,9 @@ struct Streams {
     /// or no other viewer could answer, renew or stop meanwhile. One that was
     /// stopped by then, or started again, does not find its mark here.
     opening: HashMap<String, uuid::Uuid>,
+    /// Streams that ended while one was opening, by id: the host can say so
+    /// before the stream is in `open`.
+    ended: Vec<String>,
 }
 
 impl Streams {
@@ -453,6 +456,13 @@ impl Held {
             self.loaded_again = Some(now);
         }
         again
+    }
+
+    /// The tab was captured: the next refusal is another occasion, also held
+    /// to `LOAD_AGAIN`.
+    fn freed(&mut self) {
+        self.since = None;
+        self.asked = None;
     }
 }
 
@@ -1333,6 +1343,9 @@ pub struct Session {
     /// a navigation that turned into a download ends instead of waiting for
     /// a load that never comes; see `navigate_like_a_browser`.
     download_began: tokio::sync::watch::Sender<Option<BeganDownload>>,
+    /// The page of a tab that slept is loading again: who acts on it waits,
+    /// whoever woke the tab (`Sessions::activate`).
+    restoring: AtomicBool,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -2579,7 +2592,7 @@ impl Sessions {
         self.persist();
         self.arm_expiry(&tab);
 
-        let session = match self.wake(&tab, request.headful).await {
+        let session = match self.wake(&tab, request.headful, false).await {
             Ok((session, _)) => session,
             Err(error) => {
                 self.stop(&id, "stopped").await;
@@ -2644,7 +2657,8 @@ impl Sessions {
     async fn reopen(self: &Arc<Self>, id: &str) -> Result<(Arc<Session>, bool), String> {
         if let Some(session) = self.get(id) {
             session.touch();
-            return Ok((session, false));
+            let loading = session.restoring.load(Ordering::Relaxed);
+            return Ok((session, loading));
         }
         let tab = self.tab(id).ok_or_else(|| {
             format!("unknown session '{id}'; list tabs with browser::sessions::list")
@@ -2656,8 +2670,9 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
-        let (session, turn) = self.wake(&tab, None).await?;
-        if url == "about:blank" || url.is_empty() {
+        let restores = url != "about:blank" && !url.is_empty();
+        let (session, turn) = self.wake(&tab, None, restores).await?;
+        if !restores {
             return Ok((session, false));
         }
         // Of calls that come at once, the one that opened the page loads it.
@@ -2670,6 +2685,7 @@ impl Sessions {
                 opened.clear_navigation_error();
                 let _ = opened.navigate_in_turn(&url, turn).await;
                 let _ = opened.take_navigation_error();
+                opened.restoring.store(false, Ordering::Relaxed);
             });
         }
         Ok((session, true))
@@ -2678,11 +2694,13 @@ impl Sessions {
     /// Open the page for `tab` in the shared browser (launching it if needed)
     /// and register the session as live. Serialized so a burst of calls on
     /// one sleeping tab opens one page: the call that opened it also has the
-    /// turn of the page's first navigation.
+    /// turn of the page's first navigation. `restores`: that navigation brings
+    /// the tab's own page back.
     async fn wake(
         self: &Arc<Self>,
         tab: &Arc<Tab>,
         headful: Option<bool>,
+        restores: bool,
     ) -> Result<(Arc<Session>, Option<NavigationTurn>), String> {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
@@ -2818,6 +2836,7 @@ impl Sessions {
             inflight_changed: tokio::sync::Notify::new(),
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
+            restoring: AtomicBool::new(restores),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
@@ -3332,6 +3351,7 @@ impl Sessions {
             inflight_changed: tokio::sync::Notify::new(),
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
+            restoring: AtomicBool::new(false),
             page_navigation: Arc::default(),
             download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
@@ -4247,6 +4267,9 @@ impl Sessions {
                     // Only the tab whose stream ended: touching every tab
                     // would push back an unwatched tab's idle deadline.
                     if ended.is_empty() {
+                        if !streams.opening.is_empty() {
+                            streams.ended.push(stream_id.clone());
+                        }
                         continue;
                     }
                     for viewer_id in ended {
@@ -4333,7 +4356,17 @@ impl Sessions {
         if ours {
             streams.opening.remove(viewer_id);
         }
+        let over = opened
+            .as_ref()
+            .is_ok_and(|(stream, _)| streams.ended.contains(&stream.stream_id));
+        if streams.opening.is_empty() {
+            streams.ended.clear();
+        }
         let mut output = match opened {
+            Ok(_) if over => {
+                session.note_streams(&streams);
+                return Err("the stream ended while it opened".to_string());
+            }
             Ok((stream, output)) if ours => {
                 tracing::info!(
                     session_id = %session.id,
@@ -4405,12 +4438,11 @@ impl Sessions {
         let density = request.scale.min(shared.frame_density).max(0.5);
         // A fresh id per open: a late `closed` from the stream this one
         // replaces can then never end the new one.
-        let stream_id = format!(
-            "{}/{}/{}",
-            session.id,
-            request.viewer_id,
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        );
+        let fresh_id = || {
+            let mark = uuid::Uuid::new_v4().simple().to_string();
+            format!("{}/{}/{}", session.id, request.viewer_id, &mark[..8])
+        };
+        let mut stream_id = fresh_id();
         let ice_servers: Vec<serde_json::Value> = cfg
             .live_view_ice_servers
             .iter()
@@ -4421,7 +4453,7 @@ impl Sessions {
         let _capturing = session.capturing.lock().await;
         session.document_settled().await;
         let (width, height) = session.settled_viewport().await;
-        let args = serde_json::json!({
+        let mut args = serde_json::json!({
             "stream_id": stream_id,
             "target_id": session.target_id(),
             "width": width,
@@ -4435,13 +4467,13 @@ impl Sessions {
                 serde_json::json!({ "width": width, "height": height })
             }),
         });
-        let open = async |host: &crate::live::LiveHost| {
+        let open = async |host: &crate::live::LiveHost, args: serde_json::Value| {
             if let Some(previous) = &previous {
                 host.call("close", previous.clone()).await?;
             }
-            host.call("open", args.clone()).await
+            host.call("open", args).await
         };
-        let mut offer = open(&host).await;
+        let mut offer = open(&host, args.clone()).await;
         // Once more, with a new host in place of one that hangs or cannot
         // have the tab.
         let again = match &offer {
@@ -4461,13 +4493,17 @@ impl Sessions {
             offer = match self.live_host(shared, Some((&host, why))).await {
                 Ok(fresh) => {
                     host = fresh;
-                    open(&host).await
+                    stream_id = fresh_id();
+                    args["stream_id"] = stream_id.clone().into();
+                    open(&host, args).await
                 }
                 Err(error) => Err(CallError::Failed(error)),
             };
         }
         let offer = offer.map_err(|error| error.to_string())?;
-        *session.live_held.lock().unwrap_or_else(|p| p.into_inner()) = Held::default();
+        let mut held = session.live_held.lock().unwrap_or_else(|p| p.into_inner());
+        held.freed();
+        drop(held);
         let (frame_width, frame_height) = frame_size(&offer).unwrap_or_default();
         let output = crate::functions::stream::StreamStartOutput {
             stream_id: stream_id.clone(),
@@ -7173,6 +7209,12 @@ mod provider_launch_tests {
         let mut waited = Held::default();
         assert!(!waited.load_again(true, at(0)));
         assert!(waited.load_again(true, at(60)));
+        // One that freed it for a moment only is not repeated at once.
+        let mut freed = Held::default();
+        assert!(freed.load_again(false, at(0)));
+        freed.freed();
+        assert!(!freed.load_again(false, at(5)));
+        assert!(freed.load_again(false, at(45)));
         // Long after, the wait begins anew.
         let mut later = Held::default();
         assert!(!later.load_again(true, at(0)));

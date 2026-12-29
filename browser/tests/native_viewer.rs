@@ -2115,6 +2115,72 @@ async fn a_viewer_of_a_tab_asleep_does_not_wait_for_its_load() {
     client.shutdown_async().await;
 }
 
+/// A server whose page takes `takes` to load, over a script in its middle.
+async fn serve_slowly(takes: Duration) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("a port");
+    let url = format!("http://{}/", listener.local_addr().expect("an address"));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0; 2048];
+                let read = tokio::io::AsyncReadExt::read(&mut socket, &mut request).await;
+                let page = request[..read.unwrap_or(0)].starts_with(b"GET / ");
+                let (kind, body) = match page {
+                    true => (
+                        "html",
+                        "<h1>here</h1><script src=/slow></script><p id=end>end",
+                    ),
+                    false => ("javascript", ""),
+                };
+                if !page {
+                    sleep(takes).await;
+                }
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/{kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, answer.as_bytes()).await;
+            });
+        }
+    });
+    url
+}
+
+/// Whoever acts on the page of a tab that slept finds it loaded, also when it
+/// was a viewer who woke the tab, and had it at once. A person's own tap does
+/// not wait: they act on what they see.
+#[tokio::test]
+async fn an_act_waits_for_the_page_a_viewer_woke() {
+    let Some(h) = boot("  max_sessions: 2\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let takes = Duration::from_millis(2500);
+    let id = open(&client, &serve_slowly(takes).await).await;
+    for _ in 0..2 {
+        open(&client, &serve_html(STATIC_PAGE)).await;
+    }
+    sleep(Duration::from_millis(500)).await;
+    let listed = call(&client, "browser::sessions::list", json!({})).await;
+    assert_eq!(listed["sessions"][0]["active"], false, "{listed}");
+    let began = Instant::now();
+    let viewer = json!({ "session_id": id, "viewer_id": "phone" });
+    call(&client, "browser::screencast::start", viewer).await;
+    let tap =
+        json!({ "session_id": id, "action": "click", "x": 50, "y": 60, "ghost_cursor": false });
+    call(&client, "browser::act", tap).await;
+    assert!(
+        began.elapsed() < takes,
+        "the viewer waited {:?}",
+        began.elapsed()
+    );
+    let end = evaluate(&client, &id, "document.getElementById('end')?.textContent").await;
+    assert_eq!(end, "end", "after {:?}", began.elapsed());
+    client.shutdown_async().await;
+}
+
 /// Four pure colours, each a quarter of the page.
 const COLOUR_PAGE: &str = "<!doctype html><html><head><meta name=viewport \
 content='width=device-width'><style>body{margin:0;height:100vh;background:\
@@ -2461,6 +2527,134 @@ async fn a_viewer_gets_no_password_and_keeps_a_drag_through_a_blink() {
     assert_eq!(evaluate(&client, &id, "ups").await, 0, "let go in a blink");
     in_host(&h, &state("disconnected")).await;
     wait_for(&client, &id, "ups === 1").await;
+    client.shutdown_async().await;
+}
+
+/// What one viewer lets go of stays down while another holds it, and is not
+/// told as if nobody else held anything. Moves of a finger wait for a page that
+/// is slow, at most as many as are on their way go to it, and none after the
+/// hand left.
+#[tokio::test]
+async fn a_viewer_that_goes_leaves_the_others_hands_alone() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let page = "<!doctype html><body style='margin:0;height:900px'><script>window.heard = [];\
+        for (const type of ['mouseup', 'keyup'])\
+        addEventListener(type, (e) => heard.push(type + (e.key ?? e.button + '/' + e.buttons)))</script>";
+    let id = open(&client, &serve_html(page)).await;
+    let viewer = |name: &str| json!({ "session_id": id, "viewer_id": name, "scale": 1 });
+    let mut watchers = Vec::new();
+    for (name, button) in [("one", 0), ("two", 2)] {
+        let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+        watch(&client, &watcher, &viewer(name)).await;
+        wait_for(&client, &watcher, "window.ch?.readyState === 'open'").await;
+        let hold = format!(
+            "for (const message of [\
+             {{ t: 'k', type: 'down', key: 'Shift', code: 'ShiftLeft', kc: 16, loc: 1 }},\
+             {{ t: 'd', x: 50, y: 60, b: {}, button: {button}, c: 1 }}])\
+             ch.send(JSON.stringify(message)); true",
+            [1, 0, 2][button]
+        );
+        evaluate(&client, &watcher, &hold).await;
+        watchers.push(watcher);
+    }
+    sleep(Duration::from_millis(300)).await;
+    call(&client, "browser::stream::stop", viewer("one")).await;
+    wait_for(&client, &id, "heard.join() === 'mouseup0/2'").await;
+    call(&client, "browser::stream::stop", viewer("two")).await;
+    let all = "heard.join() === 'mouseup0/2,mouseup2/0,keyupShift'";
+    wait_for(&client, &id, all).await;
+
+    watch(&client, &watchers[0], &viewer("one")).await;
+    let touches = "(async () => {
+        const [stream] = streams.values(); const real = chrome.debugger.sendCommand
+        const sent = []; const answers = []
+        chrome.debugger.sendCommand = (_, method, params) => {
+            if (method !== 'Input.dispatchTouchEvent') return Promise.resolve()
+            sent.push(params.type)
+            return params.type === 'touchMove' ? new Promise((done) => answers.push(done)) : Promise.resolve()
+        }
+        const touch = (k, x) => stream.control.onmessage({ data: JSON.stringify({ t: 't', k, p: [[1, x, 60]], ts: x }) })
+        const turn = () => new Promise((done) => setTimeout(done, 20))
+        const is = (what, count) => { if (count !== what) throw new Error(sent.length + ' ' + count + ' ' + what) }
+        const moves = () => sent.filter((type) => type === 'touchMove').length
+        touch('s', 50)
+        for (let i = 1; i <= 40; i++) touch('m', 50 + i)
+        is(TOUCH_IN_FLIGHT, moves())
+        answers.shift()(); await turn()
+        is(TOUCH_IN_FLIGHT + 1, moves())
+        stream.control.onclose()
+        is('touchCancel', sent.at(-1))
+        touch('s', 50)
+        const before = sent.length
+        for (const answer of answers.splice(0)) answer()
+        await turn()
+        is(before, sent.length)
+        chrome.debugger.sendCommand = real
+    })()";
+    in_host(&h, touches).await;
+    client.shutdown_async().await;
+}
+
+/// A new capture whose turn was over does not end the one of the next turn.
+#[tokio::test]
+async fn a_capture_made_late_leaves_the_next_one_alone() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(ANIMATED_PAGE)).await;
+    let watcher = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "v", "scale": 1 });
+    watch(&client, &watcher, &viewer).await;
+    let late = "(async () => {
+        const back = unpad
+        let waits = 1500
+        unpad = async () => { const ms = waits; waits = 0; await new Promise((done) => setTimeout(done, ms)) }
+        const [{ tabId }] = streams.values()
+        const { size } = captures.get(tabId)
+        const late = regrowCapture(tabId, size)
+        await regrowCapture(tabId, size)
+        const next = captures.get(tabId)
+        await late
+        unpad = back
+        if (captures.get(tabId) !== next || next.track.readyState !== 'live') throw new Error('ended')
+    })()";
+    in_host(&h, late).await;
+    evaluate(&client, &watcher, "window.frames = 0; true").await;
+    wait_for(&client, &watcher, "window.frames > 5").await;
+    client.shutdown_async().await;
+}
+
+/// A stream that ends before its viewer has the offer is none: the viewer
+/// hears so, and the tab counts nobody.
+#[tokio::test]
+async fn a_stream_that_ends_while_it_opens_is_refused() {
+    let Some(h) = boot("").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = connect(&h).await;
+    let id = open(&client, &serve_html(STATIC_PAGE)).await;
+    let viewer = json!({ "session_id": id, "viewer_id": "v", "scale": 1 });
+    call(&client, "browser::stream::start", viewer.clone()).await;
+    let ends = "(() => { const open = iiiLive.open; iiiLive.open = async (wish) => {
+        iiiLive.open = open
+        const offer = await open(wish)
+        closeStream(wish.stream_id, 'staged')
+        await new Promise((done) => setTimeout(done, 300))
+        return offer } })()";
+    in_host(&h, ends).await;
+    let refused = try_call(&client, "browser::stream::start", viewer.clone()).await;
+    assert!(refused.expect_err("it ended").contains("ended while"));
+    let renewed = call(&client, "browser::stream::renew", viewer.clone()).await;
+    assert_eq!(renewed["alive"], false, "{renewed}");
+    let offer = call(&client, "browser::stream::start", viewer).await;
+    assert!(offer["sdp"].is_string(), "{offer}");
     client.shutdown_async().await;
 }
 
