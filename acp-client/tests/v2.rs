@@ -1834,6 +1834,7 @@ async fn commands_agent(script: Value, run: RunTimings) -> (Started, Scripted, t
     (s, agent, path)
 }
 
+#[cfg(unix)]
 async fn run_command_turn(s: &Started, turn: &str, extra: Value) -> Value {
     s.turn_for("commands", "s1", turn, extra).await.unwrap();
     s.completed("s1", turn).await
