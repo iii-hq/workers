@@ -2641,7 +2641,9 @@ async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
     .await;
     let noted: Vec<_> = calls
         .iter()
-        .filter(|(function, data)| function == "state::set" && data["scope"] == "harness_steered")
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == crate::steered::SCOPE
+        })
         .map(|(_, data)| data["value"].clone())
         .collect();
     assert_eq!(
