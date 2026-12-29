@@ -721,6 +721,12 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
+                // Which browser profiles there are, and which of them agents may
+                // use.
+                | "browser::profiles::create"
+                | "browser::profiles::rename"
+                | "browser::profiles::set-agents"
+                | "browser::profiles::remove"
         )
     {
         return Some(
@@ -1889,6 +1895,7 @@ mod tests {
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
+            ("browser::profiles::set-agents", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
             ("security-scan::execute", "policy denies"),
