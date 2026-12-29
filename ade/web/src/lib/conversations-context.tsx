@@ -34,6 +34,7 @@ import {
   type SavedChatList,
   useSavedChatList,
 } from '@/hooks/use-saved-chat-list'
+import { useSavedChats } from '@/hooks/use-saved-chats'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
 import {
   isSessionManagerAvailable,
@@ -62,6 +63,7 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import type { SavedCopy } from '@/lib/saved-copy/store'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
@@ -142,6 +144,8 @@ interface ConversationsContextValue extends ConversationsApi {
   openConversationInPanel: (sessionId: string) => void
   /** The last visit's list, until the engine has answered: to look at only. */
   savedChatList?: SavedChatList | null
+  /** Where the end of a chat from the last visit can be read, or `null`. */
+  savedChats?: SavedCopy | null
 }
 
 const ConversationsContext = createContext<ConversationsContextValue | null>(
@@ -233,11 +237,21 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
-  const savedChatList = useSavedChatList({
+  const [shownCopy, setShownCopy] = useState<SavedCopy | null>(null)
+  const { saved: savedChatList, answered } = useSavedChatList({
+    onCopy: setShownCopy,
     enabled: backend.id === 'real' && sessionManagerAvailable,
     connectionState: api.connectionState,
     loading: api.conversationsLoading,
     failed: Boolean(api.conversationsError),
+    conversations: api.conversations,
+  })
+  const savedChats = useSavedChats({
+    copy: shownCopy,
+    listed: answered,
+    watchedIds: api.watchedIds,
+    loadErrors: api.conversationLoadErrors,
+    connectionState: api.connectionState,
     conversations: api.conversations,
   })
 
@@ -449,6 +463,7 @@ export function ConversationsProvider({
   const value: ConversationsContextValue = {
     ...api,
     savedChatList,
+    savedChats,
     backend,
     openConversation,
     modelOptions,

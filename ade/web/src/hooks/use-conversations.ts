@@ -1873,6 +1873,8 @@ export interface ConversationsApi {
    */
   restoreDraft: (id: string, draft: { text: string; title?: string }) => void
   select: (id: string) => void
+  /** Includes panels that are still loading their first page. */
+  watchedIds: ReadonlySet<string>
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
   rename: (id: string, title: string) => void
@@ -4980,6 +4982,7 @@ export function useConversations(
     createNew,
     restoreDraft,
     select,
+    watchedIds,
     watchConversation,
     rename,
     saveDetails,

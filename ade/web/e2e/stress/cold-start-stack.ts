@@ -168,10 +168,56 @@ function recordingProxy(adePort: number) {
   }
 }
 
-/** What was said in the chat of that title. */
+/**
+ * A question with an editor's selection, a call with its result, a reply that
+ * was stopped, and the answer. PRIVATE marks what no browser may keep.
+ */
 function madeUpChat(title: string) {
-  const text = `What grows in ${title}?`
-  return [{ role: 'user', content: [{ type: 'text', text }], timestamp: 1 }]
+  const text = (words: string) => [{ type: 'text', text: words }]
+  const reply = { role: 'assistant', model: 'made-up', provider: 'made-up' }
+  return [
+    {
+      role: 'user',
+      content: text(
+        `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
+      ),
+      timestamp: 1,
+    },
+    {
+      ...reply,
+      stop_reason: 'function_call',
+      content: [
+        {
+          type: 'function_call',
+          id: 'call-1',
+          function_id: 'shell::exec',
+          arguments: { command: `cat PRIVATE-${title}` },
+        },
+      ],
+      timestamp: 2,
+    },
+    {
+      role: 'function_result',
+      function_call_id: 'call-1',
+      function_id: 'shell::exec',
+      content: text(`PRIVATE result of ${title}`),
+      timestamp: 3,
+    },
+    {
+      ...reply,
+      stop_reason: 'aborted',
+      content: text(`PRIVATE half of a reply about ${title}`),
+      timestamp: 4,
+    },
+    {
+      ...reply,
+      stop_reason: 'end',
+      content: text(
+        `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
+      ),
+      timestamp: 5,
+    },
+  ]
 }
 
 export async function startColdStartStack(options: {

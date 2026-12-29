@@ -157,6 +157,130 @@ describe('the saved copy', () => {
   })
 })
 
+describe('the last chats', () => {
+  const said = (text: string) => ({ text })
+  const texts = (saved: { value: { text: string }[] } | null) =>
+    saved?.value.map((each) => each.text)
+
+  /** A copy whose list holds these chats. */
+  const listing = async (factory: IDBFactory, ...listed: string[]) => {
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList(listed.map(row), NOW - 100)
+    return copy
+  }
+
+  it('gives back the end of a chat, for its own engine alone', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = await listing(factory, 'a')
+    await copy.writeChat('a', [said('hi'), said('hello')], NOW - 5)
+    expect(await copy.readChat('a')).toEqual({
+      value: [said('hi'), said('hello')],
+      savedAt: NOW - 5,
+    })
+    expect(await copy.readChat('b')).toBeNull()
+    expect(await openSavedCopy('kitchen', factory).readChat('a')).toBeNull()
+  })
+
+  it.each(['panel', 'refresh'])(
+    'keeps the newest server revision when the %s writes first',
+    async (first) => {
+      const { factory } = memoryIndexedDb()
+      const panel = await listing(factory, 'a')
+      const other = openSavedCopy('garden', factory)
+      await panel.writeChat('a', [said('start')], NOW - 10, { revision: 1 })
+      const save = () =>
+        panel.writeChat('a', [said('question')], NOW, { revision: 2 })
+      const refresh = () =>
+        other.writeChat('a', [said('reply')], NOW - 5, {
+          revision: 3,
+          refresh: true,
+        })
+      if (first === 'panel') {
+        await save()
+        await refresh()
+      } else {
+        await refresh()
+        await save()
+      }
+      expect(texts(await panel.readChat('a'))).toEqual(['reply'])
+      expect((await panel.chatRevisions()).get('a')).toBe(3)
+    },
+  )
+
+  it('uses local time when revisions match', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    await copy.writeChat('a', [said('first')], NOW - 5, { revision: 2 })
+    await copy.writeChat('a', [said('last')], NOW, {
+      revision: 2,
+      refresh: true,
+    })
+    await copy.writeChat('a', [said('middle')], NOW - 1, { revision: 2 })
+    expect(texts(await copy.readChat('a'))).toEqual(['last'])
+  })
+
+  it('keeps the ones that were saved last, and none that is too old', async () => {
+    const memory = memoryIndexedDb()
+    const count = SAVED_COPY_LIMITS.chats + 2
+    const all = Array.from({ length: count }, (_, n) => `c${n}`)
+    const copy = await listing(memory.factory, ...all, 'new')
+    for (let n = 0; n < count; n++)
+      await copy.writeChat(`c${n}`, [said(`text ${n}`)], NOW - count + n)
+    expect(await copy.readChat('c0')).toBeNull()
+    expect(await copy.readChat('c1')).toBeNull()
+    expect(texts(await copy.readChat('c2'))).toEqual(['text 2'])
+    expect(JSON.stringify(memory.dump())).not.toContain('"text 1"')
+
+    // The list stays longer than what was said.
+    vi.mocked(Date.now).mockReturnValue(NOW + SAVED_COPY_LIMITS.chatAgeMs + 1)
+    expect(await copy.readChat('c2')).toBeNull()
+    expect(await copy.readList()).not.toBeNull()
+    await copy.writeChat('new', [said('now')], Date.now())
+    expect(JSON.stringify(memory.dump())).not.toContain('text 2')
+  })
+
+  it('leaves out the oldest messages of a long chat', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    const half = 'x'.repeat(SAVED_COPY_LIMITS.length / 2)
+    await copy.writeChat('a', [said(half), said(half), said('end')], NOW)
+    expect((await copy.readChat('a'))?.value).toHaveLength(2)
+
+    // Not even the last one fits: no older copy in its place.
+    await copy.writeChat('a', [said(half + half)], NOW + 0)
+    expect(await copy.readChat('a')).toBeNull()
+  })
+
+  it('loses the text of a deleted chat at once, and no tab writes it back', async () => {
+    const memory = memoryIndexedDb()
+    const here = await listing(memory.factory, 'a', 'b')
+    const otherTab = openSavedCopy('garden', memory.factory)
+    await here.writeChat('a', [said('secret')], NOW - 9)
+    await here.deleteChats(['a'], NOW - 5)
+    await otherTab.writeChat('a', [said('secret')], NOW)
+    expect(JSON.stringify(memory.dump())).not.toContain('secret')
+  })
+
+  it('loses a chat that the engine no longer lists, and keeps the others', async () => {
+    const memory = memoryIndexedDb()
+    const copy = await listing(memory.factory, 'a', 'b')
+    await copy.writeChat('a', [said('stays')], NOW - 9)
+    await copy.writeChat('b', [said('archived elsewhere')], NOW - 8)
+    await copy.writeList([row('a'), row('c')], NOW)
+    expect(texts(await copy.readChat('a'))).toEqual(['stays'])
+    // A tab that hasn't heard of it yet.
+    expect(await copy.writeChat('b', [said('archived elsewhere')], NOW)).toBe(
+      false,
+    )
+    expect(JSON.stringify(memory.dump())).not.toContain('archived elsewhere')
+  })
+
+  it('keeps the newer of two copies', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    await copy.writeChat('a', [said('new')], NOW)
+    await copy.writeChat('a', [said('old')], NOW - 1)
+    expect(texts(await copy.readChat('a'))).toEqual(['new'])
+  })
+})
+
 describe('the saved list', () => {
   const chat = {
     id: 'a',

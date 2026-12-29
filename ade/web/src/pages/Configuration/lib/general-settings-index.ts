@@ -290,7 +290,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     label: 'Last chats while connecting',
     trail: ['Workspace'],
     description:
-      'Keeps the chat list in this browser and shows it until the engine answers.',
+      'Keeps the chat list and the end of your last ten chats in this browser and shows them until the engine answers.',
     keywords: ['saved', 'copy', 'cache', 'offline', 'browser', 'privacy'],
     anchor: A.savedCopy,
   },

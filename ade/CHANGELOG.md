@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,13 +24,23 @@
 
 ### Added
 
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **The chat list is there at once after a reload.** The browser keeps the list from the last visit
   and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
-  from it, nothing else. Titles, folders and times are kept, never what was said or an unsent draft.
+  from it, nothing else. Titles, folders and times are kept, never an unsent draft.
   Keys and passwords with a known shape are masked in the titles.
   Another project on the same address never shows it; one ADE folder whose engine address leads
   to another engine counts as the same project until that engine answers. Settings › General ›
   "Last chats while connecting" turns it off and deletes it.
+- **The chat you were in is there to read at once after a reload**, marked "saved 5m", until it has
+  loaded. The browser keeps the last 30 messages of the last ten chats for up to 7 days: what was
+  typed and what was answered, as text, never calls, their results, files or pictures. Keys and
+  passwords with a known shape are masked. A chat that is deleted or archived leaves it. The same
+  switch turns it off and deletes it.
+- **Saved chats keep up when another chat is open.** When a reply finishes, the console
+  updates the copy in this browser. A hidden tab catches up when you return.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -77,6 +91,9 @@
 
 ### Fixed
 
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -86,6 +103,8 @@
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
+- **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
+  applied to it, so it looked like one that can be used.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

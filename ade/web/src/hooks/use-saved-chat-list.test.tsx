@@ -41,7 +41,7 @@ type Shown = Omit<Props, 'conversations'> & Partial<Props>
 function mount() {
   const result: { current: SavedChatList | null } = { current: null }
   function Probe(props: Props) {
-    result.current = useSavedChatList(props)
+    result.current = useSavedChatList(props).saved
     return null
   }
   const root = createRoot(document.createElement('div'))

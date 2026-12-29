@@ -81,7 +81,6 @@ import type {
   Message as MessageType,
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
-import { ConversationSkeleton } from './ConversationSkeleton'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
@@ -96,6 +95,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { SavedChat, type SavedEnd } from './SavedChat'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -142,6 +142,8 @@ interface MessageListProps {
    * so opening a chat never glides through a partial history.
    */
   transcriptHydrated?: boolean
+  /** The end of this chat from the last visit, to read meanwhile. */
+  savedEnd?: SavedEnd | null
   /** Show the model-waiting indicator at the bottom while the agent is
  between visible outputs (after submit, or between fcall-end and the
  next turn's first token). */
@@ -163,6 +165,8 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** Who started the chat, when no person did: said where it begins. */
+  startedBy?: string
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -548,6 +552,7 @@ export function resolveRegistrations(
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
+  savedEnd,
   isThinking,
   thinkingDetail,
   waitingOnPerson = false,
@@ -555,6 +560,7 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  startedBy,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1922,6 +1928,7 @@ export function MessageList({
             <HistoryEdgeRow
               ref={topSentinelRef}
               history={history}
+              startedBy={startedBy}
               onLoadOlder={onLoadOlder}
             />
           ) : null}
@@ -1963,7 +1970,7 @@ export function MessageList({
             openingIndicator ? 'opacity-100' : 'opacity-0',
           )}
         >
-          <ConversationSkeleton />
+          <SavedChat end={savedEnd} />
         </div>
       ) : null}
       {tailState === 'paused' ? (
@@ -2010,9 +2017,10 @@ const HistoryEdgeRow = forwardRef<
   HTMLDivElement,
   {
     history: NonNullable<Conversation['history']>
+    startedBy?: string
     onLoadOlder?: () => void
   }
->(function HistoryEdgeRow({ history, onLoadOlder }, ref) {
+>(function HistoryEdgeRow({ history, startedBy, onLoadOlder }, ref) {
   const state = history.loadingOlder
     ? 'loading'
     : history.error
@@ -2042,7 +2050,9 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span>beginning of conversation</span>
+        <span className="truncate" title={startedBy}>
+          {startedBy ?? 'beginning of conversation'}
+        </span>
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on

@@ -145,17 +145,20 @@ export function watchSavedCopy(): void {
 
 /**
  * Run `write` on the copy, if everything this page holds is sure to be this
- * engine's. Says whether it is stored now.
+ * engine's. Check `current` again after waiting for a reply from the engine.
  */
 export async function writeSavedCopy(
-  write: (copy: SavedCopy) => Promise<boolean>,
+  write: (copy: SavedCopy, current: () => boolean) => Promise<boolean>,
 ): Promise<boolean> {
   const here = connection
   const sure = await mine
   if (!sure || here !== connection || !isSavedCopyOn()) return false
   const copy = pageCopy()
   if (!copy) return false
-  const stored = await write(copy)
+  const stored = await write(
+    copy,
+    () => here === connection && !doubt && isSavedCopyOn(),
+  )
   if (isSavedCopyOn()) return stored
   // Turned off meanwhile: nothing of it stays.
   await forgetSavedCopy()

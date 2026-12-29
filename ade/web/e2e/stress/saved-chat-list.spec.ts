@@ -5,7 +5,8 @@
  * has answered. Here with a real engine, the real `ade` and session-manager and
  * a browser:
  *
- * - it is on screen while the engine has not even been reached
+ * - it is on screen while the engine has not even been reached, and so is the
+ *   end of the chat that was open
  * - it is never another project's, whoever takes over the address, and when
  * - it saves at least the round trip named below, measured against the same
  *   page with the saved list turned off, in turns on this machine
@@ -124,6 +125,41 @@ test("the saved chat list is there before the engine, and never another project'
       await expect(savedNote(page)).toBeVisible()
       expect(await rows(page).count()).toBeGreaterThan(5)
       expect(await text(page)).toContain('Garden 1')
+    })
+
+    await test.step('the chat that was open can be read, and nothing it did', async () => {
+      await settleAtFirst()
+      await page
+        .getByRole('button', { name: 'open Garden 3', exact: true })
+        .click({ position: { x: 40, y: 8 } })
+      const answer = page.getByText('Tomatoes grow in Garden 3.')
+      await expect(answer).toBeVisible()
+      await expect
+        .poll(() => stored(page), { message: 'the chat is saved' })
+        .toContain('Tomatoes grow in Garden 3.')
+      expect(await stored(page)).not.toContain('PRIVATE')
+
+      // Out of reach: what is there is the browser's own.
+      door.state.holdEngine = 60_000
+      await page.reload()
+      const saved = page.locator('[data-saved-chat]')
+      await expect(saved.getByText('What grows in Garden 3?')).toBeVisible()
+      await expect(saved.getByText('Tomatoes grow in Garden 3.')).toBeVisible()
+      const canBePressed = await saved
+        .locator('button, a')
+        .evaluateAll((all) => all.filter((each) => !each.closest('[inert]')))
+      expect(canBePressed).toEqual([])
+      door.takeOver(two)
+      await expect(saved).toHaveCount(0)
+      expect(await text(page)).not.toContain('Tomatoes')
+
+      // Late: the chat itself takes over.
+      await settleAtFirst()
+      door.state.holdEngine = 3_000
+      await page.reload()
+      await expect(saved).toBeVisible()
+      await expect(saved).toHaveCount(0)
+      await expect(answer).toBeVisible()
     })
 
     await test.step('another project at the address: nothing of the first', async () => {
