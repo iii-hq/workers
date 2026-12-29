@@ -265,7 +265,7 @@ mod tests {
         main.attended().await;
         main.at(3_000);
         main.attended().await;
-        assert_eq!(main.told(), [soon.clone()]);
+        assert_eq!(main.told(), std::slice::from_ref(&soon));
         assert_eq!(main.store.reads().0, reads + 1);
         // Asleep again, it is told of again.
         main.snooze(&soon, 4_000).await;
@@ -273,7 +273,7 @@ mod tests {
         main.attended().await;
         let mut told = main.told();
         told[1..].sort();
-        let mut both = vec![soon.clone(), late];
+        let mut both = [soon.clone(), late];
         both.sort();
         assert_eq!((&told[0], &told[1..]), (&soon, &both[..]));
     }
@@ -326,7 +326,7 @@ mod tests {
         main.attended().await;
         main.at(3_000);
         main.attended().await;
-        assert_eq!(main.told(), [id.clone()]);
+        assert_eq!(main.told(), std::slice::from_ref(&id));
         main.at(5_000);
         main.attended().await;
         assert_eq!(main.told(), [id.clone(), id]);
