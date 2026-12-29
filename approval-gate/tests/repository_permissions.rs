@@ -497,6 +497,18 @@ fn session_set_harness_is_denied() {
     ));
 }
 
+/// An agent reads the linked items of its own chat; the console's call for many
+/// chats, and the event that names them, are not its.
+#[test]
+fn an_agent_reads_only_its_own_chats_linked_items() {
+    let permissions = repository_permissions();
+    let check = |id| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(check("harness::links"), Decision::Allow { .. }));
+    for id in ["harness::links::standing", "harness::links::on-changed"] {
+        assert!(matches!(check(id), Decision::Deny { .. }), "{id}");
+    }
+}
+
 /// Moving a chat to another harness, its hand-off text, the old agent's
 /// release or its adoption of a session are the person's, never an agent's.
 #[test]

@@ -103,6 +103,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || [
             "harness::state::",
             "harness::handoff::",
+            // How the linked items of many chats stand, for the console's list.
+            "harness::links::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",

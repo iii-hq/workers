@@ -309,8 +309,11 @@ rules:
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
-  # The change event of a chat's linked items, delivered by iii the same way.
+  # The change event of the chats' linked items, delivered by iii the same way,
+  # and what the console asks for its whole list. An agent has harness::links,
+  # for its own chat.
   - '!harness::links::on-changed'
+  - '!harness::links::standing'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as
@@ -630,8 +633,7 @@ rules:
   - harness::projects::list
   # The pull requests and issues linked to the caller's own chat: the harness
   # fills in the session of its own agents, and a link is metadata, never a
-  # write to the service. harness::linked-chats names other chats and is asked,
-  # and so is harness::links::standing, the console's call for its list.
+  # write to the service. harness::linked-chats names other chats and is asked.
   - harness::link
   - harness::unlink
   - harness::links
