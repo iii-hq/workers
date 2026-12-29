@@ -37,17 +37,19 @@
  * `on-changed` events are in the default list, so the catalogue is read with
  * `include_internal: true`, as the apps' AgentCaps and the mention runtime do.
  *
- * One store for the whole tab, over the list the tab shares
- * (`engine-functions.ts`): read once, then again when it changed. A failed
- * read keeps the last answer. Mock and Storybook backends never read; stories set
+ * One store for the whole tab. It never reads the whole catalogue, which is
+ * megabytes on an engine with many workers, but asks for the functions named
+ * here (`CAPABILITY_QUESTIONS`), and again when the catalogue changed. A
+ * failed read keeps the last answer. Mock and Storybook backends never read; stories set
  * the answer they want with `setChatCapabilitiesForTests`.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
 import {
+  askEngineFunctions,
+  type EngineFunctionQuestion,
   onEngineFunctionsChanged,
-  readEngineFunctions,
 } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 
@@ -156,8 +158,48 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   optionHarnesses: [],
 }
 
-const ADOPT_SUFFIX = '::harness::adopt'
-const SESSIONS_SUFFIX = '::harness::sessions'
+/** What a harness names its own functions: `<harness><suffix>`. */
+const HARNESS_SUFFIXES = {
+  adopt: { adopt: '::harness::adopt' },
+  sessions: { sessions: '::harness::sessions' },
+  background: BACKGROUND_FUNCTION_SUFFIXES,
+  options: AGENT_OPTIONS_SUFFIXES,
+} as const satisfies Record<string, Record<string, string>>
+
+/** Up to the last `::` that all of `ids` share, or the id when there is one. */
+function sharedPrefix(ids: string[]): string {
+  if (ids.length === 1) return ids[0]
+  const parts = ids[0].split('::')
+  let shared = ''
+  for (const part of parts) {
+    const longer = `${shared}${part}::`
+    if (!ids.every((id) => id.startsWith(longer))) break
+    shared = longer
+  }
+  return shared
+}
+
+/**
+ * What to ask the engine so that its answers hold every function named above:
+ * one question for each worker, and one for each kind of harness function
+ * (`::harness::`, `::background::`), whichever worker has it.
+ */
+export const CAPABILITY_QUESTIONS: readonly EngineFunctionQuestion[] = (() => {
+  const byWorker = new Map<string, string[]>()
+  for (const id of Object.values(CAPABILITY_FUNCTIONS)) {
+    const worker = id.split('::')[0]
+    byWorker.set(worker, [...(byWorker.get(worker) ?? []), id])
+  }
+  const kinds = new Set(
+    Object.values(HARNESS_SUFFIXES)
+      .flatMap((suffixes) => Object.values(suffixes))
+      .map((suffix) => `::${suffix.split('::')[1]}::`),
+  )
+  return [
+    ...[...byWorker.values()].map((ids) => ({ prefix: sharedPrefix(ids) })),
+    ...[...kinds].map((search) => ({ search })),
+  ].map((question) => ({ ...question, include_internal: true }))
+})()
 
 /** The harnesses with a function `<harness><suffix>` in the catalogue, sorted. */
 function harnessesWith(ids: Set<string>, suffix: string): string[] {
@@ -173,9 +215,9 @@ function harnessesWith(ids: Set<string>, suffix: string): string[] {
  */
 function harnessesWithAll(
   ids: Set<string>,
-  suffixes: Record<string, string>,
+  kind: keyof typeof HARNESS_SUFFIXES,
 ): string[] {
-  const [first, ...rest] = Object.values(suffixes)
+  const [first, ...rest] = Object.values<string>(HARNESS_SUFFIXES[kind])
   return harnessesWith(ids, first).filter((harness) =>
     rest.every((suffix) => ids.has(`${harness}${suffix}`)),
   )
@@ -237,20 +279,28 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
-    adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
-    sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
-    backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
-    optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
+    adoptHarnesses: harnessesWithAll(ids, 'adopt'),
+    sessionHarnesses: harnessesWithAll(ids, 'sessions'),
+    backgroundHarnesses: harnessesWithAll(ids, 'background'),
+    optionHarnesses: harnessesWithAll(ids, 'options'),
   }
 }
 
-/** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
+/** Ask the engine now; a newer answer wins and a failed one keeps the last. */
 export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
   const seq = ++readSeq
   try {
-    const response = await readEngineFunctions()
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    const answers = await Promise.all(
+      CAPABILITY_QUESTIONS.map((question) => askEngineFunctions(question)),
+    )
+    if (seq === readSeq && !frozen) {
+      set(
+        capabilitiesFromCatalog({
+          functions: answers.flatMap((answer) => answer?.functions ?? []),
+        }),
+      )
+    }
   } catch {
     // keep the last known answer
   }

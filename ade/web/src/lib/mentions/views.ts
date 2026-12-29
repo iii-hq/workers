@@ -102,7 +102,12 @@ export async function requestMentionView(
   if (getMentionProvidersSnapshot().status !== 'ready') {
     await loadMentionProviders()
   }
-  const provider = findMentionProvider(name)
+  let provider = findMentionProvider(name)
+  if (!provider && getMentionProvidersSnapshot().status === 'ready') {
+    // Before saying that nobody provides it: look through every function.
+    await loadMentionProviders({ all: true })
+    provider = findMentionProvider(name)
+  }
   if (!provider) {
     settle(
       getMentionProvidersSnapshot().status === 'ready'

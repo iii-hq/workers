@@ -22,6 +22,7 @@ import {
   mentionColor,
   mentionIcon,
 } from '@/components/chat/mentions/appearance'
+import { loadFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import {
@@ -155,9 +156,11 @@ export function MentionsPlugin({
     setPage(0)
   }, [query])
 
-  // A menu opening is the moment a stale provider list should refresh.
+  // The menu lists every function: only now is it worth reading them all.
   useEffect(() => {
-    if (isOpen) void loadMentionProviders()
+    if (!isOpen) return
+    void loadMentionProviders({ all: true })
+    void loadFunctionsCatalog()
   }, [isOpen])
 
   const options = useMemo(() => {

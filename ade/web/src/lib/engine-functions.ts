@@ -1,11 +1,14 @@
 /**
- * The engine's function list, read once for the whole tab.
+ * The engine's function list, asked for in small parts, and read whole once
+ * for the whole tab.
  *
- * `engine::functions::list` is hundreds of kB on an engine with many workers,
- * and most of the console wants it: the chat's capabilities, the `@` menu,
- * the usage footer, the traces' hidden functions, the palette. They all read
- * it here. Callers at the same time wait for one answer, and that answer is
- * kept until the list changes.
+ * The whole list is 3 MB on an engine with 7,000 functions, and every other
+ * answer on the connection waits behind it. So a page that opens asks for the
+ * few functions it needs (`askEngineFunctions`), and only what shows every
+ * function reads all of them, when it is opened: the `@` menu, the palette.
+ * The Traces pane opens with the console, so it waits until the page has
+ * loaded (`readEngineFunctionsWhenQuiet`). Callers at the same time wait for
+ * one answer, and that answer is kept until the list changes.
  *
  * Kept only while a change cannot go unnoticed: `engine::on-functions-changed`
  * must be observed before the list is asked for. So the first read waits until
@@ -14,8 +17,9 @@
  * lost connection, drops the kept answer and the read in flight alike:
  * whoever asks next gets a list from after it.
  *
- * To know whether a few functions are there right now, ask the engine with a
- * `prefix` instead: that answer is small (`onboarding/functions.ts`).
+ * The event does not say what changed, and this tab causes it too, each time
+ * a page registers its callbacks. So a listener asks again for its few
+ * functions, never for the whole list.
  */
 
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
@@ -32,12 +36,33 @@ interface EngineFunctionList {
   functions?: EngineFunctionRow[]
 }
 
+/** Which functions to list. Set together, they all have to match. */
+export interface EngineFunctionQuestion {
+  /** The id starts with this. */
+  prefix?: string
+  /** The id or the description contains this. */
+  search?: string
+  /** Also what is tagged `internal`, and all of the engine's own. */
+  include_internal?: boolean
+}
+
+interface ReadOptions {
+  /** This caller's own limit; the others keep waiting. */
+  timeoutMs?: number
+}
+
 const LIST_FN = 'engine::functions::list'
+const EVERY_FUNCTION: EngineFunctionQuestion = { include_internal: true }
 const CHANGED_FN = 'engine::on-functions-changed'
 /** How long the first read waits for the observer before it goes ahead. */
 export const OBSERVE_WAIT_MS = 3_000
-/** Workers that start together announce themselves in several events. */
-export const SETTLE_MS = 300
+/**
+ * Listeners are told once the list has been quiet for this long: workers that
+ * start together, and a page that opens, change it several times.
+ */
+export const SETTLE_MS = 1_500
+/** ...and at the latest this long after a change, on a list never quiet. */
+export const SETTLE_MAX_MS = 10_000
 /** How old an answer may get where nobody says that the list changed. */
 export const UNOBSERVED_KEEP_MS = 10_000
 
@@ -56,13 +81,24 @@ let watch: Watch | null = null
 const reads = new Map<string, Promise<EngineFunctionList>>()
 const listeners = new Set<() => void>()
 let settleTimer: ReturnType<typeof setTimeout> | undefined
+/** When the listeners have to be told of the first change they don't know. */
+let tellBy: number | null = null
+/** The last change, or the moment this tab started to hear of them. */
+let changedAt = 0
 
 function changed(): void {
   reads.clear()
+  const now = Date.now()
+  changedAt = now
+  tellBy ??= now + SETTLE_MAX_MS
   clearTimeout(settleTimer)
-  settleTimer = setTimeout(() => {
-    for (const listener of [...listeners]) listener()
-  }, SETTLE_MS)
+  settleTimer = setTimeout(
+    () => {
+      tellBy = null
+      for (const listener of [...listeners]) listener()
+    },
+    Math.min(SETTLE_MS, Math.max(0, tellBy - now)),
+  )
 }
 
 function watchChanges(client: IiiClient): Watch {
@@ -79,6 +115,7 @@ function watchChanges(client: IiiClient): Watch {
     }),
   }
   watch = next
+  changedAt = Date.now()
   const timer = setTimeout(decide, OBSERVE_WAIT_MS)
   let connected = false
   /** A connection was lost, and nobody has been told since. */
@@ -140,7 +177,7 @@ function watchChanges(client: IiiClient): Watch {
 }
 
 /** The one read of `payload`: joined when in flight, reused while it is kept. */
-function read(payload: Record<string, unknown>): Promise<EngineFunctionList> {
+function read(payload: EngineFunctionQuestion): Promise<EngineFunctionList> {
   const key = JSON.stringify(payload)
   const known = reads.get(key)
   if (known) return known
@@ -152,10 +189,10 @@ function read(payload: Record<string, unknown>): Promise<EngineFunctionList> {
     const watching = watchChanges(client)
     await watching.decided
     if (watching.observed) {
-      return client.call<EngineFunctionList>(LIST_FN, payload)
+      return client.call<EngineFunctionList>(LIST_FN, { ...payload })
     }
     watching.missed = true
-    const list = await client.call<EngineFunctionList>(LIST_FN, payload)
+    const list = await client.call<EngineFunctionList>(LIST_FN, { ...payload })
     setTimeout(forget, UNOBSERVED_KEEP_MS)
     return list
   })()
@@ -164,14 +201,12 @@ function read(payload: Record<string, unknown>): Promise<EngineFunctionList> {
   return answer
 }
 
-/** Every function, the internal ones included. Rejects when the read fails. */
-export function readEngineFunctions({
-  timeoutMs,
-}: {
-  /** This caller's own limit; the others keep waiting. */
-  timeoutMs?: number
-} = {}): Promise<EngineFunctionList> {
-  const answer = read({ include_internal: true })
+/** The functions `question` names. Rejects when the read fails. */
+export function askEngineFunctions(
+  question: EngineFunctionQuestion,
+  { timeoutMs }: ReadOptions = {},
+): Promise<EngineFunctionList> {
+  const answer = read(question)
   if (timeoutMs === undefined) return answer
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -183,6 +218,33 @@ export function readEngineFunctions({
     }, timeoutMs)
     answer.then(resolve, reject).finally(() => clearTimeout(timer))
   })
+}
+
+/**
+ * Every function, the internal ones included. Megabytes on an engine with
+ * many workers: only for what shows them all, once somebody opens it.
+ */
+export function readEngineFunctions(): Promise<EngineFunctionList> {
+  return read(EVERY_FUNCTION)
+}
+
+/**
+ * The same, for a pane that opens with the console and can do without for a
+ * moment: asked once the list has been quiet for `SETTLE_MS`. A page that
+ * loads registers its callbacks one after another, and each time changes the
+ * list. So a quiet list says that the pages are there, their own answers do
+ * not have to wait behind this one, and it is not out of date right away.
+ */
+export async function readEngineFunctionsWhenQuiet(): Promise<EngineFunctionList> {
+  await watchChanges(await getIiiClient()).decided
+  const latest = Date.now() + SETTLE_MAX_MS
+  // Somebody else may have asked meanwhile: then there is nothing to wait for.
+  while (!reads.has(JSON.stringify(EVERY_FUNCTION))) {
+    const wait = Math.min(changedAt + SETTLE_MS, latest) - Date.now()
+    if (wait <= 0) break
+    await new Promise((resolve) => setTimeout(resolve, wait))
+  }
+  return readEngineFunctions()
 }
 
 /**
@@ -228,8 +290,9 @@ export async function readListedFunctions(): Promise<EngineFunctionList> {
 
 /**
  * Call `listener` after the list changed (or may have, while the connection
- * was down), once for changes in quick succession. A read from there on
- * answers with the new list, one read for all listeners.
+ * was down), once for changes in quick succession. A question asked from
+ * there on is answered with the new list. Ask a small one: this tab's own
+ * callbacks end up here too.
  */
 export function onEngineFunctionsChanged(listener: () => void): () => void {
   listeners.add(listener)
@@ -246,4 +309,6 @@ export function resetEngineFunctionsForTests(): void {
   reads.clear()
   listeners.clear()
   clearTimeout(settleTimer)
+  tellBy = null
+  changedAt = 0
 }

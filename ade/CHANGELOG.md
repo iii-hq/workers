@@ -17,6 +17,11 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **Pages show their data sooner with many workers installed.** The console read every function the
+  engine has several times while a page opened, 3 MB each time with 7,000 functions, and the page's
+  own data waited behind it. It now asks for the few functions it needs. The whole list is read
+  when somebody opens the `@` menu or the palette, and once for the Traces pane, after the page has
+  loaded.
 
 ### Added
 

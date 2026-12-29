@@ -8,7 +8,7 @@
  * `setMentionRuntime`; every cache (providers, searches, views) resets.
  */
 
-import { readEngineFunctions } from '@/lib/engine-functions'
+import { askEngineFunctions, readEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import type { JsonValue } from '@/types/injectable-ui'
 import { isValidMentionName } from './token'
@@ -26,8 +26,16 @@ export interface MentionSearchOptions {
   signal?: AbortSignal
 }
 
+/**
+ * What the id of a provider's function contains (`<worker>::mention::get`), so
+ * that the engine can be asked for providers without listing every function.
+ * A provider named otherwise is only found among all of them.
+ */
+export const MENTION_WORD = 'mention'
+
 export interface MentionRuntime {
-  listProviders(): Promise<MentionProvider[]>
+  /** `all`: look through every function, also for a provider named oddly. */
+  listProviders(options?: { all?: boolean }): Promise<MentionProvider[]>
   search(
     provider: MentionProvider,
     options: MentionSearchOptions,
@@ -180,9 +188,11 @@ export function parseMentionView(res: unknown): MentionView | null {
 }
 
 export const iiiMentionRuntime: MentionRuntime = {
-  async listProviders() {
+  async listProviders({ all = false } = {}) {
     const { providers, conflicts } = parseMentionProviders(
-      await readEngineFunctions(),
+      await (all
+        ? readEngineFunctions()
+        : askEngineFunctions({ search: MENTION_WORD, include_internal: true })),
     )
     for (const conflict of conflicts) console.warn(`[mentions] ${conflict}`)
     return providers

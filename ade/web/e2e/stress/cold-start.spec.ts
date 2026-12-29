@@ -329,23 +329,32 @@ test('opening the console stays within the startup limit', async ({
   }
 })
 
-/** Functions a console with many workers lists: about 435 kB as one list. */
-const FUNCTIONS = 2_000
+/** Functions a console with many workers lists: about 1.5 MB as one list. */
+const FUNCTIONS = 7_000
 /** Workers that start while the page is open, one after another. */
 const STARTING_WORKERS = 5
 /**
- * kB the page receives over the engine socket, each with room for less than
- * one more list. Opening brings two lists: one for everybody who asks, and
- * one after the page's own handlers are registered, which changes the list.
- * A worker that starts brings one.
+ * How often the page may ask for every function. Opening it does so once, for
+ * the Traces pane and after everything else, although the page's own handlers
+ * change the list several times meanwhile. A worker that starts brings none.
  */
-const SOCKET_LIMITS = {
-  first: 1_500,
-  again: 1_500,
-  startingWorker: 500,
+const WHOLE_LISTS = { first: 1, again: 1, startingWorkers: 0 }
+/** kB the page receives over the engine socket, for less than one more list. */
+const SOCKET_LIMITS = { first: 2_300, again: 2_300, startingWorkers: 200 }
+
+/** Whether a frame asks the engine for all its functions, not for a few. */
+function asksForWholeList(frame: string | Buffer): boolean {
+  const text = String(frame)
+  if (!text.includes('"engine::functions::list"')) return false
+  const { type, data } = JSON.parse(text) as {
+    type?: string
+    data?: Record<string, unknown> | null
+  }
+  const narrowed = ['prefix', 'search', 'worker', 'workers']
+  return type === 'invokefunction' && !narrowed.some((key) => data?.[key])
 }
 
-test('the open page does not read the function list several times', async ({
+test('the open page does not read the whole function list several times', async ({
   page,
 }) => {
   const stack = await startColdStartStack({
@@ -353,13 +362,25 @@ test('the open page does not read the function list several times', async ({
     adeBin: required('COLD_START_ADE_BIN'),
     logDir: path.join(REPORT_DIR, 'cold-start-logs', 'functions'),
   })
-  const received = () => Math.round(stack.takeSocketBytes() / 1_000)
+  let wholeLists = 0
+  page.on('websocket', (socket) => {
+    socket.on('framesent', ({ payload }) => {
+      if (asksForWholeList(payload)) wholeLists++
+    })
+  })
+  const kB: Record<string, number> = {}
+  const lists: Record<string, number> = {}
+  /** What came since the last step, under this step's name. */
+  const note = (step: string) => {
+    kB[step] = Math.round(stack.takeSocketBytes() / 1_000)
+    lists[step] = wholeLists
+    wholeLists = 0
+  }
   const open = async () => {
     stack.takeSocketBytes()
     await visitPage(page, stack)
     // What the page still reads once its workers' pages are set up.
-    await page.waitForTimeout(3_000)
-    return received()
+    await page.waitForTimeout(4_000)
   }
   try {
     for (let i = 0; i < FUNCTIONS; i++) {
@@ -367,20 +388,24 @@ test('the open page does not read the function list several times', async ({
     }
     // Registered, and the event about it is out, before the page opens.
     await page.waitForTimeout(1_000)
-    const first = await open()
-    const again = await open()
+    await open()
+    note('first')
+    await open()
+    note('again')
     for (let i = 0; i < STARTING_WORKERS; i++) {
       stack.registerFunction(`cold-start::late-${i}`)
       // Longer than the engine folds changes, and than the page settles.
-      await page.waitForTimeout(1_000)
+      await page.waitForTimeout(2_000)
     }
-    const startingWorker = Math.round(received() / STARTING_WORKERS)
-    const figures = { first, again, startingWorker }
-    console.log('kB over the engine socket:', figures)
+    note('startingWorkers')
+    console.log('kB over the engine socket:', kB, 'whole lists:', lists)
     if (BASELINE) return
-    for (const [figure, limit] of Object.entries(SOCKET_LIMITS)) {
+    for (const [step, limit] of Object.entries(SOCKET_LIMITS)) {
+      expect.soft(kB[step], `${step}, in kB`).toBeLessThanOrEqual(limit)
+    }
+    for (const [step, limit] of Object.entries(WHOLE_LISTS)) {
       expect
-        .soft(figures[figure as keyof typeof figures], `${figure}, in kB`)
+        .soft(lists[step], `${step}, whole lists`)
         .toBeLessThanOrEqual(limit)
     }
   } finally {

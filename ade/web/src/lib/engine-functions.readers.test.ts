@@ -1,14 +1,16 @@
 /**
- * What the console asks of the engine when it opens: everything that wants
- * the whole function list, at once.
+ * What the console asks of the engine about its functions: when it opens, when
+ * they change, and when somebody opens a menu that lists them all.
  */
 import { createEngineTraceSource } from '@iii-dev/traces-ui'
 import { expect, it, vi } from 'vitest'
 import { readProviderQuotas } from './backend/provider-quota'
 import {
+  getChatCapabilities,
   refreshChatCapabilities,
   startChatCapabilities,
 } from './chat-capabilities'
+import { readEngineFunctionsWhenQuiet, SETTLE_MS } from './engine-functions'
 import { functionRegistered } from './function-presence'
 import { fetchFunctionsCatalog } from './functions-catalog'
 import { iiiMentionRuntime } from './mentions/runtime'
@@ -51,35 +53,52 @@ const { client, handlers, observed } = vi.hoisted(() => {
 })
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => client }))
 
-/** Reads of the whole list; one narrowed by a prefix is small. */
+/** Reads of the whole list; one narrowed to a few functions is small. */
 const wholeLists = () =>
-  client.call.mock.calls.filter(
-    ([fn, payload]: unknown[]) =>
-      fn === 'engine::functions::list' &&
-      !(payload as { prefix?: string } | undefined)?.prefix,
-  ).length
+  client.call.mock.calls.filter(([fn, payload]: unknown[]) => {
+    const { prefix, search } = (payload ?? {}) as Record<string, unknown>
+    return fn === 'engine::functions::list' && !prefix && !search
+  }).length
+const functionsChanged = () => {
+  for (const { function_id, target } of observed) {
+    if (function_id === 'engine::on-functions-changed') handlers.get(target)?.()
+  }
+}
 
-it('reads the whole list once for everybody, and once more after a change', async () => {
-  const everybody = () =>
+it('opens and follows changes without the whole list', async () => {
+  startChatCapabilities()
+  const opening = () =>
     Promise.all([
       refreshChatCapabilities(),
       readProviderQuotas(),
       iiiMentionRuntime.listProviders(),
-      fetchFunctionsCatalog(),
       functionRegistered('harness::retry'),
-      readEngine(),
     ])
-  startChatCapabilities()
-  await everybody()
-  await everybody()
-  expect(wholeLists()).toBe(1)
+  await opening()
+  const asked = client.call.mock.calls.length
+  await opening()
+  expect(client.call.mock.calls.length).toBe(asked)
+  expect(getChatCapabilities().harnessRetry).toBe(true)
 
-  for (const { function_id, target } of observed) {
-    if (function_id === 'engine::on-functions-changed') handlers.get(target)?.()
-  }
-  await everybody()
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  await everybody()
+  functionsChanged()
+  await new Promise((resolve) => setTimeout(resolve, SETTLE_MS + 100))
+  await opening()
+  expect(wholeLists()).toBe(0)
+})
+
+it('reads the whole list once for every menu, and once more after a change', async () => {
+  const menus = () =>
+    Promise.all([
+      iiiMentionRuntime.listProviders({ all: true }),
+      fetchFunctionsCatalog(),
+      readEngine(),
+      readEngineFunctionsWhenQuiet(),
+    ])
+  await menus()
+  await menus()
+  expect(wholeLists()).toBe(1)
+  functionsChanged()
+  await menus()
   expect(wholeLists()).toBe(2)
 })
 

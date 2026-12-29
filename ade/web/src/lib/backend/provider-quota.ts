@@ -18,7 +18,7 @@ import {
   THIS_WEEK,
   type TimeStyle,
 } from '@/lib/claude-accounts-words'
-import { readEngineFunctions } from '@/lib/engine-functions'
+import { askEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { CLAUDE_CODE_PROVIDER, type UsageLimit } from './claude-accounts'
 
@@ -142,7 +142,10 @@ export async function readProviderQuotas(): Promise<ProviderQuota[]> {
   try {
     const client = await getIiiClient()
     const ids = quotaStatusProviders(
-      await readEngineFunctions({ timeoutMs: STATUS_TIMEOUT_MS }),
+      await askEngineFunctions(
+        { prefix: 'provider::', include_internal: true },
+        { timeoutMs: STATUS_TIMEOUT_MS },
+      ),
     )
     const quotas = await Promise.all(
       ids.map((id) =>

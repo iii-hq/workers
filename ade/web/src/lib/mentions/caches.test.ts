@@ -54,6 +54,25 @@ describe('mention providers', () => {
     expect(runtime.listProviders).toHaveBeenCalledTimes(2)
   })
 
+  it('find an oddly named provider among all functions, and keep it after a small load', async () => {
+    const runtime = fakeRuntime({})
+    const odd = { ...kanban, name: 'odd', getFunctionId: 'odd::lookup' }
+    runtime.listProviders.mockImplementation((async ({ all = false } = {}) =>
+      all ? [kanban, odd] : [kanban]) as typeof runtime.listProviders)
+    const names = () =>
+      getMentionProvidersSnapshot().providers.map(({ name }) => name)
+    await loadMentionProviders()
+    expect(names()).toEqual(['kanban'])
+    // A fresh list is no reason to skip it, nor is a small load under way.
+    await Promise.all([
+      loadMentionProviders({ force: true }),
+      loadMentionProviders({ all: true }),
+    ])
+    expect(names()).toEqual(['kanban', 'odd'])
+    await loadMentionProviders({ force: true })
+    expect(names()).toEqual(['kanban', 'odd'])
+  })
+
   it('keep the last good list when a reload fails', async () => {
     const runtime = fakeRuntime({})
     await loadMentionProviders()
