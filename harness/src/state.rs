@@ -1000,7 +1000,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 14] = [
+const PRIVATE_SCOPES: [&str; 15] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1024,6 +1024,8 @@ const PRIVATE_SCOPES: [&str; 14] = [
     crate::said::SCOPE,
     // Which hooks already ran for a folder: the harness is its only writer.
     crate::hooks::folder_opened::SCOPE,
+    // Which setups already ran on this installation, the same.
+    crate::hooks::installed::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1043,6 +1045,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::hooks::folder_opened::SCOPE
+                | crate::hooks::installed::SCOPE
         )
 }
 
@@ -1919,6 +1922,7 @@ mod tests {
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::hooks::folder_opened::SCOPE,
+            crate::hooks::installed::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),
@@ -1928,6 +1932,7 @@ mod tests {
         }
         // Refused to the public functions, so its owner writes it by swapping.
         assert!(is_written_whole(crate::hooks::folder_opened::SCOPE));
+        assert!(is_written_whole(crate::hooks::installed::SCOPE));
         for scope in [
             crate::functions::delete_session_tree::OPERATIONS,
             crate::functions::delete_session_tree::GUARDS,

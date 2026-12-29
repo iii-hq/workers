@@ -43,6 +43,10 @@
 - **A hook that sets a folder up once.** `harness::hook::on-post-folder-opened`
   runs the first time a conversation works in a folder, a new git worktree
   included, and not again there: install the dependencies, copy a `.env`.
+- **A hook that runs once per installation.** `harness::hook::on-post-install`
+  prepares a machine or a test run, with no conversation needed: at the
+  harness's start, or when its observer connects later. It runs again only
+  after a failure, or when the observer's args name another `version`.
 - **A hook that decides what is shown of a reply.**
   `harness::hook::on-pre-message-shown` may hide or rewrite the text of a
   model's reply before anybody reads it, in every client. The model goes on

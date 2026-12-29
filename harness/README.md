@@ -3005,8 +3005,8 @@ consumers re-read `harness::needs-you::list`.
 
 Synchronous hook points, each a private function. At each point the
 harness calls the function with the hook input and waits for the merged
-outcome, except at `on-post-model-switch`, `on-post-file-change`, `on-post-folder-change`
-and `on-post-turn-failed`, which it only tells. Its deliver
+outcome, except at `on-post-install`, `on-post-model-switch`, `on-post-file-change`,
+`on-post-folder-change` and `on-post-turn-failed`, which nothing waits for. Its deliver
 hook runs the chain: the observers whose `sessions` and
 `functions` globs match the input and whose filters match the call, in
 `priority` order (ties by target), each called through its observer with the
@@ -3029,8 +3029,9 @@ metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, w
 call without a namespace goes; `metadata` is the turn's `options.metadata`;
 `agent_id` is the id of the agent profile the session runs as, absent when it
 runs as none, so an observer can filter on `input.agent_id`)
-plus the point's own fields. Where no turn stands behind the call (a direct
-spawn, a command or a compaction before the first turn), the turn's fields are absent. The
+plus the point's own fields. `on-post-install` belongs to no conversation, so
+of these its input has only `point` and `own_namespace`. Where no turn stands
+behind the call (a direct spawn, a command or a compaction before the first turn), the turn's fields are absent. The
 harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, instructions?, text?, append_task?, annotations? }`, with `decision`
@@ -3063,6 +3064,7 @@ since `mcp-client` lets a server ask none.
 
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
+| `harness::hook::on-post-install` | Once per installation, to prepare the machine or a test run: install a tool, pull an image, fill a database. It needs no conversation, and neither the harness's start nor a turn waits for it. A target runs when the harness starts, or when its observer is added later (its worker may start after the harness, and registers the target before it observes); those that wait run one after another in `priority` order. A target that finished without an error is noted in State, in the scope `harness_installed` with its function id as the key, and does not run again until its observer names another `version` in its args. One that fails, denies or runs out of time is not noted: it is called again at the next start, or when it is observed again. It is also called again when the note could not be written, and maybe while a call that ran out of time is still at work, so it must be safe to repeat. The scope is the harness's own: no agent writes it. When the note is damaged and the observer names no `version`, or when State cannot be read, it does not run. Each gets 5 minutes unless its `timeout_ms` says otherwise, at most 10. The args `sessions` and `functions` do not apply and are ignored with a warning. An empty State is a new installation, so a CI run or a test engine is prepared each time. To run a target again by hand, give its observer another `version`. | `version?` (from the observer's args), `first` (false when the target already ran here with another version); no `session_id`, `turn_id`, `step` or `depth` | nothing |
 | `harness::hook::on-pre-command` | Before a `harness::send` whose message starts with a slash command does anything, in iii or in another harness. `/compact` is one the harness carries out itself; any other name is read by the agent, or by the program behind the other harness. A deny refuses the send with `command_refused`, and nothing of the message is stored. Not asked for words said aloud, for a path of several parts (`/etc/hosts`; `/tmp` alone reads as a command), or for a message the page already turned into text, such as a prompt picked from the slash menu. A sub-agent's task for another harness cannot start with `/` at all. A send repeated with its `idempotency_key` after it went through is not asked again. `harness::compact`, which the terminal client calls for its `/compact`, is no command; `on-pre-compact` sees every compaction, and a `/compact` that is sent asks both. | `command { name, arguments?, harness }`, the name without its slash and as it was typed; the turn's fields are the latest turn's of an iii conversation, `session_id` is absent when the message opens a new one, and `agent_id` is the profile the message names, else that turn's | `decision`, `reason?` |
 | `harness::hook::on-pre-model-switch` | Before a `harness::send`, or a `harness::spawn` that names an existing session, gives an iii conversation between turns another model than its last turn had. A spawn from a turn that names no model brings its caller's. The same model with a provider named on one side only counts as a switch, since the router may have picked another. A deny refuses the call with `model_switch_refused` and starts nothing; nothing of a refused message is stored. A message that joins a running turn keeps that turn's model and does not ask. If that turn ends before the message lands and an observer judges this conversation, the message is accepted and runs on the conversation's model, and so does one whose conversation took another model while the hook ran. The answer then names that model in `model_kept`. The first message to a copy of a conversation counts too, by the model that wrote the copy's last reply; a copy without a reply asks nobody. A compaction names its own model, and the console's "Compact and switch" compacts with the new one before the send: a rule about models observes `on-pre-compact` (`compact.model`) too. | `switch { from, to }`, each `{ model, provider? }`; the turn is the conversation's last one, for a copy that of the conversation it was copied from (`turn_id` is empty when no turn of that one is left, and there is no `metadata`) | `decision`, `reason?` |
 | `harness::hook::on-post-model-switch` | After an iii conversation's new turn took another model than its last one had, or a copy's first turn another than wrote its last reply, whatever started it; a provider named on one side only counts here too. Watched only, and the turn does not wait for it. | `switch { from, to }`; the turn is the new one | nothing |
@@ -3086,13 +3088,14 @@ since `mcp-client` lets a server ask none.
 | `harness::hook::on-pre-compact` | Before a conversation is summarised: by `/compact` or `harness::compact` (`trigger: "command"`), by autocompact at the end of a turn (`auto`) or inside one (`inline`), or at the model's limit (`limit`). A deny leaves the conversation as it is; autocompact then waits as after a failed one. `mutations.instructions` replaces what the summary was asked to keep (context-manager reads the first 2,000 characters). Refused inside a turn, the step goes out as it is and the turn tries no other until the model's limit, without a notice. At the limit every hook is asked and a deny is ignored, since the turn could not go on without a summary; the `mutations.instructions` of the others count. A step that has to be assembled anew asks again. A compaction inside a turn asks only with a context-manager that knows `defer_compaction`; an older one summarises there unasked. | `compact { compaction_id, trigger, model, provider?, instructions?, threshold_tokens?, context_before? }`; the turn's fields are the conversation's latest turn's, absent when it had none | `decision`, `reason?`, `instructions?` |
 
 Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
-priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
+priority?, timeout_ms?, on_error?, inject_prompt?, input?, version? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`, and the batches with a
 matching call for `on-post-call-batch`, `on-post-call-refused`), `sessions` globs the
 sessions (omit for every session), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
-call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
-points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
+call (default 5000, for `on-post-install` 300000), another `version` makes
+`on-post-install` run its target again, and `on_error` is `fail_closed`
+(default for the `pre` points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
 refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`, and so does a
 `hold` answered to a point that cannot hold. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list

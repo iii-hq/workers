@@ -177,6 +177,7 @@ const ARG_FUNCTIONS: ReadonlySet<string> = new Set([
   'http::on-request',
   'queue::on-message',
   'database::on-row-changed',
+  'harness::hook::on-post-install',
   'harness::hook::on-pre-command',
   'harness::hook::on-pre-model-switch',
   'harness::hook::on-post-model-switch',

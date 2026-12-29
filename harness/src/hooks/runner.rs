@@ -87,7 +87,8 @@ pub struct HookChainOutcome {
     /// on-pre-generate: the system prompt, when a hook changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// on-post-folder-opened: the target was called and did not fail.
+    /// on-post-install, on-post-folder-opened: the target was called and did
+    /// not fail.
     #[serde(skip)]
     pub(crate) finished: bool,
     /// The harness's own: the hooks of the point ran out of their time together.
@@ -1301,7 +1302,9 @@ pub(crate) async fn run_chain(
         | HookPoint::PreTurn
         | HookPoint::PreTaskCreate
         | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,
-        HookPoint::PostFolderOpened => super::folder_opened::chain(invoker, &bindings, input).await,
+        HookPoint::PostInstall | HookPoint::PostFolderOpened => {
+            super::folder_opened::chain(point, invoker, &bindings, input).await
+        }
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostModelSwitch
@@ -2257,6 +2260,7 @@ mod tests {
             timeout_ms: 5000,
             fail_closed: true,
             input: None,
+            version: None,
         }
     }
 

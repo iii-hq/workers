@@ -15,10 +15,10 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::TurnRecord;
 
 pub const SCOPE: &str = "harness_folder_opened";
-/// The one target a call of the hook is for; the chain takes it out of the
-/// input. They are called one by one, so what one finished is noted before the
-/// next can fail, run out of time or be cut off by a stop.
-const ONLY: &str = "only_target";
+/// The id of the one observer a call of the hook is for; the chain takes it out
+/// of the input. They are called one by one, so what one finished is noted before
+/// the next can fail, run out of time or be cut off by a stop.
+pub(super) const ONLY: &str = "only_observer";
 
 /// By session: the turn and the folder.
 pub(super) type Seen = Arc<Mutex<HashMap<String, (String, String)>>>;
@@ -86,7 +86,7 @@ impl HookRegistry {
             input["folder"] = json!(OpenedFolder {
                 path: folder.to_string()
             });
-            input[ONLY] = json!(binding.target);
+            input[ONLY] = json!(binding.observer_id);
             let Some(outcome) = self.call_point(point, input).await else {
                 continue;
             };
@@ -106,22 +106,25 @@ impl HookRegistry {
     }
 }
 
-/// The first binding of the one target the call is for ([`ONLY`]). One that
-/// failed is not `finished`, so the next turn asks it again.
+/// The binding of the one observer the call is for ([`ONLY`]). One that failed
+/// is not `finished`, so it is not noted and is asked again. For `post_install`
+/// too.
 pub(super) async fn chain(
+    point: HookPoint,
     invoker: &dyn HookInvoker,
     bindings: &[HookBinding],
     mut input: Value,
 ) -> HookChainOutcome {
     let only = input.as_object_mut().and_then(|input| input.remove(ONLY));
     let mut outcome = HookChainOutcome::default();
-    let binding = bindings
-        .iter()
-        .find(|binding| only.as_ref().is_some_and(|only| *only == binding.target));
+    let binding = bindings.iter().find(|binding| {
+        only.as_ref()
+            .is_some_and(|only| *only == binding.observer_id)
+    });
     let Some(binding) = binding else {
         return outcome;
     };
-    let target = binding.target.as_str();
+    let (point, target) = (point.input_name(), binding.target.as_str());
     match call_target(invoker, binding, input).await {
         Ok(HookOutcome::Continue(mutations)) => {
             outcome.append_messages = mutations.append_messages;
@@ -129,12 +132,13 @@ pub(super) async fn chain(
         }
         Ok(_) => {
             tracing::warn!(
+                point,
                 target,
-                "a post_folder_opened hook can stop nothing; it runs again"
+                "the hook can stop nothing here; it runs again"
             );
         }
         Err(error) => {
-            tracing::warn!(target, %error, "a post_folder_opened hook failed; it runs again");
+            tracing::warn!(point, target, %error, "the hook failed; it runs again");
         }
     }
     outcome

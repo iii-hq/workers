@@ -12,12 +12,13 @@ use serde_json::Value;
 
 use super::{
     CallRefusedInput, FileChangeInput, FolderChangeInput, FolderOpenedInput, ModelSwitchInput,
-    PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput,
-    PreCallInput, PreCommandInput, PreCompactInput, PreGenerateInput, PreMessageShownInput,
-    PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
+    PostCallBatchInput, PostCallInput, PostGenerateInput, PostInstallInput, PostSessionStartInput,
+    PostTurnInput, PreCallInput, PreCommandInput, PreCompactInput, PreGenerateInput,
+    PreMessageShownInput, PreSubagentInput, PreTaskInput, PreTurnInput, TurnFailedInput,
 };
 use crate::surface::schema_value;
 
+pub const ON_POST_INSTALL_FN: &str = "harness::hook::on-post-install";
 pub const ON_PRE_COMMAND_FN: &str = "harness::hook::on-pre-command";
 pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
 pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
@@ -86,6 +87,14 @@ macro_rules! hook_points {
 }
 
 hook_points! {
+    PostInstall => HookSpec {
+        function_id: ON_POST_INSTALL_FN,
+        name: "post_install",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: once per installation, to prepare the machine or a test run: install a tool, pull an image, fill a database. Needs no conversation, and neither the harness's start nor a turn waits for it. A target runs when the harness starts or when its observer is added later, one after another in priority order; once it finished without an error it does not run again until the observer's args name another `version`. Must be safe to repeat: one that failed, denied or ran out of time is called again at the next start or when it is observed again. Set timeout_ms to what the work needs (5 minutes otherwise, at most 10). The args `sessions` and `functions` do not apply. Each observer's target is called with { point, own_namespace, version?, first }, `first` being false when it already ran here with another version; what it answers is not used.",
+        input_format: schema_value::<PostInstallInput>,
+    },
     PreCommand => HookSpec {
         function_id: ON_PRE_COMMAND_FN,
         name: "pre_command",
@@ -283,6 +292,15 @@ impl HookPoint {
     /// semantics): closed where the point gates something, else open.
     pub fn default_fail_closed(self) -> bool {
         self.spec().fail_closed
+    }
+
+    /// An observer's default `timeout_ms`. Nobody waits for `post_install`, and
+    /// what it does takes long.
+    pub(super) fn default_timeout_ms(self) -> u64 {
+        match self {
+            HookPoint::PostInstall => 300_000,
+            _ => 5_000,
+        }
     }
 
     pub(super) fn description(self) -> &'static str {

@@ -74,11 +74,18 @@
         ]
       },
       "timeout_ms": {
-        "description": "Per-call timeout (default 5000ms).",
+        "description": "Per-call timeout (default 5000ms, for on-post-install 300000ms).",
         "format": "uint64",
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "on-post-install only: the version of what the target sets up. The target runs again when it last finished with another one.",
+        "type": [
+          "string",
           "null"
         ]
       }

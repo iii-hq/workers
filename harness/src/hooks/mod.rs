@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) mod folder_opened;
+pub mod installed;
 mod point;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_BATCH_FN, ON_POST_CALL_FN, ON_POST_GENERATE_FN,
@@ -657,6 +658,21 @@ pub struct FolderOpenedInput {
     pub folder: OpenedFolder,
 }
 
+/// `harness::hook::on-post-install` input: no conversation stands behind it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PostInstallInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The `version` of the observer's args.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// False when the target already ran here with another version.
+    pub first: bool,
+}
+
 /// The text of a reply that is about to be shown.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ShownMessage {
@@ -771,7 +787,7 @@ pub struct HookArgs {
     /// Chain order: ascending, ties broken by target function id (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
-    /// Per-call timeout (default 5000ms).
+    /// Per-call timeout (default 5000ms, for on-post-install 300000ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Failure policy, `fail_open` or `fail_closed` (default fail_closed for
@@ -792,6 +808,10 @@ pub struct HookArgs {
     /// prompt, so a target that reads a few fields of it should list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Vec<String>>,
+    /// on-post-install only: the version of what the target sets up. The target
+    /// runs again when it last finished with another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// The approval worker's pre-call target: a call it may hold must be one it can show.
@@ -816,6 +836,8 @@ pub struct HookBinding {
     pub fail_closed: bool,
     /// The input paths the target reads ([`HookArgs::input`]).
     pub input: Option<Vec<String>>,
+    /// What the target sets up ([`HookArgs::version`]).
+    pub version: Option<String>,
 }
 
 impl HookBinding {
@@ -844,14 +866,16 @@ impl HookBinding {
             target: target.to_string(),
             inject_prompt: args.inject_prompt.filter(|prompt| !prompt.is_empty()),
             functions: args.functions,
-            sessions: args.sessions,
+            // No session to match: a list would keep the target from ever running.
+            sessions: args.sessions.filter(|_| point != HookPoint::PostInstall),
             payload: args.payload,
             result_into: args.result_into,
             retry_prompt: args.retry_prompt,
             priority: args.priority.unwrap_or(0),
-            timeout_ms: args.timeout_ms.unwrap_or(5_000),
+            timeout_ms: args.timeout_ms.unwrap_or(point.default_timeout_ms()),
             fail_closed,
             input: args.input,
+            version: args.version,
         })
     }
 
@@ -875,6 +899,7 @@ impl HookBinding {
             timeout_ms,
             fail_closed,
             input,
+            version,
         } = self;
         *target == other.target
             && *inject_prompt == other.inject_prompt
@@ -887,6 +912,7 @@ impl HookBinding {
             && *timeout_ms == other.timeout_ms
             && *fail_closed == other.fail_closed
             && *input == other.input
+            && *version == other.version
     }
 }
 
@@ -961,6 +987,8 @@ pub struct HookRegistry {
     /// The folder each session's turn last ran the `post_folder_opened` hooks
     /// for: a failed one waits for the next turn, not the next step.
     folders_seen: folder_opened::Seen,
+    /// The `post_install` observers still to be asked.
+    installs: installed::Waiting,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
     /// How long all hooks of one point may take together.
@@ -971,12 +999,20 @@ impl HookRegistry {
     /// Set each hook function's hooks, then register it, and return the
     /// registry.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
+        let hooks = Self::new(iii.clone());
         for point in HookPoint::all() {
             let id = point.function_id();
-            iii.on_observer_added_for(id, move |obs: Observer| async move {
-                HookBinding::from_observer(point, &obs)
-                    .map(|_| ())
-                    .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))
+            let installs = hooks.installs.clone();
+            iii.on_observer_added_for(id, move |obs: Observer| {
+                let installs = installs.clone();
+                async move {
+                    HookBinding::from_observer(point, &obs)
+                        .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
+                    if point == HookPoint::PostInstall {
+                        installs.add(obs);
+                    }
+                    Ok::<(), ObserveRejection>(())
+                }
             });
             iii.on_observation_deliver_for(id, {
                 let iii = iii.clone();
@@ -996,7 +1032,7 @@ impl HookRegistry {
             );
         }
         tracing::info!("registered the harness::hook::on-* functions");
-        Self::new(iii.clone())
+        hooks
     }
 
     /// A registry over `iii` that registers nothing.
@@ -1005,6 +1041,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             folders_seen: Default::default(),
+            installs: Default::default(),
             memory_owner: runner::MemoryOwnership::default(),
             chain_timeout: runner::CHAIN_TIMEOUT,
         }

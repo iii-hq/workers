@@ -8952,6 +8952,7 @@ mod tests {
             timeout_ms: 1_000,
             fail_closed: false,
             input: None,
+            version: None,
         };
         let bindings = [hook(Some("memory rules")), hook(None)];
         let (stable, full) = super::with_runtime_context(

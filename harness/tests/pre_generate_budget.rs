@@ -26,6 +26,7 @@ const DYNAMIC: &str = "DYNAMIC code-runner guidance";
 /// than the flat 256 reserve, as code-runner's guidance is live.
 const DYNAMIC_TOKENS: u64 = 900;
 const BASE_TOKENS: u64 = 1_000;
+const INSTALLED: &str = harness::hooks::installed::SCOPE;
 
 #[derive(Default)]
 struct Store {
@@ -33,6 +34,8 @@ struct Store {
     messages: Vec<Value>,
     calls: Vec<(String, Value)>,
     set_up_fails: bool,
+    /// State does not answer for the notes of `on-post-install`.
+    notes_unreadable: bool,
 }
 
 impl Store {
@@ -44,6 +47,9 @@ impl Store {
             "state::set" | "harness::state::set" => {
                 self.state.insert((scope, key), data["value"].clone());
                 Ok(json!({}))
+            }
+            "harness::state::get" if self.notes_unreadable && scope == INSTALLED => {
+                Err("state is away".into())
             }
             "state::get" | "harness::state::get" => Ok(self
                 .state
@@ -269,6 +275,57 @@ impl Stack {
         })
         .await
         .expect("the hook observer is accepted");
+    }
+
+    /// Run the `on-post-install` hooks, as the harness does once it started.
+    fn start_installs(&self) {
+        tokio::spawn(harness::hooks::installed::run(Arc::new(self.deps.clone())));
+    }
+
+    /// A harness that starts anew over the same state.
+    async fn restarted(self) -> Self {
+        let state = self.store.lock().unwrap().state.clone();
+        drop(self);
+        let stack = Self::new().await;
+        stack.store.lock().unwrap().state = state;
+        stack.start_installs();
+        stack
+    }
+
+    /// Observe `on-post-install` and wait until the harness is done with it:
+    /// it takes one observer after another, so it is once it reads the note of
+    /// the next one's target.
+    async fn observe_install(&self, id: &str, target: &str, args: Value) {
+        let next = format!("{id}-next");
+        let next = (next.as_str(), "test::nothing", json!({}));
+        for (id, target, args) in [(id, target, args), next] {
+            let reads = || {
+                let store = self.store.lock().unwrap();
+                let reads = store.calls.iter().filter(|(function, data)| {
+                    function == "harness::state::get"
+                        && data["scope"] == INSTALLED
+                        && data["key"] == target
+                });
+                reads.count()
+            };
+            let before = reads();
+            let point = harness::hooks::HookPoint::PostInstall;
+            self.bind_point(point, id, target, args, json!({})).await;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while reads() == before {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the harness looks whether the target already ran");
+        }
+    }
+
+    /// What `test::set-up` was called with.
+    fn set_ups(&self) -> Vec<Value> {
+        let store = self.store.lock().unwrap();
+        let calls = store.calls.iter().filter(|(f, _)| f == "test::set-up");
+        calls.map(|(_, input)| input.clone()).collect()
     }
 
     fn turn(&self) -> Value {
@@ -522,7 +579,7 @@ async fn a_folder_is_set_up_once() {
         let store = stack.store.lock().unwrap();
         let inputs = store.calls.iter().filter(|(f, _)| f == "test::set-up");
         let paths = inputs.map(|(_, input)| {
-            assert!(input.get("only_target").is_none(), "{input}");
+            assert!(input.get("only_observer").is_none(), "{input}");
             input["folder"]["path"].as_str().unwrap().to_string()
         });
         paths.collect::<Vec<_>>()
@@ -593,4 +650,122 @@ async fn a_folder_is_set_up_once() {
     assert_eq!(asked().len(), 3, "not again");
     let store = stack.store.lock().unwrap();
     assert!(store.state.values().any(|row| *row == damaged));
+}
+
+/// Prevents: a setup that runs again at every start of the harness, or once
+/// for each observer of the same target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installation_is_set_up_once() {
+    let stack = Stack::new().await;
+    stack.start_installs();
+    let set_up = "test::set-up";
+    stack.observe_install("set-up", set_up, json!({})).await;
+    let own = harness::clients::engine::own_namespace();
+    assert_eq!(
+        stack.set_ups(),
+        [json!({"point": "post_install", "own_namespace": own, "first": true})]
+    );
+    stack.observe_install("twin", set_up, json!({})).await;
+    assert_eq!(stack.set_ups().len(), 1, "one target, one run");
+
+    let stack = stack.restarted().await;
+    stack.observe_install("set-up", set_up, json!({})).await;
+    assert!(stack.set_ups().is_empty(), "it ran before the restart");
+}
+
+/// Prevents: a worker whose setup changed staying on the old one, and a
+/// target that cannot tell an update from a new machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_version_sets_an_installation_up_again() {
+    let stack = Stack::new().await;
+    stack.start_installs();
+    for (id, version) in [("a", "1"), ("b", "1"), ("c", "2")] {
+        let args = json!({"version": version});
+        stack.observe_install(id, "test::set-up", args).await;
+    }
+    // One that names no version asks for none.
+    stack.observe_install("d", "test::set-up", json!({})).await;
+    let ran: Vec<_> = stack
+        .set_ups()
+        .iter()
+        .map(|input| (input["version"].clone(), input["first"].clone()))
+        .collect();
+    assert_eq!(ran, [(json!("1"), json!(true)), (json!("2"), json!(false))]);
+}
+
+/// Prevents: a failed setup noted as done, and one that is called over and
+/// over while it fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_setup_is_asked_again_at_the_next_start() {
+    let stack = Stack::new().await;
+    stack.store.lock().unwrap().set_up_fails = true;
+    stack.start_installs();
+    let set_up = "test::set-up";
+    stack.observe_install("set-up", set_up, json!({})).await;
+    assert_eq!(stack.set_ups().len(), 1, "not in a loop");
+    let note = (INSTALLED.to_string(), set_up.to_string());
+    assert!(!stack.store.lock().unwrap().state.contains_key(&note));
+
+    let stack = stack.restarted().await;
+    stack.observe_install("set-up", set_up, json!({})).await;
+    let ran = stack.set_ups();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0]["first"], true, "a failure is no earlier run");
+    assert!(stack.store.lock().unwrap().state[&note]["ran_at"].is_i64());
+}
+
+/// Prevents: a setup that never runs because its worker connected before the
+/// harness was ready, or after it, or because it lists sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setup_runs_whenever_its_worker_connects() {
+    let stack = Stack::new().await;
+    let point = harness::hooks::HookPoint::PostInstall;
+    stack
+        .bind_point(point, "early", "test::set-up", json!({}), json!({}))
+        .await;
+    assert!(stack.set_ups().is_empty(), "the harness has not started");
+    stack.start_installs();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while stack.set_ups().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the observer that was there runs at the start");
+
+    let args = json!({"sessions": ["other-*"]});
+    stack
+        .observe_install("late", "test::session-start", args)
+        .await;
+    let store = stack.store.lock().unwrap();
+    let mut called = store.calls.iter().map(|(function, _)| function);
+    assert!(called.any(|function| function == "test::session-start"));
+}
+
+/// Prevents: a second setup of a machine because State was away or its note
+/// is damaged: not known is not never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_nobody_can_read_sets_nothing_up() {
+    let stack = Stack::new().await;
+    stack.store.lock().unwrap().notes_unreadable = true;
+    stack.start_installs();
+    let set_up = "test::set-up";
+    stack.observe_install("away", set_up, json!({})).await;
+    assert!(stack.set_ups().is_empty());
+
+    let note = (INSTALLED.to_string(), set_up.to_string());
+    let damaged = json!({"ran_at": "yes"});
+    {
+        let mut store = stack.store.lock().unwrap();
+        store.notes_unreadable = false;
+        store.state.insert(note.clone(), damaged.clone());
+    }
+    stack.observe_install("damaged", set_up, json!({})).await;
+    assert!(stack.set_ups().is_empty());
+    assert_eq!(stack.store.lock().unwrap().state[&note], damaged);
+
+    // It asks for a version, so the damaged note is no dead end.
+    let version = json!({"version": "2"});
+    stack.observe_install("again", set_up, version).await;
+    assert_eq!(stack.set_ups().len(), 1);
 }
