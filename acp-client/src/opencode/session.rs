@@ -48,11 +48,7 @@ impl Session {
                     }
                     // Session rules take precedence over the agent's. Never
                     // override a person's own rules with a blanket allow.
-                    if self.asks
-                        && session["permissions"]
-                            .as_array()
-                            .is_some_and(|rules| rules.iter().any(|r| r["effect"] == "allow"))
-                    {
+                    if self.asks && allows_more(session) {
                         return Err(refusal(
                             INVALID,
                             "This OpenCode session has its own permissions. Open a new session to use the chat's rules.",
@@ -141,6 +137,22 @@ impl Session {
     }
 }
 
+/// Whether a session's own rules allow more than single folders. OpenCode
+/// stores those for each folder a chat over ACP named, such as that of the
+/// attached files. What is done in them is asked about all the same.
+fn allows_more(session: &Value) -> bool {
+    let one_folder = |rule: &Value| {
+        let folder = rule["resource"].as_str().unwrap_or_default();
+        let folder = folder.strip_suffix("/*").or(folder.strip_suffix("\\*"));
+        rule["action"] == "external_directory"
+            && folder.is_some_and(|f| !f.is_empty() && !f.contains(['*', '?']))
+    };
+    let rules = session["permissions"].as_array().into_iter().flatten();
+    rules
+        .filter(|rule| rule["effect"] == "allow")
+        .any(|rule| !one_folder(rule))
+}
+
 fn prompt(blocks: &Value) -> Result<Value, Refusal> {
     let mut files = Vec::new();
     let mut text = Vec::new();
@@ -161,6 +173,36 @@ fn prompt(blocks: &Value) -> Result<Value, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat that once ran over ACP has a rule for the folder of its
+    /// attached files. It must open again; one that allows more must not.
+    #[test]
+    fn a_session_may_bring_single_folders_and_nothing_else() {
+        let rule = |action: &str, resource: &str, effect: &str| json!({"action":action,"resource":resource,"effect":effect});
+        let more = |rules: Value| allows_more(&json!({ "permissions": rules }));
+        assert!(!allows_more(&json!({})));
+        assert!(!more(json!([])));
+        assert!(!more(json!([
+            rule("external_directory", "/home/a/uploads/*", "allow"),
+            rule("external_directory", "C:\\a\\uploads\\*", "allow"),
+            rule("bash", "*", "deny"),
+            rule("edit", "*", "ask"),
+        ])));
+        for (action, resource) in [
+            ("external_directory", "*"),
+            ("external_directory", "/*"),
+            ("external_directory", "/home/*/*"),
+            ("external_directory", "/home/a"),
+            ("*", "/home/a/*"),
+            ("edit", "/home/a/*"),
+            ("bash", "ls"),
+        ] {
+            let folder = rule("external_directory", "/home/a/uploads/*", "allow");
+            let rules = json!([folder, rule(action, resource, "allow")]);
+            assert!(more(rules), "{action} {resource}");
+        }
+        assert!(more(json!([{"effect":"allow"}])));
+    }
 
     /// Prevents an attached picture being lost when the prompt includes
     /// both the worker's note and the person's own words.
