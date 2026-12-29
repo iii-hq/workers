@@ -22,44 +22,13 @@
 
 ### Added
 
-- **A message sent while another agent works says whether the agent has read it.**
-  Agents read such a message between two steps. Until then it says "waiting to be read";
-  when the turn ends first, that it may not have arrived. Claude Code confirms what it
-  read; on a message to an agent that can't tell, it only says that it joined the turn.
-- **"Steer" above a message shows that it joined the running turn.** A message that started a
-  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
+- **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
+  “Morning check”", from the `started_by` the harness records for a worker's send. A saved
+  schedule's own chat is listed with the person's chats; other automation keeps to its filter.
 - **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
   with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
   and paused messages follow. Write something and it is Send again. It stays away while a question
   or an approval waits, and until a usage limit has ended. Needs a harness with `harness::resume`.
-- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
-  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
-  hold them, a restart sends them and a Stop puts them back into the composer, as before.
-- **A reload no longer loses what you were sending or changing.** A message whose files still
-  upload comes back into the message box, files and all, when the page goes away before it
-  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
-  so. The unsaved words of an edit in the queue open again at their message.
-- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
-  when the answer is done; what you send after it is read when the conversation is compacted.
-  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
-- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
-  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
-  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
-  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
-  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
-  Needs a harness with `harness::send_queued`.
-- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
-  until it is sent, and can be read in full; before they were one-line rows above the message box.
-  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
-  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
-  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
-  are in the shortcut list. Scrolled up, the way back to the latest message says how many
-  wait.
-- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
-  message box: they are set aside, and come back whole once you save the message, press Cancel on
-  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
-  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
-  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -76,6 +45,31 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
+  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
+  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
+  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
+  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
+  Needs a harness with `harness::send_queued`.
+- **"Steer" above a message shows that it joined the running turn.** A message that started a
+  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
+- **A reload no longer loses what you were sending or changing.** A message whose files still
+  upload comes back into the message box, files and all, when the page goes away before it
+  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
+  so. The unsaved words of an edit in the queue open again at their message.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
+  when the answer is done; what you send after it is read when the conversation is compacted.
+  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
+- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
+  until it is sent, and can be read in full; before they were one-line rows above the message box.
+  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
+  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
+  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
+  are in the shortcut list. Scrolled up, the way back to the latest message says how many
+  wait.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -96,6 +90,15 @@
   in settings search.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
+  message box: they are set aside, and come back whole once you save the message, press Cancel on
+  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
+  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
+  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+- **A message sent while another agent works says whether the agent has read it.**
+  Agents read such a message between two steps. Until then it says "waiting to be read";
+  when the turn ends first, that it may not have arrived. Claude Code confirms what it
+  read; on a message to an agent that can't tell, it only says that it joined the turn.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -110,6 +113,9 @@
 
 ### Fixed
 
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
