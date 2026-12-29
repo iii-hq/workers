@@ -5,7 +5,7 @@
 ### Added
 
 - **What a worktree costs is known before.** `shell::worktree::create` works
-  out what the new checkout will take and refuses with the new code `S225`
+  out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
   would stay free, before it fetches or writes anything. Its answer has
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it

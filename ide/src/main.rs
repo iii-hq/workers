@@ -738,7 +738,7 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
              fetch. An existing branch is checked out, or its worktree returned with `created: \
              false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
              `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
-             files take. S223: no worktree can be made of this folder. S225: too little disk \
+             files take. S223: no worktree can be made of this folder. S227: too little disk \
              space.",
         )
         .metadata(serde_json::json!({ "internal": true })),
