@@ -16,13 +16,13 @@ interface AlwaysAllowButtonProps {
 
 /**
  * Third button on a pending approval prompt: "approve always". Approves
- * the current call AND remembers the decision for the rest of this
- * session (per-conversation `approved_always`, honored in every mode),
- * so the same function stops prompting. For functions whose id matches
- * the potentially-destructive verb policy (write / delete / exec / send /
- * credential / …) we gate on a confirmation dialog that shows the
- * canonical `function_id` so the user can't misclick into a standing
- * grant.
+ * the current call AND remembers the decision for the rest of the chat
+ * that made it, which can be a sub-agent's (per-conversation
+ * `approved_always`, honored in every mode), so the same function stops
+ * prompting. For functions whose id matches the potentially-destructive
+ * verb policy (write / delete / exec / send / credential / …) we gate on a
+ * confirmation dialog that shows the canonical `function_id` so the user
+ * can't misclick into a standing grant.
  */
 export function AlwaysAllowButton({
   functionId,
@@ -36,7 +36,6 @@ export function AlwaysAllowButton({
   const target = namespace
     ? `${functionId} in namespace ${namespace}`
     : functionId
-  const scope = namespace ? ` in namespace ${namespace}` : ''
 
   function handleClick() {
     if (destructive) {
@@ -56,7 +55,7 @@ export function AlwaysAllowButton({
         title={
           destructive
             ? 'potentially destructive function — confirmation required'
-            : `approve and stop asking for this function${scope} this session`
+            : `approve and stop asking for ${target} in the chat that made this call`
         }
       >
         {submitting
@@ -69,7 +68,7 @@ export function AlwaysAllowButton({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Always approve this function?"
-        description={`The agent can run ${target} for the rest of this conversation without asking. It matches the destructive-action policy (write, delete, exec, send, credentials), so approve once if you only need it now.`}
+        description={`The agent can run ${target} without asking for the rest of the chat that made this call. It matches the destructive-action policy (write, delete, exec, send, credentials), so approve once if you only need it now.`}
         confirmLabel="Approve always"
         tone="danger"
         onConfirm={() => {
