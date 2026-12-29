@@ -181,6 +181,43 @@ describe('the last chats', () => {
     expect(await openSavedCopy('kitchen', factory).readChat('a')).toBeNull()
   })
 
+  it.each(['panel', 'refresh'])(
+    'keeps the newest server revision when the %s writes first',
+    async (first) => {
+      const { factory } = memoryIndexedDb()
+      const panel = await listing(factory, 'a')
+      const other = openSavedCopy('garden', factory)
+      await panel.writeChat('a', [said('start')], NOW - 10, { revision: 1 })
+      const save = () =>
+        panel.writeChat('a', [said('question')], NOW, { revision: 2 })
+      const refresh = () =>
+        other.writeChat('a', [said('reply')], NOW - 5, {
+          revision: 3,
+          refresh: true,
+        })
+      if (first === 'panel') {
+        await save()
+        await refresh()
+      } else {
+        await refresh()
+        await save()
+      }
+      expect(texts(await panel.readChat('a'))).toEqual(['reply'])
+      expect((await panel.chatRevisions()).get('a')).toBe(3)
+    },
+  )
+
+  it('uses local time when revisions match', async () => {
+    const copy = await listing(memoryIndexedDb().factory, 'a')
+    await copy.writeChat('a', [said('first')], NOW - 5, { revision: 2 })
+    await copy.writeChat('a', [said('last')], NOW, {
+      revision: 2,
+      refresh: true,
+    })
+    await copy.writeChat('a', [said('middle')], NOW - 1, { revision: 2 })
+    expect(texts(await copy.readChat('a'))).toEqual(['last'])
+  })
+
   it('keeps the ones that were saved last, and none that is too old', async () => {
     const memory = memoryIndexedDb()
     const count = SAVED_COPY_LIMITS.chats + 2

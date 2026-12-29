@@ -250,6 +250,7 @@ export function ConversationsProvider({
     copy: shownCopy,
     listed: answered,
     watchedIds: api.watchedIds,
+    loadErrors: api.conversationLoadErrors,
     connectionState: api.connectionState,
     conversations: api.conversations,
   })

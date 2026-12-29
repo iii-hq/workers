@@ -136,6 +136,50 @@ it('folds a burst into one tail read when the turn ends, even after a reload', a
   expect(client.call).toHaveBeenCalledOnce()
 })
 
+it('groups changes that arrive while another chat is being read', async () => {
+  await seed('a', 'b')
+  const finish = holdRead()
+  await show([chat('a'), chat('b', 1)])
+  await later(500)
+  await show([chat('a'), chat('b', 2)])
+  await later(10)
+  finish()
+  await later(100)
+  expect(client.call).toHaveBeenCalledOnce()
+  await show([chat('a'), chat('b', 3)])
+  await later()
+  expect(client.call).toHaveBeenCalledTimes(2)
+  expect((await copy.chatRevisions()).get('b')).toBe(3)
+})
+
+it('keeps a finished reply when a panel closes before a retry', async () => {
+  await seed('a', 'b')
+  const b = chat('b', 2, {
+    hydrated: true,
+    messages: [{ id: 'm', role: 'user', content: 'hello', createdAt: 2 }],
+  })
+  await show([chat('a'), b])
+  await later(1_900)
+  expect(await text('a')).toEqual(['new'])
+
+  const a = chat('a', 2, {
+    hydrated: true,
+    messages: [{ id: 'q', role: 'user', content: 'question', createdAt: 1 }],
+  })
+  const loadErrors = { a: 'Unable to load messages.' }
+  await show([a, b], { loadErrors, watchedIds: new Set(['a', 'b']) })
+  await later(200)
+  expect(await text('b')).toEqual(['hello'])
+  await show([{ ...a, hydrated: false }, b], { loadErrors })
+  await later()
+  expect(await text('a')).toEqual(['new'])
+  expect(client.call).toHaveBeenCalledOnce()
+
+  await show([chat('a', 3, { hydrated: true, messages: b.messages }), b])
+  await later()
+  expect(await text('a')).toEqual(['hello'])
+})
+
 it('skips open panels, even while loading, and saves the revision with visible text', async () => {
   await seed('a', 'loading')
   const open = chat('a', 7, {
@@ -240,17 +284,29 @@ it('stops on connection loss before the next render', async () => {
 })
 
 it('forgets a refused or missing chat and keeps the old copy on timeout', async () => {
-  await seed('a', 'b', 'c')
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  await seed(...ids)
   client.call
     .mockRejectedValueOnce({ code: 'permission_denied' })
     .mockRejectedValueOnce(new Error('session/not_found: gone'))
+    .mockRejectedValueOnce({
+      code: 'invocation_failed',
+      message: 'handler error: session/not_found: gone',
+    })
+    .mockRejectedValueOnce({
+      code: 'handler_error',
+      message: 'handler error: session/not_found: gone',
+    })
     .mockRejectedValueOnce({ code: 'timeout' })
-  await show([chat('a'), chat('b'), chat('c')])
+    .mockRejectedValueOnce({ code: 'function_not_found' })
+  await show(ids.map((id) => chat(id)))
   await later()
-  expect((await copy.readList())?.value).toEqual([{ session_id: 'c' }])
-  expect(await text('a')).toBeUndefined()
-  expect(await text('b')).toBeUndefined()
-  expect(await text('c')).toEqual(['old'])
+  expect((await copy.readList())?.value).toEqual([
+    { session_id: 'e' },
+    { session_id: 'f' },
+  ])
+  for (const id of ids.slice(0, 4)) expect(await text(id)).toBeUndefined()
+  for (const id of ids.slice(4)) expect(await text(id)).toEqual(['old'])
 })
 
 it('uses the same masking, message selection and size limit as an open chat', async () => {

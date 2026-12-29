@@ -25,6 +25,7 @@ export function useSavedChats({
   copy,
   listed,
   watchedIds,
+  loadErrors,
   connectionState,
   conversations,
 }: {
@@ -33,6 +34,7 @@ export function useSavedChats({
   /** The engine has answered with its own list. */
   listed: boolean
   watchedIds?: ReadonlySet<string>
+  loadErrors?: Readonly<Record<string, string>>
   connectionState: IIIConnectionState
   conversations: readonly Conversation[]
 }): SavedCopy | null {
@@ -52,8 +54,7 @@ export function useSavedChats({
     watchedIds,
   )
 
-  const latest = useRef(conversations)
-  latest.current = conversations
+  const latest = useRef({ conversations, loadErrors })
   const saved = useRef(new Map<string, readonly Message[]>())
   /** What was refused of each chat, and when it is asked for again: broken
    *  storage stays broken, and one that isn't in the saved list stays out. */
@@ -70,6 +71,7 @@ export function useSavedChats({
     refused.current.clear()
   }, [connectionState])
   useEffect(() => {
+    latest.current = { conversations, loadErrors }
     if (!on) {
       saved.current.clear()
       refused.current.clear()
@@ -81,6 +83,8 @@ export function useSavedChats({
     const waits = (conversation: Conversation) =>
       isSavedChat(conversation) &&
       conversation.hydrated !== false &&
+      // A failed read also ends hydration, with just the messages on hand.
+      !latest.current.loadErrors?.[conversation.id] &&
       conversation.status !== 'working' &&
       // Empty is news only of a chat that wasn't: its one message failed.
       (conversation.messages.length > 0 ||
@@ -91,7 +95,7 @@ export function useSavedChats({
     timer.current = setTimeout(() => {
       timer.current = null
       const now = Date.now()
-      for (const conversation of latest.current.filter(waits)) {
+      for (const conversation of latest.current.conversations.filter(waits)) {
         const { id, messages } = conversation
         // Asked for once; what was refused is asked for at a later change.
         saved.current.set(id, messages)
@@ -112,7 +116,7 @@ export function useSavedChats({
         })
       }
     }, SAVE_EVERY_MS)
-  }, [on, listed, conversations])
+  }, [on, listed, conversations, loadErrors])
   useEffect(() => {
     // An answer that is taken back was somebody's who is gone.
     if (listed || !timer.current) return

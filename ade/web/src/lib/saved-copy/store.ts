@@ -242,16 +242,19 @@ export function openSavedCopy(
         if (!rows?.some((row) => row.session_id === sessionId)) return false
         const records: IndexRecord[] = await answer(stores.index.getAll())
         const key = chatKey(sessionId)
-        const before = records.find((record) => record.key === key)
-        if (before && current(before) && before.savedAt > savedAt) return true
-        // While the tail was on its way another tab may have saved or dropped it.
-        if (options?.refresh) {
-          if (!before || !current(before)) return false
-          if (
+        const before = records.find(
+          (record) => record.key === key && current(record),
+        )
+        if (options?.refresh && !before) return false
+        if (before) {
+          // Both tabs know the server's order. Local time settles ties.
+          const newer =
             before.revision !== undefined &&
-            before.revision >= options.revision
-          )
-            return true
+            options &&
+            before.revision !== options.revision
+              ? before.revision > options.revision
+              : before.savedAt > savedAt
+          if (newer) return true
         }
         const kept = lastThatFit(messages)
         const others = records.filter((record) => record.key !== key)

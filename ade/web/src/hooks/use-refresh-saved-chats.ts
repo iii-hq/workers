@@ -16,8 +16,14 @@ export function chatRevision(chat: Conversation): number {
 }
 
 function refused(error: unknown): boolean {
-  const code = errorCode(error) ?? errorMessage(error).split(':')[0]
-  return /^(session\/)?(not_found|forbidden|unauthorized|permission_denied|access_denied|unauthenticated)$/i.test(code)
+  const code = errorCode(error)
+  const reason =
+    !code || code === 'invocation_failed' || code === 'handler_error'
+      ? errorMessage(error).split(':')[0]
+      : code
+  return /^(session\/)?(not_found|forbidden|unauthorized|permission_denied|access_denied|unauthenticated)$/i.test(
+    reason,
+  )
 }
 
 async function refresh(
@@ -53,7 +59,9 @@ export function useRefreshSavedChats(
     if (!enabled) return
     let active = true
     let idle = new Map<string, number>()
+    const arrivals = new Set<string>()
     const pending = new Set<string>()
+    let draining = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const ready = () => active && !document.hidden
 
@@ -83,16 +91,26 @@ export function useRefreshSavedChats(
     }
 
     const schedule = () => {
-      if (timer || !ready() || !pending.size) return
+      if (timer || !ready()) return
+      if (!arrivals.size && (draining || !pending.size)) return
       timer = setTimeout(() => {
         timer = undefined
-        inFlight.current = inFlight.current.then(drain)
+        // A read in progress can take the next batch only once it is due.
+        for (const id of arrivals) pending.add(id)
+        arrivals.clear()
+        if (draining || !pending.size) return
+        draining = true
+        inFlight.current = inFlight.current.then(drain).finally(() => {
+          draining = false
+        })
       }, 500)
     }
     update.current = (next) => {
-      for (const id of pending) if (!next.has(id)) pending.delete(id)
+      for (const id of arrivals) if (!next.has(id)) arrivals.delete(id)
+      for (const id of pending)
+        if (idle.get(id) !== next.get(id)) pending.delete(id)
       for (const [id, revision] of next)
-        if (idle.get(id) !== revision) pending.add(id)
+        if (idle.get(id) !== revision) arrivals.add(id)
       idle = next
       schedule()
     }
