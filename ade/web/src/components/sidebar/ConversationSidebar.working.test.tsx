@@ -263,4 +263,17 @@ describe('its switch', () => {
     menu()
     expect(choice()).toBeUndefined()
   })
+
+  // Prevents: a dot that says something is set which the menu doesn't offer.
+  it('counts as set only where it is there', () => {
+    const isSet = () =>
+      host
+        .querySelector('[aria-label="Chat view options"]')
+        ?.hasAttribute('data-filtering')
+    render([chat('b')])
+    expect(isSet()).toBe(true)
+    act(() => setChatCapabilitiesForTests({ needsYou: false }))
+    render([chat('b')])
+    expect(isSet()).toBe(false)
+  })
 })
