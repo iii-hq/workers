@@ -74,10 +74,13 @@ describe('nextSeenFailures', () => {
 
   // Prevents: a blank row when the last try is over and nobody was told.
   it('looks at no failure while the chat goes on by itself', () => {
-    const waits: Row = { ...failed('a', 10), carriesOn: { untilMs: 9 } }
-    const onScreen = new Set(['a'])
-    expect(nextSeenFailures({}, listed(), [waits], onScreen)).toEqual({})
-    expect(nextSeenFailures({ a: 10 }, listed(), [waits], none)).toEqual({})
+    const chats = [failed('a', 10), failed('b', 10)]
+    const onScreen = new Set(['a', 'b'])
+    const goesOn = new Map([['a', {}]])
+    const next = (seen: Record<string, number>) =>
+      nextSeenFailures(seen, listed(), chats, onScreen, goesOn)
+    expect(next({})).toEqual({ b: 10 })
+    expect(next({ a: 10 })).toEqual({ b: 10 })
   })
 
   it('never goes back to an earlier time, which another tab is ahead of', () => {

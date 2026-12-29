@@ -209,6 +209,9 @@ export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
   return useSyncExternalStore(subscribe, getCarryingOn, getCarryingOn)
 }
 
+/** Keep the store current without drawing anything, for {@link carriesOnByItself}. */
+export const useLimitWatch = useStore
+
 /** Whether the harness has said by now that the chat carries on by itself. */
 export const carriesOnByItself = (sessionId: string): boolean =>
   carryingOn.has(sessionId)

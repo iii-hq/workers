@@ -612,22 +612,22 @@ describe('ConversationRow gestures', () => {
     onDiscardDraft: vi.fn(),
   }
 
-  it.each([
-    'folder',
-    'slim',
-  ] as const)('leaves the title of a one-line row its half (%s)', (variant) => {
-    const view = { ...CARD, variant }
-    const main = ['archive Mobile chat', 'more actions for Mobile chat']
-    expect(buttons({ ...full, view })).toEqual(main)
-    // A pinned one has a mark there, and not a button.
-    expect(buttons({ ...full, view, pinned: true })).toEqual(main)
-    expect(document.querySelector('[aria-label="Pinned"]')).not.toBeNull()
-    // The caret of its sub-agents stays last.
-    expect(buttons({ ...full, view, hasChildren: true })).toEqual([
-      ...main,
-      'collapse sub-agents',
-    ])
-  })
+  it.each(['folder', 'slim'] as const)(
+    'leaves the title of a one-line row its half (%s)',
+    (variant) => {
+      const view = { ...CARD, variant }
+      const main = ['archive Mobile chat', 'more actions for Mobile chat']
+      expect(buttons({ ...full, view })).toEqual(main)
+      // A pinned one has a mark there, and not a button.
+      expect(buttons({ ...full, view, pinned: true })).toEqual(main)
+      expect(document.querySelector('[aria-label="Pinned"]')).not.toBeNull()
+      // The caret of its sub-agents stays last.
+      expect(buttons({ ...full, view, hasChildren: true })).toEqual([
+        ...main,
+        'collapse sub-agents',
+      ])
+    },
+  )
 
   it('counts the snooze button in: beside a caret, archive is in the menu', () => {
     const snooze = { asleep: false, onSnooze: vi.fn(), onWake: vi.fn() }

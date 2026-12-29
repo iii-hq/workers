@@ -11,7 +11,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { carriesOnByItself } from '@/hooks/use-limit-waits'
+import { carriesOnByItself, useLimitWatch } from '@/hooks/use-limit-waits'
 import {
   listNeedsYou,
   subscribeWakesSnoozed,
@@ -144,6 +144,8 @@ export function useChatPlacement({
         .catch(() => {})
   }, [possible, listReads])
   const { carryOn } = useChatSettings(available)
+  // The bell rings on pages without a chat list too.
+  useLimitWatch(available)
   const version = useSyncExternalStore(snoozes.subscribe, snoozes.getSnapshot)
   usePlacedSessions({
     enabled: available,

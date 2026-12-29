@@ -803,9 +803,10 @@ export function ChatPanel({
   })
   const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const seenFailures = useSeenFailures(
-    listedConversations,
+    conversations,
     onScreen,
     connectionState === 'connected' && !conversationsLoading,
+    limitWaits,
   )
 
   return (

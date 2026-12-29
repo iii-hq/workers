@@ -268,17 +268,20 @@ describe('useConversationsWithLimitWaits', () => {
   it.each([
     ['off', [{ ...raw('off', 1), state: 'off', due_at_ms: null }]],
     ['no-record', []],
-  ])('a reload shows a limited chat as such once the list is read: %s', async (id, waits) => {
-    let arrive = (_: unknown) => {}
-    answer = () =>
-      new Promise((resolve) => {
-        arrive = resolve
-      })
-    await draw(chat(id, 'error'))
-    expect(drawnAs.at(-1)).toBe('waiting')
-    await act(async () => arrive({ waits }))
-    expect(drawnAs.at(-1)).toBe('error')
-  })
+  ])(
+    'a reload shows a limited chat as such once the list is read: %s',
+    async (id, waits) => {
+      let arrive = (_: unknown) => {}
+      answer = () =>
+        new Promise((resolve) => {
+          arrive = resolve
+        })
+      await draw(chat(id, 'error'))
+      expect(drawnAs.at(-1)).toBe('waiting')
+      await act(async () => arrive({ waits }))
+      expect(drawnAs.at(-1)).toBe('error')
+    },
+  )
 
   it('a try shows no failure, neither as it starts nor as it meets the limit again', async () => {
     const wait = raw('again', 1)
