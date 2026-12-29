@@ -3115,6 +3115,18 @@ async fn a_slow_old_read_does_not_replace_newer_settings() {
     assert_eq!(world.state.cfg.read().await.max_sessions, 2);
 }
 
+#[tokio::test]
+async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
+    const SET: &str = "configuration::set";
+    let world = World::new(json!({})).await;
+    world.bus.slows(SET, Duration::from_secs(6));
+    let settings = json!({ "max_sessions": 2 });
+    voice::configuration::store(&world.state.iii, settings)
+        .await
+        .unwrap();
+    assert_eq!(world.bus.asked(SET).len(), 1);
+}
+
 /// A thread of the engine's calls has 2 MiB, and a debug build carries a future
 /// on the stack at each step to where it is awaited.
 #[tokio::test]
