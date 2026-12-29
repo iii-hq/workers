@@ -1107,7 +1107,11 @@ mod tests {
     fn an_api_error_says_which_kind_it_is() {
         for (kind, message, code) in [
             (Some("server_error"), "API Error: 500", "llm.transient"),
-            (Some("overloaded"), "API Error: 529 Overloaded", "llm.transient"),
+            (
+                Some("overloaded"),
+                "API Error: 529 Overloaded",
+                "llm.transient",
+            ),
             (
                 Some("rate_limit"),
                 "API Error: Request rejected (429)",
