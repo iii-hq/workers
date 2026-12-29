@@ -75,12 +75,15 @@ impl Route {
 
     /// True when the direct agent never got through the handshake.
     pub(crate) fn is_no_app_server(&self, agent: &AgentProcess) -> bool {
-        let not = self.direct.is_some() && agent.rpc.wire() != Wire::V2;
-        if not {
-            let said = agent.stderr_tail(1);
-            tracing::info!(%said, "the direct agent did not complete the handshake");
+        let Some(direct) = self.direct else {
+            return false;
+        };
+        if agent.rpc.wire() == Wire::V2 {
+            return false;
         }
-        not
+        let said = agent.stderr_tail(1);
+        tracing::info!(program = direct.program(), %said, "the direct agent did not complete the handshake");
+        true
     }
 
     /// The bridge can't do it: the adapter from here on. `Err` says what
