@@ -10,6 +10,15 @@ const MOST: usize = 64;
 /// Small letters, digits and single dashes, which every disk, shell and tool
 /// takes: "Größe & Maß" is `grosse-mass`. `project` when nothing is left.
 pub fn folder_name(name: &str) -> String {
+    match plain(name) {
+        None => "project".into(),
+        Some(plain) if is_a_device(&plain) => format!("{plain}-project"),
+        Some(plain) => plain,
+    }
+}
+
+/// The same for anything that is to have such a name.
+pub fn plain(name: &str) -> Option<String> {
     let mut letters = String::new();
     for c in name.chars() {
         match latin(c) {
@@ -36,13 +45,7 @@ pub fn folder_name(name: &str) -> String {
     }
     plain.truncate(MOST);
     let plain = plain.trim_end_matches('-');
-    if plain.is_empty() {
-        "project".into()
-    } else if is_a_device(plain) {
-        format!("{plain}-project")
-    } else {
-        plain.into()
-    }
+    (!plain.is_empty()).then(|| plain.into())
 }
 
 fn is_apostrophe(c: char) -> bool {

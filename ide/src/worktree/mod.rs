@@ -26,6 +26,7 @@ mod running;
 mod sweep;
 #[cfg(test)]
 pub(crate) mod testing;
+mod title;
 pub(crate) mod usage;
 
 pub use aside::bring_all_back;
@@ -42,5 +43,7 @@ pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
 pub use remove::{REMOVE_FN_ID, RemoveRequest, Removed, remove};
 #[allow(unused_imports)]
 pub use sweep::{Kept, SWEEP_FN_ID, SweepRequest, SweepResponse, sweep};
+#[allow(unused_imports)]
+pub use title::{NAME_FN_ID, NameRequest, NameResponse, name};
 #[allow(unused_imports)]
 pub use usage::{USAGE_FN_ID, UsageRequest, UsageResponse, usage};

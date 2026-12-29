@@ -15,7 +15,7 @@ mod failure;
 mod follow;
 mod guard;
 mod lines;
-mod name;
+pub(crate) mod name;
 mod note;
 mod place;
 mod process;

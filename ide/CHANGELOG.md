@@ -22,6 +22,9 @@
   Three run at once. New settings `repositories.max_size_mb`, `max_files`,
   `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
   Code's (MIT).
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
