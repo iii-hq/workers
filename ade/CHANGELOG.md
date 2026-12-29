@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -11,18 +13,18 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
+  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
+  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
+  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
+  turn ended first". One that ended while the chat was closed or offline is known to be over and
+  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
 - **A row in the chat says what happened in the worker's words, and links to the thing.** A
   renderer's `rowSummary` title now leads over the agent's description, which moves to the line under
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
-- **A call the turn left without a result no longer wears a green tick.** It says "No result: the
-  turn ended first". One that ended while the chat was closed or offline is known to be over and
-  loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
-- **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
-  worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
-  `secrets` worker from before the token gets the calls unchanged. Update the ADE before
-  `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
@@ -78,11 +80,9 @@
 
 ### Fixed
 
-- **A finished call keeps its row when a later one has the same id.** Some models use the ids of an
-  earlier turn again. The later call then took the earlier one's row away and showed its result.
-- **A question for your approval stands at its own call.** A call that was approved on another device
-  asked again when the chat was opened. When a model used a call's id again, or a
-  sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
+- **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
+  page's texts were. The console then went white on the next change, for example when a turn ended.
+  It now asks them not to translate it. An agent still answers in the language you write in.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -109,12 +109,17 @@
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- **A question for your approval stands at its own call.** A call that was approved on another device
+  asked again when the chat was opened. When a model used a call's id again, or a
+  sub-agent's call had the same one, the question could stand at the wrong call or not show at all.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
+- **A finished call keeps its row when a later one has the same id.** Some models use the ids of an
+  earlier turn again. The later call then took the earlier one's row away and showed its result.
 - A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
   above the composer, on its card and on its task. They kept the name it was spawned with.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
