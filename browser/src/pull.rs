@@ -20,9 +20,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
+use crate::pace::Pace;
 use crate::session::LatestFrame;
 
 /// Most a call may ask to wait (ms).
@@ -54,6 +55,8 @@ pub enum Answer {
 #[derive(Default)]
 pub struct Pulls {
     inner: Mutex<Inner>,
+    /// A viewer's moving pictures should go light (`Pulls::light`).
+    pub slowed: Notify,
 }
 
 #[derive(Default)]
@@ -76,6 +79,7 @@ struct Puller {
     handed_at: Option<Instant>,
     /// The newest picture it says it has (`since_frame`).
     seen: u64,
+    pace: Pace,
 }
 
 struct Waiting {
@@ -96,7 +100,9 @@ impl Pulls {
             .entry(viewer_id.to_string())
             .or_default()
             .joined = true;
-        inner.serve(viewer_id, Instant::now());
+        let now = Instant::now();
+        inner.serve(viewer_id, now);
+        inner.time_the_trip(viewer_id, now);
     }
 
     /// A viewer's lease ended. Its calls are answered `Gone` (their senders
@@ -113,9 +119,46 @@ impl Pulls {
         inner.newest = None;
     }
 
+    /// Whether this viewer's network takes moving pictures only when they are
+    /// light.
+    pub fn light(&self, viewer_id: &str) -> bool {
+        self.lock()
+            .viewers
+            .get(viewer_id)
+            .is_some_and(|viewer| viewer.pace.light())
+    }
+
+    /// Whether any viewer's is.
+    pub fn any_light(&self) -> bool {
+        self.lock().viewers.values().any(|v| v.pace.light())
+    }
+
+    /// The page rests. True when a viewer of light pictures would now do with
+    /// sharp ones again.
+    pub fn rest(&self) -> bool {
+        let now = Instant::now();
+        let mut sharper = false;
+        for viewer in self.lock().viewers.values_mut() {
+            sharper |= viewer.pace.rest(now, viewer.waiting.len());
+        }
+        sharper
+    }
+
+    /// Whether a call waits for a picture.
+    pub fn wanted(&self) -> bool {
+        self.lock()
+            .viewers
+            .values()
+            .any(|viewer| viewer.joined && !viewer.waiting.is_empty())
+    }
+
     /// The newest picture, for whoever has a call waiting.
     pub fn offer(&self, picture: &LatestFrame) {
         let mut inner = self.lock();
+        // A capture and the screencast hand theirs over side by side.
+        if inner.newest.as_ref().is_some_and(|n| n.seq > picture.seq) {
+            return;
+        }
         inner.newest = Some(picture.clone());
         let now = Instant::now();
         let ids: Vec<String> = inner
@@ -147,7 +190,11 @@ impl Pulls {
                 return Answer::Gone;
             }
             let since = since.filter(|seq| *seq <= issued).unwrap_or(0);
-            inner.ask(viewer_id, since, asked)
+            let (ticket, answer, slowed) = inner.ask(viewer_id, since, asked);
+            if slowed {
+                self.slowed.notify_one();
+            }
+            (ticket, answer)
         };
         let mut until = asked + wait.min(LEASE_GRACE);
         loop {
@@ -173,6 +220,9 @@ impl Pulls {
                 continue;
             }
             inner.forget(viewer_id, ticket);
+            if let Some(viewer) = inner.viewers.get_mut(viewer_id) {
+                viewer.pace.sent_nothing(Instant::now());
+            }
             return if joined {
                 Answer::Nothing
             } else {
@@ -211,7 +261,7 @@ impl Inner {
         viewer_id: &str,
         since: u64,
         now: Instant,
-    ) -> (u64, oneshot::Receiver<Answer>) {
+    ) -> (u64, oneshot::Receiver<Answer>, bool) {
         self.tickets += 1;
         let ticket = self.tickets;
         let (answer, receiver) = oneshot::channel();
@@ -219,13 +269,15 @@ impl Inner {
         viewer.seen = viewer.seen.max(since);
         viewer.waiting.retain(|call| !call.answer.is_closed());
         viewer.waiting.push_back(Waiting { ticket, answer });
+        let slowed = viewer.pace.back(now, since, viewer.waiting.len());
         if viewer.waiting.len() > MAX_WAITING
             && let Some(oldest) = viewer.waiting.pop_front()
         {
             let _ = oldest.answer.send(Answer::Nothing);
         }
         self.serve(viewer_id, now);
-        (ticket, receiver)
+        self.time_the_trip(viewer_id, now);
+        (ticket, receiver, slowed)
     }
 
     /// The newest picture to the oldest call of this viewer, if it is news to
@@ -242,8 +294,28 @@ impl Inner {
             if call.answer.send(Answer::Picture(newest.clone())).is_ok() {
                 viewer.handed = newest.seq;
                 viewer.handed_at = Some(now);
+                viewer
+                    .pace
+                    .sent(now, newest.seq, newest.kb(), newest.density <= 1.0);
                 return;
             }
+        }
+    }
+
+    /// With two calls waiting and nothing to show, one goes back at once to
+    /// measure the way there and back; the other is still there for the next
+    /// picture.
+    fn time_the_trip(&mut self, viewer_id: &str, now: Instant) {
+        let Some(viewer) = self.viewers.get_mut(viewer_id) else {
+            return;
+        };
+        if viewer.joined
+            && viewer.waiting.len() >= 2
+            && viewer.pace.wants_the_trip(now)
+            && let Some(call) = viewer.waiting.pop_front()
+            && call.answer.send(Answer::Nothing).is_ok()
+        {
+            viewer.pace.sent_nothing(now);
         }
     }
 
@@ -255,5 +327,202 @@ impl Inner {
         if !viewer.joined && viewer.waiting.is_empty() {
             self.viewers.remove(viewer_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use chromiumoxide::cdp::browser_protocol::page;
+
+    fn picture(seq: u64) -> LatestFrame {
+        LatestFrame {
+            frame: Arc::new(page::EventScreencastFrame {
+                data: String::from("/9j/").into(),
+                metadata: page::ScreencastFrameMetadata {
+                    offset_top: 0.0,
+                    page_scale_factor: 1.0,
+                    device_width: 412.0,
+                    device_height: 760.0,
+                    scroll_offset_x: 0.0,
+                    scroll_offset_y: 0.0,
+                    timestamp: None,
+                },
+                session_id: 0,
+            }),
+            seq,
+            timestamp: 0,
+            density: 1.0,
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A call of `viewer` on its own task, waiting by the time this returns.
+    async fn call(
+        pulls: &Arc<Pulls>,
+        viewer: &'static str,
+        since: Option<u64>,
+    ) -> tokio::task::JoinHandle<Answer> {
+        let pulls = pulls.clone();
+        let call = tokio::spawn(async move { pulls.pull(viewer, since, 1_000, WAIT).await });
+        tokio::task::yield_now().await;
+        call
+    }
+
+    async fn seq(call: tokio::task::JoinHandle<Answer>) -> u64 {
+        match call.await.unwrap() {
+            Answer::Picture(picture) => picture.seq,
+            other => panic!("no picture: {other:?}"),
+        }
+    }
+
+    /// Viewers whose way there and back is measured, so no call of the test is
+    /// taken for that, each with the pictures 1 and 2.
+    async fn joined(viewers: &[&'static str]) -> Arc<Pulls> {
+        let pulls = Arc::new(Pulls::default());
+        let mut calls = Vec::new();
+        for viewer in viewers {
+            pulls.join(viewer);
+            let first = call(&pulls, viewer, None).await;
+            calls.push(call(&pulls, viewer, None).await);
+            assert!(matches!(first.await.unwrap(), Answer::Nothing));
+            calls.push(call(&pulls, viewer, None).await);
+        }
+        pulls.offer(&picture(1));
+        pulls.offer(&picture(2));
+        for (at, call) in calls.into_iter().enumerate() {
+            assert_eq!(seq(call).await, at as u64 % 2 + 1);
+        }
+        pulls
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_are_answered_in_their_order_each_with_a_picture_of_its_own() {
+        let pulls = joined(&["a"]).await;
+        let (first, second) = (
+            call(&pulls, "a", Some(2)).await,
+            call(&pulls, "a", Some(2)).await,
+        );
+        pulls.offer(&picture(3));
+        pulls.offer(&picture(4));
+        // Nobody waits for this one, and the next takes its place.
+        pulls.offer(&picture(5));
+        pulls.offer(&picture(6));
+        assert_eq!(seq(first).await, 3);
+        assert_eq!(seq(second).await, 4);
+        assert_eq!(seq(call(&pulls, "a", Some(4)).await).await, 6);
+        // The newest was handed out: the next call waits.
+        let waits = call(&pulls, "a", Some(4)).await;
+        assert!(!waits.is_finished());
+        pulls.offer(&picture(7));
+        assert_eq!(seq(waits).await, 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_comes_back_without_a_picture_when_its_wait_is_over() {
+        let pulls = joined(&["a"]).await;
+        let asked = Instant::now();
+        let answer = pulls.pull("a", Some(2), 2, WAIT).await;
+        assert!(matches!(answer, Answer::Nothing), "{answer:?}");
+        assert_eq!(asked.elapsed(), WAIT);
+        // No wait: a look.
+        let answer = pulls.pull("a", Some(2), 2, Duration::ZERO).await;
+        assert!(matches!(answer, Answer::Nothing), "{answer:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fifth_call_sends_the_oldest_home() {
+        let pulls = joined(&["a"]).await;
+        let mut calls = VecDeque::new();
+        for _ in 0..MAX_WAITING + 1 {
+            calls.push_back(call(&pulls, "a", Some(2)).await);
+        }
+        let oldest = calls.pop_front().unwrap();
+        assert!(matches!(oldest.await.unwrap(), Answer::Nothing));
+        pulls.offer(&picture(3));
+        assert_eq!(seq(calls.pop_front().unwrap()).await, 3);
+        assert!(calls.iter().all(|call| !call.is_finished()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_that_goes_gets_its_calls_back_at_once() {
+        let pulls = joined(&["a", "b"]).await;
+        let (a, b) = (
+            call(&pulls, "a", Some(2)).await,
+            call(&pulls, "b", Some(2)).await,
+        );
+        let now = Instant::now();
+        pulls.leave("a");
+        assert!(matches!(a.await.unwrap(), Answer::Gone));
+        tokio::task::yield_now().await;
+        assert!(!b.is_finished(), "the other viewer still waits");
+        pulls.close();
+        assert!(matches!(b.await.unwrap(), Answer::Gone));
+        assert_eq!(now.elapsed(), Duration::ZERO);
+        let late = pulls.pull("b", None, 9, WAIT).await;
+        assert!(matches!(late, Answer::Gone));
+        assert_eq!(now.elapsed(), Duration::ZERO, "a closed page keeps nobody");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_viewer_holds_nothing_back_from_a_fast_one() {
+        let pulls = joined(&["slow", "fast"]).await;
+        let slow = call(&pulls, "slow", Some(2)).await;
+        for n in 3..20 {
+            let fast = call(&pulls, "fast", Some(n - 1)).await;
+            pulls.offer(&picture(n));
+            assert_eq!(seq(fast).await, n);
+        }
+        // It got the first it waited for, and then the newest.
+        assert_eq!(seq(slow).await, 3);
+        assert_eq!(seq(call(&pulls, "slow", Some(3)).await).await, 19);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_wait_a_moment_for_their_viewers_lease() {
+        let pulls = Arc::new(Pulls::default());
+        pulls.offer(&picture(1));
+        let early = call(&pulls, "a", None).await;
+        assert!(!early.is_finished());
+        pulls.join("a");
+        assert_eq!(seq(early).await, 1);
+        let asked = Instant::now();
+        assert!(matches!(
+            pulls.pull("nobody", None, 9, WAIT).await,
+            Answer::Gone
+        ));
+        assert_eq!(asked.elapsed(), LEASE_GRACE);
+        assert!(!pulls.lock().viewers.contains_key("nobody"));
+    }
+
+    /// The picture went out to a call whose connection had died; the viewer
+    /// asks again on a new one, still with the picture before it.
+    #[tokio::test(start_paused = true)]
+    async fn a_picture_lost_on_its_way_is_handed_out_again() {
+        let pulls = joined(&["a"]).await;
+        let lost = call(&pulls, "a", Some(2)).await;
+        pulls.offer(&picture(3));
+        assert_eq!(seq(lost).await, 3);
+        let again = call(&pulls, "a", Some(2)).await;
+        pulls.resend_lost();
+        tokio::task::yield_now().await;
+        assert!(!again.is_finished(), "it may still be on its way");
+        tokio::time::advance(LOST_AFTER).await;
+        pulls.resend_lost();
+        assert_eq!(seq(again).await, 3);
+    }
+
+    /// After a restart of the worker its count starts over; a viewer still
+    /// asks for what is newer than the old one's.
+    #[tokio::test(start_paused = true)]
+    async fn a_since_the_worker_never_issued_says_nothing() {
+        let pulls = Arc::new(Pulls::default());
+        pulls.join("a");
+        pulls.offer(&picture(1));
+        let answer = pulls.pull("a", Some(4_000), 1, WAIT).await;
+        assert!(matches!(answer, Answer::Picture(p) if p.seq == 1));
     }
 }

@@ -49,6 +49,7 @@ use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
 use crate::pull::Pulls;
+use crate::sharp::{Next, Rest};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -343,6 +344,8 @@ pub struct LatestFrame {
     pub frame: Arc<ScreencastFrameEvent>,
     pub seq: u64,
     pub timestamp: i64,
+    /// Pixels of the picture per CSS pixel of the page.
+    pub density: f64,
 }
 
 type ScreencastFrameEvent = cdp_page::EventScreencastFrame;
@@ -354,6 +357,12 @@ impl LatestFrame {
 
     pub fn height(&self) -> u32 {
         self.frame.metadata.device_height.max(0.0) as u32
+    }
+
+    /// Its size as it travels (KB of base64).
+    pub fn kb(&self) -> f64 {
+        let data: &str = self.frame.data.as_ref();
+        data.len() as f64 / 1024.0
     }
 }
 
@@ -1157,6 +1166,9 @@ pub struct Session {
     /// The viewers that ask for each picture (`browser::frame` with a
     /// `viewer_id`), fed with the slot above.
     pub pulls: Pulls,
+    /// Whether the page moves or rests, for the viewers in `pulls` whose
+    /// moving pictures are light.
+    rest: Rest,
     /// Bumped by every `Sessions::expect_fresh_frame`, so only the latest
     /// pending check after a burst of restarts captures.
     fresh_epoch: AtomicU64,
@@ -1183,8 +1195,12 @@ pub struct Session {
     /// interleave.
     viewers: tokio::sync::Mutex<HashMap<String, Viewer>>,
     /// The largest `scale` among `viewers` (f64 bits; 0 while there is
-    /// none), read without the lock whenever the screencast (re)starts.
+    /// none), read without the lock whenever the screencast (re)starts. A
+    /// viewer whose network only takes light pictures counts as 1 at most.
     viewer_scale: AtomicU64,
+    /// The same with every viewer at the scale it asked for: what a capture
+    /// of the page at rest is taken at.
+    sharp_scale: AtomicU64,
     /// Viewers that did not name themselves (the console's panes and
     /// corner previews): each start adds one, each stop takes one back.
     anon_viewers: AtomicUsize,
@@ -1579,17 +1595,35 @@ impl Session {
     /// way a frame goes out, for the screencast pump and the worker's own
     /// capture alike; numbered under the slot's lock so the slot and the
     /// push only ever move forward.
-    fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>) -> LatestFrame {
+    fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
         let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
-        let latest = LatestFrame {
+        let latest = self.numbered(frame, density);
+        *slot = Some(latest.clone());
+        self.frames.send_replace(Some(latest.clone()));
+        drop(slot);
+        let now = tokio::time::Instant::now();
+        if !self.light_cast() {
+            self.rest.sharp_picture(now);
+            self.pulls.offer(&latest);
+        } else if self.rest.light_picture(latest.frame.data.as_ref(), now) {
+            self.pulls.offer(&latest);
+        }
+        latest
+    }
+
+    fn numbered(&self, frame: Arc<ScreencastFrameEvent>, density: f64) -> LatestFrame {
+        LatestFrame {
             frame,
             seq: self.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1,
             timestamp: now_ms(),
-        };
-        *slot = Some(latest.clone());
-        self.frames.send_replace(Some(latest.clone()));
-        self.pulls.offer(&latest);
-        latest
+            density,
+        }
+    }
+
+    /// Whether the running screencast is lighter than its viewers want, so
+    /// that a page at rest is captured for them (`crate::sharp`).
+    fn light_cast(&self) -> bool {
+        self.cast_frame_density() + 0.01 < self.sharp_density()
     }
 
     /// The newest `frame_seq` this tab gave a frame.
@@ -1610,12 +1644,16 @@ impl Session {
                 || (latest.width(), latest.height()) == self.viewport())
     }
 
-    /// The visible viewport as a frame like the screencast's: a JPEG at the
-    /// density the viewers call for, described in CSS pixels. Refused (to be
+    /// The visible viewport as a frame like the screencast's: a JPEG at
+    /// `density`, described in CSS pixels. Refused (to be
     /// tried again) while the page still lays out at another size than the
     /// viewport the worker set: a picture of the old size must never go out
     /// as a frame of the new one.
-    async fn capture_frame(&self, quality: i64) -> Result<ScreencastFrameEvent, String> {
+    async fn capture_frame(
+        &self,
+        quality: i64,
+        density: f64,
+    ) -> Result<ScreencastFrameEvent, String> {
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -1640,7 +1678,6 @@ impl Session {
                 ));
             }
         }
-        let (density, _) = self.frame_limits();
         let (width, height, scale) = match &self.backing {
             // The clip is in document pixels and comes out at its size times
             // `scale` times the emulated device scale factor.
@@ -1803,9 +1840,27 @@ impl Session {
 
     /// Record the largest `scale` among the named viewers (held lock).
     fn note_viewer_scale(&self, viewers: &HashMap<String, Viewer>) {
-        let largest = viewers.values().map(|v| v.scale).fold(0.0, f64::max);
+        let sharp = viewers.values().map(|v| v.scale).fold(0.0, f64::max);
+        let largest = viewers
+            .iter()
+            .map(|(id, v)| match self.pulls.light(id) {
+                true => v.scale.min(1.0),
+                false => v.scale,
+            })
+            .fold(0.0, f64::max);
+        self.sharp_scale.store(sharp.to_bits(), Ordering::Relaxed);
         self.viewer_scale
             .store(largest.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The density the named viewers asked for, held like the cast's.
+    fn sharp_density(&self) -> f64 {
+        match &self.backing {
+            Backing::Shared(shared) => {
+                f64::from_bits(self.sharp_scale.load(Ordering::Relaxed)).min(shared.frame_density)
+            }
+            Backing::Own(_) => 0.0,
+        }
     }
 
     /// The frame density a (re)started screencast should stream at, and
@@ -2545,6 +2600,7 @@ impl Sessions {
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
             pulls: Pulls::default(),
+            rest: Rest::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
@@ -2552,6 +2608,7 @@ impl Sessions {
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
+            sharp_scale: AtomicU64::new(0),
             anon_viewers: AtomicUsize::new(0),
             streams: tokio::sync::Mutex::new(HashMap::new()),
             stream_viewers: AtomicUsize::new(0),
@@ -3042,6 +3099,7 @@ impl Sessions {
             latest_frame: Mutex::new(None),
             frames: tokio::sync::watch::channel(None).0,
             pulls: Pulls::default(),
+            rest: Rest::default(),
             fresh_epoch: AtomicU64::new(0),
             device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
             emulation: tokio::sync::Mutex::new(()),
@@ -3049,6 +3107,7 @@ impl Sessions {
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
             viewers: tokio::sync::Mutex::new(HashMap::new()),
             viewer_scale: AtomicU64::new(0),
+            sharp_scale: AtomicU64::new(0),
             anon_viewers: AtomicUsize::new(0),
             streams: tokio::sync::Mutex::new(HashMap::new()),
             stream_viewers: AtomicUsize::new(0),
@@ -3500,7 +3559,8 @@ impl Sessions {
                 // No resize may land between the layout check, the capture
                 // (and Chromium's rollback of its clip) and the publish.
                 let emulation = session.emulation.lock().await;
-                let captured = session.capture_frame(quality).await;
+                let density = session.frame_limits().0;
+                let captured = session.capture_frame(quality, density).await;
                 let current = |frame: &ScreencastFrameEvent| {
                     !matches!(session.backing, Backing::Shared(_))
                         || (
@@ -3512,7 +3572,7 @@ impl Sessions {
                     // Checked again: a real frame may have come meanwhile,
                     // and it is the newer picture.
                     Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
-                        let published = session.publish_frame(Arc::new(frame));
+                        let published = session.publish_frame(Arc::new(frame), density);
                         tracing::debug!(
                             session_id = %session.id,
                             frame_seq = published.seq,
@@ -3552,6 +3612,80 @@ impl Sessions {
         if (wanted - running).abs() > f64::EPSILON {
             tracing::debug!(session_id = %session.id, from = running, to = wanted, "screencast density changed; restarting");
             self.nudge_screencast(session).await;
+        }
+    }
+
+    /// The network of a viewer that pulls got slower or faster: the cast goes
+    /// light or sharp for it.
+    async fn viewers_pace_changed(&self, session: &Arc<Session>) {
+        let viewers = session.viewers.lock().await;
+        session.note_viewer_scale(&viewers);
+        drop(viewers);
+        self.refresh_cast_density(session).await;
+    }
+
+    /// Give the viewers of a light screencast a sharp picture whenever the
+    /// page rests (`crate::sharp`), and the screencast the density their
+    /// networks take. Runs as long as the page.
+    async fn keep_sharp(self: Arc<Self>, session: Arc<Session>) {
+        let mut failed = 0;
+        loop {
+            let due = session.rest.next(tokio::time::Instant::now());
+            let wait = async {
+                match due {
+                    Next::Nothing => std::future::pending().await,
+                    Next::At(at) => tokio::time::sleep_until(at).await,
+                    Next::Now => {}
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = session.pulls.slowed.notified() => {
+                    self.viewers_pace_changed(&session).await;
+                    continue;
+                }
+                _ = session.rest.changed.notified() => continue,
+                _ = wait => {}
+            }
+            if !session.light_cast() || !session.screencast_on() {
+                session.rest.give_up();
+                continue;
+            }
+            if session.pulls.rest() {
+                self.viewers_pace_changed(&session).await;
+                continue;
+            }
+            // A picture nobody waits for would be old when somebody does.
+            if !session.pulls.wanted() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            }
+            let capture = session.rest.capture();
+            // As in `expect_fresh_frame`: no resize between the layout check
+            // and the picture.
+            let emulation = session.emulation.lock().await;
+            let density = session.sharp_density();
+            let captured = session.capture_frame(self.cast_quality(), density).await;
+            drop(emulation);
+            match captured {
+                Ok(frame) => {
+                    failed = 0;
+                    let now = tokio::time::Instant::now();
+                    session.rest.captured(&capture, now, || {
+                        let sharp = session.numbered(Arc::new(frame), density);
+                        session.pulls.offer(&sharp);
+                    });
+                }
+                Err(error) => {
+                    failed += 1;
+                    tracing::debug!(session_id = %session.id, %error, failed, "sharp capture failed");
+                    if failed >= FRESH_FRAME_ATTEMPTS {
+                        failed = 0;
+                        session.rest.give_up();
+                    }
+                    tokio::time::sleep(FRESH_FRAME_RETRY).await;
+                }
+            }
         }
     }
 
@@ -5565,6 +5699,7 @@ async fn spawn_event_pumps(
         .event_listener::<cdp_page::EventScreencastFrame>()
         .await
     {
+        tasks.push(tokio::spawn(sessions.clone().keep_sharp(session.clone())));
         let mut frame_rx = session.frames.subscribe();
         {
             let s = session.clone();
@@ -5660,7 +5795,7 @@ async fn spawn_event_pumps(
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint.
-                s.publish_frame(event);
+                s.publish_frame(event, s.cast_frame_density());
                 // Feed the recorder the same capped frame flow through a
                 // bounded queue with try_send: the pump never awaits ffmpeg
                 // I/O, and frames are dropped rather than backing up if the

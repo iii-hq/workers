@@ -1302,6 +1302,18 @@ four calls of `browser::frame` waiting, each of them room for one picture.
   tab sleeps or closed): calls still waiting are answered with it at once,
   and the viewer starts the screencast again. A call that arrives a moment
   before its viewer's `screencast::start` waits up to 1.5 s for it.
+- Sharp at rest, light in motion. The time from an answer to the viewer's
+  next call says what its network takes. When that is under 20 sharp pictures
+  a second, and lighter ones would bring more, the cast goes down to one
+  pixel per CSS pixel while the page moves (some 60 KB instead of 170 for a
+  phone at density 2), and 250 ms after the last movement the page is
+  captured once at the viewer's own scale. A small change of a page at rest
+  (a caret, a typed letter) comes as the next such capture, so the text never
+  blurs and sharpens under it. The cast is one for the tab: it stays sharp
+  while anyone else (an observer, a viewer with a faster network) wants it
+  so. `width` and `height` are the page's either way.
+- To know the way there and back, one of a viewer's first two calls may come
+  back at once without a picture.
 - At most four calls wait per viewer; a fifth sends the oldest home without a
   picture. A picture handed to a call whose connection died is handed out
   again after 2 s.
