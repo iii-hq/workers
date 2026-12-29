@@ -346,8 +346,11 @@ impl ChatEntry {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<CompactionConfig>(stored.clone()) {
                 Ok(compaction) => entry.compaction = compaction,
+                // Somebody set something else than the default: nothing compacts
+                // by itself until it can be read.
                 Err(error) => {
-                    tracing::warn!(%error, "unreadable compaction in the harness chat entry; using the default");
+                    tracing::warn!(%error, "unreadable compaction in the harness chat entry; idle is `never` until it is \"on_return\", \"before_cache_expires\" or \"never\"");
+                    entry.compaction.idle = IdleCompaction::Never;
                 }
             },
         }
@@ -1075,7 +1078,9 @@ mod tests {
             serde_json::json!({ "compaction": { "background": "yes" } }),
             serde_json::json!({ "compaction": true }),
         ] {
-            assert_eq!(ChatEntry::from_stored(&odd), ChatEntry::default(), "{odd}");
+            let mut never = ChatEntry::default();
+            never.compaction.idle = IdleCompaction::Never;
+            assert_eq!(ChatEntry::from_stored(&odd), never, "{odd}");
         }
     }
 

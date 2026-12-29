@@ -1960,6 +1960,76 @@ async fn a_send_can_compact_before_its_message_runs() {
     assert_eq!(stack.store().sent("context::compact").len(), 1);
 }
 
+/// A client can be behind: where another device went on with the conversation
+/// or compacted it, the message runs on what is there. What another model has
+/// cached helps this one nothing, and neither does a request nobody answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_another_device_went_on_with_is_not_compacted() {
+    let now = harness::types::message::AgentMessage::now_ms();
+    let minute = 60_000;
+    let cases = [
+        (
+            "answered a moment ago",
+            json!({ "timestamp": now - minute }),
+            false,
+        ),
+        (
+            "still cached after an hour",
+            json!({ "timestamp": now - 90 * minute, "cache_expires_at_ms": now + minute }),
+            false,
+        ),
+        (
+            "compacted since",
+            json!({ "total": 34_000, "usage": null }),
+            false,
+        ),
+        (
+            "cold",
+            json!({ "timestamp": now - 61 * minute, "cache_expires_at_ms": now - minute }),
+            true,
+        ),
+        (
+            "answered by another model a moment ago",
+            json!({ "timestamp": now - minute, "model": "another" }),
+            false,
+        ),
+        (
+            "cached for another model",
+            json!({ "timestamp": now - 90 * minute, "cache_expires_at_ms": now + minute,
+                    "model": "another" }),
+            true,
+        ),
+        (
+            "asked, never answered",
+            json!({ "timestamp": now - minute, "usage": null }),
+            true,
+        ),
+        (
+            "refused, with an empty usage",
+            json!({ "timestamp": now - minute, "usage": {} }),
+            true,
+        ),
+    ];
+    for (case, change, compacts) in cases {
+        let mut world = returned_world();
+        let mut snap = snapshot(S, 216_000, 0, 916_000);
+        for (key, value) in change.as_object().unwrap() {
+            snap[key] = value.clone();
+        }
+        world.put("harness_context", S, snap);
+        let stack = Stack::new(world, projects(), global(None)).await;
+        send_back(&stack, Some(true)).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        let asked = store.sent("context::compact").len();
+        assert_eq!(asked, usize::from(compacts), "{case}");
+        assert_eq!(store.sent("context::assemble").len(), 1, "{case}");
+        if !compacts {
+            assert!(store.custom(S, "notice", None).is_none(), "{case}");
+        }
+    }
+}
+
 /// Without the option nothing compacts, and a failed summary keeps no
 /// message back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

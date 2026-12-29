@@ -48,7 +48,9 @@
   it. The context snapshot says until when the provider has the conversation
   cached (`cache_expires_at_ms`), so a client can offer this to a person who
   returns to a long one. `compaction.idle` in the Chat settings turns the offer
-  off (`never`).
+  off (`never`). The harness looks once more before it compacts: a client that was
+  behind doesn't cost a conversation its history that another device went on with or
+  compacted meanwhile.
 - **The summary of a quiet chat, written before its cache ends**
   (`compaction.idle: "before_cache_expires"`). Two minutes before the provider's
   cache ends the summary is written from it, and the conversation stays whole:

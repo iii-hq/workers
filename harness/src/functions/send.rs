@@ -163,7 +163,9 @@ pub struct SendOptions {
     /// the whole conversation. Another harness that takes `/compact` gets it
     /// as a turn of its own with the message queued behind it (`queued`),
     /// where it waits like any other. Ignored on a new session, on a message
-    /// a running turn takes in, and on `/compact`.
+    /// a running turn takes in, on `/compact`, and when the conversation is
+    /// under 200,000 tokens or was answered within the hour or is still cached
+    /// (another device went on with it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_first: Option<bool>,
 }
