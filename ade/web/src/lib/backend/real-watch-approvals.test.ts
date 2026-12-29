@@ -104,6 +104,22 @@ describe('approval cards after a break in the connection', () => {
     stop()
   })
 
+  it('shows the later stage of one that is told again while it reads', async () => {
+    let answer: (list: unknown) => void = () => {}
+    call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    engineReturned()
+    const created = handlers.get('iii::console::approval_pending_created')
+    // Told again, as events can be. The list has what became of it.
+    created?.(waits('a'))
+    // This one is asked for anew, and the list is from before that.
+    created?.({ ...waits('b'), pending_at: 3 })
+    const later = { ...waits('a'), kind: 'filesystem_access', pending_at: 2 }
+    answer({ pending: [later, waits('b')] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(seen).toEqual(['fcall-start b', 'fcall-start a'])
+    stop()
+  })
+
   it('shows what the first page has when the second one fails', async () => {
     call.mockImplementation(async (_id, { cursor }: { cursor?: string }) => {
       if (cursor) throw new Error('away')
