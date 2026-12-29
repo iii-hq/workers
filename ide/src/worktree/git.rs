@@ -120,7 +120,7 @@ pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
 /// What git printed. A hook can leave a process behind that holds the pipe
 /// open for hours, so nobody waits for its end: the rest is read and dropped,
 /// which keeps that process from failing on a closed pipe.
-struct Pipe {
+pub(super) struct Pipe {
     /// `None` once the text was taken.
     read: Arc<Mutex<Option<Vec<u8>>>>,
     task: tokio::task::JoinHandle<()>,
@@ -130,7 +130,7 @@ struct Pipe {
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 impl Pipe {
-    fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
+    pub(super) fn read(pipe: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
         let read = Arc::new(Mutex::new(Some(Vec::new())));
         let into = read.clone();
         let task = tokio::spawn(async move {
@@ -145,7 +145,7 @@ impl Pipe {
         Self { read, task }
     }
 
-    async fn text(mut self) -> String {
+    pub(super) async fn text(mut self) -> String {
         let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let bytes = self
             .read

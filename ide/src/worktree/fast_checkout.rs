@@ -17,13 +17,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
     seal, stage, tidy, touch,
 };
-use super::git::{At, command};
+use super::git::{At, Pipe, command};
 use super::index_stat::{Index, os_path};
 use crate::config::ShellConfig;
 
@@ -470,21 +470,32 @@ fn step<S: AsRef<OsStr>>(args: &[S]) -> String {
 }
 
 /// What git said, for the log. A line with an address stays out: that can hold
-/// a password, and a partial clone asks its remote for files.
-fn printable(said: &[u8]) -> String {
-    let said = String::from_utf8_lossy(said);
+/// a password, and a partial clone asks its remote for files. The rest can hold
+/// a file's name, which can be anything.
+fn printable(said: &str) -> String {
     let lines = said.lines().map(str::trim);
     let lines =
         lines.filter(|line| !line.is_empty() && !line.contains("://") && !line.contains('@'));
-    lines.take(5).collect::<Vec<_>>().join("; ")
+    let shown = |line: &str| {
+        let mut shown = String::new();
+        for c in line.chars().take(300) {
+            match c {
+                '\'' | '"' => shown.push(c),
+                c => shown.extend(c.escape_debug()),
+            }
+        }
+        shown
+    };
+    lines.take(5).map(shown).collect::<Vec<_>>().join("; ")
 }
 
+/// Git's exit code and answer, and what it said when it failed.
 async fn run<S: AsRef<OsStr>>(
     at: At<'_>,
     args: &[S],
     index: Option<&Path>,
     input: Option<&[u8]>,
-) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+) -> Option<(i32, Vec<u8>, String)> {
     let mut command = command(at).ok()?;
     command
         .args(args)
@@ -497,20 +508,34 @@ async fn run<S: AsRef<OsStr>>(
         command.env("GIT_INDEX_FILE", index);
     }
     let mut child = command.spawn().ok()?;
-    let stdin = child.stdin.take();
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    // Nobody waits for its end: an ssh that git started for a partial clone can
+    // stay for the next connection, and holds it open.
+    let said = Pipe::read(child.stderr.take());
     // Both at once: git answers while it still reads.
     let feed = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             let _ = stdin.write_all(input).await;
         }
     };
-    let ended = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let Ok(ended) = tokio::time::timeout(GIT_LIMIT, ended).await else {
+    let read = async move {
+        let mut answer = Vec::new();
+        if let Some(mut stdout) = stdout {
+            stdout.read_to_end(&mut answer).await?;
+        }
+        io::Result::Ok(answer)
+    };
+    let ended = async { tokio::join!(feed, read, child.wait()) };
+    let Ok((_, answer, status)) = tokio::time::timeout(GIT_LIMIT, ended).await else {
         tracing::warn!("fast checkout: git {} took too long", step(args));
         return None;
     };
-    let out = ended.ok()?;
-    Some((out.status.code()?, out.stdout, out.stderr))
+    let code = status.ok()?.code()?;
+    let said = match code {
+        0 => String::new(),
+        _ => said.text().await,
+    };
+    Some((code, answer.ok()?, said))
 }
 
 #[cfg(test)]
@@ -535,10 +560,38 @@ mod tests {
     fn a_failure_is_named_without_any_address() {
         let args = ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u"];
         assert_eq!(step(&args), "read-tree");
-        let said = b"warning: one\n\nfatal: unable to access 'https://me:secret@example.com/r.git/': no\ngit@example.com: denied\nerror: two\n";
-        assert_eq!(printable(said), "warning: one; error: two");
+        let said = "warning: one\n\nfatal: unable to access 'https://me:secret@example.com/r.git/': no\ngit@example.com: denied\nerror: 'two'\n";
+        assert_eq!(printable(said), "warning: one; error: 'two'");
+        assert_eq!(
+            printable("a\u{1b}[31mred\u{202e}b"),
+            r"a\u{1b}[31mred\u{202e}b"
+        );
         let many = "fatal: again\n".repeat(1000);
-        assert_eq!(printable(many.as_bytes()).matches("again").count(), 5);
+        assert_eq!(printable(&many).matches("again").count(), 5);
+        assert_eq!(printable(&"x".repeat(1000)).len(), 300);
+    }
+
+    // Prevents: ten minutes of waiting for a stream that what git started keeps.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_git_leaves_behind_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let began = std::time::Instant::now();
+        for code in [0, 3] {
+            // Only the error stream stays open.
+            let left = format!(
+                "alias.left=!sleep 60 </dev/null >/dev/null & echo answer; echo said >&2; exit {code}"
+            );
+            let (ended, answer, said) = run(at, &["-c", &left, "left"], None, None).await.unwrap();
+            assert_eq!((ended, &answer[..]), (code, &b"answer\n"[..]));
+            assert_eq!(said.trim(), if code == 0 { "" } else { "said" });
+        }
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
