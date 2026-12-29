@@ -729,6 +729,32 @@ async fn a_harness_that_comes_back_is_asked() {
     assert_eq!(lab.ends("t1").await, "completed");
 }
 
+// Prevents: a request that goes on before a harness that restarted is complete.
+#[tokio::test]
+async fn a_harness_that_restarts_is_waited_for_until_it_is_complete() {
+    let run = RunTimings {
+        hooks_restart: Duration::from_secs(5),
+        ..fast_run()
+    };
+    let lab = lab(V1, vec![wants("ls"), wants("git push")], run).await;
+    let times = std::sync::atomic::AtomicUsize::new(0);
+    hooks_say(&lab, move |_| {
+        match times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(json!({"observed": true, "must_answer": true})),
+            1 => Err("remote error (invocation_stopped): the worker is gone".into()),
+            2 => Ok(json!({"observed": false, "must_answer": false})),
+            _ => Ok(json!({"observed": true, "must_answer": true, "decision": "deny"})),
+        }
+    });
+    lab.s.host.answer_with("engine::functions::info", |_| {
+        Err("remote error (function_not_found): Function gone.".into())
+    });
+    lab.turn("t1", false).await;
+    assert_ne!(lab.got(1).await, "cancel");
+    assert_eq!(lab.got(2).await, "cancel");
+    assert_eq!(lab.ends("t1").await, "completed");
+}
+
 // Prevents: "don't ask again for `git`" on a card, after which Codex asks no
 // more and a hook against `git push` hears nothing.
 #[tokio::test]

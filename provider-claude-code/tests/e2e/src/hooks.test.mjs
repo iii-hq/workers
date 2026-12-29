@@ -126,6 +126,27 @@ step('a hook that names no harness is not asked', async () => {
   assert.deepEqual(others, [])
 })
 
+// Twenty seconds, as long as an update takes. The hook that was being asked is
+// asked again.
+step('a call that comes as the harness restarts waits for it, and runs', async () => {
+  const before = asked.length
+  let restarted
+  meanwhile = async () => {
+    if (restarted) return
+    stack.kill('harness')
+    restarted = sleep(20_000).then(stack.harness)
+  }
+  const { turn_id } = await send('RUN touch waited')
+  await until('the command runs', () => ran('waited'), 90)
+  meanwhile = async () => {}
+  assert.ok(restarted && asked.length >= before + 2)
+  await until('its turn ends', async () => {
+    const status = await stack.call('harness::status', { session_id: CHAT, verbose: true })
+    return status.turn_id === turn_id && status.status !== 'running'
+  })
+  assert.ok(!(await chat()).includes('could not be asked'))
+})
+
 // The first call loses its answer as the harness goes. For the second one the
 // engine says "function not found", as it would of a harness that is too old to
 // be asked: that one must not pass for it.
@@ -135,7 +156,7 @@ step('with the harness stopped, no call a hook must agree to runs', async () => 
   await send('RUN touch while-away THEN touch still-away')
   await until('the hook is asked', () => asked.length > before)
   const refusals = () => Math.max(...stack.api.requests.map((request) => request.split('could not be asked').length - 1))
-  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 90)
+  await until('Claude reads twice that nobody could be asked', () => refusals() >= 2, 150)
   assert.ok(!ran('while-away') && !ran('still-away'))
   assert.equal(asked.length, before + 1)
 })

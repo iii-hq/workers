@@ -78,7 +78,8 @@ export async function startStack(bin) {
   worker('session-manager', { adapter: { name: 'fs', config: { data_dir: at('sessions') } } })
   worker('context-manager', { lease_dir: at('leases') })
   worker('cron')
-  worker('harness', { default_filesystem_root: 'off' })
+  const harness = () => worker('harness', { default_filesystem_root: 'off' })
+  harness()
   await until('the harness', () => call('harness::harnesses::list', {}))
   worker('acp-client')
   await until('acp-client', () => call('acp-client::agents::list', {}))
@@ -102,6 +103,8 @@ export async function startStack(bin) {
     /** What the agent was answered, in order. */
     answers: () => (existsSync(at('answers')) ? readFileSync(at('answers'), 'utf8').trim().split('\n') : []),
     kill: (name) => children[name].kill('SIGKILL'),
+    /** Starts the harness again after a `kill`. */
+    harness,
     async stop({ keep }) {
       for (const child of Object.values(children)) child.kill('SIGTERM')
       await sleep(1000)

@@ -11,7 +11,8 @@
 //! said of each chat is kept ([`Known`]), also in a file the hook command
 //! reads by itself. While nobody can ask, a call goes on only where the
 //! harness said that no hook has to agree; in any other of iii's chats it is
-//! refused, also in one the harness has not answered for yet.
+//! refused, also in one the harness has not answered for yet. Such a call first
+//! waits for a harness that restarts ([`BACK`]).
 //!
 //! A call that ended is told to the harness too, once its result is in Claude
 //! Code's transcript, while the chat's turn says that a hook hears of it
@@ -54,6 +55,13 @@ const SHORT_REPORT_TIMEOUT: Duration = Duration::from_millis(2_200);
 /// How long a harness that is there gets for the rest of its functions: after
 /// a lost connection they come back in any order.
 const REST: Duration = Duration::from_millis(250);
+/// How long a call waits for a harness that is away, where a hook has to agree
+/// or may have to: it restarts in about 16 seconds.
+const BACK: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 30_000 });
+/// How long it gets to be complete again.
+const HOOKS_BACK: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
+/// How often it is asked again.
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 500 });
 /// How long the engine may take to say whether it has a function.
 const LISTED_MS: u64 = 1_000;
 /// How long the harness may take to hear of a call that ended.
@@ -136,6 +144,11 @@ impl Known {
         }
         self.unwritten.store(written.is_err(), Ordering::SeqCst);
     }
+}
+
+/// Whether `error` says that the harness is not there, or went away meanwhile.
+fn away(error: &anyhow::Error) -> bool {
+    (error.downcast_ref::<CallError>()).is_some_and(|error| !error.answered)
 }
 
 fn unasked(chats: &BTreeMap<String, bool>, chat: &str) -> Option<&'static str> {
@@ -363,10 +376,17 @@ impl Worker {
         };
         // The engine first: the SDK keeps a call it was given for later, and
         // the hooks would be asked about one long decided.
+        let now = Instant::now();
+        let last = self.known.refuses(id);
+        // Where no hook has to agree, nobody waits for a harness that restarts.
+        let waits = event[WAITS] == true && last.is_some();
+        let back_by = if waits { now + BACK } else { now };
+        let agreed = last == Some(UNREACHABLE);
+        let report = self.report(request, now + timeout, back_by, agreed);
         let answer = tokio::select! {
             biased;
             () = self.engine_away() => Err(anyhow::anyhow!("the engine is away")),
-            answer = tokio::time::timeout(timeout, self.report(request, Instant::now() + timeout)) => {
+            answer = tokio::time::timeout(timeout, report) => {
                 answer.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in time")))
             }
         };
@@ -389,7 +409,42 @@ impl Worker {
     /// What the harness says of the call in `request`; `None` from a harness
     /// that runs and is older than the question. The engine says "not found"
     /// of a harness that is stopped, or still starting, just as well.
-    async fn report(&self, request: Value, until: Instant) -> anyhow::Result<Option<Value>> {
+    /// While it is away it is asked again until `back_by`, and a moment longer
+    /// until it is complete.
+    async fn report(
+        &self,
+        request: Value,
+        until: Instant,
+        back_by: Instant,
+        agreed: bool,
+    ) -> anyhow::Result<Option<Value>> {
+        let (mut gone, mut hooks_by) = (false, None);
+        loop {
+            let said = self.report_once(&request, until).await;
+            let again = match &said {
+                Err(error) if away(error) => {
+                    gone = true;
+                    Instant::now() + AGAIN < back_by
+                }
+                Ok(Some(answer))
+                    if gone
+                        && agreed
+                        && answer["must_answer"] != true
+                        && answer["decision"] != "deny" =>
+                {
+                    let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
+                    Instant::now() + AGAIN < by
+                }
+                _ => false,
+            };
+            if !again {
+                return said;
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
+    }
+
+    async fn report_once(&self, request: &Value, until: Instant) -> anyhow::Result<Option<Value>> {
         // Each time with what is left: the harness has to answer before the
         // worker stops waiting, or its answer is lost.
         let ask = || {
@@ -420,8 +475,10 @@ impl Worker {
                     .is_some_and(CallError::not_found) =>
             {
                 // Gone in between? Then it says nothing of its age.
-                self.harness_listed().await?;
-                Ok(None)
+                match self.harness_listed().await {
+                    Ok(_) => Ok(None),
+                    Err(_) => Err(error),
+                }
             }
             Err(error) => Err(error),
         }

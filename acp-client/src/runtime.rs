@@ -53,7 +53,9 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
-const HOOKS_RESTART: Duration = Duration::from_secs(15);
+/// How long a request waits for a harness that restarts, before it's refused:
+/// that takes about 16 seconds.
+const HOOKS_RESTART: Duration = Duration::from_secs(30);
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);

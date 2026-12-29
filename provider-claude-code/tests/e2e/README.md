@@ -11,7 +11,8 @@ It covers what the unit tests put a mock in place of: Claude Code's own hook, th
 worker's gate, the engine, the harness and the hook's worker. A call that no hook
 refuses runs. One that a hook refuses doesn't, and Claude and the Chat have the
 reason. A hook on `on-post-call` hears of the call that ran, and not of the refused
-one. A hook that names no harness isn't asked. With the harness stopped, no call
+one. A hook that names no harness isn't asked. A call that
+comes while the harness restarts waits and runs. With the harness stopped, no call
 that a hook must agree to runs: not the one that was being asked about, nor the
 next, for which the engine only says "function not found".
 

@@ -443,7 +443,7 @@ async fn answer(
         let report = (live.calls).report(&live.session_id, &live.acp_session_id, params);
         let time = hooks_until.saturating_duration_since(Instant::now());
         let host = manager.host().as_ref();
-        match iii_hooks::judge(host, report, time, Duration::ZERO).await {
+        match iii_hooks::judge(host, report, time, Duration::ZERO, live.calls.watched).await {
             Said::Refused(why) => (allow, refused) = (None, Some(why)),
             Said::GoesOn { watched: true } => {
                 let mut params = params.clone();

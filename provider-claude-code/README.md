@@ -1444,7 +1444,8 @@ gate asks `harness::hook::report`, and the harness asks the observers of
 - The hooks have 50 seconds in all; one still thinking then has failed. A Stop
   meanwhile wins.
 - When the harness or this worker cannot be asked, a call goes on only in a
-  conversation the harness has said needs no hook's agreement. In any other,
+  conversation the harness has said needs no hook's agreement. In any other, the
+  call first waits up to 30 seconds for a harness that restarts; after that,
   every call but the question to the person is refused: where a hook refuses on
   failure, also calls its `functions` leave out, and where the harness has not
   answered yet. The worker keeps what it was told in `hook.hooks.json` beside the

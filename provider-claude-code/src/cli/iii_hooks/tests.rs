@@ -188,6 +188,46 @@ async fn a_harness_that_is_just_starting_is_asked_again() {
     assert_eq!(tries.load(Ordering::SeqCst), 2);
 }
 
+// Prevents: a call refused because the harness restarts at that moment, one that
+// goes on before it is complete, and a chat that waits for nothing.
+#[tokio::test]
+async fn a_call_waits_for_a_harness_that_restarts() {
+    let gone = || json!({ "__error": "function_not_found: gone" });
+    let stopped = || json!({ "__error": "invocation_stopped: gone" });
+    let none = || json!({ "observed": false, "must_answer": false });
+    let agrees = || json!({ "observed": true, "must_answer": true });
+    let mut denies = agrees();
+    denies["decision"] = json!("deny");
+    for (must_agree, answers, then, asked) in [
+        (true, vec![stopped(), gone(), gone(), agrees()], "none", 4),
+        (
+            true,
+            vec![gone(), none(), none(), denies.clone()],
+            "deny",
+            4,
+        ),
+        // It has none any more.
+        (true, vec![gone(), none()], "none", 0),
+        // Nobody has to agree: it goes on at once.
+        (false, vec![gone()], "none", 1),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        w.known.set("c1", must_agree);
+        reply(&w, "engine::functions::info", move |_| gone());
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = tries.clone();
+        reply(&w, REPORT_FN, move |_| {
+            let at = n.fetch_add(1, Ordering::SeqCst);
+            answers[at.min(answers.len() - 1)].clone()
+        });
+        assert_eq!(decision(&gate(&w, event("Bash")).await), then);
+        if asked > 0 {
+            assert_eq!(tries.load(Ordering::SeqCst), asked);
+        }
+    }
+}
+
 // Prevents: a chat of iii's going on with nobody to ask because its entry is
 // missing, its file is broken, or its session is on the file all shared before.
 #[tokio::test]

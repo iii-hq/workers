@@ -103,7 +103,8 @@ export async function startStack(bin) {
   worker('session-manager', { adapter: { name: 'fs', config: { data_dir: at('sessions') } } })
   worker('context-manager', { lease_dir: at('leases') })
   worker('cron')
-  worker('harness', { default_filesystem_root: 'off' })
+  const harness = () => worker('harness', { default_filesystem_root: 'off' })
+  harness()
   await until('the harness', () => call('harness::harnesses::list', {}))
   // `stream: false` keeps it in its terminal, where the gate is a hook command.
   worker('provider-claude-code', { harness: { claude: CLAUDE, config_dir: at('home/claude'), state_dir: at('state/claude'), stream: false } })
@@ -115,6 +116,8 @@ export async function startStack(bin) {
     project: at('project'),
     logs: at('logs'),
     kill: (name) => children[name].kill('SIGKILL'),
+    /** Starts the harness again after a `kill`. */
+    harness,
     async stop({ keep }) {
       for (const child of Object.values(children)) child.kill('SIGTERM')
       await sleep(1000)

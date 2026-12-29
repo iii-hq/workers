@@ -43,6 +43,8 @@ pub(crate) const BETWEEN_TURNS: Duration = Duration::from_secs(2);
 const MARGIN: Duration = Duration::from_millis(400);
 /// How long a harness that is there gets for the rest of its functions.
 const REST: Duration = Duration::from_millis(250);
+/// How long it gets to be complete again.
+const HOOKS_BACK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How often a harness that is away is looked for.
 const AGAIN: Duration = Duration::from_millis(500);
 const LISTED_MS: u64 = 1_000;
@@ -60,6 +62,8 @@ pub(crate) struct Calls {
     hears_ended: bool,
     /// The calls that are told, or that never ran since a hook refused them.
     settled: VecDeque<Key>,
+    /// A hook covered the chat when it was last asked about a request.
+    pub(crate) watched: bool,
 }
 
 /// The agent's session and its id for the call.
@@ -235,15 +239,16 @@ impl Said {
 
 /// Asks the hooks about the request `report` ([`Calls::report`]) tells of, for
 /// at most `time`. A harness that is away gets `restart` of it to come back:
-/// a refusal can end the agent's turn.
+/// a refusal can end the agent's turn. `watched`: a hook covered the chat before.
 pub(crate) async fn judge(
     host: &dyn Host,
     report: Value,
     time: Duration,
     restart: Duration,
+    watched: bool,
 ) -> Said {
     let now = Instant::now();
-    let asked = ask(host, report, now + time, now + restart.min(time));
+    let asked = ask(host, report, now + time, now + restart.min(time), watched);
     match tokio::time::timeout(time, asked)
         .await
         .unwrap_or_else(|_| Err("no answer in time".into()))
@@ -303,6 +308,7 @@ async fn ask(
     request: Value,
     until: Instant,
     back_by: Instant,
+    watched: bool,
 ) -> Result<Value, String> {
     let once = || {
         let left = until.saturating_duration_since(Instant::now());
@@ -310,18 +316,31 @@ async fn ask(
         request["wait_ms"] = json!(left.saturating_sub(MARGIN).as_millis() as u64);
         host.call(REPORT_FN, request, left.as_millis() as u64)
     };
+    let (mut away, mut hooks_by) = (false, None);
     loop {
         let error = match once().await {
-            Err(error) if not_found(&error) => error,
+            Err(error) if not_found(&error) || stopped(&error) => error,
+            // Back, but not complete yet.
+            Ok(said) if away && watched && said["observed"] != true => {
+                let by = *hooks_by.get_or_insert_with(|| Instant::now() + HOOKS_BACK);
+                if Instant::now() + AGAIN >= by {
+                    return Ok(said);
+                }
+                tokio::time::sleep(AGAIN).await;
+                continue;
+            }
             said => return said,
         };
+        away = true;
         if listed(host).await {
             // After a lost connection its functions come back in any order.
             tokio::time::sleep(REST).await;
             match once().await {
                 // Gone in between? Then it says nothing of its age.
+                Err(error) if stopped(&error) => {}
                 Err(error) if not_found(&error) && !listed(host).await => {}
                 Err(error) if not_found(&error) => return Ok(Value::Null),
+                Ok(said) if watched && said["observed"] != true => {}
                 said => return said,
             }
         }
@@ -337,6 +356,11 @@ async fn listed(host: &dyn Host) -> bool {
     let harness = json!({ "function_id": LATER_FN, "namespace": host.namespace() });
     let info = host.call("engine::functions::info", harness, LISTED_MS);
     info.await.is_ok()
+}
+
+/// The harness went away while it was asked.
+fn stopped(error: &str) -> bool {
+    error.starts_with("remote error (invocation_stopped)")
 }
 
 /// The engine has no [`REPORT_FN`]: not an error of a function it called.

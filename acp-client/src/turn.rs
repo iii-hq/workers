@@ -2231,9 +2231,10 @@ impl Turn {
         }
         let report = (live.calls).report(&self.req.session_id, &live.acp_session_id, &params);
         let host = self.manager.host().clone();
-        let restart = self.timings().hooks_restart;
+        let (restart, watched) = (self.timings().hooks_restart, live.calls.watched);
         let asked = async move {
-            iii_hooks::judge(host.as_ref(), report, iii_hooks::IN_A_TURN, restart).await
+            let time = iii_hooks::IN_A_TURN;
+            iii_hooks::judge(host.as_ref(), report, time, restart, watched).await
         };
         // In the turn's trace, as the calls it makes itself are.
         let said = tokio::spawn(asked.with_context(opentelemetry::Context::current()));
@@ -2259,6 +2260,7 @@ impl Turn {
         let why = match said {
             iii_hooks::Said::Refused(why) => why,
             iii_hooks::Said::GoesOn { watched } => {
+                live.calls.watched = watched;
                 let only_always = match watched {
                     true => iii_hooks::without_always(&mut params),
                     false => None,
