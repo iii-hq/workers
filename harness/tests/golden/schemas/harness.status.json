@@ -153,7 +153,15 @@
       "Alone": {
         "properties": {
           "command": {
-            "description": "Only the command (`/clear`): no turn follows from it.",
+            "description": "Only the command (`/clear`, `/compact`): no turn follows from it.",
+            "type": "boolean"
+          },
+          "compact": {
+            "description": "The conversation is compacted ([`crate::compact_command`]).",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "With `compact`: also when the conversation still fits.",
             "type": "boolean"
           },
           "fresh_session": {

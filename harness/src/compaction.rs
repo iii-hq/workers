@@ -148,7 +148,8 @@ impl Compactions {
         )>,
     ) -> Option<Running> {
         let mut running = self.lock();
-        if running.contains_key(session_id) {
+        if let Some(other) = running.get(session_id) {
+            tracing::debug!(session_id, id, running = %other.id, "another compaction runs");
             return None;
         }
         let (stop, stopped) = stop.unzip();
