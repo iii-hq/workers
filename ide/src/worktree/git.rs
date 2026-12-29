@@ -225,6 +225,8 @@ fn signal_group(pid: Option<u32>, signal: libc::c_int) {
 
 type PathLock = Arc<tokio::sync::Mutex<()>>;
 
+static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
+
 /// Lets one caller at a time work on `path`; the others wait.
 pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     lock_of(path).lock_owned().await
@@ -236,9 +238,26 @@ pub fn try_hold(path: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
 }
 
 fn lock_of(path: &Path) -> PathLock {
-    static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     let locks = locks.get_or_insert_with(HashMap::new);
     locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     locks.entry(path.to_path_buf()).or_default().clone()
+}
+
+/// Returns once somebody waits for `path` while another caller holds it.
+#[cfg(test)]
+pub async fn somebody_waits(path: &Path) {
+    // The map has one, the holder one, and each caller that waits one.
+    let has = || {
+        let locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = locks.as_ref().and_then(|locks| locks.get(path));
+        lock.map_or(0, Arc::strong_count)
+    };
+    let waits = async {
+        while has() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(60), waits).await;
+    waited.expect("nobody waits for the folder");
 }

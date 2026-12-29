@@ -67,6 +67,22 @@ describe('worktrees', () => {
     expect(sh(repo, 'branch', '--list', 'feat-a')).toBe('')
   })
 
+  it('asks for the newest of the remote, except from a start point the person picked', async () => {
+    const asked: unknown[] = []
+    const call: Host['iii']['call'] = (fn, payload, options) => {
+      if (fn === 'shell::worktree::create') asked.push(payload)
+      return host.iii.call(fn, payload, options)
+    }
+    const listening = { ...host, iii: { ...host.iii, call } }
+    const list = await listWorktrees(host, repo)
+    await createWorktree(listening, list, 'newest')
+    await createWorktree(listening, list, 'picked', 'main')
+    expect(asked).toEqual([
+      { path: repo, branch: 'newest' },
+      { path: repo, branch: 'picked', base: 'main', from_remote: false },
+    ])
+  })
+
   it('lists every local branch, the most recently committed first, with its counts', async () => {
     sh(repo, 'branch', 'idle')
     env.GIT_COMMITTER_DATE = '2030-01-01T00:00:00Z'
