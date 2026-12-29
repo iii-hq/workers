@@ -147,9 +147,10 @@ async fn a_finished_clone_leaves_what_the_person_has_to_know() {
 #[test]
 fn nothing_special_is_nothing_to_say() {
     let mut repository = waiting("k", "clone-1");
-    repository.done(Some(&json!({
+    let found = json!({
         "empty": false, "files": 1, "submodules": [], "submodule_count": 0, "placeholders": 0,
-    })));
+    });
+    repository.done(Some(&Map::from_iter([("found".to_string(), found)])));
     assert_eq!(
         repository.shown(),
         json!({ "url": "https://github.com/acme/web" })

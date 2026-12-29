@@ -756,8 +756,9 @@ async fn a_lost_clone_with_an_account_never_starts_without_it() {
     // The person starts it, and the project waits for that one.
     let elsewhere = begun_with_account(&fake, "k2", "/w/other", account.clone());
     let bare = begun_with_account(&fake, "k3", "/w/web", Value::Null);
-    let without = fake.ide().clones.get_mut(&bare).unwrap().as_object_mut();
-    without.unwrap().remove("account");
+    if let Some(Value::Object(clone)) = fake.ide().clones.get_mut(&bare) {
+        clone.remove("account");
+    }
     for other in ["clone-99", &elsewhere, &bare] {
         let refused = fake.retry_as(&project.id, Some(other)).await.unwrap_err();
         assert_eq!(code(&refused), "another_clone", "{other}");
