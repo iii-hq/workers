@@ -23,6 +23,7 @@ import {
   useState,
 } from 'react'
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
+import { HeldCallCard } from '@/components/function-call/HeldCallCard'
 import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
@@ -39,6 +40,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import {
   AskInSideChatContext,
   isSummaryPrompt,
@@ -107,6 +109,11 @@ interface MessageProps {
     functionCallId: string,
     decision: 'allow' | 'deny',
     namespace?: string,
+  ) => Promise<void>
+  /** Answers the card of a call the harness holds itself. */
+  onAnswerHeldCall?: (
+    call: HeldCall,
+    decision: HeldCallDecision,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
@@ -186,6 +193,7 @@ function MessageBody({
   message,
   onResolveApproval,
   onAlwaysAllow,
+  onAnswerHeldCall,
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   workingDir,
@@ -236,6 +244,17 @@ function MessageBody({
     case 'thought':
       return <ThoughtMessage message={message} />
     case 'function-call': {
+      const held = message.heldCall
+      if (held && onAnswerHeldCall) {
+        return (
+          <HeldCallCard
+            key={held.questionId}
+            messageId={message.id}
+            call={held}
+            onAnswer={(decision) => onAnswerHeldCall(held, decision)}
+          />
+        )
+      }
       const sessionId = message.sessionId
       const functionCallId = message.functionCallId
       let onApprove: (() => Promise<void>) | undefined
