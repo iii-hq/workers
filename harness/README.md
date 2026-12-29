@@ -2952,8 +2952,8 @@ H26) are the commands that the agents of a conversation of iii left running with
 | Function | Answers |
 |---|---|
 | `iii::background::list { session_id, all? }` | `{ items, now_ms }`, oldest first: what runs and what ended in the last minute, or with `all` everything still kept (`job_retention_secs` of the shell worker). A conversation's session lists its sub-agents' too (`subagent_session_id`); a sub-agent's session lists only its own. |
-| `iii::background::read { session_id, id, after?, limit? }` | The output from the byte offset `after`, stdout and stderr as they came: `{ id, kind, state, exit_code?, stopped_by?, rev, output_gen, from, next, text, more, truncated }`. |
-| `iii::background::stop { session_id, id }` | `{ id, state: "stopping", via }` at once; `on-changed` says when it ended. |
+| `iii::background::read { session_id, id, after?, limit? }` | The output from the byte offset `after`, stdout and stderr as they came (a sandbox job's comes when it ends, stdout and then stderr): `{ id, kind, state, exit_code?, stopped_by?, rev, output_gen, from, next, text, more, truncated }`. |
+| `iii::background::stop { session_id, id }` | `{ id, state: "stopping", via }` at once; `on-changed` says when it ended. A host job's process group gets `SIGTERM`, then `SIGKILL`. A sandbox job gets no signal (`via: "pending"`): it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`. |
 | `iii::background::on-changed` | Observed only: an item with `session_id` (the conversation), `change` (`added`, `output`, `state`) and `now_ms`. Filter on `input.session_id`, or `input.transcript_session_id`. The engine may deliver two close ones out of order: keep the item with the higher `rev`, whatever its `change`. |
 
 The shell workers run the jobs and keep their output: the harness asks each one

@@ -16,9 +16,10 @@
   `shell::on-job-finished` event say who stopped it (`stopped_by`: `user`,
   `agent`, `timeout`), and, when the person did, a `note` that it did not fail
   and is not to be started again unless they ask. Agents cannot call the four.
-  A command line still never appears in `shell::list`. Whose a job is comes from
-  the harness alone (1.13.0 or later, by the call's metadata): with an older one,
-  `harness::stop` no longer ends the jobs of the session it stops.
+  A command line still never appears in `shell::list`. Whose Chat shows a job comes
+  from the harness alone (1.13.0 or later, by the call's metadata). With an older
+  one these four show nothing, and `harness::stop` ends the session's jobs as
+  before: the two workers update in any order.
 
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask

@@ -195,7 +195,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed, aged out past `job_retention_secs`, or was lost when the worker restarted (job records live only in its memory) — returns an `S211` ("no such job") error that says so. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
 | `shell::kill` | Terminate a running background job by `job_id`, or what a finished job of a harness session left running in its process group (its `status` stays what it was). Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
-| `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job owned by the given `session_ids`; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. Jobs started outside a harness session have no owner and never match. |
+| `shell::kill-session-jobs` | *(harness-internal — not agent-callable)* Kill every running background job of the given `session_ids`, and what a finished one left running in its process group; returns `{ killed }`. The harness stamps the calling session on each agent's `shell::exec_bg`, and `harness::stop` calls this for the stopped session tree. A job whose call named no session never matches. |
 | `shell::background::list`, `::read`, `::stop` | *(harness-internal — not agent-callable)* The background jobs of `session_ids` for the person's Chat, which reads them through the harness's `iii::background::*`: see [Background jobs in the Chat](#background-jobs-in-the-chat-shellbackground). |
 | `shell::config-status` | *(operator/automation only — not agent-callable)* Report the last hot-reload outcome: `last_outcome` (`applied`/`rejected`), `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or non-zero count means a stored config was refused and shell is enforcing an older policy than the central store. Takes no arguments. |
 | `shell::fs::ls` | List a directory's entries with structured metadata, sorted by name and paginated: `page` (1-based, default 1), `page_size` (default 500, max 2000); the response carries `total`, `page`, `page_size`, `has_more`. |
@@ -633,9 +633,12 @@ retries or a durable event history.
 The harness shows the person what a conversation's agents left running
 (`iii::background::*`, tech-specs/2026-12-chat-harnesses H26). It asks this
 worker, which knows the jobs and their output, by the sessions it stamped on
-each `shell::exec_bg`. A `session_id` in the payload counts only when the call's
-metadata names the same session (`__harness_session`, which the harness has
-stamped since 1.13.0). Without it the job has no owner. The mark is no credential.
+each `shell::exec_bg`. A `session_id` in the payload counts here only when the
+call's metadata names the same session (`__harness_session`, which the harness has
+stamped since 1.13.0). Without it the job is not listed, read, stopped or told of
+here; it still ends with that session (`shell::kill-session-jobs`), so an older
+harness loses nothing. A caller can only say that of the job it starts, never end
+another's. The mark is no credential.
 An agent can't write it in a call or an observer of its own, nor through `fp` or a
 `code-runner` guest, but whatever has its own connection to the engine can: any
 worker, a `sandbox-code-runner` guest, a script a command starts.
@@ -646,8 +649,8 @@ leaves argv out because a command line can hold a secret, and these carry it.
 | Function | Answers |
 |---|---|
 | `shell::background::list { session_ids }` | `{ jobs, now_ms }`: every job of those sessions still kept, running or not. |
-| `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept; `truncated` says that what was asked for is gone. |
-| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which has no process here to signal, and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
+| `shell::background::read { session_ids, id, after?, limit? }` | `{ id, state, exit_code?, stopped_by?, rev, from, next, text, more, truncated }`: stdout and stderr as they came, from the byte offset `after` (default: the newest 64 KiB). The last 256 KiB are kept; `truncated` says that what was asked for is gone. A sandbox job's output comes when it ends, all of its stdout and then its stderr. |
+| `shell::background::stop { session_ids, id }` | `{ id, state: "stopping", via }` at once. `SIGTERM` goes to the job's process group, and `SIGKILL` once nothing runs in it or 3 s later. `via` is `pending` for a stop already on its way, for a sandbox job, which gets no signal (it stays `stopping`, and runs on in its microVM until it ends, its `timeout_ms` or `sandbox::stop`), and for a job whose command ended and left only a process outside its group: no signal reaches that one, and the job ends as `exited`. |
 | `shell::background::on-changed` | Observed only: a job, with `change` (`added`, `output`, `state`) and `now_ms`, at most 4 times a second while it only writes. |
 
 A job is `{ id, session_id, tool_call_id?, command, description?, state,
