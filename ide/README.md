@@ -125,7 +125,7 @@ code:
     url: https://github.com/iii-hq/templates.git  # shallow-cloned when dir is unset; III_TEMPLATE_URL overrides
     ref: main                # branch or tag to clone
     cache_dir: data/shell/templates  # clone cache; relative paths resolve against III_COMPOSE_DIR
-    refresh_secs: 600        # fetch the clone again after this long (or on coder::list-templates refresh: true)
+    refresh_secs: 600        # clone again after this long (or on coder::list-templates refresh: true)
 ```
 
 ### Zero-config default
@@ -143,6 +143,18 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 - **`stdin`** (string): written to the program's standard input, which is then closed (EOF). Use it to feed `tee`, `patch`, `cat`, or any stdin filter instead of a shell heredoc. Omit it and stdin is `/dev/null`.
 
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
+
+### Git reads (host target)
+
+A `git --no-optional-locks <subcommand>` sent through `shell::exec` that reads (`status`, `diff`, `log`, `show`, `blame`, `stash list` and the like) runs git by itself: without the file watcher, hooks, filters, merge drivers, diff tools and signature programs set up in the repository, and without fetching anything. The IDE page, the GitHub page and the console's side panel send their reads this way. Any other git runs as given, and so do `archive`, `describe`, `difftool`, `pack-redundant`, `range-diff`, `stash show` and `whatchanged`, and every git sent through `shell::exec_bg`. What to expect from such a read:
+
+- A file that only a filter makes equal to the last commit, as with Git LFS, can show as changed until an ordinary `git status` has run in the folder, also in the question before a worktree is removed. The page sees to that itself after its own checkout, merge, rebase, pull, revert, rollback or stash, in a worktree it makes, and before it merges one without squash.
+- A diff has such a file as it is on disk, not as it would be committed. So the page's Generate gives the model only its name, and Copy as patch and Create patch ask to leave it out.
+- Changes inside a submodule do not mark it as changed; a new commit there does, unless its `ignore` setting is `all`. Such a submodule is left out, staged or not.
+- In a partial clone, what needs an object the clone does not have fails with git's own message.
+- A filter, merge driver or hook whose name has a `=` in it, or is not UTF-8, cannot be switched off, so the read fails and names it.
+- The names of filters, merge drivers and hooks are looked up right before the read, so one that is added in between is not switched off.
+- `reflog -p`, `status -v -v`, and an explicit `--textconv` or `--ext-diff`, still use the diff tools set up.
 
 ### Harness session scope (`fs_scope`)
 
@@ -229,7 +241,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
 | `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (codes `INVALID_COMPOSE_FILE`, `UNSUPPORTED_WORKER_SOURCE` and `RESERVED_ENV_OVERRIDE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is; a file that mentions `env_file` gets no notice for a reserved name. |
-| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` re-fetches it). |
+| `coder::list-templates` | The worker templates `coder::scaffold-worker` creates from, with their language and the compose containers they need. Read from `code.templates`: a local `dir`, or a cached shallow clone of `url` at `ref` (`refresh: true` clones it again). |
 | `coder::scaffold-worker` | Create a worker from a template in a missing or empty folder whose last segment is the worker name (default `workers/<name>`), all or nothing, with the template's name token replaced in paths and text, and return `compose_add`, the `compose::add` payload to send whole, adding `start_after` to its entry and missing `requires` as more entries (`{ workers: [compose] }`; the bare `worker` string form drops the scripts). Writes go through the `coder::create-file` path and show in the turn summary. |
 
 Roots come from `fs.host_roots` (with the cwd+`/tmp` fallback noted above);
