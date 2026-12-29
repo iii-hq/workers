@@ -190,17 +190,22 @@ impl Peer {
     }
 }
 
-pub(crate) async fn write_lines<W: AsyncWrite + Unpin>(
-    mut writer: W,
-    mut queue: UnboundedReceiver<String>,
-) {
+async fn write_lines<W: AsyncWrite + Unpin>(mut writer: W, mut queue: UnboundedReceiver<String>) {
     while let Some(line) = queue.recv().await {
         // A broken pipe: Codex is gone, which its output says too.
-        if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+        if write_line(&mut writer, &line).await.is_err() {
             return;
         }
     }
     let _ = writer.shutdown().await;
+}
+
+pub(crate) async fn write_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    line: &str,
+) -> std::io::Result<()> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.flush().await
 }
 
 async fn read_lines<R: AsyncRead + Unpin>(

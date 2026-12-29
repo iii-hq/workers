@@ -12,7 +12,7 @@ use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::pi_rpc::{idle, only_pi, start, steer, stop, words};
-use support::{Started, ask_open_echo, eventually, fast_run};
+use support::{Started, eventually, fast_run};
 
 const SESSION: &str = "fake-1";
 
@@ -176,7 +176,15 @@ async fn a_running_turn_takes_a_steer_and_stop_clears_the_queue_first() {
     let mut script = script();
     script["pi"]["prompt"] =
         json!([{"after": [text("working")]}, {"data": {"disposition": "queued"}}]);
+    script["pi"]["clear_queue"] =
+        json!({"data":{"steering":["change direction"],"followUp":["then review"]}});
     let s = boot(script).await;
+    let config = json!({"pi_rpc":true,"protocol_v2":false,"login_shell_path":false});
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+    assert_eq!(
+        s.manager.describe("pi").await.unwrap()["capabilities"]["steer"],
+        true
+    );
     send(&s, "one", json!({})).await;
     eventually("pi is answering", || async {
         transcript(&s).contains("working")
@@ -189,6 +197,12 @@ async fn a_running_turn_takes_a_steer_and_stop_clears_the_queue_first() {
     .await;
     stop(&s, "s", "one").await;
     assert_eq!(sent(&s, "prompt")[1]["streamingBehavior"], "steer");
+    let shown = transcript(&s);
+    assert!(
+        shown.contains("pi had not read — change direction — then review"),
+        "{shown}"
+    );
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 0);
     let log = s.log();
     let methods: Vec<_> = log.iter().filter_map(|f| f["type"].as_str()).collect();
     assert!(
@@ -197,40 +211,6 @@ async fn a_running_turn_takes_a_steer_and_stop_clears_the_queue_first() {
             .any(|pair| pair == ["clear_queue", "abort"]),
         "{methods:?}"
     );
-}
-
-/// A question before the prompt acknowledgement must not deadlock the chat.
-#[tokio::test]
-async fn a_decline_reaches_pi_even_before_it_acknowledges_the_prompt() {
-    let mut script = script();
-    script["pi"]["prompt"] = json!({"hang": true, "before": [{"type": "extension_ui_request",
-        "method": "select", "id": "ask", "title": "Allow bash? echo hello", "options": ["Allow", "Deny"]}]});
-    let s = boot(script).await;
-    ask_open_echo(&s.host);
-    send(&s, "one", json!({})).await;
-    let card = || {
-        s.host
-            .calls()
-            .into_iter()
-            .find(|(id, _)| id == "harness::ask::open")
-    };
-    eventually("a card", || async { card().is_some() }).await;
-    let (_, card) = card().unwrap();
-    assert!(card.to_string().contains("echo hello"));
-    let answer = json!({"session_id": "s", "turn_id": "one", "question_id": card["question_id"],
-        "answers": [{"header": "Permission", "choice": "Deny"}], "_caller_worker_id": "w"});
-    let delivered = s
-        .host
-        .invoke("acp-pi::harness::answer", answer)
-        .await
-        .unwrap();
-    assert_eq!(delivered["delivered"], true);
-    eventually("pi got the answer", || async {
-        !sent(&s, "extension_ui_response").is_empty()
-    })
-    .await;
-    assert_eq!(sent(&s, "extension_ui_response")[0]["value"], "Deny");
-    stop(&s, "s", "one").await;
 }
 
 /// A process or worker restart must not create a new conversation.

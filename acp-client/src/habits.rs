@@ -137,22 +137,29 @@ const PI: Habits = Habits {
     ..NONE
 };
 
-// A pi without clear_queue can carry unread steers to the next turn.
-// After Stop resume the file in a fresh process.
+// After Stop, reopen pi in a fresh process even if it refused clear_queue.
 const PI_RPC: Habits = Habits {
     ends_with_a_stop: true,
     ..PI
 };
 
 impl Habits {
+    pub(crate) fn for_process(
+        entry: &AgentEntry,
+        process: &crate::process::AgentProcess,
+    ) -> &'static Habits {
+        if process.pi_rpc {
+            &PI_RPC
+        } else {
+            Self::of(entry)
+        }
+    }
+
     /// Told by the program, so an entry of the person's that runs the same
     /// one counts too, under any key.
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
-        if entry.builtin && entry.key == "pi" && entry.protocol == 2 {
-            return &PI_RPC;
-        }
         // `npx`, or Node itself, runs the adapter named in its arguments.
         if entry.args.iter().any(|arg| names_package(arg, "pi-acp")) {
             return &PI;

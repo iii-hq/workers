@@ -688,41 +688,34 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
-        let mut pi_asks = None;
         let mut once_only = false;
-        match Habits::asks_by(&self.entry).filter(|_| asks) {
-            Some(AsksBy::Rules) => {
-                let version = self.manager.agent_version(&self.entry.key);
-                let spec = SpawnSpec {
-                    command: &self.entry.command,
-                    args: &[],
-                    env: &env,
-                    engine_url: None,
-                    iii_env: &[],
-                    session: None,
-                    path: agent_path.as_deref(),
-                    cwd: Path::new(cwd),
-                    also: &[],
-                };
-                let settings = tokio::select! {
-                    settings = opencode::settings(&spec, version.as_deref()) => settings,
-                    Some(event) = next_stop(events) => {
-                        self.note(&event);
-                        return match event {
-                            TurnEvent::Remove(why) => Err(Failure::Other(why)),
-                            _ => Ok(None),
-                        };
-                    }
-                };
-                let given = settings.map_err(|why| self.asks_nobody(&why))?;
-                env.insert(opencode::SETTINGS.to_string(), given.settings);
-                once_only = given.once_only;
-            }
-            Some(AsksBy::Extension) => {
-                let asks = pi::Asks::prepare(&mut env);
-                pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
-            }
-            None => {}
+        let asks_by = Habits::asks_by(&self.entry).filter(|_| asks);
+        if asks_by == Some(AsksBy::Rules) {
+            let version = self.manager.agent_version(&self.entry.key);
+            let spec = SpawnSpec {
+                command: &self.entry.command,
+                args: &[],
+                env: &env,
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: agent_path.as_deref(),
+                cwd: Path::new(cwd),
+                also: &[],
+            };
+            let settings = tokio::select! {
+                settings = opencode::settings(&spec, version.as_deref()) => settings,
+                Some(event) = next_stop(events) => {
+                    self.note(&event);
+                    return match event {
+                        TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                        _ => Ok(None),
+                    };
+                }
+            };
+            let given = settings.map_err(|why| self.asks_nobody(&why))?;
+            env.insert(opencode::SETTINGS.to_string(), given.settings);
+            once_only = given.once_only;
         }
         if self.row.asks_from_start != asks {
             self.row.asks_from_start = asks;
@@ -731,7 +724,17 @@ impl Turn {
         // Keep the setting for reuse, even if this launch falls back.
         let mut route = self.manager.route(&self.entry);
         let app_server = route.direct;
-        let (process, inbound, opened, folder) = loop {
+        let (process, inbound, opened, folder, pi_asks) = loop {
+            // Each process gets its own copy of the extension.
+            let mut launch;
+            let (env, pi_asks) = if asks_by == Some(AsksBy::Extension) {
+                launch = env.clone();
+                let extension = pi::Asks::prepare(&mut launch)
+                    .map_err(|error| self.asks_nobody(&error.to_string()))?;
+                (&launch, Some(extension))
+            } else {
+                (&env, None)
+            };
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
             // process starts in that same folder.
@@ -745,7 +748,7 @@ impl Turn {
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
-                env: &env,
+                env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
@@ -813,7 +816,7 @@ impl Turn {
                 offer = Wire::V1;
                 continue;
             }
-            break (process, inbound, opened, folder);
+            break (process, inbound, opened, folder, pi_asks);
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -2355,7 +2358,7 @@ impl Turn {
         }
         if kill_at.is_some() {
             // The row keeps the agent session: the next turn opens it again.
-            if Habits::of(&self.entry).ends_with_a_stop {
+            if Habits::for_process(&self.entry, &live.process).ends_with_a_stop {
                 self.stop_live(slot).await;
             }
             return Ok(StopReason::Aborted);

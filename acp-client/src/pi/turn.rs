@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::bridge::{Bridge, Pending};
-use super::events::Events;
+use super::events::{Events, error};
 
 #[derive(Default)]
 pub(super) struct Turn {
@@ -52,16 +52,30 @@ fn command(prompt: &Value, steer: bool) -> Value {
 }
 
 impl Bridge {
-    pub(super) fn stop(&mut self) {
+    pub(super) async fn stop(&mut self) {
         let Some(turn) = &mut self.turn else { return };
         if turn.stopped {
             return;
         }
         turn.stopped = true;
-        turn.held.clear();
+        let held = std::mem::take(&mut turn.held);
         self.invalidate();
         self.abort_at = Some(Instant::now() + Duration::from_secs(2));
         self.request(json!({"type": "clear_queue"}), Pending::Clear);
+        if let Some(notice) = unread(held.iter().map(|(_, call)| &call["message"])) {
+            self.update(notice).await;
+        }
+    }
+
+    pub(super) async fn cleared(&mut self, data: &Value) {
+        self.abort();
+        let messages = ["steering", "followUp"]
+            .into_iter()
+            .filter_map(|key| data[key].as_array())
+            .flatten();
+        if let Some(notice) = unread(messages) {
+            self.update(notice).await;
+        }
     }
 
     pub(super) fn abort(&mut self) {
@@ -77,6 +91,10 @@ impl Bridge {
         let compact = call["type"] == "compact";
         let turn = self.turn.get_or_insert_with(Turn::default);
         if turn.compacting {
+            if turn.held.len() >= super::pipe::MAX_LINES {
+                self.closed = Some(super::pipe::FULL);
+                return;
+            }
             turn.held.push((id, call));
             return;
         }
@@ -164,7 +182,13 @@ impl Bridge {
                 self.schedule();
             }
             _ => {
-                for update in turn.events.read(&event, self.models.window) {
+                let updates = turn.events.read(&event, self.models.window);
+                if turn.events.overflow {
+                    self.closed =
+                        Some("pi left too many tools unfinished. The connection was closed.");
+                    return;
+                }
+                for update in updates {
                     self.update(update).await;
                 }
             }
@@ -266,46 +290,19 @@ impl Bridge {
     }
 }
 
-/// Some providers return an HTTP status and a JSON body. Show the
-/// provider's sentence, and keep a bare status intelligible too.
-pub(super) fn error(why: &str) -> Value {
-    let why = why.trim();
-    let body = why
-        .find('{')
-        .and_then(|at| serde_json::from_str::<Value>(&why[at..]).ok());
-    let message = body
-        .as_ref()
-        .and_then(|value| {
-            value["error"]["message"]
-                .as_str()
-                .or_else(|| value["message"].as_str())
-        })
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(why);
-    let lower = why.to_ascii_lowercase();
-    let contains = |words: &[&str]| words.iter().any(|word| lower.contains(*word));
-    let code = if contains(&[
-        "no api key",
-        "not signed in",
-        "no signed-in provider",
-        "authentication required",
-    ]) {
-        -32000
-    } else if contains(&[
-        "quota",
-        "usage limit",
-        "rate limit",
-        "too many requests",
-        "429",
-    ]) {
-        -32003
-    } else {
-        -32603
-    };
-    let message = match message {
-        "" => "pi could not finish this turn.",
-        "429" | "HTTP 429" => "The provider's request limit was reached. Try again later.",
-        other => other,
-    };
-    json!({"code": code, "message": message})
+fn unread<'a>(messages: impl Iterator<Item = &'a Value>) -> Option<Value> {
+    let mut texts = messages.filter_map(Value::as_str).peekable();
+    texts.peek()?;
+    let mut title = String::from("Stop cleared messages pi had not read");
+    for text in texts {
+        if title.chars().count() >= crate::elicitation::MAX_WHY_CHARS {
+            break;
+        }
+        title.push_str(" — ");
+        title.push_str(&crate::permission::single_line(
+            text,
+            crate::elicitation::MAX_WHY_CHARS,
+        ));
+    }
+    Some(json!({"sessionUpdate":"notice","severity":"warning","title":title}))
 }

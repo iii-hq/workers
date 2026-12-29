@@ -284,11 +284,6 @@ impl Manager {
             &old,
             &keep,
         );
-        if new.pi_rpc
-            && let Some(pi) = new.agents.get_mut("pi").filter(|e| e.builtin)
-        {
-            pi.protocol = 2;
-        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -382,16 +377,20 @@ impl Manager {
             let manager = self.clone();
             tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
         }
-        let wanted = {
+        let entries: Vec<_> = {
             let inner = self.lock();
             inner
                 .settings
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                .flat_map(|e| agent_functions(self, e))
+                .cloned()
                 .collect()
         };
+        let wanted = entries
+            .iter()
+            .flat_map(|e| agent_functions(self, e))
+            .collect();
         // The cache reads above are engine calls: shutdown may have started meanwhile.
         if self.is_closing() {
             return vec![];
@@ -739,6 +738,9 @@ impl Manager {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        if self.route(&entry).is_pi() {
+            said["capabilities"]["steer"] = json!(cache.as_ref().is_some_and(|c| c.direct));
+        }
         // A command of its that calls iii is asked about (`limits.rs`), unless
         // a rule of the person's lets it past. Read in Codex's own folder: an
         // added account has a link to it, and one with other rules, or a

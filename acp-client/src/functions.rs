@@ -240,8 +240,8 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
         task(manager, entry),
     ]);
     functions.extend(options_functions(manager, entry));
-    // Only ACP v2 lets a message reach the agent while it works.
-    if entry.protocol == 2 {
+    // A direct bridge speaks v2 even when its fallback is a v1 adapter.
+    if entry.protocol == 2 || manager.app_server_of(entry).is_some() {
         functions.extend([wanted(
             entry,
             "steer",

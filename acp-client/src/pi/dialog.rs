@@ -4,9 +4,16 @@ use serde_json::{Value, json};
 
 use super::bridge::Bridge;
 
+const MAX_QUESTIONS: usize = 16;
+
 impl Bridge {
     pub(super) async fn dialog(&mut self, event: &Value) {
         let id = &event["id"];
+        if self.questions.values().any(|open| open == id) {
+            // Closing withdraws every open question, including this one.
+            self.closed = Some("pi repeated an open question. The connection was closed.");
+            return;
+        }
         match event["method"].as_str() {
             Some("notify") => {
                 self.update(json!({"sessionUpdate": "notice",
@@ -19,6 +26,11 @@ impl Bridge {
                     && event["title"].is_string()
                     && event["options"] == json!(["Allow", "Deny"]) =>
             {
+                if self.questions.len() >= MAX_QUESTIONS {
+                    self.closed =
+                        Some("pi asked too many questions at once. The connection was closed.");
+                    return;
+                }
                 let number = self.number();
                 self.questions.insert(number, id.clone());
                 let call = json!({"toolCallId": id, "kind": "other", "title": event["title"]});

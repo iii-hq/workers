@@ -5,13 +5,13 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, DuplexStream};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver};
 use tokio::time::{Instant, sleep_until};
 
+use super::events::error;
 use super::models::Models;
 use super::pipe::{self, Acp};
-use super::turn::{Turn, error};
-use crate::codex::peer;
+use super::turn::Turn;
 use crate::rpc::{Inbound, RpcClient};
 
 pub(crate) fn connect<R, W>(
@@ -23,15 +23,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (out, queue) = mpsc::unbounded_channel();
-    let (input, events) = mpsc::unbounded_channel();
-    tokio::spawn(peer::write_lines(writer, queue));
-    tokio::spawn(async move {
-        peer::messages(reader, peer::MAX_LINE_BYTES, |event| {
-            let _ = input.send(Value::Object(event));
-        })
-        .await;
-    });
+    let (out, events) = pipe::lines(reader, writer);
     let chat = spec.session.is_some();
     let version = super::version(spec);
     pipe::connect(|worker| async move { run(worker, out, events, chat, version.await).await })
@@ -60,7 +52,7 @@ pub(super) enum Pending {
 
 pub(super) struct Bridge {
     pub acp: Acp,
-    pi: UnboundedSender<String>,
+    pi: Sender<String>,
     sequence: u64,
     pub pending: HashMap<String, Pending>,
     pub questions: HashMap<u64, Value>,
@@ -72,12 +64,13 @@ pub(super) struct Bridge {
     pub turn: Option<Turn>,
     pub check_at: Option<Instant>,
     pub abort_at: Option<Instant>,
+    pub closed: Option<&'static str>,
 }
 
 async fn run(
     worker: DuplexStream,
-    pi: UnboundedSender<String>,
-    mut events: UnboundedReceiver<Value>,
+    pi: Sender<String>,
+    mut events: Receiver<pipe::Event>,
     chat: bool,
     version: Option<String>,
 ) {
@@ -97,6 +90,7 @@ async fn run(
         turn: None,
         check_at: None,
         abort_at: None,
+        closed: None,
     };
     loop {
         tokio::select! {
@@ -107,25 +101,32 @@ async fn run(
                 _ => break,
             },
             event = events.recv() => match event {
-                Some(event) if event["type"] == "response" => b.response(event).await,
-                Some(event) => b.event(event).await,
+                Some(Ok(event)) if event["type"] == "response" => b.response(event).await,
+                Some(Ok(event)) => b.event(event).await,
+                Some(Err(reason)) => b.closed = Some(reason),
                 None => break,
             },
             _ = sleep_until(b.check_at.unwrap_or_else(Instant::now)), if b.check_at.is_some() => {
                 if !b.check() {
-                    b.update(json!({"sessionUpdate": "notice", "severity": "error",
-                        "title": "pi did not confirm that it was idle. The connection was closed."})).await;
-                    break;
+                    b.closed = Some("pi did not confirm that it was idle. The connection was closed.");
                 }
             },
             _ = sleep_until(b.abort_at.unwrap_or_else(Instant::now)), if b.abort_at.is_some() => b.abort(),
+        }
+        if let Some(reason) = b.closed {
+            b.withdraw().await;
+            b.update(json!({"sessionUpdate": "notice", "severity": "error", "title": reason}))
+                .await;
+            break;
         }
     }
 }
 
 impl Bridge {
-    pub(super) fn send(&self, frame: Value) {
-        let _ = self.pi.send(format!("{frame}\n"));
+    pub(super) fn send(&mut self, frame: Value) {
+        if self.pi.try_send(format!("{frame}\n")).is_err() {
+            self.closed = Some(pipe::FULL);
+        }
     }
 
     pub(super) fn number(&mut self) -> u64 {
@@ -134,6 +135,10 @@ impl Bridge {
     }
 
     pub(super) fn request(&mut self, mut frame: Value, pending: Pending) {
+        if self.pending.len() >= pipe::MAX_LINES {
+            self.closed = Some(pipe::FULL);
+            return;
+        }
         let id = self.number().to_string();
         frame["id"] = json!(id);
         self.pending.insert(id, pending);
@@ -188,7 +193,7 @@ impl Bridge {
                 None => self.fail(id, "pi does not offer this choice.").await,
             },
             Some("session/prompt") => self.prompt(id, &params["prompt"]),
-            Some("session/cancel") => self.stop(),
+            Some("session/cancel") => self.stop().await,
             Some(_) => self.fail(id, "pi does not support this request.").await,
         }
     }
@@ -207,7 +212,7 @@ impl Bridge {
             Pending::Prompt { id, first, compact } => {
                 self.accepted(id, first, compact, &event).await
             }
-            Pending::Clear => self.abort(),
+            Pending::Clear => self.cleared(data).await,
             Pending::Abort => {}
             Pending::Idle => self.idle(ok, data).await,
             Pending::Local(id, reply) => self.local_reply(id, reply, &event).await,

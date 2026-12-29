@@ -5,12 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+const MAX_PATHS: usize = 256;
+
 #[derive(Default)]
 pub(super) struct Events {
     streamed: HashSet<u64>,
     paths: HashMap<String, String>,
     message: u64,
     pub failure: Option<String>,
+    pub overflow: bool,
     pub aborted: bool,
     usage: Usage,
 }
@@ -120,6 +123,10 @@ impl Events {
                 let mut call = json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
                     "title": title, "kind": kind, "rawInput": args, "status": "in_progress"});
                 if let (Some(id), Some(path)) = (id.as_str(), args["path"].as_str()) {
+                    if self.paths.len() >= MAX_PATHS && !self.paths.contains_key(id) {
+                        self.overflow = true;
+                        return vec![];
+                    }
                     self.paths.insert(id.into(), path.into());
                     call["locations"] = json!([{"path": path}]);
                 }
@@ -222,4 +229,83 @@ fn text_block(text: &str) -> Value {
 fn chunk(kind: &str, message: u64, text: &str) -> Value {
     json!({"sessionUpdate": kind, "messageId": message.to_string(),
         "content": {"type": "text", "text": text}})
+}
+
+/// Some providers return an HTTP status and a JSON body. Show the
+/// provider's sentence, and keep a bare status intelligible too.
+pub(super) fn error(why: &str) -> Value {
+    let why = why.trim();
+    let body = why
+        .find('{')
+        .and_then(|at| serde_json::from_str::<Value>(&why[at..]).ok());
+    let message = body
+        .as_ref()
+        .and_then(|value| {
+            value["error"]["message"]
+                .as_str()
+                .or_else(|| value["message"].as_str())
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(why);
+    let lower = why.to_ascii_lowercase();
+    let contains = |words: &[&str]| words.iter().any(|word| lower.contains(*word));
+    let code = if contains(&[
+        "no api key",
+        "not signed in",
+        "no signed-in provider",
+        "authentication required",
+    ]) {
+        -32000
+    } else if contains(&[
+        "quota",
+        "usage limit",
+        "rate limit",
+        "too many requests",
+        "429",
+    ]) {
+        -32003
+    } else {
+        -32603
+    };
+    let message = match message {
+        "" => "pi could not finish this turn.",
+        "429" | "HTTP 429" => "The provider's request limit was reached. Try again later.",
+        other => other,
+    };
+    let message = crate::permission::single_line(message, crate::elicitation::MAX_WHY_CHARS);
+    json!({"code": code, "message": message})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Completed tools release their place. A missing end must not let
+    /// the remembered paths grow for the rest of the turn.
+    #[test]
+    fn the_number_of_unfinished_tools_is_limited() {
+        let mut events = Events::default();
+        let begin = |i: usize| json!({"type":"tool_execution_start", "toolCallId":i.to_string(),"args":{"path":"file"}});
+        for i in 0..MAX_PATHS {
+            events.read(&begin(i), None);
+        }
+        events.read(&json!({"type":"tool_execution_end","toolCallId":"0"}), None);
+        events.read(&begin(MAX_PATHS), None);
+        assert!(!events.overflow);
+        events.read(&begin(MAX_PATHS + 1), None);
+        assert!(events.overflow);
+        assert_eq!(events.paths.len(), MAX_PATHS);
+    }
+
+    /// An unfamiliar provider's reply gets the same limit as a known error.
+    #[test]
+    fn an_error_is_one_short_line() {
+        let long = format!("  please\ntry\t{} ", "é".repeat(1000));
+        for text in [long.clone(), json!({"error":{"message":long}}).to_string()] {
+            let reply = error(&text);
+            let why = reply["message"].as_str().unwrap();
+            assert!(why.starts_with("please try é"));
+            assert_eq!(why.chars().count(), crate::elicitation::MAX_WHY_CHARS);
+        }
+    }
 }
