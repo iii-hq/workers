@@ -9,6 +9,10 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **The worker of another harness learns with every message whether a person
+  wrote it.** `<ns>::harness::turn` and `<ns>::harness::steer` always get
+  `person`, `true` or `false`; before, only `true`, and only in a conversation
+  with limits.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

@@ -1732,10 +1732,10 @@ the `harness_*` and `approval_*` scopes of the state worker, whatever the policy
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
-gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
-message sent into one that a person wrote: any other (a notification, another agent's) must
-not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
-that declares `limits` lets its
+gets `limited: true` with each turn, never the lists. With every turn and every message sent
+into one, limits or not, it gets `person`: whether a person wrote it. Under limits any other
+one (`false`: a notification, another agent's) must not be taken for a command of the agent's
+(`!ls`, `/login`) or for the answer to a card. One that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
 command to `harness::limits::check` before it runs. One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
