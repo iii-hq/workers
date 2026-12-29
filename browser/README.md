@@ -588,7 +588,8 @@ Without a `path`, a recording stays in the worker, under
 | `browser::recording::keep` | Put it in Storage and get its `iii://storage/...` link; needs the [storage](../storage) worker |
 | `browser::recording::delete` | Delete it for good |
 
-They all take a `recording_id`, never a path. `browser::recording::read`
+`list` takes nothing, or a `session_id` for one tab's; the others take a
+`recording_id`, never a path. `browser::recording::read`
 answers `{ data, size, mime }`, the shape a worker's native app plays as it is:
 
 ```tsx
@@ -614,6 +615,13 @@ play; it is not listed before that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.
+
+**Changed after 0.3.22.** `path` was required and is optional now. A relative
+one used to land in the folder the worker ran in, and one whose ending did not
+match `format` became an empty file, or one few players open, with `ok: true`
+both times. Now `start` refuses them, and any ending but `.mp4` and `.webm`;
+the error names a path to pass instead. Without `format`, the ending of `path`
+decides; it was always webm before.
 
 ## Rendering a PDF from bytes
 

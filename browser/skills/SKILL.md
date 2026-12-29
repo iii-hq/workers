@@ -103,16 +103,16 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::obscura::install` — download the pinned Obscura (~70 MB, digest
   checked) for `engine: obscura`; waits until done. The worker also does
   this by itself on the first Obscura launch with no binary found.
-- `browser::recording::start` / `browser::recording::stop` — record a tab to
-  an mp4 (or webm) in real time, no sound. Leave `path` out: the worker keeps
-  the video and the person decides about it; give one (absolute, in a folder
-  that exists) only when the file has to be somewhere. `stop` returns the
-  `recording` with its id, path and length, and fails when the video is not
-  whole (the error says what was kept of it). Needs ffmpeg: `browser::doctor` says in `recording_available`.
-- `browser::recording::keep` — put a recording in Storage; show the person the
-  `uri` it returns (`iii://storage/...`), which opens in the iii apps.
-- `browser::recording::list` / `get` / `read` / `delete` — the recordings the
-  worker still has, by `recording_id`. Old ones go after a week by themselves;
+- `browser::recording::start` / `browser::recording::stop` — record a tab in
+  real time. Leave `path` out unless the file has to be somewhere: the worker
+  keeps the video and the person decides about it. When `stop` fails, tell
+  the person what its error says was kept.
+- `browser::recording::keep` — put a recording in Storage, at once when it has
+  to stay: the worker deletes its own by age and by total size (a week and
+  2 GB unless configured). Show the person the `uri` it returns, which opens
+  in the iii apps.
+- `browser::recording::list` (all, or one tab's by `session_id`) / `get` /
+  `read` / `delete` (by `recording_id`) — the recordings the worker still has;
   delete one only when the person wants it gone.
 - `browser::navigate` — go to a URL and wait for the load. Like a browser, a
   network failure or an empty HTTP error response leaves Chromium's error
