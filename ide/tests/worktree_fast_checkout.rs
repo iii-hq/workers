@@ -4,7 +4,7 @@
 //! The fast checkout against what plain `git worktree add` writes, on real
 //! repositories. Without copy-on-write (`TMPDIR` on ext4, say) the tests that
 //! need a clone skip themselves; those for the way back to plain git run. With
-//! `III_TEST_MUST_CLONE` set, as in CI on a Mac, a skip is a failure, and the
+//! `III_TEST_MUST_CLONE` set, as in CI, a skip is a failure, and the
 //! disk space is measured too.
 #![cfg(unix)]
 
