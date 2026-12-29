@@ -660,7 +660,7 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
 }
 
 // Prevents: a schedule that names only its model waiting an hour for its next try, though
-// somebody has signed in; and one woken by any other provider's change.
+// somebody has signed in; and one tried again at any other provider's change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_sign_in_wakes_the_chats_that_wait_for_it() {
     let stack = agent().await;
