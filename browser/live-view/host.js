@@ -1283,7 +1283,10 @@ function inputPump(stream) {
           move.drop()
           return button('mouseReleased', stream.held.at)
         }
-        if (off) return undefined
+        if (off) {
+          frameWheelLane.drop()
+          return undefined
+        }
         if (scrolls) {
           if (timestamp * 1000 - trail.at(-1)?.time < SPEED_MS / 2) fling()
           return undefined
@@ -1320,8 +1323,10 @@ function inputPump(stream) {
       return
     }
     hand.waiting = [[kind, points, timestamp]]
+    // Attached again meanwhile, the page has none of this hand's fingers.
+    const here = () => debuggees.get(stream.tabId) === debuggee && debuggee.hand === hand
     const known = seeLanding(debuggee, points[0]).then(() => {
-      if (debuggee.hand !== hand) return undefined
+      if (!here()) return undefined
       return Promise.all(
         points.map((point) => {
           const frame = frameUnder(debuggee, point)
@@ -1333,7 +1338,7 @@ function inputPump(stream) {
     Promise.race([known, late]).then(() => {
       const came = hand.waiting
       hand.waiting = null
-      for (const one of came) if (debuggee.hand === hand) fingers(hand, ...one)
+      for (const one of came) if (here()) fingers(hand, ...one)
     })
   }
 
