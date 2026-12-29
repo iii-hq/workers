@@ -18,7 +18,7 @@ const LEAST_UNANSWERED: usize = 96 * 1024;
 /// And at most, once answers come quickly. A line that turns slow has this much
 /// ahead of it once: five seconds at 100 KB/s.
 const MOST_UNANSWERED: usize = 512 * 1024;
-/// An answer within this time allows twice as much.
+/// An answer within this time allows twice as much as was on its way with it.
 const QUICK: Duration = Duration::from_millis(500);
 /// One that takes longer than this, half.
 const SLOW: Duration = Duration::from_secs(2);
@@ -28,9 +28,9 @@ const ASK_EVERY_BYTES: usize = LEAST_UNANSWERED / 4;
 /// What travels around the data of one call. It counts: a program that prints
 /// line by line sends more of this than of output.
 const ENVELOPE_BYTES: usize = 400;
-/// How long an answer may take: enough for 8 KB/s. On a slower line output
-/// piles up. A page that is gone doesn't take this long, the engine answers for
-/// it.
+/// How long an answer may take: enough for 8 KB/s, and for 35 KB/s when a line
+/// turns slow with the most on its way. On a slower one output piles up. A page
+/// that is gone doesn't take this long, the engine answers for it.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long nothing is asked of a page that didn't answer: a phone that sleeps
 /// may hold a build up for 15 s in 75, not all the time.
@@ -42,9 +42,18 @@ pub struct OutputFlow {
     limit: usize,
     /// Sent since the last question.
     unasked: usize,
-    /// The open questions, the oldest first, with what each one answers for.
-    asked: VecDeque<(usize, Answer)>,
+    /// The open questions, the oldest first.
+    asked: VecDeque<Question>,
     left_alone_until: Option<Instant>,
+}
+
+struct Question {
+    /// What it answers for: all sent since the question before it.
+    bytes: usize,
+    /// All that was unanswered when it was asked, itself included. A quick
+    /// answer says that the line carries this much, not more.
+    ahead: usize,
+    answer: Answer,
 }
 
 /// How long the answer took; `None` when none came.
@@ -84,28 +93,33 @@ impl OutputFlow {
 
     /// The call that asks is on its way.
     pub fn asked(&mut self, answer: Answer) {
-        self.asked
-            .push_back((std::mem::take(&mut self.unasked), answer));
+        let bytes = std::mem::take(&mut self.unasked);
+        self.asked.push_back(Question {
+            bytes,
+            ahead: self.unanswered() + bytes,
+            answer,
+        });
     }
 
     /// Returns once little enough is unanswered to send more.
     pub async fn room(&mut self) {
         loop {
             let full = self.unanswered() >= self.limit;
-            let Some((_, oldest)) = self.asked.front_mut() else {
+            let Some(oldest) = self.asked.front_mut() else {
                 return;
             };
-            if !full && !oldest.is_finished() {
+            if !full && !oldest.answer.is_finished() {
                 return;
             }
-            let answer = oldest.await.unwrap_or(None);
+            let ahead = oldest.ahead;
+            let answer = (&mut oldest.answer).await.unwrap_or(None);
             self.asked.pop_front();
             match answer {
                 Some(took) if took <= QUICK => {
-                    self.limit = (self.limit * 2).min(MOST_UNANSWERED);
+                    self.limit = self.limit.max(ahead * 2).min(MOST_UNANSWERED);
                 }
                 Some(took) if took > SLOW => {
-                    self.limit = (self.limit / 2).max(LEAST_UNANSWERED);
+                    self.limit = self.limit.min(ahead / 2).max(LEAST_UNANSWERED);
                 }
                 Some(_) => {}
                 None => {
@@ -119,7 +133,7 @@ impl OutputFlow {
     }
 
     fn unanswered(&self) -> usize {
-        self.asked.iter().map(|(bytes, _)| bytes).sum()
+        self.asked.iter().map(|question| question.bytes).sum()
     }
 }
 
@@ -183,29 +197,52 @@ mod tests {
         assert_eq!(questions_until_full(&mut flow, at_once).await, None);
     }
 
-    /// Asks once, with an answer that took `took`, and lets it be read.
-    async fn answered_after(flow: &mut OutputFlow, took: Duration) {
-        assert!(flow.asks("a", QUESTION, Instant::now()));
-        let answer = tokio::spawn(ready(Some(took)));
-        while !answer.is_finished() {
-            tokio::task::yield_now().await;
+    /// Asks `questions` times before the first answer is read; all of them
+    /// took `took`, or never came.
+    async fn round(flow: &mut OutputFlow, questions: usize, took: Option<Duration>) {
+        for _ in 0..questions {
+            assert!(flow.asks("a", QUESTION, Instant::now()));
+            let answer = tokio::spawn(ready(took));
+            while !answer.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            flow.asked(answer);
         }
-        flow.asked(answer);
         assert!(has_room(flow).await);
     }
 
     #[tokio::test]
-    async fn quick_answers_allow_more_and_slow_ones_less_again() {
+    async fn quick_answers_allow_more_only_when_much_was_on_its_way() {
+        let quick = Some(Duration::from_millis(40));
         let mut flow = OutputFlow::default();
-        for limit in [192, 384, 512, 512] {
-            answered_after(&mut flow, Duration::from_millis(40)).await;
-            assert_eq!(flow.limit, limit * 1024);
+        // Typing: each answer is there before the next question.
+        for _ in 0..20 {
+            round(&mut flow, 1, quick).await;
         }
-        answered_after(&mut flow, Duration::from_secs(1)).await;
+        assert_eq!(flow.limit, 96 * 1024);
+        round(&mut flow, 4, quick).await;
+        assert_eq!(flow.limit, 192 * 1024);
+        round(&mut flow, 8, quick).await;
+        round(&mut flow, 16, quick).await;
+        round(&mut flow, 22, quick).await;
         assert_eq!(flow.limit, MOST_UNANSWERED);
-        for _ in 0..3 {
-            answered_after(&mut flow, Duration::from_secs(3)).await;
-        }
+    }
+
+    #[tokio::test]
+    async fn slow_answers_allow_less_and_none_at_all_the_least() {
+        let mut flow = OutputFlow {
+            limit: MOST_UNANSWERED,
+            access_key: "a".to_string(),
+            ..OutputFlow::default()
+        };
+        round(&mut flow, 16, Some(Duration::from_secs(1))).await;
+        assert_eq!(flow.limit, MOST_UNANSWERED);
+        // The first of them had little ahead of it.
+        round(&mut flow, 1, Some(Duration::from_secs(3))).await;
+        assert_eq!(flow.limit, LEAST_UNANSWERED);
+
+        flow.limit = MOST_UNANSWERED;
+        round(&mut flow, 1, None).await;
         assert_eq!(flow.limit, LEAST_UNANSWERED);
     }
 
