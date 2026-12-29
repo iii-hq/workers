@@ -390,8 +390,15 @@ async fn a_computers_console_files_are_never_a_page_of_this_console() {
     assert_eq!(res.headers()["content-type"], "text/javascript");
     assert_eq!(res.text().await.unwrap(), "export default 1");
 
-    // Files made to be framed are the home engine's alone.
-    let res = read("ui-files/w/page.html", None).await;
-    assert_eq!(res.status(), 404);
-    assert_eq!(res.text().await.unwrap(), "not found");
+    // Files made to be framed are the home engine's alone, however the path
+    // to them is spelled.
+    for path in [
+        "ui-files/w/page.html",
+        "ui/%252e%252e/ui-files/w/page.html",
+        "ui/..%5Cui-files/w/page.html",
+    ] {
+        let res = read(path, None).await;
+        assert_eq!(res.status(), 404, "{path}");
+        assert_eq!(res.text().await.unwrap(), "not found", "{path}");
+    }
 }

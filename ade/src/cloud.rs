@@ -41,6 +41,7 @@ use tokio::sync::Mutex;
 use crate::origin::socket_admitted as browser_origin_allowed;
 use crate::proxy::{ChannelQuery, channel_url, relay_cloud, relay_cloud_channel};
 use crate::server::AppState;
+use crate::ui_assets::validate_path;
 
 /// The cloud the ADE signs in to unless `III_CLOUD_URL` names another.
 pub const DEFAULT_CLOUD_URL: &str = "https://cloud.iii.dev";
@@ -637,9 +638,11 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// A console path the page may read through the relay: the injected UI only,
-/// never `..`.
+/// spelled as a worker may register it. That leaves out every way to write
+/// `..`, also the encoded ones `Url::set_path` follows.
 fn console_path_allowed(path: &str) -> bool {
-    !path.split('/').any(|seg| seg == ".." || seg == ".") && path.starts_with(CONSOLE_PATH)
+    path.strip_prefix(CONSOLE_PATH)
+        .is_some_and(|asset| validate_path(asset).is_ok())
 }
 
 fn same_origin_call(headers: &HeaderMap) -> bool {
@@ -1092,6 +1095,10 @@ mod tests {
         assert!(!console_path_allowed("ws"));
         assert!(!console_path_allowed("ui/../probe"));
         assert!(!console_path_allowed("ui/./x"));
+        // Spellings of `..` that `Url::set_path` follows as well.
+        assert!(!console_path_allowed("ui/%2e%2e/runtime"));
+        assert!(!console_path_allowed("ui/..\\runtime"));
+        assert!(!console_path_allowed("ui/.\t./runtime"));
     }
 
     #[test]
