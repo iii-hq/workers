@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from '@iii-workers/icons'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { type MemoryItem, pinTitle, recall } from './memory-data'
 import { useDirtyDelta } from './widgets'
 
@@ -92,6 +92,8 @@ function FactRow({
 }) {
   const [editing, setEditing] = useState(false)
   const [editText, setEditText] = useState(memory.text)
+  const latestEdit = useRef(editText)
+  latestEdit.current = editText
   const superseded = memory.invalid_at != null
   // An open edit with changed text guards navigation; the row is keyed by
   // memory id, so the draft itself survives live refreshes.
@@ -107,9 +109,9 @@ function FactRow({
           onSubmit={(e) => {
             e.preventDefault()
             const text = editText.trim()
-            if (text.length < 3) return
+            if (busy || text.length < 3) return
             void onEdit(memory, text).then((ok) => {
-              if (ok) setEditing(false)
+              if (ok && latestEdit.current === editText) setEditing(false)
             })
           }}
         >
@@ -120,7 +122,7 @@ function FactRow({
             aria-label="edit memory"
             className="mem-ui-flex1"
           />
-          <Button type="submit" variant="primary" size="sm">
+          <Button type="submit" variant="primary" size="sm" disabled={busy}>
             save
           </Button>
           <Button
@@ -312,7 +314,7 @@ export function MemoriesPanel({
           const text = draft.trim()
           if (text.length < 3 || busy) return
           void onSave(text).then((ok) => {
-            if (ok) setDraft('')
+            if (ok) setDraft((now) => (now === draft ? '' : now))
           })
         }}
       >

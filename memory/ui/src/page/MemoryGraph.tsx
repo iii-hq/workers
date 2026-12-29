@@ -1,6 +1,6 @@
 import { Badge, Button, Card, EmptyState, Input } from '@iii-dev/console-ui'
 import { Pin, PinOff, Trash2, X } from '@iii-workers/icons'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { type MemoryItem, pinTitle } from './memory-data'
 
 /**
@@ -301,6 +301,11 @@ export function MemoryGraph({
     y: number
     moved: number
   } | null>(null)
+  const clearDrag = useRef(0)
+  useEffect(() => () => {
+    window.clearTimeout(clearDrag.current)
+    drag.current = null
+  }, [])
   const vb = view ?? layout.bounds
 
   const startNodeDrag = (e: React.PointerEvent, key: string) => {
@@ -433,7 +438,8 @@ export function MemoryGraph({
           onPointerUp={() => {
             // Keep the moved distance briefly so trailing click handlers
             // can tell a drag from a click, then clear.
-            window.setTimeout(() => {
+            window.clearTimeout(clearDrag.current)
+            clearDrag.current = window.setTimeout(() => {
               drag.current = null
             }, 0)
           }}

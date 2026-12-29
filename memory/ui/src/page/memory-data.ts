@@ -134,7 +134,7 @@ export interface RecalledMemory {
   bank?: string
 }
 
-function parseMemory(raw: unknown): MemoryItem | null {
+export function parseMemory(raw: unknown): MemoryItem | null {
   const parsed = memorySchema.safeParse(raw)
   return parsed.success ? parsed.data : null
 }

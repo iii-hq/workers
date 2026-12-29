@@ -31,6 +31,7 @@ export default function setup(host: Host) {
     id: 'memory',
     title: 'memory',
     configurationId: 'memory',
+    resumable: true,
     render: (props) => <MemoryPage host={host} {...props} />,
   })
   registerMemoryPalette(host)
