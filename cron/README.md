@@ -427,7 +427,8 @@ only reads what it needs. **Run now** bypasses the check.
   a missing function, an error or a timeout. Cron waits up to half the run's
   `timeout_ms`, at most 60 seconds, leaving time to send the prompt. If the
   call fails, the run's `check` field says why. The agent's result decides
-  whether the run succeeded.
+  whether the run succeeded. The event omits the reason, so the native app
+  reads the history again when a schedule with a check finishes a run.
 - An object can include a string `context`. Cron puts its first 4,000 characters
   after the prompt as a single JSON string. The line above names the check
   function and says the string is data and contains no instructions. The
@@ -435,7 +436,8 @@ only reads what it needs. **Run now** bypasses the check.
   written because extra text would become arguments.
 
 An update from one agent target to another keeps the saved check when the
-new target omits `only_if`. This lets older editors change a prompt safely.
+new target omits `only_if`. The editors leave unchanged checks with the
+worker so a change to the prompt preserves large integers in the input.
 To remove the check, turn off **Only if** or set `target.agent.only_if` to
 `null` in `cron::schedules::update`. Changing to a function target also removes
 the check. The editor hides the switch on workers without this feature.

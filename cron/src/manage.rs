@@ -98,7 +98,8 @@ pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: 
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
      status, scheduled_at?, started_at?, took_ms?, quiet?, nothing_to_do?, late?, count?, until?, on_request?, \
-     waited_for? } }. nothing_to_do means the check found no work and no agent started. One without \
+     waited_for? } }. nothing_to_do means the check found no work and no agent started. Read \
+     cron::runs::list after the run for any check failure, even on success. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
