@@ -1822,18 +1822,16 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         )
     };
     let worker = |name: &str, version: &str| worker_in(None, name, version);
+    let observe = |client: &IIIClient, content_fn: &str, path: &str| {
+        let args = json!({ "kind": "script", "path": path });
+        let source = Source::function("ade::ui::asset").namespace("default");
+        client.observe(source.args(args), content_fn)
+    };
     let ship = |client: &IIIClient, name: &str, path: &str| {
         // One for each, since a worker here ships two.
         let content_fn = format!("{name}::{}", path.replace(['/', '.'], "-"));
         let fetches = recording_content(client, &content_fn, "1");
-        let args = json!({ "kind": "script", "path": path });
-        let observer = client.observe(
-            Source::function("ade::ui::asset")
-                .namespace("default")
-                .args(args),
-            content_fn.as_str(),
-        );
-        (observer, fetches)
+        (observe(client, &content_fn, path), fetches)
     };
     let served = async |path: &str| {
         let url = format!("http://127.0.0.1:{}/ui/{path}", harness.http_port);
@@ -1925,6 +1923,8 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         harness.http_port
     );
     let mut asked = recording_content(&namesake, "integration-allowed::ui-file", "a namesake's");
+    let content_fn = "integration-allowed::content";
+    let mut fetches = recording_content(&namesake, content_fn, "2");
     for (there, page, file) in [(true, 200, 200), (false, 404, 403)] {
         if !there {
             allowed.shutdown_async().await;
@@ -1934,7 +1934,7 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
                 sleep(Duration::from_millis(50)).await;
             }
         }
-        let (refused, mut fetches) = ship(&namesake, "integration-allowed", path);
+        let refused = observe(&namesake, content_fn, path);
         assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
         let reason = refused.reason().expect("a reason").message;
         assert!(reason.contains("'elsewhere'"), "{reason}");
