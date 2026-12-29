@@ -53,7 +53,10 @@ const LIMITS: Record<string, { kilobytes: number; pages: number }> = {
   switch: { kilobytes: 265, pages: 1 },
   /** To a chat that was left a moment ago. */
   back: { kilobytes: 300, pages: 1 },
-  /** Mostly the console once more: the page loads anew. */
+  /**
+   * Mostly the console once more: the page loads anew. With room for the chat
+   * that was open, which a reload may bring back or not.
+   */
   reconnect: { kilobytes: 1_100, pages: 1 },
   /** An answer is written, word by word, in a chat that is not open. */
   elsewhere: { kilobytes: 10, pages: 0 },
@@ -225,10 +228,12 @@ function report(costs: Record<string, Cost>) {
   }
 }
 
+const row = (page: Page, title: string) =>
+  page.getByRole('button', { name: `open ${title}`, exact: true })
+const listed = (page: Page, title: string) =>
+  expect(row(page, title)).toBeVisible()
 const open = (page: Page, title: string) =>
-  page
-    .getByRole('button', { name: `open ${title}`, exact: true })
-    .click({ position: { x: 40, y: 8 } })
+  row(page, title).click({ position: { x: 40, y: 8 } })
 const shown = (page: Page, text: string) =>
   expect(page.getByText(text, { exact: false }).first()).toBeVisible()
 
@@ -253,9 +258,7 @@ test('a chat sends no more than it has to', async ({ browser }) => {
     const newest = `Answer ${EXCHANGES - 1}.`
     costs.console = await line.cost('console', async () => {
       await page.goto(door.url)
-      await expect(
-        page.getByRole('button', { name: 'open Garden', exact: true }),
-      ).toBeVisible()
+      await listed(page, 'Garden')
     })
     costs.open = await line.cost('open', async () => {
       await open(page, 'Garden')
@@ -281,7 +284,7 @@ test('a chat sends no more than it has to', async ({ browser }) => {
       await sleep(GONE_MS)
       door.state.engineTo = null
       await loaded
-      await shown(page, 'about Garden')
+      await listed(page, 'Garden')
     })
     costs.elsewhere = await line.cost('elsewhere', async () => {
       const session_id = 'cellar'
