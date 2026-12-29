@@ -24,6 +24,9 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
+const QUEUED = { id: 'q-1', attachments: [] as Attachment[] }
+const onEditQueued = vi.fn()
+
 async function render(
   onSubmit: () => void,
   {
@@ -35,6 +38,7 @@ async function render(
     initialAttachments = undefined as Attachment[] | undefined,
     initialText = PROMPT,
     chat = 'a',
+    editing,
   }: {
     submitBlocked?: boolean
     holdSubmit?: boolean
@@ -44,6 +48,8 @@ async function render(
     initialAttachments?: Attachment[]
     initialText?: string
     chat?: string
+    /** The queued message that is open in the box. */
+    editing?: string
   } = {},
 ) {
   await act(async () =>
@@ -65,6 +71,9 @@ async function render(
         holdSubmit={holdSubmit}
         followUp={followUp}
         dropHeldSubmit={dropHeldSubmit}
+        queuedForEdit={editing ? [{ ...QUEUED, text: editing }] : undefined}
+        editQueuedRequest={editing ? { id: QUEUED.id, nonce: 1 } : undefined}
+        onEditQueued={onEditQueued}
       />,
     ),
   )
@@ -211,6 +220,23 @@ describe('an Enter while the chat cannot send yet', () => {
       text: '',
       attachments: [plan],
     })
+  })
+
+  it('is over once a queued message is opened, whose edit it does not save', async () => {
+    onEditQueued.mockClear()
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { ...loading, editing: 'And the plums' })
+    const send = document.querySelector<HTMLButtonElement>(
+      '[aria-label="send message"]',
+    )
+    expect(document.body.textContent).toContain('And the plums')
+    expect(send?.disabled).toBe(true)
+    await render(onSubmit, { editing: 'And the plums' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onEditQueued).not.toHaveBeenCalled()
+    expect(send?.disabled).toBe(false)
   })
 
   it('is forgotten once the text is erased', async () => {

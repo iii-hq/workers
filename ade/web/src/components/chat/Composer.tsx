@@ -804,6 +804,8 @@ export function Composer({
     (id: string | null) => {
       browseTokenRef.current += 1
       browseIdRef.current = id
+      // A send that waits was about what the box held until now.
+      pendingSubmitRef.current = null
       setBrowseId(id)
       onBrowseChange?.(id)
     },
@@ -1620,10 +1622,13 @@ export function Composer({
                 if (showResume) onResume?.()
                 else sendDraft(!!followUp && (event.metaKey || event.ctrlKey))
               }}
-              // A click is held as an Enter is.
+              // A click is held as an Enter is, but not for an edit.
               disabled={
                 (submitDisabled &&
-                  (inputDisabled || !holdSubmit || showResume)) ||
+                  (inputDisabled ||
+                    !holdSubmit ||
+                    showResume ||
+                    browseId !== null)) ||
                 (resuming && nothingWritten)
               }
               aria-busy={resuming || undefined}

@@ -4374,12 +4374,13 @@ export function ChatView({
 
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
+    // An Enter that waits is taken back, also one pressed after the first Stop.
+    setHeldSendDrops((count) => count + 1)
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
-    setHeldSendDrops((count) => count + 1)
     setStopping(true)
     setStopRequested(true)
     setStopHolds(!!stopAndHold)

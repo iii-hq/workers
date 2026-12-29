@@ -449,20 +449,46 @@ it.each([
   },
 )
 
+it('a second Escape takes back the Enter that waits for the Stop', async () => {
+  let back: () => void = () => {}
+  connected = () =>
+    new Promise<void>((resolve) => {
+      back = resolve
+    })
+  await open('No, the pears')
+  await read('fail')
+  await pressStop()
+  await pass()
+  await enter()
+  await pressStop()
+  await pass()
+  reads = []
+  await act(async () => back())
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft).toBe('No, the pears')
+})
+
 it.each([
   ['found during the Stop', false],
   ['known before', true],
-])('a Stop leaves a message whose files it does not have in the queue: %s', async (_when, known) => {
-  const withFiles = [{ ...PLUMS, plain: false }]
-  await open()
-  await read(known ? withFiles : 'fail')
-  await stop()
-  if (!known) await read(withFiles)
-  expect(removeQueued).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('')
-  expect(abortRun).toHaveBeenCalledOnce()
-  expect(spoken()).toEqual([expect.stringContaining('could not pause')])
-})
+])(
+  'a Stop leaves a message whose files it does not have in the queue: %s',
+  async (_when, known) => {
+    const withFiles = [{ ...PLUMS, plain: false }]
+    await open()
+    await read(known ? withFiles : 'fail')
+    await stop()
+    if (!known) await read(withFiles)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('')
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+  },
+)
 
 it('an Enter waits for the harness to answer the Stop', async () => {
   let stopped: () => void = () => {}
