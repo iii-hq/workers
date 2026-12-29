@@ -6,6 +6,7 @@ import { loadPaneChat, savePaneChat } from '@/lib/chat-pane-selection'
 import { WindowLayout } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
+  defaultTabs,
   parseWorkspaceTabs,
   tabPaneIds,
   type WorkspaceTab,
@@ -308,6 +309,27 @@ describe('what a function opens or closes', () => {
     await a.use()
     expect(screens(await a.look())).toEqual([HOME, ['ext:browser']])
   })
+
+  it.each(['before', 'during'])(
+    'is shown when nothing was stored and it came %s the first write',
+    async (when) => {
+      stored = {}
+      const window = new Window()
+      await window.look()
+      // The ADE worker starts from the default tab, as the window does.
+      const [home] = defaultTabs()
+      const opens = () => {
+        store({ tabs: [home], activeTabId: home.id })
+        agentEdits(home.id, ['chat', 'ext:ide'], 5)
+      }
+      if (when === 'during') between = opens
+      else opens()
+      await window.use()
+
+      expect(screens(await window.look())).toEqual([['chat', 'ext:ide']])
+      expect(screens(stored ?? {})).toEqual([['chat', 'ext:ide']])
+    },
+  )
 
   it('goes on reaching the window in use when another one writes late', async () => {
     const a = new Window()
