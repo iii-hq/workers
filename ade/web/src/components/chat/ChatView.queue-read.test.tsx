@@ -420,6 +420,29 @@ it.each([
   },
 )
 
+// Prevents: an Enter during a Stop lost without a word, or sent with what the Stop took back.
+it('an Enter that waits while the Stop brings a message back stays in the box, and says so', async () => {
+  let back: () => void = () => {}
+  connected = () =>
+    new Promise<void>((resolve) => {
+      back = resolve
+    })
+  await open('No, wait')
+  await read([PLUMS])
+  await pressStop()
+  await enter()
+  await act(async () => back())
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(queueMessage).not.toHaveBeenCalled()
+  expect(mocks.draft).toBe('And the plums\n\nNo, wait')
+  const texts = said.map((m) => ('content' in m ? m.content : ''))
+  expect(texts.filter((text) => text.includes('was replaced'))).toHaveLength(1)
+  // Theirs to send now.
+  await enter()
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
 it('a Stop pressed while the connection is down waits for the queue until it is back', async () => {
   await open()
   await read([])

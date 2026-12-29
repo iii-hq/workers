@@ -380,7 +380,10 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
-- The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.
+- The app gives the page a box and never scales it: the layout follows its **width**, not the platform (a Mac window can
+  be as narrow as a phone). Let `ListDetail`, `Tiles`, `Lanes`, `DataGrid` and `Row wrap` arrange themselves first; then
+  read `iii.env.width` (dp, 0 on an older app) or `iii.env.windowClass` (`wide` from 720) inside the JSX, never into a
+  constant: it changes while the page is open. What goes away on a phone is one press away there.
 - Icons (the app's own in step 4, and every `icon=` in the app) are names from the `ICONS` list of the check block
   in step 5: both iii apps draw those. Any other name shows a placeholder (a puzzle piece or a square).
 
@@ -515,6 +518,24 @@ echo "built: $WORKER/native-ui/dist/native.js"
 
 `build` type-checks the app, bundles it (it fails above 256 KiB) and runs it once in the SDK's test host, so a
 bundle that would not start in the iii app is never written. Fix every error before going on.
+
+**See it before the user does.** The kit brings a worker, `ui-simulator`, that runs the bundle with the iii app's own code
+on any device, with the answers a **scenario** file makes up, and leaves pictures. Its skill (`iii call
+directory::skills::get --json '{"id": "ui-simulator"}'`) has the format. Write one for each state a person can meet in
+`scenarios/`, then:
+
+```bash
+# See the screen on a phone, a tablet and a computer.
+ENGINE='<the engine address>'
+SCENARIO='<the absolute path of a scenario>'
+case "$ENGINE$SCENARIO" in (*'<'*) echo "stopped: fill in ENGINE and SCENARIO first"; exit 1 ;; esac
+iii --no-update-check trigger ui-simulator::look --engine "$ENGINE" --timeout-ms 280000 \
+  --json "$(jq -nc --arg p "$SCENARIO" '{path: $p, pictures: "files"}')" </dev/null | jq -r '.content[].text // empty'
+```
+
+**Open every `picture:` it names and look at it**: most of what is wrong with a first version is only seen there. Then
+read what it says of the widths between the devices, fix, and look again. `function_not_found` means this engine has no
+`ui-simulator` (it has builds for macOS and Linux): say so, and that nobody has seen the screen.
 
 **Starting, stopping or restarting a worker is the user's decision**, every time. First see what already runs under
 the namespace on that engine:
