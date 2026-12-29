@@ -525,6 +525,54 @@ it.each([
   },
 )
 
+// Prevents: a paste over a whole list that throws and brings nothing.
+it.each(['---\n- a\n- b', '- a\n- b', '- a\n- b\n```\nxx\n```'])(
+  'puts a pasted code block over all of the list in %j',
+  async (value) => {
+    const handle = await open(value)
+    const editor = handle.editor()!
+    let from = -1
+    let to = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === 'a') from = pos
+      if (node.text === 'b') to = pos + 1
+    })
+    await act(async () => editor.commands.setTextSelection({ from, to }))
+    await paste('```ts\ny\n```')
+    expect(handle.read().text).toContain('```ts\ny\n```')
+    expect(handle.read().text).not.toMatch(/^- [ab]/m)
+    await type('z')
+    expect(handle.read().text).toMatch(/```ts\ny\n```\nz/)
+  },
+)
+
+// Prevents: Tab that leaves the box with a list and code selected.
+it('nests the selected items with Tab, and leaves code between them alone', async () => {
+  const handle = await open('- a\n```yaml\nsteps:\n  - b\n```\n- c')
+  const editor = handle.editor()!
+  await act(async () => editor.commands.selectAll())
+  await press('Tab')
+  expect(saved()).toBe('  - a\n```yaml\nsteps:\n  - b\n```\n  - c')
+})
+
+// Prevents: a line that is cut and pasted back joined to the next one.
+it('copies a line with its break, but without the next marker', async () => {
+  const handle = await open('- one\n- two')
+  const editor = handle.editor()!
+  await act(async () =>
+    editor.commands.setTextSelection({ from: 3, to: 10 }),
+  )
+  const setData = vi.fn()
+  await act(async () => {
+    const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+    Object.assign(event, { clipboardData: { setData, files: [] } })
+    editor.view.someProp('handleDOMEvents', (events) =>
+      events.copy?.(editor.view, event),
+    )
+  })
+  expect(setData).toHaveBeenCalledWith('text/plain', '- one\n')
+})
+
 // A drag leaves the code styled; a caret in it shows its backticks, which
 // count one place each.
 it.each([
