@@ -281,11 +281,19 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             // As cron answers: the list leaves out a function's input.
-            "cron::schedules::list" => Ok(json!({ "schedules": self.schedules })),
+            "cron::schedules::list" => {
+                let mut rows = self.schedules.clone();
+                for row in rows.as_array_mut().into_iter().flatten() {
+                    if let Some(target) = row["target"].as_object_mut() {
+                        target.remove("input");
+                    }
+                }
+                Ok(json!({ "schedules": rows }))
+            }
             "cron::schedules::get" => {
-                let mut row = self.schedules[0].clone();
-                row["target"]["input"] = json!({ "session_id": "s1" });
-                Ok(json!({ "schedule": row }))
+                let rows = self.schedules.as_array().into_iter().flatten();
+                let row = rows.into_iter().find(|row| row["id"] == p["id"]);
+                Ok(json!({ "schedule": row.ok_or("no such schedule")? }))
             }
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({

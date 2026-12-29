@@ -15,7 +15,7 @@ async fn agent(idle: IdleCompaction) -> Stack {
     stack.data.lock().unwrap().describe.insert(
         "acp-fake".into(),
         json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
-            "capabilities": { "compact": true } }),
+            "capabilities": { "compact": true, "retry": true } }),
     );
     let mut cfg = (*stack.deps.cfg().await).clone();
     cfg.compaction.idle = idle;
@@ -164,6 +164,30 @@ async fn nothing_else_compacts_an_agents_conversation() {
     }
 }
 
+// Prevents: a person's next message waiting behind a `/compact` nobody asked
+// for that was refused, and the chat turning red for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_compaction_holds_nobody_back() {
+    let stack = agent(IdleCompaction::BeforeCacheExpires).await;
+    answers(&stack, "hello", 216_000, HOUR).await;
+    an_hour_later(&stack, LEAD).await;
+    assert!(compacts(&stack).await);
+    let turn = stack.record("s1").await.turn_id;
+    let refused = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "status": "failed", "reason": "no proxy", "undelivered": true,
+        "failure": { "code": "harness.accounts_unavailable", "retryable": true } });
+    report(&stack.deps, report_req(refused)).await.unwrap();
+    let status = stack.calls("session::set-status").pop().unwrap();
+    assert_eq!(
+        (&status["status"], &status["reason"]),
+        (&json!("done"), &json!("compacted"))
+    );
+
+    let sent = send_text(&stack, "and the docs").await;
+    assert_eq!(sent.queued, None);
+    assert_eq!(ran(&stack), ["hello", "/compact", "and the docs"]);
+}
+
 // Prevents: a daily schedule paying for its whole conversation every day with
 // the default setting; and a turn of a person's, or one they joined, a run
 // that comes while it is cached, or a last one, being compacted by it.
@@ -171,11 +195,12 @@ async fn nothing_else_compacts_an_agents_conversation() {
 async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() {
     let day = Some(24 * HOUR);
     let own = json!({ "agent": { "chat": "s1" } });
-    let send = json!({ "function_id": "harness::send" });
+    let send = |to: &str| json!({ "function_id": "harness::send", "input": { "session_id": to } });
     for (case, scheduled, next_in, target, due) in [
         ("a chat's own schedule", true, day, Value::Null, true),
         ("a saved one", true, day, own.clone(), true),
-        ("a saved send", true, day, send, true),
+        ("a saved send", true, day, send("s1"), true),
+        ("a send to another chat", true, day, send("s2"), false),
         ("a person", false, day, own.clone(), false),
         ("a person joined", true, day, own.clone(), false),
         (
@@ -194,7 +219,7 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
             "owner": { "kind": "chat", "session_id": "s1" },
         }]);
         answers(&stack, "hello", 216_000, HOUR).await;
-        if case == "a saved one" {
+        if case.starts_with("a saved") {
             let sent = json!({ "session_id": "s1", "message": "Look at the failed runs",
                 "options": { "unattended": true } });
             handle(&stack.deps, request(sent)).await.unwrap();

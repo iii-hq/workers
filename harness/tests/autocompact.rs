@@ -2979,3 +2979,16 @@ async fn a_schedules_turn_leaves_a_summary_for_its_next_run() {
         assert_eq!(record["summary"], ok_compact()["summary"]);
     }
 }
+
+/// Whoever writes into the turn a schedule started takes part in it: it is no
+/// longer the schedule's alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_into_a_schedules_turn_makes_it_a_persons_too() {
+    for (options, stays) in [(json!({}), false), (json!({ "unattended": true }), true)] {
+        let stack = Stack::new(step_world(), projects(), global(None)).await;
+        let noted = &stack.deps.before_expiry;
+        noted.note_scheduled(S, TURN);
+        send_with(&stack, options.clone()).await;
+        assert_eq!(noted.by_a_schedule(S, TURN), stays, "{options}");
+    }
+}

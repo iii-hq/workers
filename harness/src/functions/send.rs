@@ -173,7 +173,9 @@ pub struct SendOptions {
     /// no longer has it cached and whose last request is an hour or more ago,
     /// then compacts before the message runs, unless `compaction.idle` is
     /// `never` or `compact_first` says otherwise. What the turn may do stays
-    /// the same.
+    /// the same. After its turn the harness may prepare for the next run: the
+    /// conversation's summary, or another agent's own `/compact`, shortly
+    /// before the cache ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
 }

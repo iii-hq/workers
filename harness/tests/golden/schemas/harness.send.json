@@ -353,7 +353,7 @@
             "description": "Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default)."
           },
           "unattended": {
-            "description": "Nobody is there to be asked: a schedule sends it, not a person. A conversation of iii's own that is over 200,000 tokens, whose provider no longer has it cached and whose last request is an hour or more ago, then compacts before the message runs, unless `compaction.idle` is `never` or `compact_first` says otherwise. What the turn may do stays the same.",
+            "description": "Nobody is there to be asked: a schedule sends it, not a person. A conversation of iii's own that is over 200,000 tokens, whose provider no longer has it cached and whose last request is an hour or more ago, then compacts before the message runs, unless `compaction.idle` is `never` or `compact_first` says otherwise. What the turn may do stays the same. After its turn the harness may prepare for the next run: the conversation's summary, or another agent's own `/compact`, shortly before the cache ends.",
             "type": "boolean"
           },
           "voice": {

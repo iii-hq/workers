@@ -46,6 +46,19 @@ pub fn projection_for(
     }
 }
 
+/// [`projection_for`] a turn another harness ran. The end of a `/compact`
+/// nobody asked for is no news, whichever it is.
+pub(crate) fn foreign_projection(
+    record: &crate::functions::ext_turn::ExtTurnRecord,
+) -> Option<(&'static str, Option<&str>)> {
+    use crate::compaction::before_expiry;
+    let ended = matches!(record.status, TurnStatus::Completed | TurnStatus::Failed);
+    if ended && before_expiry::is_ours(record.user_entry_id.as_deref()) {
+        return Some(("done", Some(before_expiry::DONE_REASON)));
+    }
+    projection_for(record.status, record.reason.as_deref(), false)
+}
+
 pub fn projection(record: &TurnRecord) -> Option<(&'static str, Option<&str>)> {
     // The ask step is the last step only when the turn ended on its card; a
     // turn that went on (steering, parked calls) stepped past it.
@@ -159,9 +172,7 @@ async fn repair_foreign(
     match ext_turn::get_record(deps, session_id).await? {
         Some(record) if record.status == TurnStatus::Running => Ok(false),
         Some(record) => {
-            if let Some((status, reason)) =
-                projection_for(record.status, record.reason.as_deref(), false)
-            {
+            if let Some((status, reason)) = foreign_projection(&record) {
                 write(session, session_id, status, reason).await;
             }
             Ok(true)

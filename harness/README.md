@@ -1016,8 +1016,9 @@ lasts about an hour (Claude Code's on a subscription), it is over 200,000
 tokens, its last turn completed and nobody went on. Not one that is cached for
 minutes only, waits for an answer, is archived, belongs to a sub-agent, or has
 `functions` that ask. The row has the origin `idle_compaction: true`, and the
-session ends `done` with the reason `compacted`, which is no news to anybody:
-the console neither rings nor marks the chat. A quiet spell compacts once, and a
+session ends `done` with the reason `compacted`, also when it failed, so the
+console neither rings nor marks the chat; `harness::on-turn-completed` is called
+as for any turn. One that was refused holds no later message back. A quiet spell compacts once, and a
 restart of the harness forgets the ones that wait.
 
 **In the background** (`compaction.background`, off by default). With the Chat

@@ -663,9 +663,9 @@ pub(crate) async fn swap_record(
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
-/// `compact_first`, `metadata.fs_scope.root`, `system_prompt` where the harness
-/// declares `instructions`, and a `functions` that asks the person apply; the
-/// rest belong to iii's loop. `person`: a person wrote it.
+/// `compact_first`, `unattended`, `metadata.fs_scope.root`, `system_prompt`
+/// where the harness declares `instructions`, and a `functions` that asks the
+/// person apply; the rest belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -1336,7 +1336,12 @@ async fn steer_locked(
     entry_id: &str,
     person: bool,
 ) -> Result<bool, HarnessError> {
-    if !record.steer || record.stopping || from_own_worker(target) {
+    if !record.steer
+        || record.stopping
+        || from_own_worker(target)
+        // Its end is no news, and this message's answer is.
+        || before_expiry::is_ours(record.user_entry_id.as_deref())
+    {
         return Ok(false);
     }
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -2049,16 +2054,7 @@ async fn settle(
         .stop_timers
         .cancel(&stop_timer_id(session_id));
     let session = deps.session().await;
-    let projected = match end.status {
-        // Nobody asked for it, so its end is no news, whichever it is.
-        TurnStatus::Completed | TurnStatus::Failed
-            if before_expiry::is_ours(done.user_entry_id.as_deref()) =>
-        {
-            Some(("done", Some(before_expiry::DONE_REASON)))
-        }
-        status => crate::session_status::projection_for(status, end.reason.as_deref(), false),
-    };
-    if let Some((status, reason)) = projected
+    if let Some((status, reason)) = crate::session_status::foreign_projection(&done)
         && let Err(error) = session.set_status(session_id, status, reason).await
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
@@ -2165,6 +2161,8 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && record.failure.is_some()
         && record.retry
         && record.undelivered_entry_id.is_some()
+        // A `/compact` nobody asked for holds nobody back.
+        && !before_expiry::is_ours(record.undelivered_entry_id.as_deref())
 }
 
 /// The turn new work queues behind, under the session lock: the running
