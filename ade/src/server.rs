@@ -814,10 +814,7 @@ mod tests {
         assert!(value.get("compose_namespace").is_some());
         assert!(value.get("compose_file").is_some());
         // Tests are debug builds, which say so.
-        assert_eq!(
-            value["version"],
-            concat!(env!("CARGO_PKG_VERSION"), "+dev")
-        );
+        assert_eq!(value["version"], concat!(env!("CARGO_PKG_VERSION"), "+dev"));
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
     }

@@ -68,10 +68,7 @@ export function BrandMark({
         <StageArt art={stageArt(stage)} />
       </span>
       <span className="relative flex">
-        <Wordmark
-          appearance="live"
-          className={cn(MARK, 'fill-(--stage-ink)')}
-        />
+        <Wordmark appearance="live" tone="inverse" className={MARK} />
       </span>
       <span className="relative text-xs font-medium">{stageLabel(stage)}</span>
     </span>

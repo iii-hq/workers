@@ -64,7 +64,7 @@ function NightSkyArt({ sunrise }: { sunrise: boolean }) {
       className={cn('h-full w-full', sunrise && 'stage-sunrise')}
       fill="none"
       preserveAspectRatio="xMinYMin slice"
-      viewBox="96 0 8192 96"
+      viewBox="0 0 8192 96"
       xmlns="http://www.w3.org/2000/svg"
     >
       <defs>
@@ -77,9 +77,9 @@ function NightSkyArt({ sunrise }: { sunrise: boolean }) {
           gradientUnits="userSpaceOnUse"
           spreadMethod="reflect"
         >
-          <stop className="[stop-color:var(--stage-night-bottom)]" />
-          <stop offset="0.5" className="[stop-color:var(--stage-night-mid)]" />
-          <stop offset="1" className="[stop-color:var(--stage-night-top)]" />
+          <stop stopColor="var(--stage-night-bottom)" />
+          <stop offset="0.5" stopColor="var(--stage-night-mid)" />
+          <stop offset="1" stopColor="var(--stage-night-top)" />
         </linearGradient>
         <radialGradient
           id={glowId}
@@ -90,17 +90,17 @@ function NightSkyArt({ sunrise }: { sunrise: boolean }) {
           gradientUnits="userSpaceOnUse"
         >
           <stop
-            className="[stop-color:var(--stage-night-glow-highlight)]"
+            stopColor="var(--stage-night-glow-highlight)"
             stopOpacity="0.4"
           />
           <stop
             offset="0.5"
-            className="[stop-color:var(--stage-night-glow-secondary)]"
+            stopColor="var(--stage-night-glow-secondary)"
             stopOpacity="0.16"
           />
           <stop
             offset="1"
-            className="[stop-color:var(--stage-night-bottom)]"
+            stopColor="var(--stage-night-bottom)"
             stopOpacity="0"
           />
         </radialGradient>
@@ -112,18 +112,15 @@ function NightSkyArt({ sunrise }: { sunrise: boolean }) {
           y2="96"
           gradientUnits="userSpaceOnUse"
         >
-          <stop
-            className="[stop-color:var(--stage-night-highlight)]"
-            stopOpacity="0.5"
-          />
+          <stop stopColor="var(--stage-night-highlight)" stopOpacity="0.5" />
           <stop
             offset="0.52"
-            className="[stop-color:var(--stage-night-secondary)]"
+            stopColor="var(--stage-night-secondary)"
             stopOpacity="0.62"
           />
           <stop
             offset="1"
-            className="[stop-color:var(--stage-night-tertiary)]"
+            stopColor="var(--stage-night-tertiary)"
             stopOpacity="0.5"
           />
         </linearGradient>
@@ -222,7 +219,7 @@ function DevBlueprintArt() {
       className="h-full w-full"
       fill="none"
       preserveAspectRatio="xMinYMin slice"
-      viewBox="64 0 8192 96"
+      viewBox="0 0 8192 96"
       xmlns="http://www.w3.org/2000/svg"
     >
       <defs>
@@ -235,9 +232,9 @@ function DevBlueprintArt() {
           gradientUnits="userSpaceOnUse"
           spreadMethod="reflect"
         >
-          <stop className="[stop-color:var(--stage-art-bottom)]" />
-          <stop offset="0.5" className="[stop-color:var(--stage-art-mid)]" />
-          <stop offset="1" className="[stop-color:var(--stage-art-top)]" />
+          <stop stopColor="var(--stage-art-bottom)" />
+          <stop offset="0.5" stopColor="var(--stage-art-mid)" />
+          <stop offset="1" stopColor="var(--stage-art-top)" />
         </linearGradient>
         <radialGradient
           id={glowId}
@@ -247,18 +244,15 @@ function DevBlueprintArt() {
           gradientTransform="translate(216 14) rotate(137) scale(120 84)"
           gradientUnits="userSpaceOnUse"
         >
-          <stop
-            className="[stop-color:var(--stage-art-highlight)]"
-            stopOpacity="0.4"
-          />
+          <stop stopColor="var(--stage-art-highlight)" stopOpacity="0.4" />
           <stop
             offset="0.52"
-            className="[stop-color:var(--stage-art-secondary)]"
+            stopColor="var(--stage-art-secondary)"
             stopOpacity="0.16"
           />
           <stop
             offset="1"
-            className="[stop-color:var(--stage-art-bottom)]"
+            stopColor="var(--stage-art-bottom)"
             stopOpacity="0"
           />
         </radialGradient>
@@ -271,17 +265,17 @@ function DevBlueprintArt() {
           gradientUnits="userSpaceOnUse"
         >
           <stop
-            className="[stop-color:var(--stage-art-celeste-highlight)]"
+            stopColor="var(--stage-art-celeste-highlight)"
             stopOpacity="0.34"
           />
           <stop
             offset="0.5"
-            className="[stop-color:var(--stage-art-celeste-secondary)]"
+            stopColor="var(--stage-art-celeste-secondary)"
             stopOpacity="0.18"
           />
           <stop
             offset="1"
-            className="[stop-color:var(--stage-art-bottom)]"
+            stopColor="var(--stage-art-bottom)"
             stopOpacity="0"
           />
         </radialGradient>
@@ -294,17 +288,17 @@ function DevBlueprintArt() {
           gradientUnits="userSpaceOnUse"
         >
           <stop
-            className="[stop-color:var(--stage-art-violet-highlight)]"
+            stopColor="var(--stage-art-violet-highlight)"
             stopOpacity="0.3"
           />
           <stop
             offset="0.52"
-            className="[stop-color:var(--stage-art-tertiary)]"
+            stopColor="var(--stage-art-tertiary)"
             stopOpacity="0.14"
           />
           <stop
             offset="1"
-            className="[stop-color:var(--stage-art-bottom)]"
+            stopColor="var(--stage-art-bottom)"
             stopOpacity="0"
           />
         </radialGradient>
