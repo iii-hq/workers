@@ -193,9 +193,11 @@ iii.observe(
 - **`oauth` holds many keys in one place.** Whoever can read its secrets, or run
   code as this worker, has all of them. Whoever can write its settings can name
   the address a provider's `client_secret` is sent to.
-- **A worker that asks for a token should keep payloads out of its own traces**
-  (`III_DISABLE_TRACE_PAYLOADS=1`), since its side can record the call as well.
-  `oauth` always does.
+- **A token stays out of the traces on both sides of the call.** `oauth` records
+  no payloads, and iii's SDK records what a worker's own functions get and answer,
+  not what it gets from a call. A reader that hands the token on through a function
+  of its own can put it into its own traces; `III_DISABLE_TRACE_PAYLOADS=1` keeps
+  payloads out. Never put a token into an error's text or an address.
 - **The code of a sign-in, its `state` and its cookie may end up in traces of the
   `http` worker.** Each works once, and the code only together with a value that
   never leaves `oauth` (PKCE).

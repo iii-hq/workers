@@ -5,7 +5,7 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use iii_sdk::{CallRequest, Error, IIIClient};
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction};
 use oauth::api::ids;
 use oauth::error::codes;
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
@@ -135,8 +135,36 @@ async fn a_person_signs_in_once_and_the_reader_gets_tokens() {
         codes::TOKEN_FORBIDDEN
     );
 
+    // A reader as they are: it asks in a function of its own, whose payloads its side records.
+    let asking = email.clone();
+    email.register_function(
+        "email::check",
+        RegisterFunction::new_async(move |question: Value| {
+            let asking = asking.clone();
+            async move {
+                let token = call(&asking, ids::GET_TOKEN, json!({ "provider": "mail" })).await?;
+                let has_token = token["access_token"].is_string();
+                Ok::<Value, Error>(json!({ "has_token": has_token, "question": question }))
+            }
+        }),
+    );
+    let question = json!({ "note": "recorded-by-the-reader" });
+    let checked = loop {
+        // The engine may not have the function yet.
+        match call(&person, "email::check", question.clone()).await {
+            Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answer => break answer.unwrap(),
+        }
+    };
+    assert_eq!(checked["has_token"], true);
+
     // No value is in a trace, in what the programs wrote, or readable in a file.
-    let mut kept = traces(&person, ids::GET_TOKEN).await.into_bytes();
+    let traces = traces(&person, ids::GET_TOKEN).await;
+    let shows_payloads = traces.contains("recorded-by-the-reader");
+    assert!(shows_payloads, "the reader's side records no payloads here");
+    let mut kept = traces.into_bytes();
     kept.extend(std::fs::read(live.log()).unwrap());
     files(&live.project(), &mut kept);
     files(&live.home(), &mut kept);
