@@ -167,6 +167,13 @@ impl Made {
     pub fn make(&mut self) -> io::Result<()> {
         fs::create_dir(&self.place)?;
         self.is = on_disk(&self.place);
+        if self.is.is_none() {
+            // It could not be told from another one later. Only takes an empty
+            // folder.
+            let _ = fs::remove_dir(&self.place);
+            let why = "this drive does not tell its folders apart";
+            return Err(io::Error::other(why));
+        }
         Ok(())
     }
 

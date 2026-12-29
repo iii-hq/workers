@@ -184,7 +184,10 @@ impl<'a> Follow<'a> {
             .map_err(|_| Failure::failed("git could not be started"))?;
         // Git with all it starts ends when this goes, on every way out of here.
         #[cfg(windows)]
-        let _all = super::windows::Tree::of(&child);
+        let _all = super::windows::Tree::of(&child).or_else(|| {
+            tracing::warn!("what git starts for a clone cannot be ended together with it");
+            None
+        });
         let pid = child.id();
         if let Some(process) = Process::of(pid)
             && let Err(e) = (self.note)(process)
