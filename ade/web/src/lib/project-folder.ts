@@ -32,7 +32,12 @@ export function canChangeProjectFolder(chat?: Conversation): boolean {
   )
 }
 
-export async function checkedFolder(folder: string, chat?: Conversation) {
+/** `now` is the folder it should be in: the list may not know the newest. */
+export async function checkedFolder(
+  folder: string,
+  chat: Conversation | undefined,
+  now: string,
+) {
   if (!chat || !canChangeProjectFolder(chat))
     throw new Error("This chat can't change folders.")
   const result = await validateWorkspaceDir(folder)
@@ -43,7 +48,7 @@ export async function checkedFolder(folder: string, chat?: Conversation) {
     if (!session || held(session.metadata))
       throw new Error("This chat can't change folders.")
     const scope = session.metadata?.fs_scope as { root?: string } | undefined
-    if (scope?.root && scope.root !== chat.workingDir)
+    if (scope?.root && scope.root !== now)
       throw new Error("The chat's folder changed. Open it to check.")
   }
   await upsertSavedFolder(result.path)

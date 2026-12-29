@@ -14,6 +14,14 @@ import type { Conversation } from '@/types/chat'
 import { MoveToProjectDialog } from './MoveToProjectDialog'
 
 const NONE: readonly ChatProject[] = []
+/** The last move or undo of each chat. On a phone the list is gone while the
+ *  chat is open, so an older one can't see a newer one in its own chats. */
+const last = new Map<string, symbol>()
+const begin = (id: string) => {
+  const mine = Symbol()
+  last.set(id, mine)
+  return () => last.get(id) === mine
+}
 /** What a project's errors are told with, where none is being made. */
 const NEW = { name: '', folders: [] }
 
@@ -94,6 +102,7 @@ export function useProjectMoves({
       move: async (id, to, partOf, withFolder) => {
         const from = of(id)
         if (from === to) return {}
+        const isLast = begin(id)
         const before = chatOf(id)?.workingDir
         const project = latest.current.projects.find((p) => p.id === to)
         let path: string | undefined
@@ -104,11 +113,12 @@ export function useProjectMoves({
           !projectForPath(before, [project])
         ) {
           try {
-            path = await checkedFolder(project.folders[0], chatOf(id))
+            path = await checkedFolder(project.folders[0], chatOf(id), before)
           } catch (error) {
             return { error: errText(error) }
           }
           if (
+            !isLast() ||
             of(id) !== from ||
             chatOf(id)?.workingDir !== before ||
             latest.current.projects.find((p) => p.id === to)?.folders[0] !==
@@ -136,6 +146,7 @@ export function useProjectMoves({
           undo: () => {
             undone = true
             cancel?.()
+            const isLastBack = begin(id)
             const chat = chatOf(id)
             const now = of(id)
             // Gone, or back already.
@@ -154,11 +165,13 @@ export function useProjectMoves({
               if (error !== undefined)
                 return tellListFailure(`That could not be undone: ${error}`)
               if (!changed || !path || !before) return
-              const current = chatOf(id)
-              if (current?.workingDir !== path) return
+              // A list that is gone still has the folder from before.
+              const known = chatOf(id)?.workingDir
+              if (known !== path && known !== before) return
               try {
-                const old = await checkedFolder(before, current)
-                if (chatOf(id)?.workingDir === path) open(path, old)
+                const old = await checkedFolder(before, chatOf(id), path)
+                // The chat's own view knows whether it still works in `path`.
+                if (isLastBack()) open(path, old)
               } catch (err) {
                 tellListFailure(
                   `Project restored. Folder unchanged: ${errText(err)}`,
@@ -169,7 +182,10 @@ export function useProjectMoves({
         })
         const result = await write(id, to)
         if (result.error !== undefined) takeBack()
-        else if (!undone && before && path) open(before, path)
+        else if (!undone && isLast()) {
+          if (before && path) open(before, path)
+          else if (withFolder) latest.current.openChat?.(id)
+        }
         return { ...result, undone }
       },
     }

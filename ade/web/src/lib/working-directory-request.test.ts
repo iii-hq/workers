@@ -68,6 +68,18 @@ it('hands only the last choice to the matching view, once', () => {
   duplicate()
 })
 
+it('keeps waiting when a page asks and nobody takes that', () => {
+  const result = vi.fn()
+  requestFolderOnOpen({ sessionId: 'a', path: '/one' }, result)
+  expect(
+    requestWorkingDirectoryChange({ sessionId: 'a', path: '/page' }),
+  ).toBe(false)
+  const view = vi.fn(() => true)
+  onWorkingDirectoryChangeRequest(view)()
+  expect(view).toHaveBeenCalledExactlyOnceWith({ sessionId: 'a', path: '/one' })
+  expect(result).toHaveBeenCalledExactlyOnceWith(true)
+})
+
 it('cancels a pending choice on Undo and expires one nobody takes', () => {
   vi.useFakeTimers()
   try {

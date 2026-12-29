@@ -129,7 +129,7 @@ it('only moves by default and starts unchecked on the next open', async () => {
   await act(async () => ask())
   await click(box())
   await choose('empty')
-  expect(calls).toEqual(['move new', 'move old', 'move empty'])
+  expect(calls).toEqual(['move new', 'move old', 'move empty', 'open a'])
   await act(async () => ask())
   expect(box()?.getAttribute('aria-checked')).toBe('false')
 })
@@ -165,11 +165,51 @@ it('only takes the project back after a manual pick', async () => {
   expect(calls).toEqual(['move old'])
 })
 
+it('takes both back when the open chat has replaced the list', async () => {
+  dispose?.()
+  await open()
+  await click(box())
+  await choose()
+  await act(async () => root.render(null))
+  dispose = folders.onWorkingDirectoryChangeRequest(({ path }) => {
+    calls.push(`change ${path}`)
+    return true
+  })
+  expect(calls.at(-1)).toBe('change /canonical')
+  calls.length = 0
+  await undo()
+  expect(calls).toEqual([
+    'move old',
+    'check /old',
+    'save /old',
+    'open a',
+    'change /old',
+  ])
+})
+
+it('leaves the folder alone when the chat moves on during an undo', async () => {
+  await open()
+  await click(box())
+  await choose()
+  let answer = (_: { ok: true; path: string }) => {}
+  check.mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve
+    }),
+  )
+  await undo()
+  await act(async () => ask())
+  await choose('empty')
+  await act(async () => answer({ ok: true, path: '/old' }))
+  expect(calls).toContain('move empty')
+  expect(calls).not.toContain('change /old')
+})
+
 it('moves without changing a folder inside the second root', async () => {
   await open({ workingDir: '/second/sub' })
   await click(box())
   await choose()
-  expect(calls).toEqual(['move new'])
+  expect(calls).toEqual(['move new', 'open a'])
 })
 
 it('shows a missing folder in the dialog and moves nothing', async () => {

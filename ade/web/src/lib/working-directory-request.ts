@@ -25,9 +25,11 @@ export function requestWorkingDirectoryChange(
   }
   if (!normalized.sessionId || !normalized.path) return false
 
-  pending.get(normalized.sessionId)?.finish()
   for (const listener of [...listeners]) {
-    if (listener(normalized)) return true
+    if (!listener(normalized)) continue
+    // The newer choice counts, not the one that still waits for a view.
+    pending.get(normalized.sessionId)?.finish()
+    return true
   }
   return false
 }
@@ -42,6 +44,7 @@ export function requestFolderOnOpen(
     return () => {}
   }
   const id = request.sessionId
+  pending.get(id)?.finish()
   const finish = (changed?: boolean) => {
     if (pending.get(id)?.finish !== finish) return
     clearTimeout(timer)
