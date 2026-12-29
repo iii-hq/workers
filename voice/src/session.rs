@@ -15,6 +15,7 @@
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
 //! sweep with reason `idle`.
 
+use crate::dictionary::Dictionary;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +26,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use crate::agreed::{self, Agreed};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::cleanup::{ByAStep, Leave};
-use crate::config::{SttBackend, WorkerConfig};
+use crate::config::{DictionaryConfig, SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
 use crate::events::{
@@ -422,6 +423,7 @@ impl TakenBack {
 
 pub struct Session {
     pub id: String,
+    dictionary: Option<Arc<DictionaryConfig>>,
     pub output_function_id: Output,
     pub model: String,
     /// The language the caller named.
@@ -674,8 +676,14 @@ impl Session {
     }
 
     /// Take one finished second pass and turn every segment that is now
-    /// complete, front of the queue first, into its Final event.
-    fn settle(&mut self, index: usize, pass: Pass) -> Vec<TranscriptEvent> {
+    /// complete, front of the queue first, into its Final event, with the
+    /// dictionary's replacements applied.
+    fn settle(
+        &mut self,
+        index: usize,
+        pass: Pass,
+        dictionary: &Dictionary,
+    ) -> Vec<TranscriptEvent> {
         let mut events = Vec::new();
         for (index, pass) in self.queue.settle(index, pass) {
             let mut lost = None;
@@ -694,6 +702,7 @@ impl Session {
                 }
                 Pass::Absent => {}
             }
+            self.segments[index].text = dictionary.replace(&self.segments[index].text);
             let text = self.segments[index].text.clone();
             let segment = self.segments[index].segment;
             let kind = match lost {
@@ -949,6 +958,7 @@ impl Sessions {
         tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live || by_service.is_some(), "dictation session started");
         let session = Session {
             id,
+            dictionary: cfg.dictionary.clone(),
             output_function_id,
             model,
             language,
@@ -1262,8 +1272,10 @@ impl Sessions {
                 pass = job.run() => pass,
             };
             let mut session = handle.lock().await;
+            // A reload can revoke this session's dictionary while it waits.
+            let dictionary = crate::dictionary::for_request(session.dictionary.as_ref()).await;
             let output = session.output_function_id.clone();
-            for event in session.settle(index, pass) {
+            for event in session.settle(index, pass, &dictionary) {
                 deliver(&emitter, &output, &event).await;
             }
         })
@@ -1699,7 +1711,9 @@ pub(crate) mod tests {
             start_secs: None,
             end_secs: None,
         });
-        let event = session.settle(job.index, pass).remove(0);
+        let event = session
+            .settle(job.index, pass, &Dictionary::default())
+            .remove(0);
         (event.kind, event.reason.unwrap_or(event.text))
     }
 
@@ -1739,6 +1753,39 @@ pub(crate) mod tests {
         let (sessions, _) = portuguese(dir, "model.bin");
         let output = Output::Function("app::words".into());
         sessions.open(output, Some("pt-BR".into())).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_call_reader_gets_the_corrected_final() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let (words, mut heard) = mpsc::unbounded_channel();
+        let handle = sessions
+            .open(Output::Reader(words), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let dictionary = Dictionary::from_reply(&serde_json::json!([{
+            "word": "iii", "replaces": ["triple i"], "languages": ["en"]
+        }]))
+        .unwrap();
+        let (output, events) = {
+            let mut session = handle.lock().await;
+            let job = session.stage(Segment {
+                segment: 0,
+                text: String::new(),
+                start_secs: None,
+                end_secs: None,
+            });
+            let events = session.settle(job.index, Pass::Heard("triple i".into()), &dictionary);
+            (session.output_function_id.clone(), events)
+        };
+        for event in events {
+            sessions.deliver(&output, &event).await;
+        }
+        let event = heard.try_recv().unwrap();
+        assert_eq!(event.kind, TranscriptKind::Final);
+        assert_eq!(event.text, "iii");
     }
 
     /// A final is written long after its words: a tap may come in between.
@@ -2161,7 +2208,11 @@ pub(crate) mod tests {
         let late = session.so_far(0, "Why five".into()).unwrap();
         assert_eq!((late.segment, late.text.as_str()), (0, "Why five"));
         assert!(session.so_far(1, "And".into()).is_none());
-        let events = session.settle(first.index, Pass::Heard("Why five tries?".into()));
+        let events = session.settle(
+            first.index,
+            Pass::Heard("Why five tries?".into()),
+            &Dictionary::default(),
+        );
         assert_eq!(events[0].text, "Why five tries?");
         let next = session.so_far(1, "And not".into()).unwrap();
         assert_eq!((next.segment, next.seq), (1, events[0].seq + 1));

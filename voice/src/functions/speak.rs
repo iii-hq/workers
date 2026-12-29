@@ -43,6 +43,7 @@ pub struct Request {
     /// backend it reaches the provider, for multilingual voices. The country
     /// chosen for the language (voice::choices::set, `accents`) takes the place
     /// of its region; without one, a region asks for no accent.
+    /// Also selects matching dictionary pronunciations.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
@@ -89,6 +90,17 @@ pub(crate) async fn read(
     req: Request,
 ) -> Result<Response, String> {
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
+    // The dictionary's respellings, so the voice says words as they are said;
+    // left out when they would take the text past its cap.
+    let respelled = crate::dictionary::for_request(cfg.dictionary.as_ref())
+        .await
+        .pronounce(&text, req.language.as_deref());
+    let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {
+        respelled
+    } else {
+        tracing::debug!("dictionary respellings left out: they would pass tts.max_speak_chars");
+        text
+    };
     // The country that was chosen for the language of the text; one that merely
     // came with the call asks for nothing that is paid for.
     let accent = language_choice::accent_for(&cfg.tts.accents, req.language.as_deref());

@@ -47,6 +47,14 @@ export function setPath(
   return root
 }
 
+/** Blank opts out. Null signals an invalid worker name that must never be saved. */
+export function dictionarySetting(raw: string): { worker: string } | undefined | null {
+  const worker = raw.trim()
+  if (!worker) return undefined
+  if (worker.startsWith('iii-cli:') || worker.includes('::') || /[\s\p{Cc}]/u.test(worker)) return null
+  return { worker }
+}
+
 /** Read a string setting without coercing numeric or boolean values from the configuration. */
 export function stringAt(value: JsonValue | undefined, path: readonly string[], fallback = ''): string {
   const found = getPath(value, path)

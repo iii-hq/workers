@@ -10,6 +10,7 @@ pub mod cleanup;
 pub mod compose;
 pub mod config;
 pub mod configuration;
+pub mod dictionary;
 pub mod engine;
 pub mod events;
 pub mod functions;

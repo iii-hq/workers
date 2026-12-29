@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Voice can use the words of a dictionary.** Name a trusted worker that serves
+  `dictionary::list` under **Dictionary** in the settings, or set
+  `dictionary: { worker: words }`. Its words go to the transcription service as
+  hints, replace what was misheard and say how a word is pronounced. Off by
+  default: the worker can change dictated text in any app and what a call sends to
+  the agent. **Before going back to an older version, clear the field and save,
+  and take `dictionary` out of any seed file.** Older versions do not start while
+  the key is in the saved settings, also when the dictionary worker is gone, and
+  ignore the whole of a seed file that has it.
 - **`voice::cleanup`: the clean-up of a dictation, for a text an app already
   has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
   `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,
@@ -115,6 +124,9 @@
 
 ### Changed
 
+- **The error of a speech service names only codes and fields that Voice knows**,
+  in the log too and also without a dictionary. Any other could repeat the text or
+  the words of the dictionary.
 - **Links and paths are read by their names.** `https://github.com/acme/shop/pull/7`
   is "github.com" and `src/sync/retry.ts` is "retry.ts", wherever Markdown is made
   ready to be read. `text_format: "plain"` reads what it gets, as before.
