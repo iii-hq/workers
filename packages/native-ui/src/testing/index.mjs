@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
@@ -188,15 +189,16 @@ const isPoint = ([i], prop) =>
 /**
  * The `select` of the data types (nothing shown optimistically): why `args`
  * are not ones the host would send, or null. `prop(name)` reads the node's
- * prop, `node` is the host's, `clock` its time.
+ * prop, `node` is the host's, `clock` its time, `catalogOfApp` what the app declares.
  */
 const DATA_SELECT = {
-  Chart: ([i], prop, _, clock) => {
+  Chart: ([i], prop, _, clock, catalogOfApp) => {
     // A live chart moves on: the host dropped the first `gone` points and added as many after the last.
     const { at: began, every } = prop('live') ?? {}
     const gone = began > 0 && every > 0 ? Math.max(0, Math.floor((clock - began) / every)) : 0
-    // What is ahead (catalogue 6) goes on after the last one.
-    const points = pointCount(prop('series')) + (prop('kind') === 'bar' ? pointCount(prop('ahead')) : 0)
+    // What is ahead goes on after the last one: of the bars, and since catalogue 8 of a line and an area.
+    const ahead = prop('kind') === 'bar' || catalogOfApp >= 8
+    const points = pointCount(prop('series')) + (ahead ? pointCount(prop('ahead')) : 0)
     return Number.isInteger(i) && i >= gone && i < points + gone ? null : 'is not a point'
   },
   Stat: isPoint,
@@ -217,13 +219,24 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
       : 'is not a segment',
-  Sentence: ([id], prop) => (ids(prop('parts')).includes(id) ? null : 'is not a slot'),
+  Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
-  Timeline: ([track, mark], prop) => {
+  Timeline: ([track, mark, ...item], prop) => {
     const found = (prop('tracks') ?? []).find((t) => t?.id === track)
     if (!found) return 'is not a track'
-    return mark === null || ids(found.marks).includes(mark) ? null : 'is not a mark of the track'
+    if (!found.spans) {
+      if (item.length) return 'has an item, and the track has no spans'
+      return mark === null || ids(found.marks).includes(mark) ? null : 'is not a mark of the track'
+    }
+    // Catalogue 8: a span, a mark beside them, and a block of a span.
+    const span = found.spans.find((s) => s?.id === mark)
+    if (mark !== null && !span && !ids(found.marks).includes(mark)) return 'is not a span nor a mark of the track'
+    return item[0] === null || ids(span?.items).includes(item[0]) ? null : 'is not an item of the span'
   },
+  // Catalogue 8: null is the middle, or anywhere on a ring with no arcs.
+  Ring: ([arc], prop) => (arc === null || ids(prop('arcs')).includes(arc) ? null : 'is not an arc'),
+  Blocks: ([id], prop) =>
+    typeof id === 'string' && ids(prop('items')).includes(id) ? null : 'is not the id of a block',
   Dial: ([id], prop) => (ids(prop('marks')).includes(id) ? null : 'is not a mark'),
   HeatGrid: ([r, c], prop) => {
     const inside = (i, labels) => Number.isInteger(i) && i >= 0 && i < (labels ?? []).length
@@ -1491,7 +1504,8 @@ class TestHost {
    * The person picks option `index` of a Segmented, or settles on lane
    * `index` of a Lanes (one lane per page): shown at once, then `select`.
    * On a data type, what the event carries: a point's index, a HeatGrid's
-   * row and column, a Timeline's track and mark… A Scroll with snap: the
+   * row and column, a Timeline's track and mark (or, of a track with spans,
+   * track, span and item), a Ring's arc or null… A Scroll with snap: the
    * child its content came to rest at (the last one where several rest at
    * the end of the content: this host has no sizes to tell).
    */
@@ -1508,11 +1522,14 @@ class TestHost {
       return this.emit(id, 'select', [index])
     }
     if (Object.hasOwn(DATA_SELECT, type)) {
-      if (type === 'Timeline') args[1] ??= null
+      if (type === 'Timeline') {
+        args[1] ??= null
+        if (this._reader(n)('tracks')?.find((t) => t?.id === index)?.spans) args[2] ??= null
+      }
       const why =
         type === 'Scroll' && this._plainScroll(n)
           ? 'is no place to stop: there is no snap in a widget nor inside another Scroll,'
-          : DATA_SELECT[type](args, this._reader(n), n, this.clock)
+          : DATA_SELECT[type](args, this._reader(n), n, this.clock, this.ready.catalog)
       if (why) throw new Error(`select: ${args.map((a) => JSON.stringify(a)).join(', ')} ${why} of ${type} ${id}`)
       this._subscribed(id, 'select')
       this._enqueue([2, id, eventsByName.get('select').tag, args])
@@ -1529,6 +1546,19 @@ class TestHost {
     n.props.set(selected.tag, index)
     this._enqueue([2, id, eventsByName.get('select').tag, [index]])
     await this.settle()
+  }
+
+  /** The person taps the minus (`by` -1) or the plus (1) of the slot `slot` of a Sentence (catalogue 8): `change [slot, by]`. */
+  async step(target, slot, by) {
+    const node = this.find(target)
+    const { id, type } = node
+    if (type !== 'Sentence') throw new Error(`step: node ${id} is a ${type}`)
+    this._touchable('step', id)
+    const part = (node.props.parts ?? []).find((p) => typeof slot === 'string' && p?.id === slot)
+    if (!part?.step) throw new Error(`step: ${JSON.stringify(slot)} is not a slot of Sentence ${id} that steps`)
+    if (by !== -1 && by !== 1) throw new Error(`step: ${by} is neither -1 nor 1`)
+    if (by < 0 ? part.min : part.max) throw new Error(`step: ${slot} goes no ${by < 0 ? 'lower' : 'higher'}`)
+    await this.emit(id, 'change', [slot, by])
   }
 
   /** A Scroll whose `snap` the host ignores: in a widget, or inside another on the same axis. */
@@ -2243,7 +2273,7 @@ class TestHost {
     return n
   }
 
-  /** A Lanes as the host draws it: `titles`, `counts` (null entries for none), `selected` and its lanes' nodes. */
+  /** A Lanes as the host draws it: `titles`, `counts` (null entries for none), `selected`, `folded` and its lanes' nodes. */
   lanes(target) {
     const node = this.find(target)
     if (node.type !== 'Lanes') throw new Error(`lanes: node ${node.id} is a ${node.type}`)
@@ -2253,8 +2283,32 @@ class TestHost {
       titles,
       counts: titles.map((_, i) => counts[i] ?? null),
       selected: node.props?.selected ?? 0,
+      folded: titles.map((_, i) => node.props?.folded?.[i] === true),
       lanes: node.slots?.lanes ?? [],
     }
+  }
+
+  /**
+   * The tiles of a Tiles in a box `width` dp wide (catalogue 8), by the rules of `parts.tiles` and `parts.heights`: the
+   * ones its layout there draws, in its order, with their place and their node. This host has no sizes of its own:
+   * `heights` says how tall each is by itself (0), `height` the node's own.
+   */
+  tiles(target, width, { heights = {}, height = null } = {}) {
+    const node = this.find(target)
+    if (node.type !== 'Tiles') throw new Error(`tiles: node ${node.id} is a ${node.type}`)
+    if (!(width > 0)) throw new Error(`tiles: ${width} is no width`)
+    const { ids: names = [], layouts, gap } = node.props ?? {}
+    const children = new Map()
+    ;(node.slots?.tiles ?? []).forEach((child, i) => {
+      if (typeof names[i] === 'string' && !children.has(names[i])) children.set(names[i], child)
+    })
+    const there = (id) => children.get(id).props?.visible !== false
+    const placed = placeTiles(
+      width,
+      { ids: [...children.keys()], layouts, gap, height, there },
+      (id) => heights[id] ?? 0,
+    )
+    return placed.tiles.map((t) => ({ ...t, node: children.get(t.id) }))
   }
 
   /**

@@ -1,7 +1,8 @@
 /**
  * The text editor (design §6.6): a ticket's title (one line) or its
- * description (Markdown, several lines, mono). Save leaves through
- * `nav.pop({text})`; Back leaves without an answer, and the edit is dropped.
+ * description (Markdown, several lines, mono), or `plain` words. Save leaves
+ * through `nav.pop({text})`; Back leaves without an answer, and the edit is
+ * dropped.
  */
 
 import { Button, createSignal, type JsonObject, Page, Scroll, TextField, usePage } from '@iii-dev/native-ui'
@@ -27,7 +28,7 @@ export function TextPage(props: { params: JsonObject }) {
           enabled={multiline || text().trim().length > 0}
           onPress={save}
         >
-          Save
+          {String(props.params.save ?? 'Save')}
         </Button>
       }
     >
@@ -37,14 +38,16 @@ export function TextPage(props: { params: JsonObject }) {
           value={text()}
           onChange={setText}
           lines={multiline ? 12 : 1}
-          mono={multiline}
+          mono={multiline && props.params.plain !== true}
           autofocus
           selectAllOnFocus={!multiline}
           imeAction={multiline ? 'default' : 'done'}
           onSubmit={() => {
             if (!multiline) save()
           }}
-          placeholder={multiline ? 'Markdown: what, why, and how to check it' : 'Title'}
+          placeholder={String(
+            props.params.placeholder ?? (multiline ? 'Markdown: what, why, and how to check it' : 'Title'),
+          )}
         />
       </Scroll>
     </Page>
