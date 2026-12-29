@@ -737,3 +737,14 @@ async fn a_missing_command_fails_with_the_turns_sentence() {
         Loaded::Failed("`/nonexistent/fake-acp` was not found on the worker's PATH.".into())
     );
 }
+
+// Prevents: a chat that keeps the character Antigravity got behind the slash
+// of a quoted command, where a later agent would get it.
+#[test]
+fn a_message_reads_back_as_it_was_written() {
+    let mut replay = Replay::default();
+    replay.push(json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "They ran /\u{2060}plan"}}));
+    let rows = from_replay(replay, "acp-antigravity", NOW).rows;
+    assert_eq!(rows[0]["content"][0]["text"], "They ran /plan");
+}

@@ -23,6 +23,7 @@ use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::{MAX_DETAIL_CHARS, with_stderr};
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::quoted::as_written;
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
@@ -321,7 +322,7 @@ impl Fold<'_> {
         };
         let pieces: Vec<String> = pieces
             .iter()
-            .map(|p| strip_iii(p))
+            .map(|p| as_written("", &strip_iii(p)).into_owned())
             .filter(|p| !p.trim().is_empty())
             .collect();
         if !pieces.is_empty() {
