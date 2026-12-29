@@ -256,8 +256,10 @@
   show it the value; the card says so. A key of several lines keeps its line
   breaks, and a known kind of key pasted into the message while the card is open
   goes into the card. A key the person kept out of the message is filled in by
-  itself when a hidden field has its name, and the card says so. The card is T3
-  Code's; its notice is in `NOTICE`.
+  itself when a hidden field has its name, and the card says so. A secret the
+  person has saved under that name can be chosen instead: only its name is sent,
+  and the command gets its value once. The card is T3 Code's; its notice is in
+  `NOTICE`.
 - `harness::accounts::*` serves every family a worker holds (harness-hub F3, F4): a worker with
   `<prefix>::accounts::describe` is found by it, and its families are listed, signed in, changed
   and removed through its own functions. Today those are `codex` (provider-openai-codex) and

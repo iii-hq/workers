@@ -14,7 +14,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
-import type { SecretAsk } from '../../lib/secret-ask'
+import type { SavedSecret, SecretAsk } from '../../lib/secret-ask'
 import { detectPastedSecret, type SecretRequestInput, secretRequestReasonParts } from './secretRequest'
 
 /** The chat a node stands in: the console marks each chat's view with its session. */
@@ -219,9 +219,12 @@ export function SecretRequestField(props: {
   readonly disabled: boolean
   readonly invalid: boolean
   readonly describedBy: string
+  /** A saved secret of the same name, while the field is empty. */
+  readonly offer?: SavedSecret
+  readonly onChoose?: () => void
   readonly onChange: (value: string) => void
 }) {
-  const { input, value, onChange } = props
+  const { input, value, offer, onChange } = props
   const [revealed, setRevealed] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const linesRef = useRef<HTMLTextAreaElement>(null)
@@ -361,6 +364,14 @@ export function SecretRequestField(props: {
       <p id={`${props.id}-variable`} className="harness-ui-secret-note">
         Goes into <code>{input.key}</code>
       </p>
+      {offer === undefined || props.disabled ? null : (
+        <p className="harness-ui-secret-note">
+          <button type="button" className="harness-ui-ask-more" onClick={props.onChoose}>
+            Use the saved {offer.name}
+          </button>{' '}
+          ({offer.place})
+        </p>
+      )}
       {input.secret ? null : (
         <p id={`${props.id}-open`} className="harness-ui-secret-terms">
           Not hidden: the agent may see this.
@@ -374,6 +385,45 @@ export function SecretRequestField(props: {
           </button>
         </p>
       ) : null}
+    </div>
+  )
+}
+
+/** In a field's place: the saved secret the person chose for it. Its value is
+ *  neither here nor anywhere else in the page. */
+export function SecretRequestSaved(props: {
+  readonly id: string
+  readonly input: SecretRequestInput
+  readonly label: string | undefined
+  readonly saved: SavedSecret
+  readonly disabled: boolean
+  readonly describedBy: string
+  readonly onType: () => void
+}) {
+  const { id, input, saved } = props
+  return (
+    <div className="harness-ui-secret-input">
+      {props.label === undefined ? null : <p className="harness-ui-secret-label">{props.label}</p>}
+      <div className="harness-ui-secret-saved">
+        <KeyRound size={16} aria-hidden />
+        <p id={`${id}-saved`}>
+          Your saved <code>{saved.name}</code>, {saved.place}
+        </p>
+        <Button
+          id={id}
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={props.disabled}
+          aria-describedby={`${id}-saved ${id}-variable ${props.describedBy}`}
+          onClick={props.onType}
+        >
+          Type it instead
+        </Button>
+      </div>
+      <p id={`${id}-variable`} className="harness-ui-secret-note">
+        Goes into <code>{input.key}</code>
+      </p>
     </div>
   )
 }

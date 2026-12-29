@@ -1349,7 +1349,8 @@ message box meet in the page, over two DOM events:
 
 - `iii:secret-card`, from the card up to its chat: `{ sessionId, names, state:
   "open", fill }` while it can take values, `{ sessionId, names, state: "saved" }`
-  once they are saved. `names` are its hidden fields. `fill(values)` puts a value
+  once they are saved. `names` are its hidden fields; once saved, the ones whose
+  value was in the card. `fill(values)` puts a value
   into a field the person hasn't touched, also in the place of one it put there
   before. Nothing leaves the card before Save. A card that the person opened for
   a failed command doesn't ask: there they type or paste the value themselves.
@@ -1363,6 +1364,14 @@ side that doesn't know an event leaves the fields empty.
 
 `ui/src/ask/secret/kept-keys.json` is what both sides are tested against. It has
 the events, what they carry, and an example of every kind of key both know.
+
+A hidden field that has the name of a secret the person has saved offers it. The
+card asks `secrets::list` and keeps only the name and the store. Two presses hand
+it over: one puts the name into the field, and Save sends that name (`from` in
+`secrets::once::set`), never a value. A line right above Save says so. A `secrets`
+worker that can't do that (no `once_from` in its list) offers nothing, a secret
+that a worker made for itself isn't offered, and a card that the person opened
+for a failed command offers none.
 
 **Opened by the person.** An agent may stop at a failed command instead of asking.
 `harness::ask::secret-for { session_id, function_call_id }` opens the card for a

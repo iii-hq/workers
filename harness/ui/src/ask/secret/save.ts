@@ -31,6 +31,7 @@ export type SaveResult =
 const ASK_AGAIN_MS = 3000
 const NOT_ARRIVED = 'It did not arrive. Try again.'
 export const NOT_SAVED = 'What you typed was not saved.'
+export const NOT_HANDED = 'Your saved secret was not handed over.'
 
 const failed = (code: string | undefined): SaveResult => ({ kind: 'failed', text: failureText(code) })
 
@@ -45,6 +46,8 @@ export async function saveForOnce(
     unsure: () => void
     /** An earlier try whose reply was lost, and that had not arrived when asked. */
     triedBefore: boolean
+    /** What the person hears of theirs when another window's answer counted. */
+    lost: string
   },
 ): Promise<SaveResult> {
   let code: string | undefined
@@ -77,7 +80,7 @@ export async function saveForOnce(
         kind: 'saved',
         note: card.triedBefore
           ? 'A value had already arrived, from an earlier try or another window. That one counts, not this one.'
-          : `Already answered. ${NOT_SAVED}`,
+          : `Already answered. ${card.lost}`,
       }
     case 'expired':
     case 'forgotten':

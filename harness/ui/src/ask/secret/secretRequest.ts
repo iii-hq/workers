@@ -22,7 +22,7 @@
  * SOFTWARE.
  */
 
-import type { SecretAsk, SecretValues } from '../../lib/secret-ask'
+import type { SavedSecret, SecretAsk, SecretValues } from '../../lib/secret-ask'
 
 /** The http(s) page a secret card may open, or null for anything else. */
 export function secretRequestPageUrl(value: string): URL | null {
@@ -143,13 +143,20 @@ export function secretRequestReasonParts(item: Pick<SecretAsk, 'url' | 'reason'>
 export const secretRequestValue = (values: Readonly<Record<string, string>>, key: string) =>
   Object.hasOwn(values, key) ? (values[key] ?? '') : ''
 
-/** Null until every required input (and at least one) has a value. Values go as typed. */
+/** Null until every required input (and at least one) has a value. Values go as typed; of a
+ *  saved secret the person chose, only its name goes. */
 export function secretRequestAnswerInput(
   item: Pick<SecretAsk, 'fields'>,
   values: Readonly<Record<string, string>>,
+  chosen: ReadonlyMap<string, SavedSecret> = new Map(),
 ): SecretValues | null {
   const entries: Array<SecretValues[number]> = []
   for (const input of secretRequestInputs(item)) {
+    const saved = chosen.get(input.key)
+    if (saved !== undefined) {
+      entries.push({ name: input.key, from: { name: saved.name, store: saved.store } })
+      continue
+    }
     const value = secretRequestValue(values, input.key)
     if (value.trim().length > 0) entries.push({ name: input.key, value, ...(input.secret ? {} : { open: true }) })
     else if (!input.optional) return null

@@ -349,3 +349,36 @@ export async function storeKey(
     { timeoutMs: 20_000 },
   )
 }
+
+/** A saved secret that a worker read once, because the person chose it. */
+export interface HandedOut {
+  name: string
+  ref: string
+  worker: string
+  /** ISO time, always of the same form, so text order is time order. */
+  at: string
+}
+
+export function readHandedOut(value: unknown): HandedOut | null {
+  const { name, ref, worker, at } = (value ?? {}) as Record<string, unknown>
+  return typeof name === 'string' &&
+    typeof ref === 'string' &&
+    typeof worker === 'string' &&
+    typeof at === 'string'
+    ? { name, ref, worker, at }
+    : null
+}
+
+/** For each saved secret, the last ten times it went to a worker once, the newest
+ *  first. Rejects
+ *  where the secrets worker is away or from before it could do that. */
+export async function handedOutSecrets(): Promise<HandedOut[]> {
+  const client = await getIiiClient()
+  const reply = await client.call<{ handed_out?: unknown[] }>(
+    'secrets::once::handed-out',
+    {},
+  )
+  return (reply.handed_out ?? [])
+    .map(readHandedOut)
+    .filter((each) => each !== null)
+}

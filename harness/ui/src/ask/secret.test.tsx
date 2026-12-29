@@ -99,6 +99,8 @@ function world(secret: Payload = {}) {
         if (once.has(input.request_id) || forgotten.has(input.request_id)) throw new WireError('ONCE_EXISTS')
         once.set(input.request_id, input)
         return { refs: {}, expires_at: NOW + 3_600_000 }
+      case 'secrets::list':
+        return { secrets: [] }
       case 'session::get':
         return { meta: { session_id: 's1', title: 'Release day', harness: at.harness } }
       case 'harness::harnesses::list':
@@ -1289,6 +1291,21 @@ describe('a key the person kept out of the message', () => {
     expect(card.text()).toBe('Shop login · not answered in time')
   })
 
+  it('nor after a save that failed', async () => {
+    const at = world()
+    const card = await open(at)
+    holds(card, { NPM_TOKEN: KEY })
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    at.on['secrets::once::set'] = () => {
+      throw new WireError('ONCE_FULL')
+    }
+    await card.press('Save')
+    expect(card.text()).toContain('Too many secrets')
+    at.entry.state = 'answered'
+    await at.announce()
+    expect(card.text()).toBe('npm token · saved for this command, once')
+  })
+
   it('takes a corrected value for what it was given, not for what the person typed', async () => {
     const kept: Record<string, string> = { NPM_TOKEN: 'mistyped' }
     const { card } = await openLate(world(), kept)
@@ -1357,4 +1374,256 @@ const made = (text: string) =>
   text.replace(/\{(\w+):(\d+)\}/g, (_, kind, count) => (MADE[kind] ?? '').repeat(16).slice(0, Number(count)))
 it.each(AGREED.keys.map(([text, name]) => [made(text ?? ''), name]))('knows a key by its shape: %s', (text, name) => {
   expect(detectPastedSecret(text ?? '')?.name ?? null).toBe(name)
+})
+
+describe('a secret the person has saved', () => {
+  const SAVED = {
+    name: 'NPM_TOKEN',
+    ref: 'secret://NPM_TOKEN',
+    store: 'vault',
+    consumers: ['github'],
+    hint: `npm_${MARKER}`,
+    fingerprint: MARKER,
+  }
+  const having = (secrets: Payload[], change: Payload = {}, reply: Payload = { once_from: true }) => {
+    const at = world(change)
+    at.on['secrets::list'] = () => ({ secrets, ...reply })
+    return at
+  }
+  const USE = 'Use the saved NPM_TOKEN'
+  const HANDS = 'This hands your saved NPM_TOKEN to the command above, once.'
+
+  it('is offered by its name, takes two presses, and only its name is sent', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    expect(card.text()).toContain(`${USE} (encrypted in iii)`)
+    expect(card.box.innerHTML).not.toContain(MARKER)
+    expect(card.text()).not.toContain('This hands')
+    expect(card.button('Save')?.disabled).toBe(true)
+
+    await card.press(USE)
+    expect(at.sent('secrets::once::set')).toEqual([])
+    expect(card.box.querySelector('input, textarea')).toBeNull()
+    const hands = [...card.box.querySelectorAll('p')].find((each) => each.textContent === HANDS) as HTMLElement
+    expect(hands.nextElementSibling?.contains(card.button('Save') as Node)).toBe(true)
+    expect(card.button('Save')?.getAttribute('aria-describedby')).toBe(hands.id)
+    expect(document.activeElement).toBe(card.button('Type it instead'))
+
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')).toMatchObject([
+      {
+        reader: 'ide',
+        fields: [
+          {
+            name: 'NPM_TOKEN',
+            from: { name: 'NPM_TOKEN', store: 'vault' },
+            for: { ...COMMAND, var: 'NPM_TOKEN' },
+          },
+        ],
+      },
+    ])
+    expect(at.sent('secrets::once::set')[0].fields[0]).not.toHaveProperty('value')
+    expect(at.entry.state).toBe('answered')
+  })
+
+  it('can be typed instead, before Save', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    await card.press(USE)
+    await card.press('Type it instead')
+    expect(card.text()).not.toContain('This hands')
+    expect(document.activeElement).toBe(card.field())
+    await card.type(MARKER)
+    expect(card.button(USE)).toBeUndefined()
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields[0]).toMatchObject({ value: MARKER })
+    expect(at.sent('secrets::once::set')[0].fields[0]).not.toHaveProperty('from')
+  })
+
+  // Prevents: a script that prints a name and so picks which of the person's keys stands ready.
+  it('is not offered on a card for a command that failed, and nothing kept is filled in there', async () => {
+    const at = having([SAVED], { for_call: 'call-1' })
+    const card = await open(at)
+    expect(card.text()).toContain('A command says that it lacks a secret')
+    expect(card.button(USE)).toBeUndefined()
+    expect(at.sent('secrets::list')).toEqual([])
+    const asked = vi.fn()
+    card.section.addEventListener(SECRET_CARD_EVENT, asked)
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(asked).not.toHaveBeenCalled()
+    await card.type(MARKER)
+    await card.press('Save')
+    expect(at.entry.state).toBe('answered')
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it('is offered only if it is the person’s, set, and the store can hand it out', async () => {
+    for (const at of [
+      having([{ ...SAVED, name: 'OTHER_TOKEN' }]),
+      having([{ ...SAVED, name: 'npm_token' }]),
+      having([{ ...SAVED, created_by: 'github' }]),
+      having([{ ...SAVED, store: 'env' }]),
+      having([SAVED], {}, {}),
+    ]) {
+      const card = await open(at)
+      expect(card.button(USE)).toBeUndefined()
+      expect(card.field()).not.toBeNull()
+    }
+    const failing = world()
+    failing.on['secrets::list'] = () => {
+      throw new WireError('KEY_MISMATCH')
+    }
+    const card = await open(failing)
+    expect(card.button(USE)).toBeUndefined()
+    expect(card.text()).not.toContain(MARKER)
+  })
+
+  it('says where it is kept', async () => {
+    const env = await open(having([{ ...SAVED, store: 'env', location: '/work/app/.env.staging' }]))
+    expect(env.text()).toContain(`${USE} (in .env.staging)`)
+    expect(env.text()).not.toContain('/work/app/.env')
+    const variable = await open(having([{ ...SAVED, store: 'env', location: 'secrets worker environment' }]))
+    expect(variable.text()).toContain(`${USE} (in the secrets worker's environment)`)
+    const kept = await open(having([{ ...SAVED, backend: 'onepassword' }]))
+    expect(kept.text()).toContain(`${USE} (in 1Password)`)
+  })
+
+  it('goes with what is typed beside it, and never into a field that is not hidden', async () => {
+    const at = having(
+      [
+        { ...SAVED, name: 'SHOP_USER' },
+        { ...SAVED, name: 'SHOP_PASSWORD' },
+      ],
+      { fields: LOGIN },
+    )
+    const card = await open(at)
+    expect(card.button('Use the saved SHOP_USER')).toBeUndefined()
+    await card.type('mira', 'User name')
+    await card.press('Use the saved SHOP_PASSWORD')
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields).toMatchObject([
+      { name: 'SHOP_USER', value: 'mira', open: true },
+      { name: 'SHOP_PASSWORD', from: { name: 'SHOP_PASSWORD', store: 'vault' } },
+    ])
+  })
+
+  it('stays chosen when it could not be saved, and says when it is gone', async () => {
+    const at = having([SAVED])
+    at.on['secrets::once::set'] = () => {
+      throw new WireError('SECRET_NOT_FOUND')
+    }
+    const card = await open(at)
+    await card.press(USE)
+    await card.press('Save')
+    expect(card.text()).toContain("A saved secret you chose isn't there any more. Type it instead.")
+    expect(card.text()).toContain(HANDS)
+    expect(at.entry.state).toBe('open')
+    // Gone from the list too, so it isn't offered again.
+    at.on['secrets::list'] = () => ({ secrets: [], once_from: true })
+    await card.press('Save')
+    await card.press('Type it instead')
+    expect(card.button(USE)).toBeUndefined()
+    expect(card.field()).not.toBeNull()
+  })
+
+  // Prevents: a key pasted or kept that takes the place of the chosen one unseen.
+  it('is not replaced by a key that is pasted or kept meanwhile', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    await card.press(USE)
+    const event = await paste(card.composer, KEY)
+    expect(event.defaultPrevented).toBe(false)
+    card.section.addEventListener(SECRET_CARD_EVENT, (each) =>
+      (each as CustomEvent).detail.fill?.({ NPM_TOKEN: MARKER }),
+    )
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.text()).toContain(HANDS)
+    expect(card.text()).not.toContain('kept out of this chat')
+    // The chat forgets the key it kept only if that one went.
+    const states: string[] = []
+    card.section.addEventListener(SECRET_CARD_EVENT, (each) => states.push((each as CustomEvent).detail.state))
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields[0]).not.toHaveProperty('value')
+    expect(states).toEqual([])
+  })
+
+  // Prevents: a click on the words that undoes the choice.
+  it('stays chosen when the words above it are clicked', async () => {
+    const card = await open(having([SAVED]))
+    await card.press(USE)
+    expect(card.box.querySelector('label')).toBeNull()
+    const words = [...card.box.querySelectorAll('blockquote *')].find((each) => each.textContent === 'npm token')
+    await act(async () => (words as HTMLElement).click())
+    expect(card.text()).toContain(HANDS)
+  })
+
+  it('says that it was not handed over when another window answered first', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    await card.press(USE)
+    at.once.set(SECRET.request_id, {})
+    await card.press('Save')
+    expect(card.text()).toContain('Already answered. Your saved secret was not handed over.')
+    expect(card.text()).not.toContain('What you typed')
+
+    const other = having([SAVED])
+    const late = await open(other)
+    await late.press(USE)
+    other.entry.state = 'answered'
+    await other.announce()
+    expect(late.text()).toContain('Already answered. Your saved secret was not handed over.')
+  })
+
+  // Prevents: "was not handed over" about one that was.
+  it('never says that it did not go when only the reply was lost', async () => {
+    for (const choose of [true, false]) {
+      const at = having([SAVED])
+      const card = await open(at)
+      if (choose) await card.press(USE)
+      else await card.type(MARKER)
+      at.on['secrets::once::set'] = (_input, next) => {
+        next()
+        throw new WireError('TIMEOUT')
+      }
+      at.on['secrets::once::status'] = () => {
+        throw new WireError('TIMEOUT')
+      }
+      await card.press('Save')
+      delete at.on['secrets::once::status']
+      // The card looks again by itself, before the save has asked.
+      await act(async () => at.connection.set('reconnecting'))
+      await act(async () => at.connection.set('connected'))
+      await wait(0)
+      await wait(20_000)
+      expect(at.entry.state).toBe('answered')
+      expect(card.text()).toContain('saved for this command, once')
+      expect(card.text()).not.toMatch(/was not (saved|handed over)/)
+    }
+  })
+
+  it('is still offered after secrets was away for a moment', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    await card.press(USE)
+    for (const id of ['secrets::once::set', 'secrets::list'])
+      at.on[id] = () => {
+        throw new WireError('KEY_UNAVAILABLE')
+      }
+    await card.press('Save')
+    await card.press('Type it instead')
+    expect(card.button(USE)).toBeDefined()
+  })
+
+  it('does not say what Save does while there is no Save', async () => {
+    const at = having([SAVED])
+    const card = await open(at)
+    await card.press(USE)
+    at.on['secrets::once::status'] = () => {
+      throw new WireError('function_not_found')
+    }
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+    await wait(0)
+    expect(card.button('Save')).toBeUndefined()
+    expect(card.text()).not.toContain('This hands')
+  })
 })

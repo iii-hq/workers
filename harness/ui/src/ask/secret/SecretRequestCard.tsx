@@ -25,10 +25,12 @@ import {
   failureText,
   MAX_VALUE_BYTES,
   onceState,
+  type SavedSecret,
   type SecretAsk,
   type SecretAskView,
   type SecretCommand,
   type SecretTarget,
+  savedSecrets,
   secretOfEntry,
   secretTarget,
 } from '../../lib/secret-ask'
@@ -45,10 +47,11 @@ import {
   SecretRequestFrame,
   SecretRequestHeader,
   SecretRequestReason,
+  SecretRequestSaved,
   useSecretRequestFilesStayOut,
   useSecretRequestPasteTarget,
 } from './SecretRequestParts'
-import { NOT_SAVED, type OverState, saveForOnce } from './save'
+import { NOT_HANDED, NOT_SAVED, type OverState, saveForOnce } from './save'
 import {
   type SecretRequestInput,
   secretRequestAnswerInput,
@@ -99,8 +102,9 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
   /** What the card showed when it refused a file while no form stood here to say so. */
   const [refusedAt, setRefusedAt] = useState('')
   const form = useRef<FileTaker>(null)
-  /** Whether the form holds text that surely wasn't saved, never which. */
-  const [typed, setTyped] = useState(false)
+  /** What the person hears if the card closes over what the form holds: '' while
+   *  it holds nothing of theirs. Never what it holds. */
+  const [lost, setLost] = useState('')
   const [blocked, setBlocked] = useState<Blocked>('loading')
   /** What the harness answered for this card, and when its time is up here. */
   const [target, setTarget] = useState<(SecretTarget & { until?: number }) | null>(null)
@@ -203,13 +207,11 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     fill: (text) => form.current?.fill(text) ?? false,
   })
 
-  const said = [note || (typed ? NOT_SAVED : ''), takesFiles && refusedAt === stage ? noFile(false) : '']
-    .filter(Boolean)
-    .join(' ')
+  const said = [note || lost, takesFiles && refusedAt === stage ? noFile(false) : ''].filter(Boolean).join(' ')
   let content: ReactNode
   if (closed !== null) {
     const answered = entry?.state === 'answered'
-    const first = answered && typed && !note ? `Already answered. ${NOT_SAVED}` : said
+    const first = answered && lost && !note ? `Already answered. ${lost}` : said
     content = <Line icon={answered ? Check : Minus} label={item?.label} text={closed} note={first} />
   } else if (inCopy) {
     content = <Line icon={Lock} label={item?.label} text="answer it in the chat that asked" note={said} />
@@ -250,14 +252,14 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
           setBlocked('loading')
           setTarget(null)
         }}
-        onTyped={setTyped}
+        onLost={setLost}
         onSaved={(why) => {
           setNote(why ?? '')
-          setTyped(false)
+          setLost('')
           setSaved(true)
         }}
         onDeclined={(next) => {
-          setTyped(false)
+          setLost('')
           if (isEntry(next)) acceptEntry(next)
           else void read()
         }}
@@ -277,6 +279,10 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     </div>
   )
 }
+
+/** What didn't go, if nothing did. */
+const wasLost = (typed: boolean, chosen: boolean) =>
+  [typed && NOT_SAVED, chosen && NOT_HANDED].filter(Boolean).join(' ')
 
 function isEntry(value: unknown): value is AskEntry {
   return typeof value === 'object' && value !== null && typeof (value as { state?: unknown }).state === 'string'
@@ -322,7 +328,7 @@ function PendingSecretRequestForm(props: {
   readonly blocked: Blocked
   readonly connected: boolean
   readonly onRetry: () => void
-  readonly onTyped: (typed: boolean) => void
+  readonly onLost: (lost: string) => void
   readonly onSaved: (note?: string) => void
   readonly onDeclined: (entry: unknown) => void
   readonly onOver: (state: OverState) => void
@@ -339,6 +345,7 @@ function PendingSecretRequestForm(props: {
   const goesToId = useId()
   const errorId = useId()
   const fileId = useId()
+  const handsId = useId()
   const inputs = secretRequestInputs(item)
   // A lone field is labelled by what the card asks for, unless it has a label of its own.
   const multiple = item.fields.length > 1 || item.fields[0].label !== item.label || item.fields[0].optional
@@ -348,6 +355,9 @@ function PendingSecretRequestForm(props: {
   const [fileRefused, setFileRefused] = useState(false)
   /** The fields the chat filled in, by name, until the person changes one. */
   const [filledIn, setFilledIn] = useState<readonly string[]>([])
+  /** Saved secrets that a field has the name of, and the ones the person chose. By field. */
+  const [offered, setOffered] = useState<ReadonlyMap<string, SavedSecret>>(new Map())
+  const [chosen, setChosen] = useState<ReadonlyMap<string, SavedSecret>>(new Map())
   // New fields for each try: hidden again, and with nothing to undo.
   const [round, setRound] = useState(0)
   // Enter and click can both submit before a render.
@@ -375,7 +385,7 @@ function PendingSecretRequestForm(props: {
   }, [iii, sessionId])
 
   const inputId = (index: number) => `${formId}-${index}`
-  const answer = secretRequestAnswerInput(item, values)
+  const answer = secretRequestAnswerInput(item, values, chosen)
   const tooLong = inputs.find(
     (input) => new TextEncoder().encode(secretRequestValue(values, input.key)).length > MAX_VALUE_BYTES,
   )
@@ -388,21 +398,24 @@ function PendingSecretRequestForm(props: {
   const describedBy = [askerId, reasonId, commandId, goesToId, ...(alert === null ? [] : [errorId])].join(' ')
   const canSave = connected && blocked === null && answer !== null && !tooLong
 
-  const typedHere = () => Object.entries(values).some(([name, value]) => value !== '' && !filledIn.includes(name))
-  const change = (next: Readonly<Record<string, string>>) => {
+  const change = (next: Readonly<Record<string, string>>, picked = chosen, filled: readonly string[] = []) => {
     setError(null)
     setFileRefused(false)
-    setFilledIn([])
+    setFilledIn(filled)
     setValues(next)
+    setChosen(picked)
+    // "What you typed" is only what the person typed here.
+    const typed = Object.entries(next).some(([name, value]) => value !== '' && !filled.includes(name))
     // Not after a try whose reply was lost: that one may still have counted.
-    if (!triedBefore.current) props.onTyped(Object.values(next).some((value) => value !== ''))
+    if (!triedBefore.current) props.onLost(wasLost(typed, picked.size > 0))
   }
 
+  const isEmpty = (input: SecretRequestInput) => !chosen.has(input.key) && !secretRequestValue(values, input.key).trim()
   const formRef = useRef<HTMLFormElement>(null)
   const focusInput = (index: number) => formRef.current?.ownerDocument.getElementById(inputId(index))?.focus()
   const fill = (index: number, value: string) => {
     const input = inputs[index]
-    if (inFlight.current || blocked !== null || !input) return false
+    if (inFlight.current || blocked !== null || !input || chosen.has(input.key)) return false
     flushSync(() => change({ ...values, [input.key]: value }))
     focusInput(index)
     return true
@@ -423,28 +436,52 @@ function PendingSecretRequestForm(props: {
           const value = secretRequestValue(kept, name)
           const before = given.current.get(name)
           const now = secretRequestValue(values, name)
-          return value !== '' && value !== before && (now === '' || now === before)
+          return value !== '' && value !== before && !chosen.has(name) && (now === '' || now === before)
         })
         if (fills.length === 0 || inFlight.current) return
         for (const name of fills) given.current.set(name, secretRequestValue(kept, name))
-        change({ ...values, ...Object.fromEntries(fills.map((name) => [name, secretRequestValue(kept, name)])) })
-        setFilledIn([...new Set([...filledIn, ...fills])])
-        // "What you typed" is only what the person typed here.
-        if (!triedBefore.current) props.onTyped(typedHere())
+        const next = { ...values, ...Object.fromEntries(fills.map((name) => [name, secretRequestValue(kept, name)])) }
+        change(next, chosen, [...new Set([...filledIn, ...fills])])
       },
     }),
   )
   // On a card for a command that failed, a program's output chose the names. It
   // must not choose which of the person's keys stands ready for it.
-  const takesKept = blocked === null && !item.forFailedCall
+  const takesValues = blocked === null && !item.forFailedCall
+  const wanted = names.join()
+  /** Counts the reads: after a save that failed, one of them may be gone. */
+  const [reads, setReads] = useState(0)
   useEffect(() => {
-    if (!takesKept) return
+    if (!takesValues || wanted === '') return
+    let live = true
+    void savedSecrets(iii, wanted.split(',')).then((next) => {
+      // No answer says nothing about what is there.
+      if (live && next !== null) setOffered(next)
+    })
+    return () => {
+      live = false
+    }
+  }, [takesValues, iii, wanted, reads])
+  /** Two presses, never one: this only puts the name into the field. */
+  const choose = (index: number, saved: SavedSecret | null) => {
+    const { key } = inputs[index]
+    if (inFlight.current) return
+    const next = new Map(chosen)
+    if (saved === null) next.delete(key)
+    else next.set(key, saved)
+    flushSync(() => change({ ...values, [key]: '' }, next, filledIn))
+    focusInput(index)
+  }
+  useEffect(() => {
+    if (!takesValues) return
     askChat()
     return onKeptKeys(formRef.current, () => askChat())
-  }, [takesKept])
+  }, [takesValues])
   useSecretRequestPasteTarget(formRef, (value) =>
     fill(
-      inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim()),
+      inputs.findIndex(
+        (input) => input.secret && !chosen.has(input.key) && !secretRequestValue(values, input.key).trim(),
+      ),
       value,
     ),
   )
@@ -453,7 +490,7 @@ function PendingSecretRequestForm(props: {
     fill: (text) => {
       const active = formRef.current?.ownerDocument.activeElement as HTMLInputElement | HTMLTextAreaElement | null
       const at = inputs.findIndex((_, index) => inputId(index) === active?.id)
-      const index = at < 0 ? inputs.findIndex((input) => !secretRequestValue(values, input.key).trim()) : at
+      const index = at < 0 ? inputs.findIndex(isEmpty) : at
       const held = index < 0 ? '' : secretRequestValue(values, inputs[index].key)
       // Where the caret stands, unless the field shows something else than it holds.
       const whole = at < 0 || active?.value !== held
@@ -501,21 +538,28 @@ function PendingSecretRequestForm(props: {
     event.preventDefault()
     if (!canSave || answer === null || target === null) return
     void attempt('Saving…', async () => {
+      const lost = wasLost(
+        answer.some((each) => 'value' in each && !filledIn.includes(each.name)),
+        chosen.size > 0,
+      )
       // From here on it may have arrived, whatever this page hears of it.
-      const typed = typedHere()
-      props.onTyped(false)
+      props.onLost('')
       const result = await saveForOnce(iii, target, answer, {
         open: () => alive.current,
         unsure: () => setSubmitting('Not sure it arrived. Asking the secrets worker…'),
         triedBefore: triedBefore.current,
+        lost,
       })
       if (result.kind !== 'saved') {
         if (result.unsure) triedBefore.current = true
-        if (!triedBefore.current) props.onTyped(typed)
+        if (!triedBefore.current) props.onLost(lost)
       }
       switch (result.kind) {
         case 'saved':
-          if (takesKept) tellChat(formRef.current, { sessionId, names, state: 'saved' })
+          // Of the keys it kept, the chat forgets the ones that went from here.
+          if (takesValues) {
+            tellChat(formRef.current, { sessionId, names: names.filter((name) => !chosen.has(name)), state: 'saved' })
+          }
           props.onSaved(result.note)
           return { done: true }
         case 'over':
@@ -524,6 +568,7 @@ function PendingSecretRequestForm(props: {
         case 'left':
           return { done: true }
         case 'failed':
+          setReads((count) => count + 1)
           props.onDoubt()
           return { done: false, text: result.text }
       }
@@ -537,24 +582,47 @@ function PendingSecretRequestForm(props: {
         return { done: true }
       } catch {
         props.onDoubt()
-        return { done: false, text: `${item.forFailedCall ? "The card couldn't be closed." : "The agent couldn't be told."} Try again.` }
+        return {
+          done: false,
+          text: `${item.forFailedCall ? "The card couldn't be closed." : "The agent couldn't be told."} Try again.`,
+        }
       }
     })
 
   const busy = submitting !== ''
-  const field = (input: SecretRequestInput, index: number) => (
-    <SecretRequestField
-      key={`${round}:${input.key}`}
-      id={inputId(index)}
-      input={input}
-      label={multiple ? input.label : undefined}
-      value={secretRequestValue(values, input.key)}
-      disabled={busy}
-      invalid={error !== null}
-      describedBy={describedBy}
-      onChange={(value) => change({ ...values, [input.key]: value })}
-    />
-  )
+  const field = (input: SecretRequestInput, index: number) => {
+    const saved = chosen.get(input.key)
+    if (saved !== undefined) {
+      return (
+        <SecretRequestSaved
+          key={input.key}
+          id={inputId(index)}
+          input={input}
+          label={multiple ? input.label : undefined}
+          saved={saved}
+          disabled={busy}
+          describedBy={describedBy}
+          onType={() => choose(index, null)}
+        />
+      )
+    }
+    const offer = input.secret && isEmpty(input) ? offered.get(input.key) : undefined
+    return (
+      <SecretRequestField
+        key={`${round}:${input.key}`}
+        offer={offer}
+        onChoose={() => offer && choose(index, offer)}
+        id={inputId(index)}
+        input={input}
+        label={multiple ? input.label : undefined}
+        value={secretRequestValue(values, input.key)}
+        disabled={busy}
+        invalid={error !== null}
+        describedBy={describedBy}
+        onChange={(value) => change({ ...values, [input.key]: value })}
+      />
+    )
+  }
 
   return (
     <SecretRequestFrame
@@ -570,7 +638,7 @@ function PendingSecretRequestForm(props: {
         if (event.target.closest('input, textarea, button, label, a, pre')) return
         const ownerDocument = event.currentTarget.ownerDocument
         if (ownerDocument.defaultView?.getSelection()?.isCollapsed === false) return
-        const empty = inputs.findIndex((input) => !secretRequestValue(values, input.key).trim())
+        const empty = inputs.findIndex(isEmpty)
         focusInput(Math.max(empty, 0))
       }}
     >
@@ -581,7 +649,8 @@ function PendingSecretRequestForm(props: {
         <SecretRequestReason
           id={reasonId}
           item={item}
-          labelFor={multiple || blocked !== null ? undefined : inputId(0)}
+          // Not for a chosen one: a click on the words would press its button.
+          labelFor={multiple || blocked !== null || chosen.size > 0 ? undefined : inputId(0)}
         />
         <CommandBlock id={commandId} command={target?.command} />
         {/* The hour is `ONCE_SECONDS`. Both halves stand for every command: none is known to be safe. */}
@@ -600,6 +669,18 @@ function PendingSecretRequestForm(props: {
         )}
         {alert === null ? null : <SecretRequestAlert id={errorId}>{alert}</SecretRequestAlert>}
         {fileRefused ? <SecretRequestAlert id={fileId}>{noFile(blocked === null && !busy)}</SecretRequestAlert> : null}
+        {chosen.size === 0 || blocked !== null ? null : (
+          <p id={handsId} role="status" className="harness-ui-secret-hands">
+            This hands your saved{' '}
+            {[...chosen.values()].map(({ name }, index) => (
+              <Fragment key={name}>
+                {index === 0 ? '' : index === chosen.size - 1 ? ' and ' : ', '}
+                <code>{name}</code>
+              </Fragment>
+            ))}{' '}
+            to the command above, once.
+          </p>
+        )}
         <div className="harness-ui-secret-foot">
           <p role="status" className="harness-ui-secret-note">
             {submitting || (connected ? '' : 'Not connected. You can save once it is again.')}
@@ -614,7 +695,13 @@ function PendingSecretRequestForm(props: {
                 Try again
               </Button>
             ) : (
-              <Button type="submit" size="sm" variant="primary" disabled={busy || !canSave}>
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={busy || !canSave}
+                aria-describedby={chosen.size === 0 ? undefined : handsId}
+              >
                 Save
               </Button>
             )}

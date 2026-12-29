@@ -183,8 +183,51 @@ export function answerSecretAsk(iii: SecretIii, ids: SecretAskView, saved: boole
   )
 }
 
-/** One value per field name, as typed; `open` for one that wasn't hidden. */
-export type SecretValues = ReadonlyArray<{ name: string; value: string; open?: true }>
+/** A secret the person has saved: its name and where it is. */
+export interface SavedSecret {
+  name: string
+  store: 'vault' | 'env'
+  /** Where it is, for the person to read. */
+  place: string
+}
+
+/** One value per field name, as typed; `open` for one that wasn't hidden.
+ *  `from`: the saved secret `secrets` takes the value from. */
+export type SecretValues = ReadonlyArray<
+  { name: string; value: string; open?: true } | { name: string; from: Pick<SavedSecret, 'name' | 'store'> }
+>
+
+const KEEPERS: Readonly<Record<string, string>> = { onepassword: '1Password' }
+
+/**
+ * The saved secrets that have one of `names`, by name. Only name and place are
+ * kept of what `secrets` answers. One a worker made for itself is not the
+ * person's to hand out, and a variable that isn't set has nothing to hand out.
+ * None where `secrets` can't hand out a saved one, `null` when it doesn't answer.
+ */
+export async function savedSecrets(iii: SecretIii, names: readonly string[]): Promise<Map<string, SavedSecret> | null> {
+  const found = new Map<string, SavedSecret>()
+  try {
+    const reply = await iii.call('secrets::list', {}, { timeoutMs: READ_TIMEOUT_MS })
+    if (!isRecord(reply) || reply.once_from !== true || !Array.isArray(reply.secrets)) return found
+    for (const each of reply.secrets) {
+      if (!isRecord(each) || !isText(each.name) || !names.includes(each.name) || each.created_by != null) continue
+      const { name, store } = each
+      if (store === 'vault') {
+        const keeper = isText(each.backend) ? (KEEPERS[each.backend] ?? each.backend) : null
+        found.set(name, { name, store, place: keeper === null ? 'encrypted in iii' : `in ${keeper}` })
+      } else if (store === 'env' && isText(each.location) && !found.has(name)) {
+        // A path, or the words "secrets worker environment".
+        const file = /[\\/]/.test(each.location) ? each.location.split(/[\\/]/).pop() : undefined
+        found.set(name, { name, store, place: file ? `in ${file}` : "in the secrets worker's environment" })
+      }
+    }
+  } catch {
+    // Then the person types it, as without this.
+    return null
+  }
+  return found
+}
 
 export async function saveOnce(iii: SecretIii, target: SecretTarget, fields: SecretValues): Promise<void> {
   await iii.call(
@@ -247,6 +290,7 @@ const FAILURES: Readonly<Record<string, string>> = {
   KEY_UNAVAILABLE: "The secrets worker can't open its store. Check it in Settings.",
   KEY_MISMATCH: "The secrets worker can't open its store. Check it in Settings.",
   SECRET_FORBIDDEN: "This page isn't allowed to save secrets.",
+  SECRET_NOT_FOUND: "A saved secret you chose isn't there any more. Type it instead.",
   function_not_found: "The secrets worker isn't running, or it's too old for this.",
 }
 
