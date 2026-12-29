@@ -209,7 +209,11 @@ async fn a_clone_goes_to_no_host_that_is_not_named() {
     assert_eq!(refused.code, "S210");
     assert!(refused.message.contains("git.test"), "{}", refused.message);
 
-    w.person("[url \"https://hunter2.test/\"]\n\tinsteadOf = https://git.test/\n");
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = elsewhere.local_addr().unwrap().port();
+    w.person(&format!(
+        "[url \"https://127.0.0.1:{port}/hunter2/\"]\n\tinsteadOf = https://git.test/\n"
+    ));
     let started = w.clones.start(w.ask("web"), only("git.test")).await;
     let id = started.unwrap().clone.id;
     let why = w.ended(&id).await.failure.unwrap();
@@ -221,6 +225,10 @@ async fn a_clone_goes_to_no_host_that_is_not_named() {
     );
     assert!(!why.message.contains("hunter2"), "{}", why.message);
     assert!(w.in_projects().is_empty());
+    // Not one byte: nobody even knocked there.
+    elsewhere.set_nonblocking(true).unwrap();
+    let knocked = elsewhere.accept().unwrap_err();
+    assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
 
     let again = w.clones.retry(&id, only("github.com")).await;
     assert_eq!(again.unwrap_err().code, "S210");
