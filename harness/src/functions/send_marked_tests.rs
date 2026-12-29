@@ -411,3 +411,56 @@ async fn the_mark_is_stored_before_the_message_leaves_the_queue() {
     let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
     assert_eq!(rows.unwrap().len(), 1);
 }
+
+/// Prevents: a harness that dies right after it took a rule's notification in,
+/// and then runs the turn's next call without asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_the_turn_still_asks_before_a_call() {
+    for at_most in [ASKS, None] {
+        let stack = Stack::new().await;
+        let mut turn = ended(&stack, None).await;
+        turn.status = TurnStatus::Running;
+        turn.options.functions = Some(serde_json::from_value(json!({ "allow": ["*"] })).unwrap());
+        put(&stack, &turn).await;
+        let fired = AgentMessage::user_text("[notification] it failed");
+        inject(
+            &stack.deps,
+            "s",
+            fired,
+            Some("e_1"),
+            None,
+            Held::To(at_most),
+        )
+        .await
+        .unwrap();
+        let session = stack.deps.session().await;
+        crate::turn_loop::drain_queued(&stack.deps, &session, "s")
+            .await
+            .unwrap();
+        // All another harness finds is what was stored.
+        let stored = stack.data.lock().unwrap().state.clone();
+        drop(stack);
+        let started_again = Stack::new().await;
+        started_again.data.lock().unwrap().state = stored;
+        let turn = now(&started_again).await;
+        let call = json!({ "command": "rm notes.md" });
+        let deps = &started_again.deps;
+        let judged = crate::limits::pre_call(
+            deps,
+            &turn,
+            1,
+            "fc_1",
+            "shell::exec",
+            "default",
+            &call,
+            None,
+            true,
+        )
+        .await;
+        let runs = matches!(
+            judged,
+            crate::hooks::runner::PreCallOutcome::Continue { .. }
+        );
+        assert_eq!(runs, at_most.is_none(), "{at_most:?}");
+    }
+}

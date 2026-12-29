@@ -151,3 +151,37 @@ async fn a_batch_leaves_the_words_out_of_the_record_too() {
         }
     }
 }
+
+/// Prevents: a delivery that drops the rule, or writes it into the event's own
+/// text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_brings_the_event_and_then_its_rule() {
+    let stack = Stack::new().await;
+    let mut turn = crate::types::turn::tests::record();
+    turn.session_id = "s1".into();
+    turn.status = crate::types::turn::TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    let binding: Binding = serde_json::from_value(json!({
+        "id": "sub_1", "created_at": 0, "owner": { "session_id": "s1" },
+        "source": { "function_id": "state::on-changed" }, "lifecycle": {},
+        "target": { "function_id": crate::functions::SEND_ID },
+        "dedup_key": { "rule": { "text": "every time it changes, say so", "how": "in one line" } },
+    }))
+    .unwrap();
+    crate::state::cas_binding(&stack.deps.iii, None, &binding, 1000)
+        .await
+        .unwrap();
+    let metadata = json!({ "__binding": "sub_1" });
+    let told = handle(&stack.deps, json!({ "n": 1 }), Some(metadata), None).await;
+    assert!(told.unwrap().delivered);
+    let entries = stack.appended("s1");
+    let told: Vec<&Value> = entries.iter().filter(|e| !e["message"].is_null()).collect();
+    assert_eq!(told.len(), 1, "{entries:?}");
+    let blocks = told[0]["message"]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks[0]["text"], r#"[notification] {"n":1}"#);
+    let rule = rule_text("every time it changes, say so", Some("in one line"));
+    assert_eq!(blocks[1]["text"], format!("\n{rule}"));
+}
