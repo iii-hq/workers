@@ -26,6 +26,7 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import {
   COMPACT_COMMAND,
+  FORK_COMMAND,
   fetchHarnessCommands,
   fuzzyFilterSlash,
   mergeSlashEntries,
@@ -52,6 +53,8 @@ interface SlashCommandsPluginProps {
   menuOpenRef?: React.RefObject<boolean>
   /** The composer card the menu aligns to. */
   frameRef?: RefObject<HTMLElement | null>
+  /** Offer `/fork`: a copy of this chat can go on in its harness. */
+  fork?: boolean
   /** Offer `/compact`; false when the chat's harness cannot compact (chat harnesses D10). */
   compact?: boolean
   /** The chat's harness: one other than iii lists its own commands instead of the skills. */
@@ -87,6 +90,7 @@ export function SlashCommandsPlugin({
   menuOpenRef,
   frameRef,
   compact = true,
+  fork = false,
   harness,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
@@ -135,11 +139,13 @@ export function SlashCommandsPlugin({
         mergeSlashEntries(
           dynamic ?? [],
           SLASH_COMMANDS.filter(
-            (entry) => compact || entry.command !== COMPACT_COMMAND,
+            ({ command }) =>
+              (compact || command !== COMPACT_COMMAND) &&
+              (fork || command !== FORK_COMMAND),
           ),
         ),
       ).map((entry) => new SlashCommandOption(entry)),
-    [query, dynamic, compact],
+    [query, dynamic, compact, fork],
   )
 
   /* What the menu lists, as its 14px title: the skills on iii, another

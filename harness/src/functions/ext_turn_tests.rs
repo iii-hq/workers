@@ -71,6 +71,8 @@ pub(crate) struct Data {
     /// `session::ensure` answer one listed here with its own row.
     pub(crate) own_sessions: bool,
     pub(crate) sessions: BTreeMap<String, Value>,
+    /// The paths that end at an entry off the active one, by that entry's id.
+    pub(crate) left_paths: BTreeMap<String, Vec<Value>>,
     /// `session::patch-meta` merges its `set`/`unset` into the session's row
     /// in `sessions`, else into `metadata`; unset, it is not registered.
     pub(crate) patch_meta: bool,
@@ -180,10 +182,10 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
-            "session::get" if self.gone => Ok(Value::Null),
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
             }
+            "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
                 let status = if self.working { "working" } else { "idle" };
                 let metadata = if self.metadata.is_null() {
@@ -254,7 +256,31 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut messages = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(leaf) = p["from_entry_id"].as_str() {
+                    match messages.iter().position(|e| e["entry_id"] == leaf) {
+                        Some(at) => messages.truncate(at + 1),
+                        None => {
+                            messages = self
+                                .left_paths
+                                .get(leaf)
+                                .cloned()
+                                .ok_or("session/entry_not_found: no such entry")?;
+                        }
+                    }
+                }
+                // As in session-manager, before `after_entry_id` is looked up.
+                if let Some(types) = p["custom_types"].as_array() {
+                    messages.retain(|e| {
+                        e["custom"].is_null() || types.contains(&e["custom"]["custom_type"])
+                    });
+                }
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = messages.iter().position(|e| e["entry_id"] == after);
+                    let at = at.ok_or("session/invalid_cursor: not on the requested path")?;
+                    messages.drain(..=at);
+                }
+                Ok(json!({ "messages": messages }))
             }
             "session::get-message" => Ok(self
                 .messages
@@ -966,6 +992,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         account_family: None,
         retry: false,
         compact: false,
+        fork: false,
         steer: false,
         said: false,
         effort: false,
@@ -1046,6 +1073,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
         instructions: None,
         limits: None,
         person: false,
@@ -1184,6 +1212,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
         instructions: None,
         limits: None,
         person: false,
@@ -2013,6 +2042,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
         instructions: None,
         limits: None,
         person: false,
@@ -3364,6 +3394,54 @@ async fn codex_turn(stack: &Stack) -> Vec<Value> {
     .await
     .unwrap();
     stack.calls("acp-codex::harness::turn")
+}
+
+// Prevents: a side chat that moves to another Codex account than it says it
+// runs on, because the default or its project's pin changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_side_chat_runs_on_the_account_of_its_lock() {
+    let metadata = json!({ "side_chat_of": "s_main" });
+    let (stack, _dir) = codex_harness(metadata, codex_accounts(json!("default"))).await;
+    let mut lock = json!({
+        "session_id": "s1", "parent_session_id": "s_main", "model": "",
+        "created_at_ms": 1, "source": "open",
+        "account": { "id": "studio", "source": "global", "family": "codex" },
+    });
+    let key = (crate::side_chat::LOCK_SCOPE.to_string(), "s1".to_string());
+    let set = |lock: &Value| {
+        let mut data = stack.data.lock().unwrap();
+        data.state.insert(key.clone(), lock.clone());
+    };
+    set(&lock);
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    assert_eq!(turns[0]["account"]["name"], "Studio");
+
+    // The account of another family isn't Codex's.
+    lock["account"]["family"] = Value::Null;
+    set(&lock);
+    let turn_id = turns[0]["turn_id"].clone();
+    let end = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    assert!(report(&stack.deps, report_req(end)).await.unwrap().ok);
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[1]["account"]["id"], "default");
+}
+
+// Prevents: a side chat that fails while its conversation runs on, because
+// the worker that holds the Codex accounts is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_side_chat_on_the_default_account_runs_without_the_accounts_owner() {
+    for (source, runs) in [("global", true), ("session", false)] {
+        let (stack, _dir) = codex_harness(json!({ "side_chat_of": "s_main" }), Value::Null).await;
+        let lock = json!({
+            "session_id": "s1", "parent_session_id": "s_main", "model": "",
+            "created_at_ms": 1, "source": "open",
+            "account": { "id": "studio", "source": source, "family": "codex" },
+        });
+        let key = (crate::side_chat::LOCK_SCOPE.to_string(), "s1".to_string());
+        stack.data.lock().unwrap().state.insert(key, lock);
+        assert_eq!(!codex_turn(&stack).await.is_empty(), runs, "{source}");
+    }
 }
 
 // Prevents: a Codex conversation that runs on the default account while it,

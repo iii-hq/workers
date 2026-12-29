@@ -341,6 +341,12 @@ rules:
   - '!harness::side-chat::close'
   - '!harness::side-chat::keep'
   - '!harness::side-chat::summarize'
+  # Forking a chat makes one that goes on with its rights: the person does
+  # it from the chat.
+  - '!harness::fork'
+  # Merging a fork puts its words into the chat it came from: the person
+  # does it from the fork's menu.
+  - '!harness::merge-fork'
   # The model that consults a conversation is the person's to choose, and what
   # is said in a voice talk is written by the voice worker alone.
   - '!harness::side-chat::consult'

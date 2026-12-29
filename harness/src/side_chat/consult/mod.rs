@@ -262,7 +262,7 @@ pub(super) async fn open(
     let session = deps.session().await;
     let entry_id = match req.entry_id.as_deref().map(str::trim) {
         Some(entry_id) if !entry_id.is_empty() => entry_id.to_string(),
-        _ => super::last_spoken_entry(&session, parent_id, None)
+        _ => super::last_spoken_entry(&session, parent_id, |_| false)
             .await?
             .ok_or_else(|| super::nothing_to_fork(parent_id))?,
     };

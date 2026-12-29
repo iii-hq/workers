@@ -352,6 +352,13 @@
   `<ns>::harness::options::get|set|reset|on-changed` are the person's, from the composer.
 
 ### Fixed
+- **A chat can be forked in every harness that can copy one.** `harness::fork`
+  copies a chat up to a finished reply into a chat of its own, which goes on
+  where the original was: the same instructions, model, effort, project and
+  folder. A copy of a sub-agent or a side chat is an ordinary chat; a side chat
+  about one decision, or one that consults a conversation in another harness,
+  can't be forked. Nothing is sent, and a copy that can't go on is deleted.
+  Agents can't call it.
 
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
@@ -372,6 +379,16 @@
   question is complete, and `open_asks` tells of the question. A refused turn held for a retry stays
   incomplete until it is retried, and so does a session with a message still queued. A turn that
   starts while the transcript is read makes that answer incomplete.
+- **A fork can be merged back into the chat it came from.** `harness::merge-fork
+  { session_id }`, internal and denied to agents, appends what the fork added
+  since it was forked, or since it was last merged, to the source as one
+  `model_notice` of kind `fork-merged`: at most 32,000 bytes of text, marked as
+  another conversation's words, which the source's next turn reads. No turn
+  starts, and the entry is no message, so memory, search and titles leave it
+  out. Refused as `merge_refused` with a `reason` while either chat works, when
+  the source is deleted, archived, read-only or runs in another harness, when
+  the fork is from before session-manager kept where it begins, and when there
+  is nothing new. `harness::handoff::render` keeps such an entry.
 - **A message sent right after a Stop is answered.** While the stopped turn still ended, the
   message joined its queue and the turn's end dropped it: the person saw it in the chat with
   nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so
@@ -632,6 +649,15 @@
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A conversation in Codex or another ACP agent has side chats.**
+  `harness::side-chat::open` refused them there. A harness that declares the
+  new `capabilities.fork`, and not `side_chats`, runs side chats of its
+  conversations itself, in a copy: its worker answers
+  `<namespace>::harness::fork {session_id, from_session_id}` before the side
+  chat's first turn, and the lock holds the model, effort, folder and account
+  of the conversation's last turn. A harness that declares neither still
+  answers `side_chat_unsupported`. Agents can't call
+  `<namespace>::harness::fork`.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less

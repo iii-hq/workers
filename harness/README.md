@@ -1729,7 +1729,8 @@ sentence) numbers its editions, `rev: 7`: one with a lower number than the conve
 with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
 no other sender would ever be past. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
 the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
-sub-agent gets its parent's: what it is given on top can only narrow it.
+sub-agent gets its parent's: what it is given on top can only narrow it. A side chat
+and a fork start under their conversation's, in another harness too.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
 gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
@@ -1828,7 +1829,25 @@ the conversation's frozen `runtime_context` entry, so the system prompt is
 the conversation's byte for byte and the session id change reaches the model
 as a notice after it. Refusals: `nested_side_chat` (the session is a side
 chat), `nothing_to_fork` (no turn yet), `not_found` (unknown session or
-entry).
+entry), `side_chat_unsupported` (see the next paragraph).
+
+**In another harness.** A conversation another harness runs has side chats
+when that harness declares `capabilities.side_chats` or `capabilities.fork`;
+else `open` is refused with `side_chat_unsupported`. With `side_chats` the side
+chat consults the conversation (see [Of a conversation in another
+harness](#of-a-conversation-in-another-harness)). With `fork` alone it is a fork
+like iii's own, and runs in the same harness. Before it is
+handed out, `open` calls `<namespace>::harness::fork {session_id,
+from_session_id}` (15 s), with which the worker gives the copy what it keeps
+for the conversation, such as the mode picked there; without the answer
+`{status: "forked"}` the fork is deleted and `open` fails. The agent gets the
+messages up to the fork from its worker, before the first message. The lock
+holds the model, provider, effort, folder and account of the conversation's
+last turn there (for a chat continued from elsewhere with no turn yet, the
+model and folder of its session; no model means the agent's own default), and
+each turn of the side chat runs on them. While a turn runs, the fork ends by
+default at the message it answers: what that turn wrote so far, and a message sent into
+it, are left out. `summarize` with `items` is refused (`unsupported_by_harness`).
 
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
 names a different `model`, `provider`, `thinking_level`, `provider_options`,
@@ -1889,8 +1908,8 @@ message, runs on a model of its own, and nothing it does reaches the
 conversation's agent. `open` creates it (`harness: "iii"`, `side_chat_of`,
 `side_chat_consults: { harness, name, model?, provider? }`, the conversation's
 project and folder) and keeps `harness_side_chat_consult/<side chat id>` in
-state; `entry_id` and `quote` are ignored. A harness that does not declare it
-answers `side_chat_unsupported`, and so does `keep` here.
+state; `entry_id` and `quote` are ignored. A harness that declares neither it
+nor `fork` answers `side_chat_unsupported`, and so does `keep` here.
 
 | Function | Request | Response |
 |---|---|---|
@@ -2066,7 +2085,7 @@ family's accounts the same way. Each of its turns, when it starts, resolves
 its account from the conversation's `accounts.<family>`, else its project's
 pin on `accounts.<family>`, else the default account the family's owner
 lists now (`"global"` in the conversation follows the default, even in a
-pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
+pinned project), a side chat's from its lock; its owner is asked, never tmux. `<namespace>::harness::turn`
 gets it as `account {id, source, family, name}`, the record and the verbose
 `harness::status` keep it. With no worker holding the family (it left, is
 restarting, or two workers claim it), a turn gets no account and its agent
@@ -2519,7 +2538,7 @@ answers the harnesses a conversation can run in:
       "account_family": "claude-code",
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
-                        "switch_from": false, "switch_to": false,
+                        "switch_from": false, "switch_to": false, "fork": true,
                         "accounts": true, "retry": true, "steer": true,
                         "background": false }
     }
@@ -2548,7 +2567,8 @@ what the harness supports: the composer controls `model` (the model picker),
 own transcript; another harness gets the command as its turn's message, and
 its agent compacts) and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
-(iii sets neither yet). `accounts` says each of its turns runs on a tmux
+(iii sets neither yet). `fork` says a copy of one of its chats can go on in
+it, which is what side chats need (see Side chats, above). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
@@ -2753,7 +2773,7 @@ These internal functions serve the owning worker:
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
   answers, notices (not acp-client's `no_resume` and `context_deferred`),
-  errors and harness switches; it drops thinking, images and progress. Long
+  errors, harness switches and merged forks; it drops thinking, images and progress. Long
   items keep their head and tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.
@@ -2862,6 +2882,94 @@ stays the one it started in. A spawn of this kind is refused,
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
+
+
+### Forking a chat
+
+`harness::fork { session_id, entry_id?, title?, draft?, idempotency_key? }`
+(internal; agents are denied it) copies a chat up to a finished reply into a chat of its
+own and answers `{ session_id, meta }`. `entry_id` is the reply the copy ends
+with, by default the last finished one; the results of the calls it made come
+along. `draft` waits in the copy's composer. Nothing is sent, and the original
+stays as it is.
+
+The copy runs in the same harness, project and folder. In iii's own loop it goes
+on from the original's last turn: the same instructions, model, effort, skills
+and policy, so its first request reads the original's prompt cache. In another
+harness its worker gets it ready (`capabilities.fork`,
+`<namespace>::harness::fork`, see [Side chats](#side-chats)). It takes no parent,
+no side chat marks, no budget and no name along: its title is the original's with
+"(fork)" behind it. What a running turn wrote, the queue, the draft, open
+questions and approvals, "always" grants, observers and auto-fixed pull requests
+stay with the original. Where a question card waits, the copy ends before it.
+
+A message sent into the copy waits until it is ready. A copy that could not be
+made ready, or whose `idempotency_key` could not be stored, is deleted. If that
+fails too, or the harness stops before the copy is ready, it takes no message,
+and its deletion is tried at the harness's next start, or when a person deletes
+it or the chat it hangs on. That needs a session-manager whose `session::fork`
+takes a `new_session_id`; with an older one the fork is refused before anything
+is copied. Side chats still open with an older one, with a gap: until it has
+answered, nothing holds a message to the copy back, and a copy it makes after the
+harness stopped or gave up waiting stays.
+
+The same `idempotency_key` for the same chat answers the copy made the first
+time.
+
+Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
+belongs to the running turn), `question_waits` (a question before it does),
+`cannot_fork` (a read-only transcript, a side chat about one decision or one
+that consults a conversation in another harness, an entry
+that is no reply, a chat that moved to another harness in that moment, or a
+session-manager whose `session::fork` takes no `new_session_id`),
+`unsupported_by_harness`, `harness_unavailable`, `not_found`.
+`session::fork` alone copies the messages and all metadata, a sub-agent's link to
+its parent among it.
+
+### Merging a fork back
+
+`harness::merge-fork { session_id }` (internal; agents are denied it) takes a
+chat `session::fork` made and answers `{ session_id, entry_id, messages,
+omitted }`: the source it was merged into, the entry the source got, the
+messages and replies the fork had added, and the items missing for size, in
+whole or in part.
+
+The source gets one `model_notice` entry: `{ kind: "fork-merged", text, fork:
+{ session_id, title }, through_entry_id, messages, omitted, timestamp }`. Its
+next turn's model reads `text`, as it does every model notice; no turn starts.
+The text is rendered as `harness::handoff::render` renders it, within
+`handoff_budget_bytes` (a value under 4,000 counts as 4,000) and never over
+32,000 bytes, its frame included, between `<merged_fork>` tags that nothing in
+the fork, its title included, can close or open. Unlike a hand-off it takes the
+newest items first and their texts whole (results keep their cap). The first
+item that no longer fits is cut to the room left, those before it are left out,
+and `omitted` counts both; no later merge brings them.
+
+Only what the fork added is taken: what follows its `fork_point.entry_id`
+(session-manager), or `through_entry_id` of the last merge on the source's
+path. When the fork went back past that entry, what its path still shares with
+the one that was merged is left out. A fork made before session-manager kept
+the point is refused.
+What lands later for something already merged, such as the result of a
+sub-agent that outlived its turn, no later merge brings.
+
+`merge_refused { reason, session_id }`, with a message for the person:
+
+- `fork_running`, `source_running`: a turn runs in that chat, or waits on an
+  approval or a sub-agent, or the source is compacting. An entry between a
+  call and its result would be a message providers reject there.
+- `nothing_to_merge`, `nothing_new`: the fork added nothing since it was
+  forked, or since the last merge.
+- `not_a_fork`, `side_chat` (its summary goes back instead), `fork_deleted`.
+- `start_unknown`: the fork has no `fork_point`, so nobody can say what is new
+  in it.
+- `source_deleted`, `source_archived`, `source_read_only`.
+- `answers_unreadable`: the fork added a question card and the answers can't be
+  read right now. Merged without its answer the card would stay so, as the next
+  merge starts after it.
+- `source_harness`: the source runs in another harness, whose agent keeps the
+  conversation itself and would never read the entry. A fork in another
+  harness can be merged into an iii chat.
 
 ### Switching a chat's harness
 

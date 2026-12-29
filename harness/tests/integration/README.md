@@ -67,6 +67,7 @@ No provider key or network access is required.
 | INT-057 | `todo-ends-turn` | direct | a `harness::todo` list with no open item, beside reply text, is answered by the turn loop and ends the turn on the reply with one model call; `harness::status` holds the closed list |
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
+| INT-067 | `merge-fork` | direct | after the chat's turn the probe forks it at the reply, adds a message to the fork and merges it back (`harness::merge-fork`), adds two more and merges again, then merges with nothing new, which is refused with `nothing_new`. Then the fork goes back to between those two (`session::set-active-leaf`), gets another message there and is merged. The source holds three `fork-merged` notices, each with just what it did not have yet, and the next turn's request reads all three before the new message |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
@@ -77,6 +78,7 @@ No provider key or network access is required.
 | UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
 | UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
 | UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
+| UI-009 | `console-fork` | playground | the Console sends the first message, forks the chat at the reply (`harness::fork`) and sends in the copy; the run waits for that second generation (`await_generations`). Its request carries the original's system prompt, system sections, tools and history, nothing reaches the original, and the run makes exactly two model calls |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -178,7 +180,7 @@ cargo clippy --manifest-path harness/Cargo.toml \
 ```
 
 `validate --scenario all` checks every fixture. `run --scenario all` executes
-all direct scenarios; UI-001 through UI-008 and UI-SEC-001 must use
+all direct scenarios; UI-001 through UI-009 and UI-SEC-001 must use
 `playground`. INT-003 produces
 two terminal turns from one send: generation 1
 steers a message into the running session (it parks durably) and then fails,

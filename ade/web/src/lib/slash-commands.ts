@@ -47,7 +47,14 @@ export async function fetchHarnessCommands(
 
 export const COMPACT_COMMAND = '/compact'
 
+export const FORK_COMMAND = '/fork'
+
 export const SLASH_COMMANDS: SlashCommand[] = [
+  {
+    command: FORK_COMMAND,
+    description:
+      'go on in a new chat from the last reply — text you add waits there, unsent',
+  },
   {
     command: COMPACT_COMMAND,
     description:
@@ -69,6 +76,15 @@ export function parseCompactCommand(
   if (!match) return null
   const instructions = match[1]?.trim()
   return instructions ? { instructions } : {}
+}
+
+/**
+ * Recognise `/fork`, with the words that go into the copy's composer. `null`
+ * for `/forklift`, or a `/fork` that does not lead the message.
+ */
+export function parseForkCommand(text: string): { words: string } | null {
+  const match = /^\/fork(?:\s([\s\S]*))?$/.exec(text.trim())
+  return match ? { words: match[1]?.trim() ?? '' } : null
 }
 
 /**

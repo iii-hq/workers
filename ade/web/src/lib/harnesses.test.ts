@@ -94,6 +94,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       stop: true,
       switch_from: false,
       switch_to: false,
+      fork: false,
       background: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
@@ -264,7 +265,11 @@ describe('the harness catalogue (chat harnesses M2)', () => {
   it('names a harness the catalogue doesn’t list by its id, with every control', () => {
     const entry = harnessEntry(parseHarnessCatalog(LIST), 'claude-code')
     expect(entry).toMatchObject({ id: 'claude-code', name: 'claude-code' })
-    expect(entry.capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
+    // Its worker is away: the harness says so when a chat is to be forked.
+    expect(entry.capabilities).toEqual({
+      ...ALL_HARNESS_CAPABILITIES,
+      fork: true,
+    })
     expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
   })
 

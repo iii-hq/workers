@@ -54,6 +54,12 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
   },
   'components/chat/EmptyState.tsx': { max: 11, reason: TOUCH },
+  'components/chat/fork/ForkReplyButton.tsx': {
+    max: 2,
+    reason:
+      'phone chrome: in the menu on phones, as "Side chat" beside it (Message.tsx)',
+  },
+  'components/chat/fork/ForkRows.tsx': { max: 2, reason: TOUCH },
   'components/chat/Message.tsx': {
     max: 27,
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',

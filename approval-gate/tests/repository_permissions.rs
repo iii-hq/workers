@@ -504,8 +504,11 @@ fn switching_a_chat_its_handoff_and_an_agents_release_are_denied() {
     let permissions = repository_permissions();
     for id in [
         "harness::switch",
+        "harness::merge-fork",
+        "harness::fork",
         "harness::handoff::render",
         "acp-codex::harness::release",
+        "acp-codex::harness::fork",
         "acp-codex::harness::adopt",
     ] {
         assert!(

@@ -1,0 +1,67 @@
+{
+  "function_id": "harness::fork",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "draft": {
+        "default": null,
+        "description": "Words that wait in the copy's composer, unsent: the copy is created with them. A session-manager that can't do that is `cannot_fork`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "entry_id": {
+        "default": null,
+        "description": "The reply the copy ends with (its entry id). Default: the last finished one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "idempotency_key": {
+        "default": null,
+        "description": "The same key again answers the copy made the first time.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The chat to copy.",
+        "type": "string"
+      },
+      "title": {
+        "default": null,
+        "description": "The copy's title. Default: the original's with \"(fork)\" behind it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ForkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "meta": {
+        "description": "The copy's session record (as `session::get` answers it in `meta`)."
+      },
+      "session_id": {
+        "description": "The copy's session id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "meta",
+      "session_id"
+    ],
+    "title": "ForkResponse",
+    "type": "object"
+  }
+}

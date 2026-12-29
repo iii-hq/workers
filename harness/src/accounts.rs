@@ -692,8 +692,8 @@ const FOREIGN_RETRY_MS: u64 = 500;
 /// (chat-harnesses H22; harness-hub W8: `account_family`, not only
 /// `accounts`): resolved as a conversation of its own resolves (D139), from
 /// the session's metadata, every time one of its turns starts: its own
-/// choice, its project's pin, else the family's default account. Sub-agents
-/// and side chats are iii's: a foreign session is a plain conversation.
+/// choice, its project's pin, else the family's default account. A side chat
+/// there runs on the account its lock holds, in a family another worker holds.
 /// The family's owner, the projects or the session store that cannot answer
 /// are asked once more before the turn fails with
 /// [`ACCOUNTS_UNAVAILABLE_CODE`].
@@ -713,11 +713,34 @@ async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Re
     let session = deps.session().await;
     match session_metadata(&session, session_id).await {
         Ok(metadata) if family == PROVIDER => resolve_session(deps, &metadata).await,
-        Ok(metadata) => resolve_owned(deps, family, &metadata).await,
+        Ok(metadata) => match locked_in(deps, session_id, family, &metadata).await {
+            Ok(locked) => resolve_owned(deps, family, &metadata, locked).await,
+            Err(error) => Resolved::Unavailable(format!(
+                "the side chat's account could not be read: {error}"
+            )),
+        },
         Err(error) => Resolved::Unavailable(format!(
             "the conversation's metadata could not be read: {error}"
         )),
     }
+}
+
+/// The account of `family` that a side chat's lock holds: the one its
+/// conversation's last turn ran on. None for a conversation.
+async fn locked_in(
+    deps: &Deps,
+    session_id: &str,
+    family: &str,
+    metadata: &Map<String, Value>,
+) -> Result<Option<(String, AccountSource)>, HarnessError> {
+    if crate::side_chat::side_chat_parent(metadata).is_none() {
+        return Ok(None);
+    }
+    let lock = crate::side_chat::load_lock(deps, session_id).await?;
+    let account = lock.and_then(|lock| lock.account);
+    Ok(account
+        .filter(|account| account.family() == family)
+        .map(|account| (account.id, account.source)))
 }
 
 /// D139 for a family another worker holds (`codex`, D460): its pins are
@@ -725,16 +748,26 @@ async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Re
 /// With no worker holding the family there is nothing to run on but the
 /// agent's own sign-in, as before (`None`); a pin is then never kept on
 /// another account (D308, D462): the turn can't be decided.
-async fn resolve_owned(deps: &Deps, family: &str, metadata: &Map<String, Value>) -> Resolved {
+///
+/// `locked` is the account of a side chat ([`locked_in`]), which no pin and
+/// no other default changes.
+async fn resolve_owned(
+    deps: &Deps,
+    family: &str,
+    metadata: &Map<String, Value>,
+    locked: Option<(String, AccountSource)>,
+) -> Resolved {
     let projects = match projects_for(deps, family, metadata).await {
         Ok(projects) => projects,
         Err(error) => return Resolved::Unavailable(error),
     };
-    let pin = pin_of(family, metadata, &projects);
+    let mut pin = pin_of(family, metadata, &projects);
+    pin.account = locked.or(pin.account);
     match crate::accounts_facade::owner_family(deps, family).await {
         Ok(Some(listed)) => pick_owned(family, &listed, pin),
         Ok(None) => match pin.account {
-            None => fallback(deps, family, pin.project_id),
+            // A side chat's lock may name the default: nobody chose it.
+            None | Some((_, AccountSource::Global)) => fallback(deps, family, pin.project_id),
             Some((id, _)) => Resolved::Unavailable(format!(
                 "no worker holds the {} accounts, and the conversation runs on {id}",
                 family_name(family).unwrap_or(family)

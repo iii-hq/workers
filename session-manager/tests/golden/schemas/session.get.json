@@ -69,6 +69,24 @@
         ],
         "type": "object"
       },
+      "ForkPoint": {
+        "description": "The entry a fork was cut at, under both of its ids: a fork's entries get fresh ones.",
+        "properties": {
+          "entry_id": {
+            "description": "The fork's own copy of it: what follows it on the active path was added in the fork.",
+            "type": "string"
+          },
+          "source_entry_id": {
+            "description": "The entry in the source session (`forked_from`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "source_entry_id"
+        ],
+        "type": "object"
+      },
       "GetResponse": {
         "description": "`null` when the session is unknown.",
         "properties": {
@@ -117,6 +135,17 @@
               "array",
               "null"
             ]
+          },
+          "fork_point": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ForkPoint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where `session::fork` cut the source. Absent on sessions it did not create, and on forks made before this field existed."
           },
           "forked_from": {
             "description": "Source session id when created by `session::fork`.",

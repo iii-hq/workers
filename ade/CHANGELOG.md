@@ -22,6 +22,11 @@
 
 ### Added
 
+- **Fork a chat from any reply.** The new button under a reply, or `/fork` for the last one, makes a
+  chat of its own with everything up to there, in the same project and folder. Nothing is sent;
+  words behind `/fork` wait in the new chat's composer. The new chat says "Forked from ‹chat›", and
+  the reply it was made at shows "Open fork". Needs a harness with `harness::fork`. It is hidden
+  in chats whose agent can't go on from an earlier message (`capabilities.fork`).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -25,8 +25,13 @@ interface WorkerMentionPillProps {
    * leaves this off: there a click selects the pill.
    */
   openOnClick?: boolean
+  /** Runs right before a click opens the target: where to land in it. */
+  onOpen?: () => void
+  /** What the click does, in front of the name for a screen reader. */
+  opens?: string
   /** Hovering shows the preview card (default). Off inside another control. */
   hoverCard?: boolean
+  className?: string
 }
 
 function shortId(id: string): string {
@@ -45,7 +50,10 @@ export function WorkerMentionPill({
   selected,
   pillRef,
   openOnClick,
+  onOpen,
+  opens,
   hoverCard = true,
+  className,
 }: WorkerMentionPillProps) {
   const state = useMentionView(name, id)
   const provider = useMentionProviders().byName.get(name)
@@ -71,6 +79,7 @@ export function WorkerMentionPill({
     selected ? 'bg-surface-selected' : 'bg-surface',
     (pillRef || clickable) && 'cursor-pointer',
     clickable && 'hover:bg-surface-active',
+    className,
   )
   const pillData = {
     'data-worker-mention': name,
@@ -111,8 +120,10 @@ export function WorkerMentionPill({
     <Pressable
       {...pillData}
       title={title}
+      aria-label={opens && view ? `${opens} ${view.label}` : undefined}
       onClick={(event) => {
         event.preventDefault()
+        onOpen?.()
         open(view?.open)
       }}
       className={pillClass}

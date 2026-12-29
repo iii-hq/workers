@@ -6,6 +6,7 @@ import {
   loadedSkillIds,
   mergeSlashEntries,
   parseCompactCommand,
+  parseForkCommand,
   parseSlashBlockHeader,
   parseSlashInvocations,
   SLASH_COMMANDS,
@@ -130,6 +131,17 @@ describe('slashCommandLabel', () => {
   it('drops the slash and the skill namespace', () => {
     expect(slashCommandLabel('/skill:coder/index')).toBe('coder/index')
     expect(slashCommandLabel('/compact')).toBe('compact')
+  })
+})
+
+describe('parseForkCommand', () => {
+  it('takes the words behind it, and nothing that only looks like it', () => {
+    expect(parseForkCommand(' /fork ')).toEqual({ words: '' })
+    expect(parseForkCommand('/fork try it\nwith Postgres')).toEqual({
+      words: 'try it\nwith Postgres',
+    })
+    expect(parseForkCommand('/forklift')).toBeNull()
+    expect(parseForkCommand('please /fork')).toBeNull()
   })
 })
 
