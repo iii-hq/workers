@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { Conversation } from '@/types/chat'
+import { ConversationSidebar } from './ConversationSidebar'
+
+const chat = (id: string, updatedAt: number): Conversation => ({
+  id,
+  title: id,
+  model: null,
+  messages: [],
+  hydrated: true,
+  createdAt: 1,
+  updatedAt,
+})
+
+let host: HTMLElement
+let root: Root
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('ResizeObserver', undefined)
+  vi.useFakeTimers()
+  window.localStorage.setItem('iii-chat-grouping-chosen', '1')
+  sortBy('activity')
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  window.localStorage.clear()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const sortBy = (sort: string) =>
+  window.localStorage.setItem(
+    'iii-chat-list-view',
+    JSON.stringify({ kinds: ['user'], sort, grouping: 'none' }),
+  )
+const show = (conversations: Conversation[], activeId: string | null = null) =>
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <ConversationSidebar
+          conversations={conversations}
+          activeId={activeId}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+        />
+      </TooltipProvider>,
+    ),
+  )
+const titles = () =>
+  [...host.querySelectorAll('[aria-label^="open "]')].map((row) =>
+    row.getAttribute('aria-label')?.slice('open '.length),
+  )
+const row = (id: string) =>
+  host.querySelector(`[aria-label="open ${id}"]`) as HTMLElement
+const pointer = (type: string, on: HTMLElement, to?: HTMLElement) =>
+  act(() => {
+    on.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, relatedTarget: to ?? null }),
+    )
+  })
+const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+const before = [chat('a', 30), chat('b', 20), chat('c', 10)]
+const after = [chat('a', 30), chat('b', 20), chat('c', 40)]
+
+describe('the order of the list while somebody picks a chat', () => {
+  it('follows the activity at once when nobody is in the list', () => {
+    show(before)
+    show(after)
+    expect(titles()).toEqual(['c', 'a', 'b'])
+  })
+
+  it('stays while the pointer is on its way, and follows when it left', () => {
+    show(before)
+    pointer('pointermove', row('b'))
+    show(after)
+    expect(titles()).toEqual(['a', 'b', 'c'])
+    pass(4_000)
+    pointer('pointermove', row('a'))
+    pass(4_000)
+    expect(titles()).toEqual(['a', 'b', 'c'])
+    pointer('pointerout', row('a'), document.body)
+    pass(300)
+    expect(titles()).toEqual(['c', 'a', 'b'])
+  })
+
+  it('is not held for good by a pointer that lies still', () => {
+    show(before)
+    pointer('pointermove', row('b'))
+    show(after)
+    pass(5_100)
+    expect(titles()).toEqual(['c', 'a', 'b'])
+  })
+
+  it('stays while the keyboard walks through it', () => {
+    show(before)
+    act(() => {
+      row('b').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      )
+    })
+    show(after)
+    expect(titles()).toEqual(['a', 'b', 'c'])
+  })
+
+  it('keeps the rows live, and lets a removed one go', () => {
+    show(before)
+    pointer('pointermove', row('b'))
+    show([{ ...chat('a', 30), title: 'renamed' }, chat('c', 40)])
+    expect(titles()).toEqual(['renamed', 'c'])
+  })
+
+  it('puts a chat that arrives below, and one the person made in its place', () => {
+    show(before)
+    pointer('pointermove', row('b'))
+    show([...before, chat('new', 50)])
+    expect(titles()).toEqual(['a', 'b', 'c', 'new'])
+    show([...before, chat('new', 50)], 'new')
+    expect(titles()).toEqual(['new', 'a', 'b', 'c'])
+  })
+})

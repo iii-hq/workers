@@ -77,6 +77,7 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
+import { useSteadyOrder } from './use-steady-order'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -602,10 +603,14 @@ export function ConversationSidebar({
 
   /* Finding a chat by name is the palette's job (the Search row opens it);
  the list itself always shows the whole tree. */
-  const roots = useMemo<ConvNode[]>(
+  const sortedRoots = useMemo<ConvNode[]>(
     () => sortConversationRoots(buildConversationTree(visible), view.sort),
     [visible, view.sort],
   )
+  const { roots, holdProps } = useSteadyOrder(sortedRoots, {
+    sort: view.sort,
+    openId: activeId,
+  })
 
   /* What the Archived header counts: its chats and its projects. */
   const archivedCount = useMemo(() => {
@@ -1229,6 +1234,7 @@ export function ConversationSidebar({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
+        {...holdProps}
         onDragOver={onListDragOver}
         onDrop={onListDrop}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
