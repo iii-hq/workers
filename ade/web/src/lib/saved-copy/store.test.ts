@@ -55,6 +55,17 @@ describe('the saved copy', () => {
     expect(ids(await here.readList())).toEqual(['b'])
   })
 
+  it('takes nothing out of another engine’s copy', async () => {
+    const { factory } = memoryIndexedDb()
+    const garden = openSavedCopy('garden', factory)
+    await garden.writeList([row('a')], NOW - 9)
+    await openSavedCopy('kitchen', factory).deleteChats(['a'], NOW - 5)
+    expect(ids(await garden.readList())).toEqual(['a'])
+    // A page that does not know whose it is takes it out all the same.
+    await openSavedCopy('', factory).deleteChats(['a'], NOW - 5)
+    expect(ids(await garden.readList())).toEqual([])
+  })
+
   it('keeps the newer of two copies', async () => {
     const { factory } = memoryIndexedDb()
     const copy = openSavedCopy('garden', factory)
@@ -130,9 +141,9 @@ describe('the saved copy', () => {
   it('keeps what it had when the disk is full', async () => {
     const memory = memoryIndexedDb()
     const copy = openSavedCopy('garden', memory.factory)
-    await copy.writeList([row('a')], NOW - 1)
+    expect(await copy.writeList([row('a')], NOW - 1)).toBe(true)
     memory.fill()
-    await copy.writeList([row('b')], NOW)
+    expect(await copy.writeList([row('b')], NOW)).toBe(false)
     expect(ids(await copy.readList())).toEqual(['a'])
   })
 })
