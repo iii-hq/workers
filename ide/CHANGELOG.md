@@ -14,6 +14,9 @@
   Three run at once. New settings `repositories.max_size_mb`, `max_files`,
   `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
   Code's (MIT).
+- **A private repository is cloned over ssh when https can't see it.** At
+  GitHub, GitLab.com, Bitbucket and Codeberg, with the key this computer has.
+  `found.over_ssh` says so, and the repository keeps that address.
 - **`repositories.hosts` names the only hosts a repository is cloned from.** It
   is empty by default, which allows every host. It counts for the address that
   was given and for wherever git's own settings or the server lead from there.

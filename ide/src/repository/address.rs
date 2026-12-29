@@ -263,6 +263,17 @@ impl Address {
         }
     }
 
+    /// The same repository over ssh, at the services where every account can have
+    /// a key. `None` for one that is not https there.
+    pub fn over_ssh(&self) -> Option<Self> {
+        let is_there = self.is_https() && self.port.is_none() && is_known(&lower(&self.host));
+        is_there.then(|| Self {
+            form: Form::Short,
+            git_user: true,
+            ..self.clone()
+        })
+    }
+
     pub fn same_host(&self, other: &Self) -> bool {
         lower(&self.host) == lower(&other.host) && self.port == other.port
     }
@@ -498,6 +509,16 @@ mod tests {
             "https://github.com/acme/web",
             "https://gitlab.com/acme/web"
         ));
+        let ssh = |text: &str| Address::parse(text).unwrap().over_ssh();
+        let there = ssh("https://gitlab.com/acme/team/web").unwrap();
+        assert_eq!(there.to_string(), "git@gitlab.com:acme/team/web");
+        for text in [
+            "https://git.test/a/b",
+            "https://github.com:8443/a/b",
+            "git@github.com:a/b",
+        ] {
+            assert_eq!(ssh(text), None, "{text}");
+        }
         // A server of one's own can tell more of them apart.
         assert!(same(
             "https://git.test/team/app",

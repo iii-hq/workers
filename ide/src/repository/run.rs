@@ -7,6 +7,7 @@ use super::address::Address;
 use super::failure::{Failure, Reason};
 use super::follow::{Ended, Follow, Note, Stopped, Tell};
 use super::guard::{Guard, Through, is_here};
+use super::hosts;
 use super::lines::ADDRESS;
 use super::place::Made;
 use super::progress::{Stage, step};
@@ -46,6 +47,10 @@ pub struct Found {
     /// a new name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed_to: Option<String>,
+    /// This computer's login could not see it over https, but its ssh key can:
+    /// the repository's address is the one for ssh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_ssh: bool,
 }
 
 pub struct Job<'a> {
@@ -96,6 +101,7 @@ pub async fn run(
         branch: branch.map(|name| shown(name.trim(), SHOWN)),
         empty: head.is_none(),
         renamed_to,
+        over_ssh: from.over_ssh,
         ..Found::default()
     };
     if !found.empty {
@@ -111,7 +117,7 @@ pub async fn run(
         let checkout = guard.command(at, &checkout)?;
         follow.counters(checkout, tell, false).await?;
     }
-    if from.address != *job.address {
+    if from.address != *job.address && !from.over_ssh {
         // As git itself does it: it can lead somewhere else tomorrow.
         let typed = job.address.to_string();
         let origin = guard.command(at, &["config", "remote.origin.url", &typed])?;
@@ -131,20 +137,52 @@ struct Source {
     address: Address,
     /// A rule of the person's led there, so nothing of it is shown.
     rewritten: bool,
+    over_ssh: bool,
 }
 
-/// Fetches everything, and no file is written yet. When the server leads on, git
-/// says so and ends, and the next address is asked anew.
+/// From the address, and once more over ssh when this computer's login cannot see
+/// it there: many have a key and no login for https.
 async fn fetch(
     job: &Job<'_>,
     at: At<'_>,
     follow: &mut Follow<'_>,
     tell: &Tell<'_>,
 ) -> Result<Source, Failure> {
-    let mut guard = Guard::new(at, job.address, job.through).await?;
+    let unseen = match fetch_from(job.address, job, at, follow, tell).await {
+        Err(why) if why.reason == Reason::NotFound && job.through.is_none() => why,
+        done => return done,
+    };
+    let ssh = job.address.over_ssh();
+    let Some(ssh) = ssh.filter(|ssh| hosts::typed(ssh, job.cfg).is_ok()) else {
+        return Err(unseen);
+    };
+    match fetch_from(&ssh, job, at, follow, tell).await {
+        Ok(from) => Ok(Source {
+            over_ssh: true,
+            ..from
+        }),
+        // Without a key it is as it was. Anything else is about the clone itself.
+        Err(why) => Err(match why.reason {
+            Reason::NotFound | Reason::UnknownHost | Reason::NoNetwork | Reason::Failed => unseen,
+            _ => why,
+        }),
+    }
+}
+
+/// Fetches everything, and no file is written yet. When the server leads on, git
+/// says so and ends, and the next address is asked anew.
+async fn fetch_from(
+    address: &Address,
+    job: &Job<'_>,
+    at: At<'_>,
+    follow: &mut Follow<'_>,
+    tell: &Tell<'_>,
+) -> Result<Source, Failure> {
+    let mut guard = Guard::new(at, address, job.through).await?;
     let mut from = Source {
-        address: job.address.clone(),
+        address: address.clone(),
         rewritten: false,
+        over_ssh: false,
     };
     for _ in 0..=HOPS {
         let address = from.address.to_string();
