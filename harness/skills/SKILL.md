@@ -171,8 +171,8 @@ and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
 fails `side_chat_locked`), `harness::side-chat::close { session_id }`
-(`deleted: true` when nothing was sent in it), `harness::side-chat::keep
-{ session_id }` (an ordinary conversation in the conversation's project) and
+(`deleted: true` when nothing was sent in it and it holds no draft),
+`harness::side-chat::keep { session_id }` (an ordinary conversation in the conversation's project) and
 `harness::side-chat::summarize { session_id }` (a fixed summary prompt; the
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,

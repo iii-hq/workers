@@ -436,27 +436,42 @@ describe('ChatAside with the engine side chats', () => {
   })
 
   // Prevents: "Why this?" sent without the passage it is about.
-  it('has the quote again with the text it was left with', () => {
-    const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
-    const ctx = makeCtx([main, why, logs, fresh])
-    ctx.getDraftText.mockImplementation((id) =>
-      id === 'fresh' ? 'Why this?' : undefined,
-    )
-    mocks.ctx = ctx
-    const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
-    render()
-    act(() => button('Open fresh')?.click())
-    quote = asked
-    render()
-    act(() => button('Back to context')?.click())
-    expect(quote).toBeNull()
-    render()
-    act(() => button('Open why')?.click())
-    expect(quote).toBeNull()
-    act(() => button('Back to context')?.click())
-    act(() => button('Open fresh')?.click())
-    expect(quote).toBe(asked)
-  })
+  it.each([
+    ['a new one', 'fresh', 'why'],
+    ['one with messages', 'why', 'fresh'],
+  ])(
+    'has the quote again with the text it was left with: %s',
+    (_, id, other) => {
+      const fresh = chat('fresh', { createdAt: 60, sessionMetadata: lockMeta })
+      const ctx = makeCtx([main, why, logs, fresh])
+      ctx.getDraftText.mockImplementation((chat) =>
+        chat === id ? 'Why this?' : undefined,
+      )
+      // The engine keeps none of them here.
+      mocks.call.mockResolvedValue({ deleted: false })
+      mocks.ctx = ctx
+      const asked = { messageId: 'e1', text: 'Five.' } as SideChatQuote
+      render()
+      act(() => button(`Open ${id}`)?.click())
+      quote = asked
+      render()
+      act(() => button('Back to context')?.click())
+      expect(quote).toBeNull()
+      render()
+      // It isn't the other one's.
+      act(() => button(`Open ${other}`)?.click())
+      expect(quote).toBeNull()
+      render({ seq: 1, tab: 'side-chat', openId: id })
+      expect(quote).toBe(asked)
+      // Straight from one to the other, without going back.
+      render({ seq: 1, tab: 'side-chat', openId: id })
+      render({ seq: 2, tab: 'side-chat', openId: other })
+      expect(quote).toBeNull()
+      render({ seq: 2, tab: 'side-chat', openId: other })
+      render({ seq: 3, tab: 'side-chat', openId: id })
+      expect(quote).toBe(asked)
+    },
+  )
 
   it('forks at the reply a "Side chat" action names', async () => {
     mocks.call.mockResolvedValue({ session_id: 'why', meta: {} })

@@ -526,12 +526,23 @@ export function ChatAside({
     },
     [conversation.id],
   )
+  /** Something is in the box of the side chat `id`, and wasn't sent. */
+  const holdsUnsent = (id: string) =>
+    Boolean(ctx.getDraftText(id)?.trim() || ctx.getDraftAttachments(id)?.length)
+  /** The side chat `id` goes off the screen: its quote stays with its text. */
+  const putQuoteAside = (id: string) => {
+    if (pendingQuote && holdsUnsent(id)) leftQuotes.set(id, pendingQuote)
+    onPendingQuoteChange(null)
+  }
+  const putQuoteAsideRef = useRef(putQuoteAside)
+  putQuoteAsideRef.current = putQuoteAside
   const openExistingSideChat = useCallback(
     (id: string) => {
       setSideError(null)
       setKept(null)
       setFocusSide(true)
       if (id !== openIdRef.current) {
+        if (openIdRef.current) putQuoteAsideRef.current(openIdRef.current)
         const quote = leftQuotes.get(id)
         if (quote) onPendingQuoteChange(quote)
       }
@@ -549,13 +560,14 @@ export function ChatAside({
   // Leaving a side chat in which nothing was sent discards it, without
   // asking (§2.3.2): `close` deletes it only when it is empty. One left
   // before its transcript was read goes to `close` too, since the engine
-  // keeps one that was sent in. One with something in its box stays: the
-  // engine doesn't look at the draft.
+  // keeps one that was sent in. One with something in its box stays: an
+  // older engine doesn't look at the draft, and a newer one may not have it yet.
   const leaveSideChat = () => {
     const target = openChat
     setOpenId(null)
     setSideError(null)
-    onPendingQuoteChange(null)
+    if (target) putQuoteAside(target.id)
+    else onPendingQuoteChange(null)
     if (
       !target ||
       target.status === 'working' ||
@@ -563,13 +575,7 @@ export function ChatAside({
     ) {
       return
     }
-    if (
-      ctx.getDraftText(target.id)?.trim() ||
-      ctx.getDraftAttachments(target.id)?.length
-    ) {
-      if (pendingQuote) leftQuotes.set(target.id, pendingQuote)
-      return
-    }
+    if (holdsUnsent(target.id)) return
     // One that was read is known to be empty: out of the list at once.
     if (target.hydrated !== false) hideSide(target.id, true)
     void closeSideChat(target.id).then(

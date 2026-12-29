@@ -286,7 +286,8 @@ export function ChatPanel({
 
   // With the engine's side chats, every ending below goes through
   // `harness::side-chat::close`, which deletes a side chat only when nothing
-  // was sent in it; one with messages stays until it is deleted or kept.
+  // was sent in it and no draft waits there; any other stays until it is
+  // deleted or kept.
   const engineSideChats = chatCaps.sideChats
   const endWith = useCallback(
     (id: string): Promise<void> =>
