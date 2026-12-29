@@ -48,7 +48,7 @@ export function TerminalCommandLine({
   // The shared helper, never the raw async clipboard API: that API is
   // undefined over `http://<LAN-IP>` (insecure context) and would no-op.
   const handleCopy = useCallback(() => {
-    void copyTextToClipboard(command).then((ok) => {
+    void copyTextToClipboard(command, { showsFailure: true }).then((ok) => {
       setCopyState(ok ? 'copied' : 'failed')
       if (flashRef.current != null) window.clearTimeout(flashRef.current)
       flashRef.current = window.setTimeout(() => {

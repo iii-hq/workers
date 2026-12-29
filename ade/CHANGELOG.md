@@ -153,3 +153,7 @@
   arguments are left alone. The transcript does not say which exposure a turn ran in, so in
   native exposure a function whose own arguments are exactly `{payload}` or `{description,
   payload}` with an object payload shows that way too; the ADE sends `agent_call` itself.
+- **A copy that fails says so.** When the browser didn't allow it, most copy buttons did nothing, and
+  pasting gave what had been copied before. A message in the corner says it now. A screen reader
+  hears a copy that worked, also one from a menu. Claude's sign-in and the traces said "copied"
+  either way; the traces' buttons say it only when it's true now.

@@ -9,7 +9,7 @@ import {
 import { Pressable } from '@/components/ui/Pressable'
 import { copyPromptWithAttachments } from '@/lib/attachments/prompt-clipboard'
 import { AskInSideChatContext } from '@/lib/chat-aside'
-import { copyTextToClipboard } from '@/lib/clipboard'
+import { copyTextToClipboard, sayCopied } from '@/lib/clipboard'
 import { messagesToMarkdown, startMarkdownDownload } from '@/lib/export-session'
 import { cn } from '@/lib/utils'
 import type { AssistantMessage, Attachment } from '@/types/chat'
@@ -27,7 +27,7 @@ const MotionPressable = motion.create(Pressable)
 
 /**
  * Copy affordance for a chat message — the PaneShell copy idiom (12px
- * Copy→Check flip on success, nothing on failure) lifted to a message
+ * Copy→Check flip on success; `sayCopied` says a failure) lifted to a message
  * header. Visibility is the parent's job (hover/focus opacity classes);
  * this component only copies and flips.
  */
@@ -61,7 +61,9 @@ export const CopyMessageButton = forwardRef<
       window.setTimeout(() => setCopied(false), 1200)
     }
     if (attachments && attachments.length > 0) {
-      flip(copyPromptWithAttachments(value, attachments, sessionId))
+      const ok = copyPromptWithAttachments(value, attachments, sessionId)
+      sayCopied(ok)
+      flip(ok)
       return
     }
     void copyTextToClipboard(value).then(flip)

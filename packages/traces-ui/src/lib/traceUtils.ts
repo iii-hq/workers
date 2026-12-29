@@ -1,4 +1,4 @@
-import { formatDateTime } from '@iii-dev/console-ui/format'
+import { copyText, formatDateTime } from '@iii-dev/console-ui/format'
 import { useCallback, useRef, useState } from 'react'
 import type { VisualizationSpan } from './traceTransform'
 
@@ -51,10 +51,14 @@ export function useCopyToClipboard(timeout = 2000) {
 
   const copy = useCallback(
     (key: string, text: string) => {
-      navigator.clipboard.writeText(text).catch(() => {})
-      setCopiedKey(key)
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-      timeoutRef.current = setTimeout(() => setCopiedKey(null), timeout)
+      // The shared one also works over plain http, where the browser has no
+      // `navigator.clipboard`.
+      void copyText(text).then((ok) => {
+        if (!ok) return
+        setCopiedKey(key)
+        if (timeoutRef.current) clearTimeout(timeoutRef.current)
+        timeoutRef.current = setTimeout(() => setCopiedKey(null), timeout)
+      })
     },
     [timeout],
   )
