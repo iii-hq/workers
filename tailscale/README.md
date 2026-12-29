@@ -80,7 +80,7 @@ node_guard: null                     # what the worker may change on this node; 
 
 ### Guard the node the worker runs on
 
-The worker drives the node of the machine it runs on. If other services depend on that node, such as routes you published with `tailscale serve` or a server you reach over its tailnet, set `node_guard`. It lists what the worker may change, and everything else is refused:
+The worker drives the node of the machine it runs on. If other services depend on that node, such as routes you published with `tailscale serve` or a server you reach over its tailnet, set `node_guard`. It lists what the worker may change on that node, and every other change to it is refused:
 
 ```yaml
 node_guard:
@@ -108,7 +108,7 @@ A caller that may change the worker's settings can also change the guard. Set `I
 
 Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
 
-The guard covers what this worker does. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
+The guard covers what this worker does to its own node. Changes to the tailnet as a whole are outside it, also where they reach this node: `users::*`, `dns::config::set`, `tailnet::settings::set` and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
 ## Tailnet admin API
 
