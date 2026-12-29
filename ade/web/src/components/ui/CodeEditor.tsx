@@ -6,6 +6,7 @@ import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { centeredScrollTop, clampLine, scrollParentOf } from '@/lib/reveal-line'
+import { useReportTypedText } from '@/lib/typed-text'
 import { cn } from '@/lib/utils'
 import {
   type CodeEditorQuickEdit,
@@ -632,8 +633,19 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       minimap,
       fontSize,
     }
+    // In a dialog, a stray click beside it asks whether text was typed. The
+    // editor's own hidden field can't tell, so the editor says it.
+    const reportTypedText = useReportTypedText()
+    const untouchedRef = React.useRef<string | null>(null)
+    React.useEffect(() => {
+      if (untouchedRef.current !== null)
+        reportTypedText(value !== untouchedRef.current)
+    }, [value, reportTypedText])
     const onChangeRef = React.useRef(onChange)
-    onChangeRef.current = onChange
+    onChangeRef.current = (next) => {
+      untouchedRef.current ??= latest.current.value
+      onChange(next)
+    }
     const initialViewStateRef = React.useRef(initialViewState)
     const onViewStateChangeRef = React.useRef(onViewStateChange)
     onViewStateChangeRef.current = onViewStateChange
@@ -1494,6 +1506,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
           // Native compatibility mouse events still select the tapped text.
           keepBrowserTouch(event)
         }}
+        data-reports-typed-text=""
         onTouchMoveCapture={keepBrowserTouch}
         onTouchEndCapture={finishBrowserTouch}
         onTouchCancelCapture={finishBrowserTouch}
@@ -1573,7 +1586,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
           <textarea
             ref={fallbackRef}
             value={value}
-            onChange={(e) => onChange(e.currentTarget.value)}
+            onChange={(e) => onChangeRef.current(e.currentTarget.value)}
             placeholder={placeholder}
             readOnly={readOnly || disabled}
             disabled={disabled}

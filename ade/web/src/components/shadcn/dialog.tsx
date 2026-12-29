@@ -1,6 +1,6 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { XIcon } from '@iii-workers/icons'
-import type * as React from 'react'
+import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -8,11 +8,72 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  TypedTextProvider,
+  useTypedText,
+  useTypedTextArea,
+} from '@/lib/typed-text'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+/** The ways to close a dialog that happen by accident. */
+const STRAY_CLOSE: ReadonlySet<string> = new Set([
+  'outside-press',
+  'escape-key',
+  'focus-out',
+])
+
+/**
+ * Once somebody changed a text field in it, a click beside the dialog and
+ * Escape no longer close it: what they typed would be gone. The X, Cancel
+ * and whatever the dialog closes by itself always do. Search fields don't
+ * count (`lib/typed-text.tsx`).
+ *
+ * `closesWithTypedText` is for a dialog that loses nothing by closing (it
+ * keeps the draft, or saves while one types) or that asks by itself.
+ */
+function Dialog({
+  closesWithTypedText = false,
+  onOpenChange,
+  children,
+  ...props
+}: DialogPrimitive.Root.Props & { closesWithTypedText?: boolean }) {
+  const typedText = useTypedText()
+  const { open } = props
+  React.useEffect(() => {
+    if (open === false) typedText.clear()
+  }, [open, typedText])
+  return (
+    <DialogPrimitive.Root
+      data-slot="dialog"
+      {...props}
+      onOpenChange={(next, details) => {
+        if (
+          !next &&
+          !closesWithTypedText &&
+          STRAY_CLOSE.has(details.reason) &&
+          typedText.has()
+        ) {
+          // Spoken for: nothing behind the dialog reacts to this Escape.
+          if (details.reason === 'escape-key') details.event.preventDefault()
+          details.cancel()
+          return
+        }
+        if (next) typedText.clear()
+        onOpenChange?.(next, details)
+      }}
+    >
+      {typeof children === 'function' ? (
+        (payload) => (
+          <TypedTextProvider value={typedText}>
+            {children(payload)}
+          </TypedTextProvider>
+        )
+      ) : (
+        <TypedTextProvider value={typedText}>{children}</TypedTextProvider>
+      )}
+    </DialogPrimitive.Root>
+  )
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -74,11 +135,14 @@ function DialogContent({
   children,
   showCloseButton = true,
   variant = 'default',
+  onFocus,
+  onInput,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
   variant?: keyof typeof DIALOG_VARIANT
 }) {
+  const typedText = useTypedTextArea()
   return (
     <DialogPortal>
       {/* A worker's dialog stays under its `[data-iii-ui]` CSS scope. */}
@@ -92,6 +156,14 @@ function DialogContent({
             DIALOG_VARIANT[variant],
             className,
           )}
+          onFocus={(event) => {
+            typedText.onFocus(event)
+            onFocus?.(event)
+          }}
+          onInput={(event) => {
+            typedText.onInput(event)
+            onInput?.(event)
+          }}
           {...props}
         >
           {children}
