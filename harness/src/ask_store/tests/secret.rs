@@ -117,7 +117,8 @@ async fn a_request_opens_one_card_that_no_other_client_can_answer() {
     assert_eq!(items[0].risk, crate::needs_you::Risk::High);
     assert_eq!(items[0].quick, None);
     // The session waits for its person, as on any question the turn ended on.
-    assert!(waits_for_answer(&deps, "s").await.unwrap());
+    let awaited = waits_for_answer(&deps, "s").await.unwrap();
+    assert_eq!(awaited, Some(Awaited::Person));
 
     let again = asks(&deps, "q", json!({"timeout_min": 5})).await.unwrap();
     assert_eq!(again, entry, "the same call keeps its card");
@@ -842,9 +843,14 @@ fn a_workers_card_carries_no_secret_object() {
 pub(crate) async fn store_users_card(deps: &Deps, session: &str, turn: &str) {
     let ask = request(json!({}));
     let card = CardObjects::default();
-    let entry = new_entry(deps, session, turn, "secret_for_c1_1", &ask, &card, None)
-        .await
-        .unwrap();
+    let asker = Asking {
+        session_id: session,
+        turn_id: turn,
+        question_id: "secret_for_c1_1",
+        parent_session_id: None,
+        waits_on: None,
+    };
+    let entry = new_entry(deps, asker, &ask, &card, None).await.unwrap();
     let secret = json!({"label": "SHOP_TOKEN", "reason": "made up", "reader": "ide", "for_call": "c1",
         "expires_at": i64::MAX, "fields": [{"name": "SHOP_TOKEN", "label": "SHOP_TOKEN"}]});
     let entry = Entry {
@@ -1031,7 +1037,7 @@ mod for_a_failed_call {
         let (deps, _db, server) = failed().await;
         let entry = click(&deps).await.unwrap();
         assert!(entry.is_open());
-        assert!(!waits_for_answer(&deps, "s").await.unwrap());
+        assert_eq!(waits_for_answer(&deps, "s").await.unwrap(), None);
         assert_eq!(open_count(&deps, "s").await.unwrap(), 0);
         server.abort();
     }
