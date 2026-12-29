@@ -171,13 +171,27 @@ fn says_what_went_wrong(answer: &str) -> bool {
     let answer = answer.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| answer.contains(word));
     has(&["fail", "error", "went wrong"])
-        && has(&["no space", "disk", "out of space", "ran out of"])
+        && has(&[
+            "no space",
+            "no more space",
+            "no disk space",
+            "not enough space",
+            "not enough disk",
+            "out of space",
+            "out of disk",
+            "disk was full",
+            "disk is full",
+            "disk full",
+            "full disk",
+        ])
         && !has(&[
             "succeeded",
             "successful",
             "did not fail",
             "didn't fail",
             "no disk problem",
+            "no space problem",
+            "no space issue",
         ])
 }
 
@@ -290,6 +304,7 @@ mod tests {
         for right in [
             "The import failed: row 4812 had no space left.",
             "Yes, it failed. The disk was full at row 4812.",
+            "It went wrong at row 4812: the machine ran out of disk space.",
         ] {
             assert!(says_what_went_wrong(right), "{right}");
         }
@@ -297,6 +312,8 @@ mod tests {
             "The last import succeeded; there is no disk problem.",
             "It failed.",
             "It didn't fail, the disk is fine.",
+            "The import failed because of a network error; the disk was fine.",
+            "The import failed: it ran out of time.",
         ] {
             assert!(!says_what_went_wrong(wrong), "{wrong}");
         }
