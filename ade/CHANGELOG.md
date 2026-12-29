@@ -109,7 +109,10 @@
   range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
   menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.
   A chat that waits for you is archived only after a question, one at work stays and is named. A
-  plain click or Escape ends it.
+  plain click or Escape ends it. Delete is for all of them too, after one question.
+- **Archive several chats with one drag.** Press a chat's archive button and drag along the list: the
+  chats in between go with it, with one Undo. One that works or waits for you stays; let go outside
+  the list, or press Escape, and nothing happens.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after

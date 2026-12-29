@@ -1,0 +1,167 @@
+import {
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+
+/** Marks the button a sweep starts from. */
+export const SWEEP_HANDLE = 'data-archive-sweep'
+/** Less is a hand that shook on a click. */
+const STARTS_AFTER = 6
+/** How close to its end the list begins to scroll under the pointer. */
+const EDGE = 28
+const NONE: ReadonlySet<string> = new Set()
+
+/** The row at this height, or the last one above it. */
+function rowAt(list: HTMLElement, y: number): string | undefined {
+  const { top, bottom } = list.getBoundingClientRect()
+  const at = Math.min(Math.max(y, top), bottom - 1)
+  let id: string | undefined
+  for (const row of list.querySelectorAll<HTMLElement>(
+    '[data-conversation-id]',
+  )) {
+    if (id !== undefined && row.getBoundingClientRect().top > at) break
+    id = row.dataset.conversationId
+  }
+  return id
+}
+
+/**
+ * Press the archive button of one chat and drag along the list: the chats in
+ * between go with it, as in T3 Code. Letting go outside the list, Escape or
+ * leaving the window does nothing. With a mouse or a pen: a finger scrolls.
+ */
+export function useArchiveSweep({
+  listRef,
+  takes,
+  archive,
+}: {
+  listRef: RefObject<HTMLElement | null>
+  /** The chats that go along from `from` to `to`, both counted in. */
+  takes: (from: string, to: string) => readonly string[]
+  archive: (ids: readonly string[]) => void
+}) {
+  const [swept, setSwept] = useState<ReadonlySet<string>>(NONE)
+  const latest = useRef({ takes, archive })
+  useEffect(() => {
+    latest.current = { takes, archive }
+  })
+  const stop = useRef<(() => void) | null>(null)
+  useEffect(() => () => stop.current?.(), [])
+
+  const start = useCallback(
+    (event: ReactPointerEvent) => {
+      const from = (event.target as Element)
+        .closest?.(`[${SWEEP_HANDLE}]`)
+        ?.closest<HTMLElement>('[data-conversation-id]')?.dataset.conversationId
+      const list = listRef.current
+      if (
+        !from ||
+        !list ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        event.pointerType === 'touch'
+      )
+        return
+      stop.current?.()
+      const { pointerId, clientX, clientY } = event
+      let began = false
+      let taken: readonly string[] = []
+      let y = clientY
+      let scrolling: ReturnType<typeof setInterval> | undefined
+      const show = (ids: readonly string[]) => {
+        if (
+          ids.length === taken.length &&
+          ids.every((id, i) => id === taken[i])
+        )
+          return
+        taken = ids
+        setSwept(ids.length === 0 ? NONE : new Set(ids))
+      }
+      const reach = () => {
+        const to = rowAt(list, y)
+        show(to === undefined ? [] : latest.current.takes(from, to))
+      }
+      const scroll = () => {
+        const { top, bottom } = list.getBoundingClientRect()
+        const by = y < top + EDGE ? -1 : y > bottom - EDGE ? 1 : 0
+        if (by === 0) return
+        list.scrollTop += by * 12
+        reach()
+      }
+      const over = (e: PointerEvent) => {
+        const box = list.getBoundingClientRect()
+        return (
+          e.clientX >= box.left &&
+          e.clientX <= box.right &&
+          e.clientY >= box.top &&
+          e.clientY <= box.bottom
+        )
+      }
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return
+        // The release was never heard: nothing is archived for it.
+        if ((e.buttons & 1) === 0) return end()
+        if (!began) {
+          if (
+            Math.hypot(e.clientX - clientX, e.clientY - clientY) < STARTS_AFTER
+          )
+            return
+          began = true
+          scrolling = setInterval(scroll, 40)
+        }
+        e.preventDefault()
+        y = e.clientY
+        if (over(e)) reach()
+        else show([])
+      }
+      const up = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return
+        const ids = began && over(e) ? taken : []
+        end()
+        if (ids.length > 0) latest.current.archive(ids)
+      }
+      const key = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape' || !began) return
+        e.preventDefault()
+        e.stopPropagation()
+        end()
+      }
+      // The row itself can be dragged, and the button would take the click.
+      const prevent = (e: Event) => e.preventDefault()
+      const click = (e: MouseEvent) => {
+        if (e.detail !== 0) e.stopPropagation()
+      }
+      const end = () => {
+        stop.current = null
+        clearInterval(scrolling)
+        document.removeEventListener('pointermove', move, true)
+        document.removeEventListener('pointerup', up, true)
+        document.removeEventListener('pointercancel', end, true)
+        document.removeEventListener('keydown', key, true)
+        document.removeEventListener('dragstart', prevent, true)
+        document.removeEventListener('selectstart', prevent, true)
+        window.removeEventListener('blur', end)
+        taken = []
+        setSwept(NONE)
+        if (!began) return
+        document.addEventListener('click', click, true)
+        // The click of this press comes right after it, if at all.
+        setTimeout(() => document.removeEventListener('click', click, true))
+      }
+      stop.current = end
+      document.addEventListener('pointermove', move, true)
+      document.addEventListener('pointerup', up, true)
+      document.addEventListener('pointercancel', end, true)
+      document.addEventListener('keydown', key, true)
+      document.addEventListener('dragstart', prevent, true)
+      document.addEventListener('selectstart', prevent, true)
+      window.addEventListener('blur', end)
+    },
+    [listRef],
+  )
+  return { swept, start }
+}

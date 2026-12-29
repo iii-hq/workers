@@ -91,6 +91,7 @@ import { SnoozedLine } from './SnoozeMenu'
 import { useGoOn } from './use-go-on'
 import { useGroupActions } from './use-group-actions'
 import { useLeaveArchived } from './use-leave-archived'
+import { useRemoveSeveral } from './use-remove-several'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -701,6 +702,8 @@ export function ChatPanel({
     }
   }, [pendingRemoval, remove])
 
+  const several = useRemoveSeveral({ chats: openable, remove })
+
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'
     : 'Delete'
@@ -946,6 +949,7 @@ export function ChatPanel({
               }}
               onRename={rename}
               onRemove={requestRemoval}
+              onRemoveSeveral={several.ask}
               onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
@@ -1058,10 +1062,19 @@ export function ChatPanel({
           </section>
         ) : null}
       </div>
-      {checkingRemoval || (removalPending && !pendingRemoval) ? (
+      {several.dialog}
+      {checkingRemoval ||
+      several.checking ||
+      (removalPending && !pendingRemoval) ? (
         <StatusPanel
           role="status"
-          headline={checkingRemoval ? 'Checking chat…' : 'Deleting…'}
+          headline={
+            several.checking
+              ? 'Checking chats…'
+              : checkingRemoval
+                ? 'Checking chat…'
+                : 'Deleting…'
+          }
         />
       ) : null}
       {previewError ? (

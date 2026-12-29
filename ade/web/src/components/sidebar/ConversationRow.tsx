@@ -45,6 +45,7 @@ import {
 import { RowDetailsDialog } from './RowDetailsDialog'
 import { type RowSnoozeActions, RowSnoozeButton } from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
+import { SWEEP_HANDLE } from './use-archive-sweep'
 
 export interface ConversationRowProps {
   conversation: Conversation
@@ -250,6 +251,7 @@ export function ConversationRow({
           render={
             <TreeItemAction
               data-pointer="fine"
+              {...(archived ? {} : { [SWEEP_HANDLE]: '' })}
               aria-label={`${archiveLabel.toLowerCase()} ${conversation.title}`}
               onClick={onToggleArchive}
             >

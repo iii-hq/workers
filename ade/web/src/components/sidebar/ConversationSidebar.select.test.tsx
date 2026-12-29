@@ -275,3 +275,118 @@ describe('what is done with all of them', () => {
     )
   })
 })
+
+describe('deleting several', () => {
+  it('hands them over together, and is not there without a way to', async () => {
+    const onRemoveSeveral = vi.fn()
+    await render(five(), { onRemoveSeveral })
+    await press('b', { shiftKey: true })
+    await act(async () => entry(await menu('b'), 'Delete (2)')?.click())
+    expect(onRemoveSeveral).toHaveBeenCalledExactlyOnceWith(['a', 'b'])
+    // Until the person has said yes they stay picked.
+    expect(selected()).toBe('ab')
+    await render(five())
+    expect(entry(await menu('b'), 'Delete (2)')).toBeUndefined()
+  })
+})
+
+describe('dragging down from an archive button', () => {
+  const HEIGHT = 40
+  const pointer = (
+    type: string,
+    target: EventTarget | null | undefined,
+    at: number,
+    more: PointerEventInit = {},
+  ) =>
+    act(async () => {
+      target?.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: 'mouse',
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: 100,
+          clientY: at * HEIGHT + 20,
+          ...more,
+        }),
+      )
+    })
+  /** jsdom lays nothing out: rows of one height, in a list as high as they are. */
+  const layOut = () => {
+    const ids = [...host.querySelectorAll('[data-conversation-id]')]
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: Element) {
+        const row = ids.indexOf(this)
+        return row === -1
+          ? new DOMRect(0, 0, 200, ids.length * HEIGHT)
+          : new DOMRect(0, row * HEIGHT, 200, HEIGHT)
+      },
+    )
+  }
+  afterEach(() => void vi.restoreAllMocks())
+  const archived = () => set.mock.calls.map(([id]) => id)
+
+  it('takes the chats in between along, and shows which', async () => {
+    await render()
+    layOut()
+    await pointer('pointerdown', button('archive b'), 1)
+    await pointer('pointermove', document, 3)
+    expect(selected()).toBe('bcd')
+    await pointer('pointermove', document, 2)
+    expect(selected()).toBe('bc')
+    expect(archived()).toEqual([])
+    await pointer('pointerup', document, 2)
+    expect(selected()).toBe('')
+    expect(archived().sort()).toEqual(['b', 'c'])
+    expect(currentUndo()?.text).toBe('2 chats archived')
+  })
+
+  it('leaves out one that works, and one that waits for the person', async () => {
+    const list = five()
+    list[1] = { ...list[1], status: 'working' }
+    list[2] = { ...list[2], needsYou: 'question' }
+    await render(list)
+    layOut()
+    await pointer('pointerdown', button('archive a'), 0)
+    await pointer('pointermove', document, 3)
+    await pointer('pointerup', document, 3)
+    expect(archived().sort()).toEqual(['a', 'd'])
+  })
+
+  it('does nothing when let go outside the list, or on Escape', async () => {
+    await render()
+    layOut()
+    await pointer('pointerdown', button('archive a'), 0)
+    await pointer('pointermove', document, 2)
+    await pointer('pointermove', document, 2, { clientX: 500 })
+    expect(selected()).toBe('')
+    await pointer('pointerup', document, 2, { clientX: 500 })
+    await pointer('pointerdown', button('archive a'), 0)
+    await pointer('pointermove', document, 2)
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    await pointer('pointerup', document, 2)
+    expect(archived()).toEqual([])
+  })
+
+  it('leaves a plain press to the button, and a finger to scrolling', async () => {
+    await render()
+    layOut()
+    await pointer('pointerdown', button('archive a'), 0)
+    await pointer('pointerup', document, 0)
+    expect(archived()).toEqual([])
+    await click(button('archive a'))
+    expect(archived()).toEqual(['a'])
+    set.mockClear()
+    await pointer('pointerdown', button('archive b'), 1, {
+      pointerType: 'touch',
+    })
+    await pointer('pointermove', document, 3)
+    await pointer('pointerup', document, 3)
+    expect(archived()).toEqual([])
+  })
+})
