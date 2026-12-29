@@ -3774,9 +3774,7 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
     let carry_on = rows.iter().any(counts);
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | record
-            .options
-            .carry_on_with(carry_on)
+        | record.options.carry_on_with(carry_on)
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
