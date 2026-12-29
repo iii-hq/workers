@@ -1628,7 +1628,8 @@ impl Keeper {
         if chosen && let Some(there) = self.asked_before(&draft)? {
             return Ok(there);
         }
-        draft.check_future(now)?;
+        // By the clock of now: its only time may have come during the wait.
+        draft.check_future(0, Utc::now())?;
         if self.entries().len() >= MAX_SCHEDULES {
             return refuse(
                 codes::TOO_MANY_SCHEDULES,
