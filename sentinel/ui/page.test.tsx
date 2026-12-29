@@ -20,7 +20,9 @@ vi.mock('@iii-dev/console-ui', () => {
     LiveBadge: () => null,
     IconButton: 'button',
     LiveRegion: () => null,
-    Checkbox: (props: { checked: boolean; onChange: () => void }) => <input type="checkbox" {...props} />,
+    Checkbox: ({ indeterminate: _mixed, ...props }: { checked: boolean; onChange: () => void; indeterminate?: boolean }) => (
+      <input type="checkbox" {...props} />
+    ),
     SegmentedControl: () => null,
     SearchField: () => null,
     Table: box,
@@ -35,6 +37,7 @@ vi.mock('@iii-dev/console-ui', () => {
     Chip: box,
     StatusBar: box,
     DropdownMenu: box,
+    DropdownMenuItem: box,
     DropdownMenuTrigger: box,
     DropdownMenuContent: () => null,
     Select: () => null,
