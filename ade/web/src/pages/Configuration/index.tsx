@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -327,6 +328,7 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const { newChats } = useChatSettings(getDefaultBackend().id === 'real')
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -335,6 +337,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      newChats: newChats !== null,
     }),
     [
       chatCaps.projects,
@@ -344,6 +347,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      newChats,
     ],
   )
   const searchIndex = useMemo(() => {

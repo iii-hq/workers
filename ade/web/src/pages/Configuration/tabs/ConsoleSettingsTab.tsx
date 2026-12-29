@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -393,6 +394,8 @@ export function ConsoleSettingsTab({
       </SettingsSection>
 
       <HarnessesSection onClose={onClose} />
+
+      <NewChatsSection />
 
       <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog

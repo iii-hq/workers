@@ -41,6 +41,9 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -51,6 +54,11 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (Providers › Claude Code) has the same switch after

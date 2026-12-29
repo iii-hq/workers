@@ -746,6 +746,12 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
+   * Who chose the model of an unsent chat: the person (`picked`: it stays), or
+   * the setting for new chats (`default`: it follows that). Local to the
+   * draft; absent is neither, the model that was used last.
+   */
+  seatedBy?: 'picked' | 'default'
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
