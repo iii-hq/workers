@@ -616,3 +616,20 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
             .is_none()
     );
 }
+
+// Prevents: a chat that waits for ever, because the store was away as its turn ended, or
+// wrote the wait and nobody heard of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_whose_write_failed_is_not_lost() {
+    for wrote in [false, true] {
+        let stack = agent().await;
+        stack.data.lock().unwrap().limit_swap_errors = vec![wrote];
+        let turn = hit(&stack).await;
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        assert_eq!((wait.state, wait.turn_id), (WaitState::Waiting, turn));
+        assert!(stack.deps.limit_waits.has("s1"));
+        let changed = stack.deps.limit_waits.changed.notified();
+        let told = tokio::time::timeout(Duration::from_secs(5), changed).await;
+        told.expect("the loop looks again");
+    }
+}
