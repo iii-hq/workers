@@ -198,7 +198,8 @@ impl Firing<'_> {
         };
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
-        // is sent once.
+        // is sent once. `unattended`: nobody is there to say whether a long
+        // chat that went cold compacts first.
         let mut request = json!({
             "session_id": session_id,
             "message": agent.prompt,
@@ -208,7 +209,7 @@ impl Firing<'_> {
         }
         if agent.session_id.is_some() {
             // A chat somebody deleted is not made again.
-            request["options"] = json!({ "require_existing_session": true });
+            request["options"] = json!({ "require_existing_session": true, "unattended": true });
         } else {
             request["session"] = json!({
                 "title": self.definition.name,
@@ -217,7 +218,7 @@ impl Firing<'_> {
             });
             // As a person's own chat: what it may do is the approval gate's
             // to say, and what it must ask for waits for a person.
-            request["options"] = json!({ "functions": { "allow": ["*"] } });
+            request["options"] = json!({ "functions": { "allow": ["*"] }, "unattended": true });
             // A chat takes a profile when it is made, and only then.
             if let Some(profile) = &agent.profile
                 && status(bus, &session_id, within(STATUS_TIMEOUT))
@@ -487,7 +488,7 @@ mod tests {
                     "kind": "automation",
                     "metadata": { "cron_schedule": "s1" },
                 },
-                "options": { "functions": { "allow": ["*"] }, "agent": "ops" },
+                "options": { "functions": { "allow": ["*"] }, "agent": "ops", "unattended": true },
             })
         );
         // The chat exists by the second run, and keeps its profile.
@@ -495,7 +496,7 @@ mod tests {
         run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(
             harness.sent()["options"],
-            json!({ "functions": { "allow": ["*"] } })
+            json!({ "functions": { "allow": ["*"] }, "unattended": true })
         );
     }
 
@@ -505,7 +506,10 @@ mod tests {
         run(&harness, &schedule(Some("chat-7"), None)).await;
         let sent = harness.sent();
         assert_eq!(sent["session_id"], "chat-7");
-        assert_eq!(sent["options"], json!({ "require_existing_session": true }));
+        assert_eq!(
+            sent["options"],
+            json!({ "require_existing_session": true, "unattended": true })
+        );
         assert!(sent.get("session").is_none());
         // Nobody's answer to a question open in that chat.
         assert!(sent.get("idempotency_key").is_none());
