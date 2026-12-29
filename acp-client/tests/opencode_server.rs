@@ -45,6 +45,28 @@ async fn only_version_two_with_the_setting_runs_a_server() {
     }
 }
 
+/// A switch to Full no longer needs rules, but an empty version string
+/// shouldn't lose steering when the executable still speaks OpenCode 2.
+#[tokio::test]
+async fn an_empty_version_can_be_confirmed_by_the_v2_agent_list() {
+    let (_dir, mut entry) = as_program("opencode");
+    entry["args"] = json!(["acp"]);
+    let script = json!({"prints":{"--version":"","debug agents --standalone":
+        r#"[{"id":"build","permissions":[]}]"#}});
+    let s = boot_with(
+        script,
+        entry,
+        json!({"opencode_server":true}),
+        fast_run(),
+        None,
+    )
+    .await;
+    s.turn("s", "t", json!({})).await.unwrap();
+    assert_eq!(s.completed("s", "t").await["status"], "completed");
+    assert_eq!(calls(&s, "/api/session/ses_chat/prompt").len(), 1);
+    s.manager.shutdown().await;
+}
+
 /// A launcher can report version 2 but serve a web page at /api/info.
 /// The ACP fallback is safe only before the server took a prompt.
 #[tokio::test]

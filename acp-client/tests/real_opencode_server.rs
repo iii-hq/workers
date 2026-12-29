@@ -121,6 +121,10 @@ async fn a_real_chat_asks_stops_steers_and_resumes() {
     s.host.answer("approval::get-settings", mode("full"));
     send(&s, "steer", "run: touch working && sleep 5").await;
     started(&s, "steer", "working").await;
+    assert!(
+        s.manager.cache("fake").await.unwrap().direct,
+        "Full started ACP"
+    );
     let steer = json!({"session_id":"s","turn_id":"steer","user_entry_id":"follow",
         "message":message("run: touch steered"),"_caller_worker_id":"w"});
     let reply = s
