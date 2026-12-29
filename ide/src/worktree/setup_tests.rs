@@ -299,6 +299,42 @@ async fn a_cancel_that_leaves_the_folder_says_so() {
     assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
 }
 
+// Prevents: "nothing is left" because git could not be asked about the branch.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_is_left_is_told_also_when_git_fails_after_it() {
+    let (_dir, repo) = cloned();
+    let config = repo.join(".git/config");
+    let whole = std::fs::read(&config).unwrap();
+    let started = repo.with_file_name("started");
+    let script = format!(
+        "echo '[broken' >> '{}'\ntouch '{}'\nsleep 600",
+        config.display(),
+        started.display()
+    );
+    after_checkout(&repo, &script);
+    let all = Setups::new(None);
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started.exists());
+    let answer = all.cancel("chat").await;
+    assert!(!answer.cancelled, "{answer:?}");
+    assert!(answer.setup.unwrap().error.unwrap().contains("repo.a"));
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S226");
+    assert!(repo.with_file_name("repo.a").exists());
+    // By hand, as it says: the branch is still there for it.
+    std::fs::write(&config, whole).unwrap();
+    assert_eq!(sh(&repo, &["branch", "--list", "a"]), "+ a");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn nobody_is_given_a_worktree_a_cancel_can_still_take_back() {

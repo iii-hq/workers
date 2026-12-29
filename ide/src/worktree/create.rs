@@ -382,13 +382,20 @@ async fn add(
     };
     let branch_taken = taken(&format!("a branch named '{branch}'"));
     let folder_taken = taken(&format!("'{path}'"));
-    let mut left = false;
+    let detail = out.stderr.trim();
     if out.code.is_none() {
         // Stopped half-way. Git takes back only what it was still writing: not
         // a folder whose hook runs already.
         let args = ["worktree", "remove", "--force", "--force", "--", &path];
         let _ = git(repo, &args, CHECKOUT_LIMIT).await;
-        left = folder.symlink_metadata().is_ok();
+        // Said before anything else is asked: git can fail at that too, and then
+        // nobody would hear of the folder.
+        if folder.symlink_metadata().is_ok() {
+            return Err(FsError::new(
+                LEFT,
+                format!("{detail}, but {path} could not be removed; remove it by hand"),
+            ));
+        }
     } else if !branch_taken
         && !folder_taken
         && holder(repo, branch).await?.as_deref() == Some(folder)
@@ -418,13 +425,6 @@ async fn add(
                 break;
             }
         }
-    }
-    let detail = out.stderr.trim();
-    if left {
-        return Err(FsError::new(
-            LEFT,
-            format!("{detail}, but {path} could not be removed; remove it by hand"),
-        ));
     }
     Err(FsError::new(
         "S216",
