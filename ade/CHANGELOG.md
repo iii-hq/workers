@@ -146,6 +146,9 @@
   unfolded when one needs somebody. Where a service offers neither, the link stays.
 - **A comment asks who reads it, where that matters.** On a request of a service desk you choose
   between an internal note and a reply to the customer, and the button says which one it sends.
+- **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
+  address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
+  send it.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
