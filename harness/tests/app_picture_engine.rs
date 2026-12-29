@@ -18,21 +18,24 @@ use iii_sdk::{RegisterFunction, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-/// `browser::render-html`'s schema as schemars writes it, with the two fields
-/// or without them.
+/// `browser::render-html`'s schema as the browser worker's own test wrote it
+/// down, without the two fields for apps, or with them. Where that worker has
+/// none yet, they stand here as schemars writes them.
 fn schema(knows_apps: bool) -> Value {
-    let mut schema = json!({
-        "type": "object",
-        "required": ["height", "html", "width"],
-        "properties": { "html": { "type": "string" }, "width": { "type": "integer" },
-            "height": { "type": "integer" } },
-    });
-    if knows_apps {
-        schema["properties"]["app"] = json!({
-            "anyOf": [{ "$ref": "#/definitions/AppCallInput" }, { "type": "null" }] });
-        schema["properties"]["sandboxed"] = json!({ "default": null, "type": ["boolean", "null"] });
-        schema["definitions"] = json!({ "AppCallInput": { "type": "object",
-            "required": ["result"], "properties": { "result": { "type": "object" } } } });
+    const WRITTEN: &str =
+        include_str!("../../browser/tests/golden/schemas/browser.render-html.json");
+    let written: Value = serde_json::from_str(WRITTEN).unwrap();
+    let mut schema = written["request_schema"].clone();
+    let fields = schema["properties"].as_object_mut().unwrap();
+    if !knows_apps {
+        fields.remove("app");
+        fields.remove("sandboxed");
+    } else if !fields.contains_key("app") {
+        fields.insert("app".into(), json!({ "type": ["object", "null"] }));
+        fields.insert(
+            "sandboxed".into(),
+            json!({ "default": null, "type": ["boolean", "null"] }),
+        );
     }
     schema
 }
