@@ -1006,6 +1006,158 @@ async fn an_undo_leaves_a_permission_the_turn_did_not_change() {
     assert_eq!(mode(&work.at("run.sh")) & 0o111, 0);
 }
 
+/// Saved right after the turn: the watch still counts that to it, and the snapshot from
+/// after the turn doesn't have it.
+#[tokio::test]
+async fn a_text_saved_right_after_the_turn_stays() {
+    let new = async || {
+        let work = Work::new().await;
+        work.write("run.sh", "old\n");
+        work.turn(|| set_mode(&work.at("run.sh"), 0o755), &[]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        work
+    };
+    let work = new().await;
+    work.write("run.sh", "mine\n");
+    work.saw(&[("run.sh", "modified")]).await;
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
+
+    // A sub-agent still at work then: what its file function wrote is the turn's.
+    let work = new().await;
+    let file = work.at("run.sh");
+    let edit = || work.write("run.sh", "the agent's\n");
+    work.call("s", &work.root(), "coder::update-file", &file, edit)
+        .await;
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+}
+
+/// The turn changed the text alone. Who took the permission away since wants it so.
+#[tokio::test]
+async fn undoing_a_text_leaves_the_permission_alone() {
+    let work = Work::new().await;
+    for name in ["kept.sh", "gone.sh"] {
+        work.write(name, "old\n");
+        set_mode(&work.at(name), 0o755);
+    }
+    let act = || {
+        work.write("kept.sh", "new\n");
+        work.write("gone.sh", "new\n");
+    };
+    work.turn(act, &[("kept.sh", "modified"), ("gone.sh", "modified")])
+        .await;
+    set_mode(&work.at("kept.sh"), 0o644);
+    fs::remove_file(work.at("gone.sh")).unwrap();
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    for name in ["kept.sh", "gone.sh"] {
+        assert_eq!(
+            fs::read_to_string(work.at(name)).unwrap(),
+            "old\n",
+            "{name}"
+        );
+    }
+    assert_eq!(mode(&work.at("kept.sh")) & 0o111, 0);
+    // Nothing is there to go by, so it is as before the turn.
+    assert_ne!(mode(&work.at("gone.sh")) & 0o111, 0);
+}
+
+/// Git keeps a link and a file with the same text under one name.
+#[tokio::test]
+async fn a_link_comes_back_where_a_file_holds_what_it_led_to() {
+    let work = Work::new().await;
+    work.write("a.txt", "a\n");
+    symlink("a.txt", work.at("link")).unwrap();
+    let act = || {
+        fs::remove_file(work.at("link")).unwrap();
+        work.write("link", "a.txt");
+    };
+    work.turn(act, &[("link", "modified")]).await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(leads_to(&work.at("link")), "a.txt");
+}
+
+/// Without a snapshot nothing says that it was a link: it doesn't come back as a file.
+#[tokio::test]
+async fn without_a_snapshot_a_deleted_link_is_said_not_undone() {
+    let work = Work::new().await;
+    work.write("a.txt", "a\n");
+    let link = work.at("link");
+    symlink("a.txt", &link).unwrap();
+    work.log.on_turn_started("s", "t").await.unwrap();
+    let input = || HookInput {
+        call: Some(HookCall {
+            id: "c".into(),
+            function_id: "coder::delete-file".into(),
+            arguments: serde_json::json!({ "paths": [link] }),
+        }),
+        ..turn_hook("s", "t", &work.root())
+    };
+    work.log.on_pre_call(input()).await;
+    fs::remove_file(&link).unwrap();
+    work.log.on_post_call(input()).await;
+    work.log.on_turn_completed("s", "t").await.unwrap();
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(fs::symlink_metadata(&link).is_err());
+}
+
+/// Another chat's command that still runs in the folder can have changed the permission,
+/// whatever else that chat began elsewhere since.
+#[tokio::test]
+async fn a_call_that_still_runs_counts_in_its_own_folder() {
+    let work = Work::new().await;
+    work.write("run.sh", "#!/bin/sh\n");
+    let call = |session: &str, root: &str| HookInput {
+        call: Some(HookCall {
+            id: "c".into(),
+            function_id: "shell::exec".into(),
+            arguments: serde_json::json!({}),
+        }),
+        ..turn_hook(session, "t", root)
+    };
+    work.log.on_pre_call(call("other", &work.root())).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    work.begin("t").await;
+    let elsewhere = work.outside("").to_string_lossy().into_owned();
+    work.call("other", &elsewhere, "shell::exec", Path::new(""), || {})
+        .await;
+    let act = || set_mode(&work.at("run.sh"), 0o755);
+    work.call("s", &work.root(), "shell::exec", Path::new(""), act)
+        .await;
+    work.end("t").await;
+
+    assert!(work.listed().await.is_empty());
+    let why = work.undo(None).await.unlisted;
+    assert_eq!(why.as_deref(), Some(NOT_ALONE));
+}
+
+/// What an undo writes first has a name of its own.
+#[tokio::test]
+async fn an_undo_leaves_a_file_with_its_old_temporary_name() {
+    let work = Work::new().await;
+    work.write("a.txt", "old\n");
+    work.write("a.txt.iii-revert.tmp", "mine\n");
+    let act = || work.write("a.txt", "new\n");
+    work.turn(act, &[("a.txt", "modified")]).await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("a.txt")).unwrap(), "old\n");
+    let theirs = work.at("a.txt.iii-revert.tmp");
+    assert_eq!(fs::read_to_string(theirs).unwrap(), "mine\n");
+    let names = fs::read_dir(&work.root).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert_eq!(names.filter(|name| name.contains("iii-revert")).count(), 1);
+}
+
 #[tokio::test]
 async fn a_file_the_turn_only_changed_is_never_deleted() {
     let work = Work::new().await;

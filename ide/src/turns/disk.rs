@@ -16,8 +16,8 @@ pub async fn replace(path: &str, body: &[u8], mode: Option<u32>) -> Result<(), S
             .await
             .map_err(|e| format!("create parent failed: {e}"))?;
     }
-    let tmp = format!("{path}.iii-revert.tmp");
-    let _ = tokio::fs::remove_file(&tmp).await;
+    // A name of its own: nobody else's file is there.
+    let tmp = format!("{path}.iii-revert.{}.tmp", uuid::Uuid::new_v4().simple());
     let outcome = match write(&tmp, body, mode, path).await {
         Ok(())
             if tokio::fs::symlink_metadata(path)

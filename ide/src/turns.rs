@@ -692,6 +692,15 @@ async fn read_pre_image(path: &str) -> ReadImage {
         missing: false,
         binary: false,
     };
+    // What a link leads to is not its own: put back it would be a file in its place.
+    if times.is_some_and(|times| times.is_link) {
+        return ReadImage {
+            at,
+            times,
+            image: blank,
+            body: None,
+        };
+    }
     match tokio::fs::read(path).await {
         Ok(bytes) => {
             let revision = Some(content_revision(&bytes));
@@ -1138,9 +1147,16 @@ struct Activity {
     last_end: u64,
     /// When the last hooked call ended; `last_end` is the end of a turn too.
     last_call: u64,
-    /// The workspace roots its hooked calls named, with the last time; None for a call
-    /// that named none.
-    roots: HashMap<Option<String>, u64>,
+    /// The workspace roots its hooked calls named; None for a call that named none.
+    roots: HashMap<Option<String>, RootCalls>,
+}
+
+/// The hooked calls of a session in one root.
+#[derive(Debug, Default)]
+struct RootCalls {
+    running: usize,
+    /// When the last one began or ended.
+    last: u64,
 }
 
 pub struct TurnLog {
@@ -1306,6 +1322,15 @@ impl TurnLog {
             .in_flight += 1;
     }
 
+    /// A call of `session_id` that names `root` begins or ends.
+    fn in_root(&self, session_id: &str, root: &Option<String>, count: impl FnOnce(&mut RootCalls)) {
+        let mut activity = self.activity();
+        let entry = activity.entry(session_id.to_string()).or_default();
+        let calls = entry.roots.entry(root.clone()).or_default();
+        count(calls);
+        calls.last = now_ms();
+    }
+
     /// ... and ended.
     pub fn end_call(&self, session_id: &str) {
         self.end_call_at(session_id, now_ms());
@@ -1342,11 +1367,10 @@ impl TurnLog {
             .filter(|(_, activity)| activity.in_flight > 0 || activity.last_call >= since)
             .map(|(session, activity)| {
                 // A call that still runs can have begun before `since`.
-                let last = activity.roots.values().max();
                 let roots = activity
                     .roots
                     .iter()
-                    .filter(|(_, at)| **at >= since || Some(*at) == last)
+                    .filter(|(_, calls)| calls.running > 0 || calls.last >= since)
                     .map(|(root, _)| root.clone());
                 (session.as_str() == session_id, roots.collect())
             })
@@ -1904,6 +1928,9 @@ impl TurnLog {
             let entry = activity.entry(session_id.to_string()).or_default();
             entry.in_flight = 0;
             entry.last_end = entry.last_end.max(at);
+            for calls in entry.roots.values_mut() {
+                calls.running = 0;
+            }
         }
         self.update(session_id, |record| {
             // A stopped turn that is still observing completes twice; it ended at the first.
@@ -1980,11 +2007,7 @@ impl TurnLog {
         let target = self.resolve_root(&session_id, &turn_id);
         self.begin_call(&target.session_id);
         let root = session_root(input.metadata.as_ref());
-        self.activity()
-            .entry(target.session_id.clone())
-            .or_default()
-            .roots
-            .insert(root.clone(), now_ms());
+        self.in_root(&target.session_id, &root, |calls| calls.running += 1);
         let touches = touches(&call, None);
         if touches.is_empty() {
             return;
@@ -2016,12 +2039,15 @@ impl TurnLog {
         }
         let target = self.resolve_root(&session_id, &turn_id);
         self.end_call(&target.session_id);
+        let root = session_root(input.metadata.as_ref());
+        self.in_root(&target.session_id, &root, |calls| {
+            calls.running = calls.running.saturating_sub(1);
+        });
         let touches = touches(&call, input.result.as_ref().map(|r| &r.details));
         if touches.is_empty() {
             return;
         }
         let failed = input.result.as_ref().is_some_and(|r| r.is_error);
-        let root = session_root(input.metadata.as_ref());
         let agent = (target.session_id != session_id).then(|| AgentRef {
             session_id: session_id.clone(),
             name: agent_name(input.metadata.as_ref()),
@@ -2763,6 +2789,8 @@ struct Before {
     /// The files git holds as the same before and after the turn, and whether they run
     /// where they didn't, or the other way round.
     same: HashMap<String, bool>,
+    /// The files that run or not as before the turn, whatever else it changed in them.
+    runs_as_before: HashSet<String>,
     /// The files of the turn that are undone now.
     files: HashSet<String>,
     /// The links that stood above a file, by path in the root.
@@ -3178,7 +3206,14 @@ impl TurnLog {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("stat failed: {e}")),
             },
-            RevertStep::Restore { revision } => self.write_blob(&file.path, revision, mode).await,
+            RevertStep::Restore { revision } => {
+                // A permission the turn left alone is as somebody has it now.
+                let there = tokio::fs::symlink_metadata(&file.path).await;
+                let keeps = before.runs_as_before.contains(&file.path)
+                    && there.is_ok_and(|there| there.is_file());
+                let mode = mode.filter(|_| !keeps);
+                self.write_blob(&file.path, revision, mode).await
+            }
             RevertStep::MoveBack { from, overwritten } => {
                 allow(from)?;
                 if tokio::fs::symlink_metadata(from).await.is_ok() {
@@ -3411,11 +3446,25 @@ impl TurnLog {
                 });
             }
             before.modes.insert(file.path.clone(), entry.mode);
+            // A link and a file that holds the same are two things.
+            let Some(after) = after
+                .get(rel)
+                .filter(|after| (after.mode == LINK) == (entry.mode == LINK))
+            else {
+                continue;
+            };
             let stale = snapshot.after_at.is_none_or(|at| file.last_seen > at);
-            if let Some(after) = after.get(rel).filter(|_| !stale)
-                && after.oid == entry.oid
-            {
-                let runs_changed = after.mode != entry.mode;
+            if !stale && after.mode == entry.mode && entry.mode != LINK {
+                before.runs_as_before.insert(file.path.clone());
+            }
+            // Seen again after the photo: what came since is somebody else's, as it can be
+            // the person's, unless it is what a file function of the turn wrote.
+            let is_tools = async || {
+                let now = disk::held(&file.path).await.map(|(_, now)| now);
+                now.is_some() && now == file.after_revision
+            };
+            if after.oid == entry.oid && !(stale && is_tools().await) {
+                let runs_changed = !stale && after.mode != entry.mode;
                 before.same.insert(file.path.clone(), runs_changed);
             }
         }
