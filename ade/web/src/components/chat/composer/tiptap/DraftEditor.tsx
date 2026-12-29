@@ -52,8 +52,11 @@ export interface DraftEditorHandle {
   read: () => SentDraft
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
-  /** Text as if it were pasted, with files' chips at their places in it. */
-  insertText: (text: string, chips?: DraftChip[]) => void
+  /**
+   * Text as if it were pasted, with files' chips at their places in it.
+   * `pasted`: it was, so a sign at its end opens no menu.
+   */
+  insertText: (text: string, chips?: DraftChip[], pasted?: boolean) => void
   /**
    * Text from another surface, at the end: in the last line, or on its own.
    * All of it in one call: a code block's lines mean nothing one by one.
@@ -330,8 +333,8 @@ export function DraftEditor(props: DraftEditorProps) {
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
       },
-      insertText: (text, chips) => {
-        if (onPage(editor)) insertDraftText(editor, text, { chips })
+      insertText: (text, chips, pasted) => {
+        if (onPage(editor)) insertDraftText(editor, text, { chips, pasted })
       },
       append: (text, inline, keepCaret) => {
         if (!onPage(editor)) return

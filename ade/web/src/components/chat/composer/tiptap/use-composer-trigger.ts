@@ -33,8 +33,8 @@ export function useComposerTrigger(
   const trigger = caught?.kind === 'mention' && !at.trigger ? null : caught
   /** Where the signs stand that Escape was pressed on. */
   const dismissed = useRef<number[]>([])
-  /** Where the sign stands that the menu is open for. */
-  const followed = useRef<number | null>(null)
+  /** Where the signs stand that were followed before this edit. */
+  const followed = useRef<Array<number | null>>([])
   // A draft that was put in whole asks for nothing until it is edited.
   const untouched = useRef<EditorState['doc'] | null>(null)
   // Also the one the editor opened with, such as an unsent message.
@@ -105,7 +105,7 @@ export function useComposerTrigger(
       // into an open menu, the text is searched for.
       if (transaction && isPasted(transaction)) {
         for (const from of [next?.from, searched]) {
-          if (from != null && from !== followed.current) {
+          if (from != null && !followed.current.includes(from)) {
             dismissed.current.push(from)
           }
         }
@@ -113,7 +113,7 @@ export function useComposerTrigger(
       // Without the caret the menu is only hidden: it comes back with it.
       const closed = !next || dismissed.current.includes(next.from)
       const shown = editor.isFocused && !closed ? next : null
-      followed.current = shown?.from ?? null
+      followed.current = [shown?.from ?? null, searched]
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&

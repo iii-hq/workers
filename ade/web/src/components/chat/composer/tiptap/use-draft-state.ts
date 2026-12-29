@@ -371,6 +371,7 @@ export function useDraftState(
       editor.insertText(
         words,
         payload.attachments.map(({ offset }, i) => ({ id: ids[i], offset })),
+        true,
       )
       // The chips show once their files are back.
       void receive(promptClipboardEntries(payload), (found) => {
