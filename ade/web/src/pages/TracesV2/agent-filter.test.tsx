@@ -194,6 +194,28 @@ it('only offers it in a panel somebody is using', async () => {
   expect(props().initialState).toEqual(mine)
 })
 
+it('only offers it for a while after a finger was on it', async () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+  await render('a')
+  await change(mine)
+  // The browser takes a scroll over from the page: only moves are seen.
+  const move = () =>
+    act(async () => {
+      home
+        .querySelector('input')
+        ?.dispatchEvent(new Event('touchmove', { bubbles: true }))
+    })
+  await move()
+  clock.mockReturnValue(10_999)
+  await render('a', { a: errors })
+  expect(text()).toContain('The agent has a filter for you')
+  expect(props().initialState).toEqual(mine)
+  // Later nobody is there any more.
+  clock.mockReturnValue(11_000)
+  await render('a', { a: slow })
+  expect(text()).toContain('Filtered by the agent: last hour')
+})
+
 it('only offers it under the pointer, and takes no for an answer', async () => {
   await render('a')
   await change(mine)

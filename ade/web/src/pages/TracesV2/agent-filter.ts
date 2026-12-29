@@ -30,6 +30,9 @@ import {
 } from '@/lib/traces-ask'
 
 const PAGE = 'traces'
+/** On a phone nothing is hovered, and scrolling gives nothing the focus: for
+ *  this long after a touch or a scroll the panel counts as being used. */
+const STILL_USED_MS = 10_000
 
 interface AgentPart {
   /** The newest filter this window has shown or offered. */
@@ -204,6 +207,10 @@ export function useAgentFilter(
   const onFocus = useCallback((event: { target: Element }) => {
     usedRef.current = event.target
   }, [])
+  const touchedAtRef = useRef(Number.NEGATIVE_INFINITY)
+  const onTouched = useCallback(() => {
+    touchedAtRef.current = performance.now()
+  }, [])
   useEffect(() => {
     const { own, agent } = keptRef.current
     if (!ask || !visible || !windowShown || ask.id === agent?.seen) return
@@ -211,6 +218,7 @@ export function useAgentFilter(
     const readsTrace = !!trace && trace !== agent?.on?.filter.trace_id
     const inUse =
       readsTrace ||
+      performance.now() - touchedAtRef.current < STILL_USED_MS ||
       (usedRef.current !== null &&
         usedRef.current === document.activeElement) ||
       root.current?.matches(':hover')
@@ -225,6 +233,7 @@ export function useAgentFilter(
     round,
     onStateChange,
     onFocus,
+    onTouched,
     /** What is on of the agent's filter; nothing once it was taken off and
      *  there is a way back. */
     on: agent?.on?.filter,

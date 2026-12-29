@@ -127,6 +127,8 @@ export function TracesV2({
       ref={rootRef}
       tabIndex={-1}
       onFocus={agent.onFocus}
+      onPointerDownCapture={agent.onTouched}
+      onTouchMoveCapture={agent.onTouched}
       className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
     >
       <TracesView
