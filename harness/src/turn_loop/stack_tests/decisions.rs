@@ -1,8 +1,10 @@
 //! Answers to held calls ([`crate::decisions`]) on the fake engine.
 
 use super::*;
-use crate::functions::function_resolve::{FunctionResolveResponse, handle};
-use crate::types::turn::{CallState, HoldAnswer};
+use crate::functions::function_resolve::{
+    FunctionResolveRequest, FunctionResolveResponse, handle as resolve,
+};
+use crate::types::turn::{CallCheckpoint, CallState, HoldAnswer};
 
 /// How often `function` was called.
 fn times(calls: &[(String, Value)], function: &str) -> usize {
@@ -12,14 +14,23 @@ fn times(calls: &[(String, Value)], function: &str) -> usize {
         .count()
 }
 
-/// Wait until `call` is `state` on the stored turn.
-async fn until(deps: &Deps, call: &str, state: CallState) {
+/// [`resolve`], called by the worker whose `test::gate` holds the call.
+async fn handle(
+    deps: &Deps,
+    request: FunctionResolveRequest,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    let gate = called_by(Some("conn-gate"), "gate", false);
+    iii_sdk::scope(gate, Box::pin(resolve(deps, request))).await
+}
+
+/// Wait until the stored turn has `call` as `there` says.
+pub(super) async fn until(deps: &Deps, call: &str, there: impl Fn(&CallCheckpoint) -> bool) {
     let timeout = deps.cfg().await.session_timeout_ms;
     let reached = async {
         loop {
             let turn = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout).await;
             let turn = turn.unwrap().unwrap();
-            if turn.calls.get(call).is_some_and(|call| call.state == state) {
+            if turn.calls.get(call).is_some_and(&there) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -51,7 +62,10 @@ async fn an_approval_is_taken_while_the_approved_function_runs() {
         json!({"never_answers": "test::hold"}),
         |deps| async move {
             let first = answer(&deps, "call_hold", "execute").await;
-            until(&deps, "call_hold", CallState::Dispatched).await;
+            until(&deps, "call_hold", |call| {
+                call.state == CallState::Dispatched
+            })
+            .await;
             [first, answer(&deps, "call_next", "execute").await]
         },
     )
@@ -78,7 +92,7 @@ async fn answers_given_at_once_run_the_function_at_most_once() {
                     answer(&deps, "call_hold", "execute"),
                     answer(&deps, "call_hold", other)
                 );
-                until(&deps, "call_hold", CallState::Done).await;
+                until(&deps, "call_hold", |call| call.state == CallState::Done).await;
                 [answers.0.resolved, answers.1.resolved]
             },
         )
@@ -130,7 +144,7 @@ async fn whoever_answers_next_is_told_the_answer_that_stands() {
                 assert_eq!(ask("read", 7).await, (false, None), "nobody answered");
                 assert_eq!(ask(first, 7).await, (true, None));
                 let at_once = ask("read", 7).await;
-                until(&deps, "call_hold", state).await;
+                until(&deps, "call_hold", |call| call.state == state).await;
                 let other = match first {
                     "execute" => "deliver",
                     _ => "execute",
@@ -167,7 +181,7 @@ async fn an_answer_outlives_the_harness_that_took_it() {
             json!({"decisions": {"s/call_hold": {"request": request, "pending_at": 7}}}),
             |deps| async move {
                 crate::decisions::recover(&deps).await;
-                until(&deps, "call_hold", CallState::Done).await;
+                until(&deps, "call_hold", |call| call.state == CallState::Done).await;
                 while deps.deciding.contains("s/call_hold@Some(7)") {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -229,7 +243,7 @@ async fn an_answer_quicker_than_the_step_that_holds_the_call_is_taken() {
                 drop(step);
             };
             let (answered, ()) = tokio::join!(answer(&deps, "call_hold", "execute"), stored);
-            until(&deps, "call_hold", CallState::Done).await;
+            until(&deps, "call_hold", |call| call.state == CallState::Done).await;
             answered.resolved
         })
         .await;
@@ -254,7 +268,7 @@ async fn the_answer_to_an_earlier_hold_does_not_answer_the_next() {
             // On its own it releases nothing.
             crate::decisions::recover(&deps).await;
             let answered = answer(&deps, "call_hold", "deliver").await;
-            until(&deps, "call_hold", CallState::Done).await;
+            until(&deps, "call_hold", |call| call.state == CallState::Done).await;
             answered.resolved
         },
     )

@@ -1,7 +1,8 @@
 //! `harness::function::resolve` — settle a `pending` call and resume the
-//! parked turn (harness.md § `harness::function::resolve`). Called by the
-//! harness itself (child completion) or a trusted sibling (an approval
-//! decision); denied to in-run agents.
+//! parked turn (harness.md § `harness::function::resolve`). A call a hook holds
+//! is settled only by the worker whose hook holds it (an approval decision); one
+//! that waits for an external result takes it from any worker. Denied to in-run
+//! agents. The harness itself settles through [`crate::deferred::resolve`].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,11 @@ pub struct FunctionResolveRequest {
     #[serde(skip)]
     #[schemars(skip)]
     pub by_card: bool,
+    /// The holder whose worker [`crate::decisions::accept`] saw calling. A call another one holds
+    /// by the time it is settled is not theirs. Never from the wire.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub checked_holder: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

@@ -170,6 +170,9 @@ by the test suites when the harness binary is not available:
   came second, and to `{ ..., action: "read", hold }`, which decides nothing,
   then carries `answer`, the one that stands (`released`, `ran` or
   `delivered`). A harness that does not know it leaves it out.
+  The harness takes either for a call this worker holds only from the
+  connection that registered `approval::gate`, in its own namespace; any other
+  caller gets `function.resolve_not_holder`.
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

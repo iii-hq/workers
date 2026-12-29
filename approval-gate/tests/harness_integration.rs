@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use approval_gate::configuration::observe_filesystem_access_watch_hook;
 use approval_gate::testkit::{BootOpts, call, hook_input, state_get, state_set, with_stack};
 use harness::types::TurnRecord;
-use iii_sdk::{Capture, RegisterFunction, Source};
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{Capture, InitOptions, RegisterFunction, Source, register_worker};
 use serde_json::{Value, json};
 
 async fn with_harness_stack<F, Fut>(opts: BootOpts, f: F)
@@ -590,6 +591,71 @@ async fn what_a_fix_does_without_an_approval_is_told_as_the_fixs() {
                 let whole = event.to_string();
                 assert!(!whole.contains("a.ts") && !whole.contains("new"), "{whole}");
             }
+        },
+    )
+    .await;
+}
+
+/// Another worker of the same engine names the call the gate holds, with either
+/// action, and is refused: the call waits for the gate's own decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_worker_cannot_settle_what_the_gate_holds() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            seed_held_turn(&stack, "s_3", "c_3").await;
+            let gate = call(
+                iii,
+                "approval::gate",
+                hook_input("s_3", "c_3", "shell::run"),
+            )
+            .await
+            .expect("gate hold");
+            assert_eq!(gate["decision"], json!("hold"));
+
+            // A name of its own: the engine keeps one worker of a name.
+            let other = register_worker(
+                iii.address(),
+                InitOptions {
+                    metadata: Some(WorkerMetadata {
+                        name: "other-worker".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            for action in ["execute", "deliver"] {
+                let refused = call(
+                    &other,
+                    "harness::function::resolve",
+                    json!({
+                        "session_id": "s_3",
+                        "turn_id": "t_1",
+                        "function_call_id": "c_3",
+                        "action": action,
+                    }),
+                )
+                .await
+                .expect_err("not the holder")
+                .to_string();
+                assert!(
+                    refused.contains("function.resolve_not_holder"),
+                    "{action}: {refused}"
+                );
+                let turn = state_get(iii, "harness_turn", "s_3").await;
+                assert_eq!(turn["calls"]["c_3"]["state"], json!("pending"), "{action}");
+            }
+            other.shutdown();
+
+            let res = call(
+                iii,
+                "approval::resolve",
+                json!({ "session_id": "s_3", "function_call_id": "c_3", "decision": "deny" }),
+            )
+            .await
+            .expect("resolve");
+            assert_eq!(res["resolved"], json!(true));
         },
     )
     .await;

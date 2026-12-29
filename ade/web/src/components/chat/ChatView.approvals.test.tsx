@@ -127,7 +127,14 @@ function Chat() {
         }
         onPatchMessage={(_id, id, patch) =>
           setMessages((all) =>
-            all.map((m) => (m.id === id ? ({ ...m, ...patch } as Message) : m)),
+            all.map((m) =>
+              m.id === id
+                ? ({
+                    ...m,
+                    ...(typeof patch === 'function' ? patch(m) : patch),
+                  } as Message)
+                : m,
+            ),
           )
         }
         onCompactConversation={noop}

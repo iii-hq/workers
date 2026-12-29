@@ -23,6 +23,7 @@ mod jobs;
 mod observed;
 mod path;
 mod pty;
+mod quiet_git;
 mod scode;
 mod target;
 mod telemetry;

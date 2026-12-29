@@ -24,12 +24,13 @@ use std::time::{Duration, Instant};
 
 use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::ask_store::{RelayCaller, is_registrant};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
-use crate::types::turn::{CallState, HoldAnswer, TurnRecord};
+use crate::types::turn::{CallCheckpoint, CallState, HoldAnswer, TurnRecord};
 
 /// `harness_decision/<session_id>/<function_call_id>`. Private: a public state
 /// write here would approve a call.
@@ -75,7 +76,7 @@ impl Decision {
 /// a function there.
 pub async fn accept(
     deps: &Deps,
-    request: FunctionResolveRequest,
+    mut request: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     match request.action.as_deref() {
@@ -92,15 +93,9 @@ pub async fn accept(
             return Ok(refused(deps, &request, timeout).await);
         };
         match turn.calls.get(&request.function_call_id) {
-            // Only the person's own card runs it, and that answer is not taken here.
-            Some(call)
-                if call.state == CallState::Pending
-                    && request.action.as_deref() == Some("execute")
-                    && call.held_by.as_deref() == Some(crate::limits::HOLDER) =>
-            {
-                return Ok(refused(deps, &request, timeout).await);
-            }
             Some(call) if call.state == CallState::Pending && call.held_by.is_some() => {
+                only_its_holder(deps, &request.function_call_id, call).await?;
+                request.checked_holder = call.held_by.clone();
                 let last = !waits_on_another(&turn, &request.function_call_id);
                 break (last, call.pending_at);
             }
@@ -136,6 +131,26 @@ pub async fn accept(
         turn_resumed,
         answer: None,
     })
+}
+
+/// A held call waits for the worker whose hook holds it: any other caller is
+/// refused, and the call keeps waiting.
+async fn only_its_holder(
+    deps: &Deps,
+    call_id: &str,
+    call: &CallCheckpoint,
+) -> Result<(), HarnessError> {
+    let Some(holder) = &call.held_by else {
+        return Ok(());
+    };
+    if Box::pin(is_registrant(deps, &RelayCaller::current(), holder)).await? {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "function.resolve_not_holder",
+        format!("{holder} holds this call: only the worker that registers it may settle it."),
+        json!({ "function_call_id": call_id, "held_by": holder }),
+    ))
 }
 
 /// Boxed: it holds the whole pipeline of a released call, which would grow

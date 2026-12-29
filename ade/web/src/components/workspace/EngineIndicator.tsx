@@ -344,6 +344,10 @@ export function EngineIndicator({
               setOpen(false)
               engineUi.askRemove(choice)
             }}
+            onTrust={(choice) => {
+              setOpen(false)
+              engineUi.askTrust(choice)
+            }}
             onAdd={onAdd}
           />
         </>

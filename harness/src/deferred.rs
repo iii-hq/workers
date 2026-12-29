@@ -106,6 +106,10 @@ async fn settle(
     {
         call.answers.push(answer);
     }
+    if req.checked_holder.is_some() && req.checked_holder != checkpoint.held_by {
+        // Their first release went through, and a later hook holds the call now.
+        return Ok(not_resolved());
+    }
 
     let action = req.action.as_deref().unwrap_or("deliver");
     match action {
@@ -787,6 +791,7 @@ pub async fn resolve_parent(
         is_error: Some(is_error),
         details: Some(details),
         by_card: false,
+        checked_holder: None,
     };
     // Boxed: every child finalize awaits this inline, and a debug build reserves
     // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
@@ -862,6 +867,7 @@ pub async fn sweep_expired(
             is_error: Some(true),
             details: Some(json!({ "error": "pending_timeout" })),
             by_card: false,
+            checked_holder: None,
         };
         match resolve(deps, req).await {
             Ok(r) if r.resolved => resolved += 1,
@@ -871,7 +877,7 @@ pub async fn sweep_expired(
     Ok(resolved)
 }
 
-fn not_resolved() -> FunctionResolveResponse {
+pub(crate) fn not_resolved() -> FunctionResolveResponse {
     FunctionResolveResponse::default()
 }
 
