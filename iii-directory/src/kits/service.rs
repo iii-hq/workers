@@ -16,7 +16,7 @@ use super::plan::{
     Decision, FileTarget, KitsEnv, LocalView, Plan, PlanContents, PlanKind, auto_applicable,
     build_install_plan, build_remove_plan, build_update_plan, summary, target_counts,
 };
-use super::registry::{Deprecation, KitDetail, KitRegistry, KitVersions, UpdateQuery};
+use super::registry::{Deprecation, KitDetail, KitRegistry, KitVersions, UpdateQuery, runs_on};
 use super::store::{self, ApplyProgress, PlanRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +86,7 @@ pub async fn resolve_version(
             if detail.id.is_empty() {
                 detail.id = kit.to_string();
             }
+            mark_workers_without_a_build(registry, &mut detail).await;
             Ok(detail)
         }
         None => match registry.detail(kit, "latest").await? {
@@ -95,6 +96,24 @@ pub async fn resolve_version(
             )),
             None => Err(kit_not_found(kit)),
         },
+    }
+}
+
+/// A worker with no build for this computer would fail `compose::add`, and with it the whole kit. What the registry
+/// doesn't answer is left for Compose to say.
+async fn mark_workers_without_a_build(registry: &dyn KitRegistry, detail: &mut KitDetail) {
+    let host = env!("TARGET");
+    for w in &mut detail.workers {
+        let (Some("binary"), Some(version)) = (w.kind.as_deref(), w.resolved.as_deref()) else {
+            continue;
+        };
+        let targets = registry
+            .worker_targets(&w.name, version)
+            .await
+            .unwrap_or_default();
+        if !targets.is_empty() && !runs_on(host, &targets) {
+            w.no_build_for = Some(host.to_string());
+        }
     }
 }
 
