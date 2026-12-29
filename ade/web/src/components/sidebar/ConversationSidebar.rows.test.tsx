@@ -246,6 +246,26 @@ describe('the chat list’s row forms', () => {
     })
   })
 
+  it('has the project’s own icon, and a folder where there is no project', () => {
+    const mark = (title: string) =>
+      row(title)
+        .querySelector('[data-project-icon], [data-project-color]')
+        ?.getAttribute('data-project-icon')
+    const conversations = [
+      chat('Hooks', { projectId: 'prj_acme' }),
+      chat('Elsewhere', { workingDir: '/work/other' }),
+    ]
+    render({ grouping: 'recent' }, { conversations })
+    expect(mark('Hooks')).toBe('letters')
+    expect(mark('Elsewhere')).toBeUndefined()
+    const icon = { kind: 'emoji', emoji: '🦊' } as const
+    render(
+      { grouping: 'recent' },
+      { conversations, chatProjects: [{ ...acme, icon }] },
+    )
+    expect(mark('Hooks')).toBe('emoji')
+  })
+
   it('has one line per chat when compact', () => {
     render({ grouping: 'recent', rows: 'compact' })
     expect(variant('Webhooks')).toBe('folder')

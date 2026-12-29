@@ -55,8 +55,8 @@
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A project has an icon of its own**: the favicon or app icon in its repository, else one or two
-  letters from its name, in its colour. It takes the coloured folder's place in the sidebar, the
-  chat header, "Move to project", Settings and the dialogs that list projects. **Edit project** has
+  letters from its name, in its colour. It takes the coloured folder's place in the sidebar, on
+  a chat's row too, the chat header, "Move to project", Settings and the dialogs that list projects. **Edit project** has
   an Icon row to choose another: a symbol or letters in the project's colour, an emoji, a picture,
   or "Only the colour" for the folder; "Automatic" takes the choice away. A picked file (PNG, JPEG,
   WebP or SVG) is scaled to at most 128 by 128 pixels in the browser. The row shows only with a
