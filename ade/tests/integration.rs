@@ -1847,7 +1847,6 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
 
     let other = worker("integration-other", "1.0.0");
     let newer = worker("integration-pinned", "1.0.1");
-    let pinned = worker("integration-pinned", "1.0.0");
     for (client, name, path) in [
         (&other, "integration-other", "integration-other/page.js"),
         (&other, "integration-other", "integration-allowed/page.js"),
@@ -1857,6 +1856,9 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
         assert!(fetches.try_recv().is_err(), "{path} was fetched");
     }
+    // The engine refuses a second live worker of the same name.
+    newer.shutdown_async().await;
+    let pinned = worker("integration-pinned", "1.0.0");
     let (second, mut fetches) = ship(&pinned, "integration-pinned", "integration-pinned/page.js");
     active(&second, "the pinned worker's observer").await;
     next_event(&mut fetches, "the pinned worker's fetch").await;
@@ -1886,7 +1888,7 @@ async fn only_the_pages_of_allowed_workers_are_loaded() {
         .find(|row| row["worker"] == "integration-other")
         .expect("the refused worker is listed");
     assert!(other_row["refused"].is_string(), "{other_row}");
-    for client in [allowed, other, newer, pinned] {
+    for client in [allowed, other, pinned] {
         client.shutdown();
     }
 }
