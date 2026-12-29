@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
 
 use super::clone_dir::{
     Staging, blocking, clash_after, clashes_before, is_hex, kept_in, place, probe, same_volume,
@@ -27,6 +28,7 @@ use super::create::listed;
 use super::git::{At, PART, Pipe, command, hooks_of};
 use super::index_stat::{Index, os_path};
 use crate::config::ShellConfig;
+use crate::exec::host::kill_process_group;
 
 /// Moving a clone over fewer files than this is cheaper than keeping, and
 /// later deleting, one more checkout.
@@ -508,8 +510,17 @@ async fn run<S: AsRef<OsStr>>(
     input: Option<&[u8]>,
 ) -> Option<(i32, Vec<u8>, String)> {
     let mut command = command(at).ok()?;
+    command.args(args);
+    run_for(GIT_LIMIT, command, index, input).await
+}
+
+async fn run_for(
+    limit: Duration,
+    mut command: Command,
+    index: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Option<(i32, Vec<u8>, String)> {
     command
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stderr(Stdio::piped());
     if input.is_some() {
@@ -519,6 +530,7 @@ async fn run<S: AsRef<OsStr>>(
         command.env("GIT_INDEX_FILE", index);
     }
     let mut child = command.spawn().ok()?;
+    let pid = child.id();
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     // Nobody waits for its end: an ssh that git started for a partial clone can
     // stay for the next connection, and holds it open.
@@ -536,9 +548,13 @@ async fn run<S: AsRef<OsStr>>(
         }
         io::Result::Ok(answer)
     };
-    let ended = async { tokio::join!(feed, read, child.wait()) };
-    let Ok((_, answer, status)) = tokio::time::timeout(GIT_LIMIT, ended).await else {
-        tracing::warn!("fast checkout: git {} took too long", step(args));
+    let mut ended = std::pin::pin!(async { tokio::join!(feed, read, child.wait()) });
+    let Ok((_, answer, status)) = tokio::time::timeout(limit, &mut ended).await else {
+        // With what git started, such as a file watcher. Git itself is still
+        // held by `ended`.
+        kill_process_group(pid);
+        let args: Vec<&OsStr> = command.as_std().get_args().collect();
+        tracing::warn!("fast checkout: git {} took too long", step(&args));
         return None;
     };
     let code = status.ok()?.code()?;
@@ -552,6 +568,28 @@ async fn run<S: AsRef<OsStr>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a file watcher that goes on writing after git was given up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_git_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ShellConfig::default();
+        let at = At {
+            dir: dir.path(),
+            cfg: &cfg,
+        };
+        let mut git = command(at).unwrap();
+        git.args([
+            "-c",
+            "alias.w=!sh -c 'sleep 2; echo late > late' & wait",
+            "w",
+        ]);
+        let limit = Duration::from_millis(500);
+        assert!(run_for(limit, git, None, None).await.is_none());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!dir.path().join("late").exists());
+    }
 
     #[test]
     fn only_git_that_names_its_attributes_files_is_used() {
